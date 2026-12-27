@@ -13,13 +13,10 @@ use super::path_witness_projection::{
     generic_surface_families_for_projection,
 };
 use super::policy::{
-    PolicyQueryContext, SelectionCandidate, SelectionFacts, SelectionState,
+    PolicyQueryContext, SelectionCandidate, SelectionFacts, SelectionState, SharedPathFacts,
     hybrid_selection_score_from_context,
 };
-use super::surfaces::{
-    HybridSourceClass, is_bench_support_path, is_entrypoint_runtime_path,
-    is_runtime_config_artifact_path, is_test_support_path,
-};
+use super::surfaces::HybridSourceClass;
 
 pub(super) type CoverageProjectionHintMap =
     BTreeMap<(String, String), Vec<(GenericWitnessSurfaceFamily, String)>>;
@@ -79,7 +76,6 @@ pub(super) fn diversify_hybrid_ranked_evidence(
     let mut state = SelectionState::default();
     let mut candidates = ranked
         .iter()
-        .cloned()
         .map(|evidence| Some(SelectionCandidate::new(evidence, &intent, &query_context)))
         .collect::<Vec<_>>();
     let evidence_ranks = evidence_ranks_for_candidates(&candidates);
@@ -125,7 +121,7 @@ pub(super) fn diversify_hybrid_ranked_evidence(
             &query_context,
             &state,
         );
-        selected.push(chosen.evidence);
+        selected.push(chosen.evidence.clone());
     }
 
     selected
@@ -134,7 +130,7 @@ pub(super) fn diversify_hybrid_ranked_evidence(
 #[allow(clippy::too_many_arguments)]
 fn push_diversification_candidate(
     heap: &mut BinaryHeap<DiversificationHeapEntry>,
-    candidates: &[Option<SelectionCandidate>],
+    candidates: &[Option<SelectionCandidate<'_>>],
     candidate_revisions: &[usize],
     evidence_ranks: &[usize],
     index: usize,
@@ -156,10 +152,10 @@ fn push_diversification_candidate(
 #[allow(clippy::too_many_arguments)]
 fn refresh_diversification_heap(
     heap: &mut BinaryHeap<DiversificationHeapEntry>,
-    candidates: &[Option<SelectionCandidate>],
+    candidates: &[Option<SelectionCandidate<'_>>],
     candidate_revisions: &mut [usize],
     evidence_ranks: &[usize],
-    chosen: &SelectionCandidate,
+    chosen: &SelectionCandidate<'_>,
     intent: &HybridRankingIntent,
     query_context: &PolicyQueryContext,
     state: &SelectionState,
@@ -182,18 +178,16 @@ fn refresh_diversification_heap(
 }
 
 fn diversification_candidate_score_changed(
-    chosen: &SelectionCandidate,
-    candidate: &SelectionCandidate,
+    chosen: &SelectionCandidate<'_>,
+    candidate: &SelectionCandidate<'_>,
 ) -> bool {
     if chosen.evidence.document.path == candidate.evidence.document.path {
         return false;
     }
 
-    let chosen_path = chosen.evidence.document.path.as_str();
-    let candidate_path = candidate.evidence.document.path.as_str();
     if chosen.static_features.class == HybridSourceClass::Runtime
-        || is_entrypoint_runtime_path(chosen_path)
-        || is_runtime_config_artifact_path(chosen_path)
+        || chosen.path_facts.shared_path.is_entrypoint_runtime
+        || chosen.path_facts.shared_path.is_runtime_config_artifact
     {
         return true;
     }
@@ -202,8 +196,10 @@ fn diversification_candidate_score_changed(
         || (chosen.static_features.is_ci_workflow && candidate.static_features.is_ci_workflow)
         || (chosen.static_features.is_example_support
             && candidate.static_features.is_example_support)
-        || (is_bench_support_path(chosen_path) && is_bench_support_path(candidate_path))
-        || (is_plain_test_support_path(chosen_path) && is_plain_test_support_path(candidate_path))
+        || (chosen.path_facts.shared_path.is_bench_support
+            && candidate.path_facts.shared_path.is_bench_support)
+        || (is_plain_test_support(&chosen.path_facts.shared_path)
+            && is_plain_test_support(&candidate.path_facts.shared_path))
         || (chosen.static_features.is_repo_root_runtime_config_artifact
             && candidate
                 .static_features
@@ -212,11 +208,11 @@ fn diversification_candidate_score_changed(
             && candidate.static_features.is_typescript_runtime_module_index)
 }
 
-fn is_plain_test_support_path(path: &str) -> bool {
-    is_test_support_path(path) && !is_bench_support_path(path)
+fn is_plain_test_support(path: &SharedPathFacts) -> bool {
+    path.is_test_support && !path.is_bench_support
 }
 
-fn evidence_ranks_for_candidates(candidates: &[Option<SelectionCandidate>]) -> Vec<usize> {
+fn evidence_ranks_for_candidates(candidates: &[Option<SelectionCandidate<'_>>]) -> Vec<usize> {
     let mut indices = candidates
         .iter()
         .enumerate()
@@ -229,7 +225,7 @@ fn evidence_ranks_for_candidates(candidates: &[Option<SelectionCandidate>]) -> V
         let right = candidates[*right]
             .as_ref()
             .expect("evidence-rank candidates should exist");
-        hybrid_ranked_evidence_order(&left.evidence, &right.evidence)
+        hybrid_ranked_evidence_order(left.evidence, right.evidence)
     });
 
     let mut ranks = vec![0; candidates.len()];
@@ -240,7 +236,7 @@ fn evidence_ranks_for_candidates(candidates: &[Option<SelectionCandidate>]) -> V
 }
 
 fn hybrid_selection_score(
-    candidate: &SelectionCandidate,
+    candidate: &SelectionCandidate<'_>,
     intent: &HybridRankingIntent,
     query_context: &PolicyQueryContext,
     state: &SelectionState,
@@ -415,7 +411,7 @@ mod tests {
         let query_context = PolicyQueryContext::new(&intent, query_text);
         let mut state = SelectionState::default();
         let mut remaining = ranked
-            .into_iter()
+            .iter()
             .map(|evidence| SelectionCandidate::new(evidence, &intent, &query_context))
             .collect::<Vec<_>>();
         let mut selected = Vec::with_capacity(limit.min(remaining.len()));
@@ -430,8 +426,8 @@ mod tests {
                 if score.total_cmp(&best_score).is_gt()
                     || (score.total_cmp(&best_score).is_eq()
                         && hybrid_ranked_evidence_order(
-                            &candidate.evidence,
-                            &remaining[best_index].evidence,
+                            candidate.evidence,
+                            remaining[best_index].evidence,
                         )
                         .is_lt())
                 {
@@ -442,7 +438,7 @@ mod tests {
 
             let chosen = remaining.swap_remove(best_index);
             state.observe(&chosen);
-            selected.push(chosen.evidence);
+            selected.push(chosen.evidence.clone());
         }
 
         selected

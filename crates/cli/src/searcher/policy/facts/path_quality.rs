@@ -59,9 +59,18 @@ pub(crate) struct PathQualityFacts {
 
 impl PathQualityFacts {
     pub(crate) fn from_path(path: &str, intent: &HybridRankingIntent) -> Self {
-        let shared_intent = SharedIntentFacts::from_intent(intent);
-        let shared_path = SharedPathFacts::from_path(path);
+        Self::from_shared(
+            path,
+            &SharedIntentFacts::from_intent(intent),
+            &SharedPathFacts::from_path(path),
+        )
+    }
 
+    pub(crate) fn from_shared(
+        path: &str,
+        shared_intent: &SharedIntentFacts,
+        shared_path: &SharedPathFacts,
+    ) -> Self {
         Self {
             class: shared_path.class,
             base_multiplier: shared_path.path_quality_base_multiplier(path),

@@ -399,14 +399,48 @@ impl SharedPathFacts {
             .is_some_and(|language| intent.prefers_symbol_language(language))
     }
 
+    pub(crate) fn workspace_subtree_segments(path: &str) -> Vec<String> {
+        let normalized = path.trim_start_matches("./");
+        let parts = normalized
+            .split('/')
+            .filter(|segment| !segment.is_empty())
+            .collect::<Vec<_>>();
+        if parts.len() <= 1 {
+            return Vec::new();
+        }
+
+        let directory_parts = &parts[..parts.len() - 1];
+        let mut index = usize::from(
+            directory_parts
+                .first()
+                .is_some_and(|segment| GENERIC_WORKSPACE_BUCKETS.contains(segment)),
+        );
+        let mut root = Vec::new();
+
+        while let Some(segment) = directory_parts.get(index) {
+            let normalized_segment = segment.trim();
+            if normalized_segment.is_empty() {
+                index += 1;
+                continue;
+            }
+            if !root.is_empty() && WORKSPACE_SUBTREE_BOUNDARIES.contains(&normalized_segment) {
+                break;
+            }
+            root.push(normalized_segment.to_ascii_lowercase());
+            index += 1;
+            if root.len() >= 6 {
+                break;
+            }
+        }
+
+        root
+    }
+
     pub(crate) fn workspace_subtree_affinity(left: &str, right: &str) -> usize {
-        let left_segments = workspace_subtree_segments(left);
-        let right_segments = workspace_subtree_segments(right);
-        left_segments
-            .iter()
-            .zip(right_segments.iter())
-            .take_while(|(left, right)| left == right)
-            .count()
+        shared_leading_segments(
+            &Self::workspace_subtree_segments(left),
+            &Self::workspace_subtree_segments(right),
+        )
     }
 
     pub(crate) fn path_quality_base_multiplier(&self, path: &str) -> f32 {
@@ -488,7 +522,8 @@ pub(crate) struct SelectionCoverageSnapshot {
 pub(crate) struct SelectionCoverageState {
     seen_classes: BTreeMap<HybridSourceClass, usize>,
     seen_laravel_ui_surfaces: BTreeMap<LaravelUiSurfaceClass, usize>,
-    runtime_anchor_paths: Vec<String>,
+    /// Path and workspace subtree segments of each selected runtime anchor.
+    runtime_anchors: Vec<(String, Vec<String>)>,
     seen_ci_workflows: usize,
     seen_example_support: usize,
     seen_bench_support: usize,
@@ -502,6 +537,7 @@ impl SelectionCoverageState {
     pub(crate) fn observe(
         &mut self,
         path: &str,
+        workspace_segments: &[String],
         shared_path: &SharedPathFacts,
         class: HybridSourceClass,
         is_ci_workflow: bool,
@@ -517,7 +553,8 @@ impl SelectionCoverageState {
             self.seen_ci_workflows += 1;
         }
         if shared_path.is_entrypoint_runtime || shared_path.is_runtime_config_artifact {
-            self.runtime_anchor_paths.push(path.to_owned());
+            self.runtime_anchors
+                .push((path.to_owned(), workspace_segments.to_vec()));
         }
         if is_example_support {
             self.seen_example_support += 1;
@@ -539,6 +576,7 @@ impl SelectionCoverageState {
     pub(crate) fn snapshot_for(
         &self,
         path: &str,
+        workspace_segments: &[String],
         class: HybridSourceClass,
         laravel_surface: Option<LaravelUiSurfaceClass>,
     ) -> SelectionCoverageSnapshot {
@@ -559,15 +597,15 @@ impl SelectionCoverageState {
                 .and_then(|surface| self.seen_laravel_ui_surfaces.get(&surface).copied())
                 .unwrap_or(0),
             runtime_family_prefix_overlap: self
-                .runtime_anchor_paths
+                .runtime_anchors
                 .iter()
-                .map(|anchor| SharedPathFacts::shared_prefix_segments(path, anchor))
+                .map(|(anchor, _)| SharedPathFacts::shared_prefix_segments(path, anchor))
                 .max()
                 .unwrap_or(0),
             runtime_subtree_affinity: self
-                .runtime_anchor_paths
+                .runtime_anchors
                 .iter()
-                .map(|anchor| SharedPathFacts::workspace_subtree_affinity(path, anchor))
+                .map(|(_, anchor)| shared_leading_segments(workspace_segments, anchor))
                 .max()
                 .unwrap_or(0),
         }
@@ -605,41 +643,11 @@ const WORKSPACE_SUBTREE_BOUNDARIES: &[&str] = &[
     "wrapper",
 ];
 
-fn workspace_subtree_segments(path: &str) -> Vec<String> {
-    let normalized = path.trim_start_matches("./");
-    let parts = normalized
-        .split('/')
-        .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>();
-    if parts.len() <= 1 {
-        return Vec::new();
-    }
-
-    let directory_parts = &parts[..parts.len() - 1];
-    let mut index = usize::from(
-        directory_parts
-            .first()
-            .is_some_and(|segment| GENERIC_WORKSPACE_BUCKETS.contains(segment)),
-    );
-    let mut root = Vec::new();
-
-    while let Some(segment) = directory_parts.get(index) {
-        let normalized_segment = segment.trim();
-        if normalized_segment.is_empty() {
-            index += 1;
-            continue;
-        }
-        if !root.is_empty() && WORKSPACE_SUBTREE_BOUNDARIES.contains(&normalized_segment) {
-            break;
-        }
-        root.push(normalized_segment.to_ascii_lowercase());
-        index += 1;
-        if root.len() >= 6 {
-            break;
-        }
-    }
-
-    root
+pub(super) fn shared_leading_segments(left: &[String], right: &[String]) -> usize {
+    left.iter()
+        .zip(right)
+        .take_while(|(left, right)| left == right)
+        .count()
 }
 
 fn blade_component_specific_query_terms(query_text: &str) -> Vec<String> {
@@ -860,7 +868,8 @@ mod tests {
         let path_quality = PathQualityFacts::from_path(path, &intent);
         let path_witness =
             PathWitnessFacts::from_projection(path, &projection, &intent, &query_context);
-        let candidate = SelectionCandidate::new(make_ranked(path, 1.0), &intent, &query_context);
+        let evidence = make_ranked(path, 1.0);
+        let candidate = SelectionCandidate::new(&evidence, &intent, &query_context);
         let selection = SelectionFacts::from_candidate(
             &candidate,
             &intent,
@@ -895,7 +904,8 @@ mod tests {
         let path_quality = PathQualityFacts::from_path(path, &intent);
         let path_witness =
             PathWitnessFacts::from_projection(path, &projection, &intent, &query_context);
-        let candidate = SelectionCandidate::new(make_ranked(path, 1.0), &intent, &query_context);
+        let evidence = make_ranked(path, 1.0);
+        let candidate = SelectionCandidate::new(&evidence, &intent, &query_context);
         let selection = SelectionFacts::from_candidate(
             &candidate,
             &intent,
@@ -937,6 +947,7 @@ mod tests {
         let mut coverage = SelectionCoverageState::default();
         coverage.observe(
             runtime_path,
+            &SharedPathFacts::workspace_subtree_segments(runtime_path),
             &runtime_shared,
             runtime_shared.class,
             runtime_shared.is_ci_workflow,
@@ -946,6 +957,7 @@ mod tests {
         );
         coverage.observe(
             support_path,
+            &SharedPathFacts::workspace_subtree_segments(support_path),
             &support_shared,
             support_shared.class,
             support_shared.is_ci_workflow,
@@ -956,11 +968,16 @@ mod tests {
 
         let runtime_snapshot = coverage.snapshot_for(
             runtime_path,
+            &SharedPathFacts::workspace_subtree_segments(runtime_path),
             runtime_shared.class,
             runtime_shared.laravel_surface,
         );
-        let blade_snapshot =
-            coverage.snapshot_for(blade_path, blade_shared.class, blade_shared.laravel_surface);
+        let blade_snapshot = coverage.snapshot_for(
+            blade_path,
+            &SharedPathFacts::workspace_subtree_segments(blade_path),
+            blade_shared.class,
+            blade_shared.laravel_surface,
+        );
 
         assert_eq!(runtime_snapshot.seen_count, 1);
         assert_eq!(runtime_snapshot.runtime_seen, 1);
@@ -983,7 +1000,7 @@ mod tests {
             "path_witness:packages/cli/test/integration/workflow_runner.test.ts:1:1".to_owned(),
         ];
 
-        let candidate = SelectionCandidate::new(ranked, &intent, &query_context);
+        let candidate = SelectionCandidate::new(&ranked, &intent, &query_context);
         let selection = SelectionFacts::from_candidate(
             &candidate,
             &intent,
@@ -1004,7 +1021,7 @@ mod tests {
         ranked.lexical_sources =
             vec!["path_witness:desktop/wrapper/src/messages.rs:1:1".to_owned()];
 
-        let candidate = SelectionCandidate::new(ranked, &intent, &query_context);
+        let candidate = SelectionCandidate::new(&ranked, &intent, &query_context);
         let selection = SelectionFacts::from_candidate(
             &candidate,
             &intent,

@@ -1,13 +1,51 @@
 //! Selection facts: candidate static features, rolling coverage state, and blended base score
 //! (path quality already applied) for diversification and companion rules.
 
+use std::rc::Rc;
+
 use super::super::super::HybridRankedEvidence;
 use super::super::super::intent::HybridRankingIntent;
 use super::super::super::laravel::LaravelUiSurfaceClass;
 use super::super::super::surfaces::HybridSourceClass;
-use super::super::hybrid_path_quality_multiplier_with_intent;
-use super::shared::{SelectionCoverageState, SharedExcerptQueryMatch, SharedPathQueryMatch};
-use super::{PolicyQueryContext, SharedIntentFacts, SharedPathFacts};
+use super::super::rules;
+use super::shared::{
+    SelectionCoverageState, SharedExcerptQueryMatch, SharedPathQueryMatch, shared_leading_segments,
+};
+use super::{PathQualityFacts, PolicyQueryContext, SharedIntentFacts, SharedPathFacts};
+
+/// Facts that depend only on a candidate's path and the query. One query compares the same few
+/// hundred paths thousands of times, and classifying a path is the expensive part.
+pub(crate) struct SelectionPathFacts {
+    pub(crate) shared_path: SharedPathFacts,
+    workspace_segments: Vec<String>,
+    path_match: SharedPathQueryMatch,
+    quality_multiplier: f32,
+}
+
+impl SelectionPathFacts {
+    pub(crate) fn new(
+        path: &str,
+        intent: &HybridRankingIntent,
+        query_context: &PolicyQueryContext,
+    ) -> Self {
+        let shared_path = SharedPathFacts::from_path(path);
+        let quality_multiplier = rules::path_quality::score(&PathQualityFacts::from_shared(
+            path,
+            &SharedIntentFacts::from_intent(intent),
+            &shared_path,
+        ));
+        Self {
+            shared_path,
+            workspace_segments: SharedPathFacts::workspace_subtree_segments(path),
+            path_match: query_context.match_path(path),
+            quality_multiplier,
+        }
+    }
+
+    pub(crate) fn shares_workspace_with(&self, other: &Self) -> bool {
+        shared_leading_segments(&self.workspace_segments, &other.workspace_segments) > 0
+    }
+}
 
 pub(crate) struct SelectionStaticFeatures {
     pub(crate) class: HybridSourceClass,
@@ -23,21 +61,33 @@ pub(crate) struct SelectionStaticFeatures {
     pub(crate) is_typescript_runtime_module_index: bool,
 }
 
-pub(crate) struct SelectionCandidate {
-    pub(crate) evidence: HybridRankedEvidence,
-    shared_path: SharedPathFacts,
+/// One candidate with everything about it that does not depend on earlier picks. Greedy selection
+/// scores a candidate again after most picks, so only the coverage state is left to vary there.
+pub(crate) struct SelectionCandidate<'a> {
+    pub(crate) evidence: &'a HybridRankedEvidence,
+    pub(crate) path_facts: Rc<SelectionPathFacts>,
     pub(crate) static_features: SelectionStaticFeatures,
 }
 
-impl SelectionCandidate {
+impl<'a> SelectionCandidate<'a> {
     pub(crate) fn new(
-        evidence: HybridRankedEvidence,
+        evidence: &'a HybridRankedEvidence,
+        intent: &HybridRankingIntent,
+        query_context: &PolicyQueryContext,
+    ) -> Self {
+        let path_facts = SelectionPathFacts::new(&evidence.document.path, intent, query_context);
+        Self::with_path_facts(evidence, Rc::new(path_facts), intent, query_context)
+    }
+
+    pub(crate) fn with_path_facts(
+        evidence: &'a HybridRankedEvidence,
+        path_facts: Rc<SelectionPathFacts>,
         intent: &HybridRankingIntent,
         query_context: &PolicyQueryContext,
     ) -> Self {
         let shared_intent = SharedIntentFacts::from_intent(intent);
-        let shared_path = SharedPathFacts::from_path(&evidence.document.path);
-        let path_match = query_context.match_path(&evidence.document.path);
+        let shared_path = &path_facts.shared_path;
+        let path_match = path_facts.path_match;
         let excerpt_match = query_context.match_excerpt(&evidence.excerpt, &shared_intent);
         let class = shared_path.class;
         let path_overlap = path_match.path_overlap;
@@ -77,7 +127,7 @@ impl SelectionCandidate {
 
         Self {
             evidence,
-            shared_path,
+            path_facts,
             static_features: SelectionStaticFeatures {
                 class,
                 path_depth,
@@ -113,6 +163,7 @@ pub(crate) struct SelectionState {
 }
 
 impl SelectionState {
+    #[cfg(test)]
     pub(crate) fn from_selected(
         selected: &[HybridRankedEvidence],
         intent: &HybridRankingIntent,
@@ -120,16 +171,17 @@ impl SelectionState {
     ) -> Self {
         let mut state = Self::default();
         for evidence in selected {
-            let candidate = SelectionCandidate::new(evidence.clone(), intent, query_context);
+            let candidate = SelectionCandidate::new(evidence, intent, query_context);
             state.observe(&candidate);
         }
         state
     }
 
-    pub(crate) fn observe(&mut self, candidate: &SelectionCandidate) {
+    pub(crate) fn observe(&mut self, candidate: &SelectionCandidate<'_>) {
         self.coverage.observe(
             &candidate.evidence.document.path,
-            &candidate.shared_path,
+            &candidate.path_facts.workspace_segments,
+            &candidate.path_facts.shared_path,
             candidate.static_features.class,
             candidate.static_features.is_ci_workflow,
             candidate.static_features.is_example_support,
@@ -254,7 +306,7 @@ pub(crate) struct SelectionFacts {
 
 impl SelectionFacts {
     pub(crate) fn from_candidate(
-        candidate: &SelectionCandidate,
+        candidate: &SelectionCandidate<'_>,
         intent: &HybridRankingIntent,
         query_context: &PolicyQueryContext,
         state: &SelectionState,
@@ -263,24 +315,25 @@ impl SelectionFacts {
     }
 
     pub(crate) fn from_candidate_with_mode(
-        candidate: &SelectionCandidate,
+        candidate: &SelectionCandidate<'_>,
         intent: &HybridRankingIntent,
         query_context: &PolicyQueryContext,
         state: &SelectionState,
         lexical_only_mode: bool,
     ) -> Self {
         let shared_intent = SharedIntentFacts::from_intent(intent);
-        let shared_path = &candidate.shared_path;
-        let evidence = &candidate.evidence;
+        let shared_path = &candidate.path_facts.shared_path;
         let class = candidate.static_features.class;
         let laravel_surface = shared_path.laravel_surface;
-        let coverage = state
-            .coverage
-            .snapshot_for(&evidence.document.path, class, laravel_surface);
+        let coverage = state.coverage.snapshot_for(
+            &candidate.evidence.document.path,
+            &candidate.path_facts.workspace_segments,
+            class,
+            laravel_surface,
+        );
 
         Self {
-            base_score: evidence.blended_score
-                * hybrid_path_quality_multiplier_with_intent(&evidence.document.path, intent),
+            base_score: candidate.evidence.blended_score * candidate.path_facts.quality_multiplier,
             class,
             path_depth: candidate.static_features.path_depth,
             path_overlap: candidate.static_features.path_match.path_overlap,

@@ -85,17 +85,28 @@ pub(super) fn runtime_companion_surface_supports_query(
 fn runtime_companion_surface_cluster_support(
     entry: &HybridRankedEvidence,
     matches: &[HybridRankedEvidence],
-    state: &SelectionState,
     ctx: &PostSelectionContext<'_>,
 ) -> usize {
     let mut support_paths = BTreeSet::new();
     let entry_path = entry.document.path.as_str();
-    let mut consider = |other: &HybridRankedEvidence| {
-        if other.document.path == entry.document.path {
-            return;
+    let entry_facts = ctx.path_facts(entry_path);
+    let shared_intent = SharedIntentFacts::from_intent(ctx.intent);
+    let other_paths = matches
+        .iter()
+        .chain(ctx.candidate_pool)
+        .map(|other| other.document.path.as_str())
+        .chain(
+            ctx.witness_hits
+                .iter()
+                .map(|hit| hit.document.path.as_str()),
+        );
+    for other_path in other_paths {
+        if other_path == entry_path || support_paths.contains(other_path) {
+            continue;
         }
 
-        let other_facts = selection_guardrail_facts(other, state, ctx);
+        let other_path_facts = ctx.path_facts(other_path);
+        let other_facts = &other_path_facts.shared_path;
         let support_surface = matches!(
             other_facts.class,
             HybridSourceClass::Runtime | HybridSourceClass::Support | HybridSourceClass::Tests
@@ -106,25 +117,14 @@ fn runtime_companion_surface_cluster_support(
             || other_facts.is_ci_workflow
             || other_facts.is_repo_metadata
             || other_facts.is_generic_runtime_witness_doc
-            || other_facts.is_frontend_runtime_noise
+            || other_facts.effective_frontend_runtime_noise(&shared_intent)
         {
-            return;
+            continue;
         }
 
-        if SharedPathFacts::workspace_subtree_affinity(entry_path, &other.document.path) > 0 {
-            support_paths.insert(other.document.path.clone());
+        if entry_facts.shares_workspace_with(&other_path_facts) {
+            support_paths.insert(other_path);
         }
-    };
-
-    for other in matches {
-        consider(other);
-    }
-    for other in ctx.candidate_pool {
-        consider(other);
-    }
-    for hit in ctx.witness_hits {
-        let evidence = hybrid_ranked_evidence_from_witness_hit(hit);
-        consider(&evidence);
     }
 
     support_paths.len()
@@ -139,9 +139,8 @@ pub(super) fn runtime_companion_surface_guardrail_cmp(
 ) -> Ordering {
     let left_facts = selection_guardrail_facts(left, state, ctx);
     let right_facts = selection_guardrail_facts(right, state, ctx);
-    let left_cluster_support = runtime_companion_surface_cluster_support(left, matches, state, ctx);
-    let right_cluster_support =
-        runtime_companion_surface_cluster_support(right, matches, state, ctx);
+    let left_cluster_support = runtime_companion_surface_cluster_support(left, matches, ctx);
+    let right_cluster_support = runtime_companion_surface_cluster_support(right, matches, ctx);
 
     left_cluster_support
         .cmp(&right_cluster_support)

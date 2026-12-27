@@ -1,13 +1,15 @@
 //! Post-selection context and optional repair trace for guardrail transforms.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 
 use super::super::super::HybridChannelHit;
 use super::super::super::HybridRankedEvidence;
 use super::super::super::intent::HybridRankingIntent;
 use super::super::super::query_terms::hybrid_query_exact_terms;
-use super::super::PolicyQueryContext;
 use super::super::trace::PolicyStage;
+use super::super::{PolicyQueryContext, SelectionCandidate, SelectionPathFacts};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PostSelectionRuleMeta {
@@ -24,6 +26,7 @@ pub(crate) struct PostSelectionContext<'a> {
     pub(super) limit: usize,
     pub(super) candidate_pool: &'a [HybridRankedEvidence],
     pub(super) witness_hits: &'a [HybridChannelHit],
+    path_facts: RefCell<HashMap<String, Rc<SelectionPathFacts>>>,
     trace: RefCell<Option<PostSelectionTrace>>,
 }
 
@@ -120,8 +123,37 @@ impl<'a> PostSelectionContext<'a> {
             limit,
             candidate_pool,
             witness_hits,
+            path_facts: RefCell::default(),
             trace: RefCell::new(capture_trace.then(PostSelectionTrace::default)),
         }
+    }
+
+    /// Path facts, computed once per path for all guardrails of this query.
+    pub(super) fn path_facts(&self, path: &str) -> Rc<SelectionPathFacts> {
+        if let Some(facts) = self.path_facts.borrow().get(path) {
+            return Rc::clone(facts);
+        }
+        let facts = Rc::new(SelectionPathFacts::new(
+            path,
+            self.intent,
+            &self.selection_query_context,
+        ));
+        self.path_facts
+            .borrow_mut()
+            .insert(path.to_owned(), Rc::clone(&facts));
+        facts
+    }
+
+    pub(super) fn selection_candidate<'e>(
+        &self,
+        entry: &'e HybridRankedEvidence,
+    ) -> SelectionCandidate<'e> {
+        SelectionCandidate::with_path_facts(
+            entry,
+            self.path_facts(&entry.document.path),
+            self.intent,
+            &self.selection_query_context,
+        )
     }
 
     pub(super) fn record_repair(

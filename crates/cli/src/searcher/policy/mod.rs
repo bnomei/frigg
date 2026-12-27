@@ -25,7 +25,8 @@ use super::intent::HybridRankingIntent;
 use super::path_witness_projection::StoredPathWitnessProjection;
 use facts::PathQualityFacts;
 pub(super) use facts::{
-    PathWitnessFacts, PolicyQueryContext, SelectionCandidate, SelectionFacts, SelectionState,
+    PathWitnessFacts, PolicyQueryContext, SelectionCandidate, SelectionFacts, SelectionPathFacts,
+    SelectionState, SharedPathFacts,
 };
 pub(super) use frontier::plan_path_witness_frontier;
 pub(crate) use post_selection::PostSelectionTrace;
@@ -139,7 +140,7 @@ pub(crate) fn selection_rule_trace(
     query_text: &str,
 ) -> Vec<String> {
     let query_context = PolicyQueryContext::new(intent, query_text);
-    let candidate = SelectionCandidate::new(entry, intent, &query_context);
+    let candidate = SelectionCandidate::new(&entry, intent, &query_context);
     let state = SelectionState::from_selected(selected_so_far, intent, &query_context);
     let facts = SelectionFacts::from_candidate(&candidate, intent, &query_context, &state);
     format_rule_trace(rules::selection::evaluate(&facts, true))

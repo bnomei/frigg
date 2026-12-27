@@ -4,7 +4,6 @@ use std::cmp::Ordering;
 
 use super::super::super::HybridChannelHit;
 use super::super::super::HybridRankedEvidence;
-use super::super::SelectionCandidate;
 use super::super::SelectionFacts;
 use super::super::SelectionState;
 use super::super::hybrid_selection_score_from_context;
@@ -131,7 +130,11 @@ pub(super) fn selection_guardrail_state(
     matches: &[HybridRankedEvidence],
     ctx: &PostSelectionContext<'_>,
 ) -> SelectionState {
-    SelectionState::from_selected(matches, ctx.intent, &ctx.selection_query_context)
+    let mut state = SelectionState::default();
+    for entry in matches {
+        state.observe(&ctx.selection_candidate(entry));
+    }
+    state
 }
 
 pub(super) fn selection_guardrail_score(
@@ -147,10 +150,8 @@ pub(super) fn selection_guardrail_facts(
     state: &SelectionState,
     ctx: &PostSelectionContext<'_>,
 ) -> SelectionFacts {
-    let candidate =
-        SelectionCandidate::new(entry.clone(), ctx.intent, &ctx.selection_query_context);
     SelectionFacts::from_candidate_with_mode(
-        &candidate,
+        &ctx.selection_candidate(entry),
         ctx.intent,
         &ctx.selection_query_context,
         state,
