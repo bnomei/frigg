@@ -54,31 +54,37 @@ fn bench_index(c: &mut Criterion) {
     let revision = Cell::new(0usize);
 
     group.bench_function(BenchmarkId::from_parameter("changed_only_small_dirty_set"), |b| {
-        b.iter(|| {
-            let next_revision = revision.get().saturating_add(1);
-            revision.set(next_revision);
-            support::rewrite_file_with_new_mtime(
-                &hot_path,
-                &format!(
-                    "pub struct Widget0;\n\
-                     impl Widget0 {{\n\
-                         pub fn handle_checkout_request(&self, user_id: usize) -> usize {{ user_id + {next_revision} }}\n\
-                     }}\n"
-                ),
-            );
-            let summary = index_repository_with_runtime_config_and_dirty_paths(
-                "repo-001",
-                &changed_root,
-                &changed_db_path,
-                IndexMode::ChangedOnly,
-                &changed_config.semantic_runtime,
-                &support::semantic_runtime_credentials(),
-                std::slice::from_ref(&hot_path),
-            )
-            .expect("changed-only index benchmark should succeed");
-            std::hint::black_box(summary.files_changed);
-            std::hint::black_box(summary.duration_ms);
-        });
+        // The rewrite sleeps until the file time moves, so it belongs in the untimed setup.
+        b.iter_batched(
+            || {
+                let next_revision = revision.get().saturating_add(1);
+                revision.set(next_revision);
+                support::rewrite_file_with_new_mtime(
+                    &hot_path,
+                    &format!(
+                        "pub struct Widget0;\n\
+                         impl Widget0 {{\n\
+                             pub fn handle_checkout_request(&self, user_id: usize) -> usize {{ user_id + {next_revision} }}\n\
+                         }}\n"
+                    ),
+                );
+            },
+            |()| {
+                let summary = index_repository_with_runtime_config_and_dirty_paths(
+                    "repo-001",
+                    &changed_root,
+                    &changed_db_path,
+                    IndexMode::ChangedOnly,
+                    &changed_config.semantic_runtime,
+                    &support::semantic_runtime_credentials(),
+                    std::slice::from_ref(&hot_path),
+                )
+                .expect("changed-only index benchmark should succeed");
+                std::hint::black_box(summary.files_changed);
+                std::hint::black_box(summary.duration_ms);
+            },
+            BatchSize::PerIteration,
+        );
     });
 
     group.finish();

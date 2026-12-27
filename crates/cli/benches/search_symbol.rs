@@ -5,7 +5,7 @@ mod support;
 
 use std::cell::Cell;
 
-use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, BenchmarkId, Criterion, criterion_group, criterion_main};
 use frigg::mcp::types::{SearchSymbolParams, SearchSymbolPathClass};
 use rmcp::handler::server::wrapper::Parameters;
 
@@ -21,7 +21,7 @@ fn bench_search_symbol(c: &mut Criterion) {
                     warm_session
                         .server
                         .search_symbol(Parameters(SearchSymbolParams {
-                            query: "Widget032".to_owned(),
+                            query: "Widget32".to_owned(),
                             repository_id: Some(warm_session.repository_id.clone()),
                             path_class: Some(SearchSymbolPathClass::Runtime),
                             path_regex: None,
@@ -32,7 +32,7 @@ fn bench_search_symbol(c: &mut Criterion) {
                 )
                 .expect("warm search_symbol benchmark should succeed")
                 .0;
-            std::hint::black_box(response.matches.len());
+            assert!(!response.matches.is_empty());
         });
     });
 
@@ -60,36 +60,42 @@ fn bench_search_symbol(c: &mut Criterion) {
     let revision = Cell::new(0usize);
 
     group.bench_function(BenchmarkId::from_parameter("stale_corpus_rebuild"), |b| {
-        b.iter(|| {
-            let next_revision = revision.get().saturating_add(1);
-            revision.set(next_revision);
-            let symbol_name = format!("FreshBench{next_revision}");
-            support::rewrite_file_with_new_mtime(
-                &hot_symbol_path,
-                &format!(
-                    "pub struct {symbol_name};\n\
-                     pub fn {symbol_name}_factory() -> {symbol_name} {{ {symbol_name} }}\n"
-                ),
-            );
-            let response = stale_session
-                .runtime
-                .block_on(
+        // The rewrite sleeps until the file time moves, so it belongs in the untimed setup.
+        b.iter_batched(
+            || {
+                let next_revision = revision.get().saturating_add(1);
+                revision.set(next_revision);
+                let symbol_name = format!("FreshBench{next_revision}");
+                support::rewrite_file_with_new_mtime(
+                    &hot_symbol_path,
+                    &format!(
+                        "pub struct {symbol_name};\n\
+                         pub fn {symbol_name}_factory() -> {symbol_name} {{ {symbol_name} }}\n"
+                    ),
+                );
+                symbol_name
+            },
+            |symbol_name| {
+                let response =
                     stale_session
-                        .server
-                        .search_symbol(Parameters(SearchSymbolParams {
-                            query: symbol_name.clone(),
-                            repository_id: Some(stale_session.repository_id.clone()),
-                            path_class: Some(SearchSymbolPathClass::Runtime),
-                            path_regex: None,
-                            limit: Some(8),
-                            continuation: None,
-                            response_mode: None,
-                        })),
-                )
-                .expect("stale search_symbol benchmark should succeed")
-                .0;
-            std::hint::black_box(response.matches.len());
-        });
+                        .runtime
+                        .block_on(stale_session.server.search_symbol(Parameters(
+                            SearchSymbolParams {
+                                query: symbol_name,
+                                repository_id: Some(stale_session.repository_id.clone()),
+                                path_class: Some(SearchSymbolPathClass::Runtime),
+                                path_regex: None,
+                                limit: Some(8),
+                                continuation: None,
+                                response_mode: None,
+                            },
+                        )))
+                        .expect("stale search_symbol benchmark should succeed")
+                        .0;
+                assert!(!response.matches.is_empty());
+            },
+            BatchSize::PerIteration,
+        );
     });
 
     group.finish();
