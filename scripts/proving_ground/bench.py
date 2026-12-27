@@ -58,7 +58,7 @@ def storage_bytes(root: pathlib.Path) -> int:
     return sum(file.stat().st_size for file in (root / ".frigg").rglob("*") if file.is_file())
 
 
-def measure(binary, root, queries, home, budget: float, large: bool) -> dict:
+def measure(binary, root, queries, home, budget: float, large: bool, warm_too: bool) -> dict:
     env = client.sealed_environment(home)
     result = {}
     with golden.corpus_lock(root):
@@ -97,6 +97,11 @@ def measure(binary, root, queries, home, budget: float, large: bool) -> dict:
                     if len(asked) < (LARGE_QUERIES_PER_TOOL if large else QUERIES_PER_TOOL):
                         asked.append(query)
 
+            memory = {"rss_start_kb": 0, "rss_after_plan_kb": 0, "rss_end_kb": 0, "rss_peak_kb": 0}
+
+            def note(**measured):
+                memory.update({key: max(memory[key], value) for key, value in measured.items()})
+
             starts: list[float] = []
             deadline_hits: dict[str, int] = {}
 
@@ -110,7 +115,9 @@ def measure(binary, root, queries, home, budget: float, large: bool) -> dict:
                 started = time.perf_counter()
                 with client.StdioServer(binary, root, env) as server:
                     starts.append(time.perf_counter() - started)
-                    return ask(server, query)
+                    seconds = ask(server, query)
+                    note(rss_peak_kb=server.memory()["peak_kb"])
+                    return seconds
 
             result["cold_s"] = {
                 tool: summary(repeat(lambda: first_call(asked[0]), budget / 4))
@@ -120,13 +127,9 @@ def measure(binary, root, queries, home, budget: float, large: bool) -> dict:
             result["start_s"] = summary(starts)
 
             warm: dict[str, list[list[float]]] = {}
-            memory = {"rss_start_kb": 0, "rss_after_plan_kb": 0, "rss_end_kb": 0, "rss_peak_kb": 0}
-
-            def note(**measured):
-                memory.update({key: max(memory[key], value) for key, value in measured.items()})
-
             # On 0.11.0 one server that answered every tool on Symfony grew past 14 GB and was killed.
-            for tools in [[tool] for tool in by_tool] if large else [list(by_tool)]:
+            groups = [[tool] for tool in by_tool] if large else [list(by_tool)]
+            for tools in groups if warm_too else []:
                 with client.StdioServer(binary, root, env) as server:
                     note(rss_start_kb=server.memory()["rss_kb"])
                     for tool in tools:
@@ -194,10 +197,11 @@ def report(document: dict) -> str:
             f"| {slug} | {row['files_indexed']} | {' | '.join(times)} "
             f"| {row['index_full']['peak_rss_kb'] / 1024:.0f} "
             f"| {row['database_bytes'] / 1e6:.1f} "
-            f"| {row['rss_after_plan_kb'] / 1024:.0f} / {row['rss_peak_kb'] / 1024:.0f} |"
+            f"| {row['rss_after_plan_kb'] / 1024 or float('nan'):.0f} "
+            f"/ {row['rss_peak_kb'] / 1024:.0f} |"
         )
     lines += ["", "Latency in milliseconds, median / p95."]
-    tools = sorted({tool for row in corpora.values() for tool in row["warm_s"]})
+    tools = sorted({t for row in corpora.values() for key in ("cold_s", "warm_s") for t in row[key]})
     for label, key in (("Cold: first request to a new process", "cold_s"),
                        ("Warm: every planned query, repeated", "warm_s")):
         lines += [
@@ -240,7 +244,8 @@ def compare(old: dict, new: dict) -> str:
         for key in ("index_full", "index_unchanged", "index_one_file"):
             add(slug, key, *(r[key]["wall_s"]["median"] for r in (before, after)), "s")
         for key in ("rss_after_plan_kb", "rss_peak_kb"):
-            add(slug, key[:-3], before[key] / 1024, after[key] / 1024, "MB")
+            if before[key] and after[key]:
+                add(slug, key[:-3], before[key] / 1024, after[key] / 1024, "MB")
         add(slug, "index peak RSS", *(r["index_full"]["peak_rss_kb"] / 1024
                                       for r in (before, after)), "MB")
         add(slug, "database", *(r["database_bytes"] / 1e6 for r in (before, after)), "MB")

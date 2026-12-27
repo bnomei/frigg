@@ -106,7 +106,8 @@ report shows the number of index runs, so check it before you quote a gain.
 
 Large repositories are timed with one question per tool, a new server for each tool, and cold starts
 for four tools only. Their recordings start a new server every ten questions. One 0.11.0 server that
-answered every tool on Symfony grew past 14 GB and was killed on a 15 GB machine.
+answered every tool on Symfony grew past 14 GB in ten minutes and was killed on a 15 GB machine.
+`--no-warm` leaves out the warm questions.
 
 ## Corpora
 
