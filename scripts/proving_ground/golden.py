@@ -52,7 +52,8 @@ ROW_IDENTITY = (
     "anchor_capture_name",
 )
 CONCURRENT_SESSIONS = 6
-LARGE_QUESTIONS_PER_SERVER = 10
+# A large repository gets a new server once the old one holds a quarter of the memory.
+SERVER_LIMIT_KB = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 4096
 # Frigg scans this many nearest chunks, then filters them and sorts by distance and chunk id. Only
 # this first cut depends on the order in which chunks were stored, which edits change.
 SEMANTIC_SCAN_LIMIT = 4096
@@ -219,11 +220,15 @@ def timed_out(pages: list) -> bool:
     return bool(error) and "search deadline" in error.get("message", "")
 
 
-def record(binary, root, slug, commit, queries, home, phases, fallback=None, large=False) -> dict:
+def record(
+    binary, root, slug, commit, queries, home, phases, fallback=None, progress=None
+) -> dict:
     """Record every phase for one corpus.
 
     `fallback` is a build of the same commit with a longer search deadline. It answers only the
     questions that `binary` gave up on, so a faster candidate has something to be compared with.
+    `progress` marks a large repository: its fresh answers are kept in that file while the recording
+    runs, so an interrupted one continues, and it uses many short-lived servers to limit memory.
     """
     env = client.sealed_environment(home)
     artifacts = sorted((home / "scip" / root.name).glob("*.scip")) if "precise" in phases else []
@@ -235,6 +240,14 @@ def record(binary, root, slug, commit, queries, home, phases, fallback=None, lar
     stats: dict[str, dict] = {"tools": {}}
     rejected_scip = False
     vectors: dict = {}
+    identity = {
+        "binary_sha256": hashlib.sha256(pathlib.Path(binary).read_bytes()).hexdigest(),
+        "plan_sha256": hashlib.sha256(json.dumps(queries, sort_keys=True).encode()).hexdigest(),
+    }
+    key = [identity, sorted(ran), str(fallback)]
+    if progress and progress.is_file() and load(progress)["key"] == key:
+        answers, timeouts, unanswered, stats = load(progress)["kept"]
+        unanswered = [tuple(entry) for entry in unanswered]
 
     def compare_with_cold(phase, query, pages):
         if timed_out(pages):
@@ -261,12 +274,20 @@ def record(binary, root, slug, commit, queries, home, phases, fallback=None, lar
         }
 
     def answer_late(server_env=env, extra=()):
-        """Ask the fallback once the main server is gone: two would not fit for a large repository."""
-        if fallback and unanswered:
+        """Ask the fallback once the main server is gone: two would not fit in memory together."""
+        while fallback and unanswered:
             with client.StdioServer(fallback, root, server_env, extra) as server:
-                for name, query in unanswered:
-                    answers[name]["pages"] = ask(server, query, replacements)[0]
+                names = repository_replacements(server, root)
+                # Without a deadline a single answer on Symfony can take gigabytes.
+                for name, query in unanswered[: 1 if progress else None]:
+                    answers[name]["pages"] = ask(server, query, names)[0]
+                    unanswered.remove((name, query))
+                    keep_progress()
         unanswered.clear()
+
+    def keep_progress():
+        if progress:
+            save({"key": key, "kept": [answers, timeouts, unanswered, stats]}, progress)
 
     # Edits and restores need less than the full plan: one query in three, chosen by id.
     sampled = [q for q in queries if int(plan._order(q["id"])[:8], 16) % 3 == 0]
@@ -277,19 +298,23 @@ def record(binary, root, slug, commit, queries, home, phases, fallback=None, lar
             index = full_index(binary, root, env)
             stats["index"] = index
             store("fresh", {"id": "index/full", "tool": "index", "args": {}}, index_answer(index))
-            # One process answering everything on Symfony grew past 14 GB on 0.11.0 and was killed.
-            size = LARGE_QUESTIONS_PER_SERVER if large else len(queries)
-            for start in range(0, len(queries), size):
+            left = [query for query in queries if query["id"] not in answers]
+            while True:
                 with client.StdioServer(binary, root, env) as server:
                     replacements = repository_replacements(server, root)
-                    for query in queries[start : start + size]:
+                    # On 0.11.0 two hybrid questions on VS Code took one server past 10 GB.
+                    while left and not (progress and server.memory()["rss_kb"] > SERVER_LIMIT_KB):
+                        query = left.pop(0)
                         pages, seconds = ask(server, query, replacements)
                         store("fresh", query, pages)
                         stats["tools"].setdefault(query["tool"], []).append(seconds)
+                        keep_progress()
                     if "warm" in phases:
                         for query in queries:
                             compare_with_cold("warm", query, ask(server, query, replacements)[0])
                     stats.setdefault("server", []).append(server.memory())
+                if not left:
+                    break
             answer_late()
 
             if "concurrent" in phases:
@@ -406,8 +431,7 @@ def record(binary, root, slug, commit, queries, home, phases, fallback=None, lar
             "slug": slug,
             "commit": commit,
             "root": str(root),
-            "binary_sha256": hashlib.sha256(pathlib.Path(binary).read_bytes()).hexdigest(),
-            "plan_sha256": hashlib.sha256(json.dumps(queries, sort_keys=True).encode()).hexdigest(),
+            **identity,
             "phases": sorted(ran),
             "scip": {a.name: hashlib.sha256(a.read_bytes()).hexdigest() for a in artifacts},
         },

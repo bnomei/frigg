@@ -119,11 +119,14 @@ def record_all(binary: pathlib.Path, corpora, out: pathlib.Path, jobs: int, phas
         root = prepare_corpus(corpus) and checkout(corpus)
         queries = plan.cached(root, corpus, showcase(corpus), HOME / "plans")
         wanted = [p for p in phases if corpus["tier"] != "large" or p in LARGE_PHASES]
+        progress = out / f"{directory(corpus['slug'])}.progress" if corpus["tier"] == "large" else None
         recording = golden.record(
             binary, root, corpus["slug"], corpus["commit"], queries, HOME, wanted, fallback,
-            corpus["tier"] == "large",
+            progress,
         )
         golden.save(recording, out / f"{directory(corpus['slug'])}.json.gz")
+        if progress:
+            progress.unlink()
         return corpus["slug"], recording, started
 
     # Longest first, so one large repository does not run alone at the end.

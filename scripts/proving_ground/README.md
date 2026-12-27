@@ -68,6 +68,11 @@ gave up on. A candidate that answers in time is then compared with those rows. A
 times out there is counted and does not fail. Use `--jobs 1` for large repositories, because a busy
 machine causes timeouts of its own.
 
+One 0.11.0 server on VS Code held 10.5 GB after two hybrid questions. A recording of a large repository
+therefore starts a new server once the old one holds a quarter of the machine's memory, and every
+question for `--fallback` gets its own. An interrupted recording leaves a `.progress` file, and the
+same command continues from it.
+
 The comparison also ends with exit code 2 when the base rejected its SCIP files, because its precise
 answers would then prove nothing. scip-go is pinned to 0.2.7 for that reason: later releases write
 only typed ranges, which Frigg 0.11.0 cannot read.
