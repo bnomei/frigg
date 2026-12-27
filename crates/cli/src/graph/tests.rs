@@ -1,7 +1,9 @@
 //! Unit tests for symbol-graph relation traversal, heuristic hints, SCIP ingest validation, and precise navigation selection.
 
-use protobuf::{EnumOrUnknown, Message};
-
+use super::scip::{
+    ScipDocument, ScipMetadata, ScipOccurrence, ScipRange, ScipRelationship, ScipSymbol,
+    ScipSymbolKind, ScipWriter,
+};
 use super::*;
 
 fn symbol(symbol_id: &str, display_name: &str, kind: &str, path: &str, line: usize) -> SymbolNode {
@@ -346,58 +348,65 @@ fn scip_replace_deduplicates_symbol_ref_counts_per_file() {
 #[test]
 fn scip_protobuf_ingest_maps_and_persists_normalized_records() {
     let mut graph = SymbolGraph::default();
-    let mut index = ScipIndexProto::new();
-
-    let mut user_doc = ScipDocumentProto::new();
-    user_doc.relative_path = "src/a.rs".to_owned();
-    let mut user_definition = ScipOccurrenceProto::new();
-    user_definition.symbol = "scip-rust pkg a#User".to_owned();
-    user_definition.range = vec![0, 7, 11];
-    user_definition.symbol_roles = 1;
-    user_doc.occurrences.push(user_definition);
-
-    let mut user_reference = ScipOccurrenceProto::new();
-    user_reference.symbol = "scip-rust pkg a#User".to_owned();
-    user_reference.range = vec![1, 18, 22];
-    user_reference.symbol_roles = 8;
-    user_doc.occurrences.push(user_reference);
-
-    let mut user_symbol = ScipSymbolInformationProto::new();
-    user_symbol.symbol = "scip-rust pkg a#User".to_owned();
-    user_symbol.display_name = "User".to_owned();
-    user_symbol.kind = EnumOrUnknown::from_i32(7);
-
-    let mut relationship_reference = ScipRelationshipProto::new();
-    relationship_reference.symbol = "scip-rust pkg a#Entity".to_owned();
-    relationship_reference.is_reference = true;
-    user_symbol.relationships.push(relationship_reference);
-
-    let mut relationship_implementation = ScipRelationshipProto::new();
-    relationship_implementation.symbol = "scip-rust pkg a#Entity".to_owned();
-    relationship_implementation.is_implementation = true;
-    user_symbol.relationships.push(relationship_implementation);
-    user_doc.symbols.push(user_symbol);
-
-    let mut entity_doc = ScipDocumentProto::new();
-    entity_doc.relative_path = "src/base.rs".to_owned();
-    let mut entity_occurrence = ScipOccurrenceProto::new();
-    entity_occurrence.symbol = "scip-rust pkg a#Entity".to_owned();
-    entity_occurrence.range = vec![0, 11, 17];
-    entity_occurrence.symbol_roles = 1;
-    entity_doc.occurrences.push(entity_occurrence);
-
-    let mut entity_symbol = ScipSymbolInformationProto::new();
-    entity_symbol.symbol = "scip-rust pkg a#Entity".to_owned();
-    entity_symbol.display_name = "Entity".to_owned();
-    entity_symbol.kind = EnumOrUnknown::from_i32(7);
-    entity_doc.symbols.push(entity_symbol);
-
-    index.documents.push(user_doc);
-    index.documents.push(entity_doc);
-
-    let payload = index
-        .write_to_bytes()
-        .expect("protobuf fixture payload should serialize");
+    let metadata = ScipMetadata {
+        tool_name: "frigg-test",
+        tool_version: "1.0.0",
+        project_root: "file:///fixture",
+    };
+    let mut writer = ScipWriter::new(Vec::new(), &metadata).expect("metadata should serialize");
+    writer
+        .write_document(&ScipDocument {
+            language: "rust",
+            relative_path: "src/a.rs",
+            occurrences: &[
+                ScipOccurrence {
+                    symbol: "scip-rust pkg a#User",
+                    range: ScipRange::on_line(0, 7, 11),
+                    symbol_roles: 1,
+                },
+                ScipOccurrence {
+                    symbol: "scip-rust pkg a#User",
+                    range: ScipRange::on_line(1, 18, 22),
+                    symbol_roles: 8,
+                },
+            ],
+            symbols: &[ScipSymbol {
+                symbol: "scip-rust pkg a#User",
+                display_name: "User",
+                kind: ScipSymbolKind::Class,
+                relationships: &[
+                    ScipRelationship {
+                        symbol: "scip-rust pkg a#Entity",
+                        is_reference: true,
+                        ..ScipRelationship::default()
+                    },
+                    ScipRelationship {
+                        symbol: "scip-rust pkg a#Entity",
+                        is_implementation: true,
+                        ..ScipRelationship::default()
+                    },
+                ],
+            }],
+        })
+        .expect("document should serialize");
+    writer
+        .write_document(&ScipDocument {
+            language: "rust",
+            relative_path: "src/base.rs",
+            occurrences: &[ScipOccurrence {
+                symbol: "scip-rust pkg a#Entity",
+                range: ScipRange::on_line(0, 11, 17),
+                symbol_roles: 1,
+            }],
+            symbols: &[ScipSymbol {
+                symbol: "scip-rust pkg a#Entity",
+                display_name: "Entity",
+                kind: ScipSymbolKind::Class,
+                relationships: &[],
+            }],
+        })
+        .expect("document should serialize");
+    let payload = writer.finish().expect("index should serialize");
 
     let summary = graph
         .ingest_scip_protobuf("repo-001", "fixture:scip.scip", &payload)

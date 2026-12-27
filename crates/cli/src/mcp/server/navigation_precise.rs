@@ -1091,9 +1091,9 @@ impl FriggMcpServer {
         }
 
         if let Some(value) = Self::precise_kind_numeric_value(normalized)
-            && let Some(kind) = ScipSymbolKind::from_i32(value)
+            && let Some(kind) = ScipSymbolKind::from_number(value)
         {
-            return Some(Self::camel_to_snake_case(&format!("{kind:?}")));
+            return Some(kind.name().to_owned());
         }
 
         Some(Self::camel_to_snake_case(normalized))

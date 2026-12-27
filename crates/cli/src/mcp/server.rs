@@ -18,6 +18,7 @@ use crate::domain::model::{GeneratedStructuralFollowUp, ReferenceMatch, SymbolMa
 use crate::domain::{
     ChannelResult, EvidenceChannel, FriggError, FriggResult, WorkloadPrecisionMode,
 };
+use crate::graph::scip::ScipSymbolKind;
 use crate::graph::{
     PreciseRelationshipKind, RelationKind, ScipIngestError, ScipResourceBudgets, SymbolGraph,
 };
@@ -55,7 +56,6 @@ use crate::searcher::{
 use crate::settings::SemanticRuntimeCredentials;
 use crate::settings::{FriggConfig, SemanticRuntimeConfig};
 use crate::storage::{Storage, ensure_provenance_db_parent_dir, resolve_provenance_db_path};
-use protobuf::Enum;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::model::{
@@ -68,7 +68,6 @@ use rmcp::transport::{
 use rmcp::{
     ErrorData, Peer, RoleServer, ServerHandler, ServiceExt, tool, tool_handler, tool_router,
 };
-use scip::types::symbol_information::Kind as ScipSymbolKind;
 use serde_json::{Value, json};
 use tokio::task;
 use tracing::{info, warn};

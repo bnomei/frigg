@@ -8,6 +8,9 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::domain::FriggError;
+use crate::graph::scip::{
+    ScipDocument, ScipMetadata, ScipOccurrence, ScipRange, ScipSymbol, ScipSymbolKind, ScipWriter,
+};
 use crate::indexer::{FileDigest, FileMetadataDigest, IndexMode, ManifestBuilder};
 use crate::mcp::server_cache::{
     HeuristicReferenceCacheKey, RuntimeCacheFamily, RuntimeCacheFreshnessContract,
@@ -29,13 +32,8 @@ use crate::storage::{
     DEFAULT_VECTOR_DIMENSIONS, ManifestEntry, SemanticChunkEmbeddingRecord, Storage,
 };
 use crate::watch::maybe_start_watch_runtime;
-use protobuf::{EnumOrUnknown, Message};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::ErrorCode;
-use scip::types::{
-    Document as ScipDocumentProto, Index as ScipIndexProto, Occurrence as ScipOccurrenceProto,
-    SymbolInformation as ScipSymbolInformationProto,
-};
 use serde_json::Value;
 
 use super::{
@@ -311,34 +309,40 @@ fn write_scip_protobuf_fixture(workspace_root: &Path, file_name: &str) {
     let fixture_dir = workspace_root.join(".frigg/scip");
     fs::create_dir_all(&fixture_dir).expect("failed to create scip fixture directory");
 
-    let mut index = ScipIndexProto::new();
-    let mut document = ScipDocumentProto::new();
-    document.relative_path = "src/lib.rs".to_owned();
-
-    let mut definition = ScipOccurrenceProto::new();
-    definition.symbol = "scip-rust pkg repo#User".to_owned();
-    definition.range = vec![0, 11, 15];
-    definition.symbol_roles = 1;
-    document.occurrences.push(definition);
-
-    let mut reference = ScipOccurrenceProto::new();
-    reference.symbol = "scip-rust pkg repo#User".to_owned();
-    reference.range = vec![2, 31, 35];
-    reference.symbol_roles = 8;
-    document.occurrences.push(reference);
-
-    let mut symbol = ScipSymbolInformationProto::new();
-    symbol.symbol = "scip-rust pkg repo#User".to_owned();
-    symbol.display_name = "User".to_owned();
-    symbol.kind = EnumOrUnknown::from_i32(7);
-    document.symbols.push(symbol);
-
-    index.documents.push(document);
-    let payload = index
-        .write_to_bytes()
-        .expect("protobuf fixture payload should serialize");
-    fs::write(fixture_dir.join(file_name), payload)
-        .expect("failed to write scip protobuf fixture payload");
+    let file =
+        fs::File::create(fixture_dir.join(file_name)).expect("scip fixture should be created");
+    let metadata = ScipMetadata {
+        tool_name: "frigg-test",
+        tool_version: "1.0.0",
+        project_root: "file:///fixture",
+    };
+    let mut writer =
+        ScipWriter::new(file, &metadata).expect("scip fixture metadata should persist");
+    writer
+        .write_document(&ScipDocument {
+            language: "rust",
+            relative_path: "src/lib.rs",
+            occurrences: &[
+                ScipOccurrence {
+                    symbol: "scip-rust pkg repo#User",
+                    range: ScipRange::on_line(0, 11, 15),
+                    symbol_roles: 1,
+                },
+                ScipOccurrence {
+                    symbol: "scip-rust pkg repo#User",
+                    range: ScipRange::on_line(2, 31, 35),
+                    symbol_roles: 8,
+                },
+            ],
+            symbols: &[ScipSymbol {
+                symbol: "scip-rust pkg repo#User",
+                display_name: "User",
+                kind: ScipSymbolKind::Class,
+                relationships: &[],
+            }],
+        })
+        .expect("scip fixture document should persist");
+    writer.finish().expect("scip fixture should be complete");
 }
 
 mod cache_runtime;

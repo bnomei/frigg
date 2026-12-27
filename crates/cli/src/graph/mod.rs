@@ -6,23 +6,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use petgraph::graph::{DiGraph, NodeIndex};
-use protobuf::Enum;
-use scip::types::symbol_information::Kind as ScipSymbolKindProto;
-use scip::types::{
-    Document as ScipDocumentProto, Index as ScipIndexProto, Occurrence as ScipOccurrenceProto,
-    Relationship as ScipRelationshipProto, SymbolInformation as ScipSymbolInformationProto,
-};
-use serde::Deserialize;
 use thiserror::Error;
 
 mod heuristic_graph;
 mod precise_graph;
 mod precise_store;
+pub mod scip;
 mod scip_support;
 use precise_store::*;
-use scip_support::{
-    apply_scip_documents, map_scip_documents, parse_scip_json, parse_scip_protobuf,
-};
+use scip_support::{ScipDocuments, apply_scip_document};
 
 /// In-memory symbol node keyed by stable symbol id for graph navigation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -473,60 +465,6 @@ impl From<&PreciseRelationshipRecord> for PreciseRelationshipKey {
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct ScipIndexJson {
-    #[serde(default)]
-    documents: Vec<ScipDocumentJson>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ScipDocumentJson {
-    relative_path: String,
-    #[serde(default)]
-    occurrences: Vec<ScipOccurrenceJson>,
-    #[serde(default)]
-    symbols: Vec<ScipSymbolInformationJson>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ScipOccurrenceJson {
-    symbol: String,
-    range: Vec<u32>,
-    #[serde(default)]
-    symbol_roles: u32,
-}
-
-#[derive(Debug, Deserialize)]
-struct ScipSymbolInformationJson {
-    symbol: String,
-    #[serde(default)]
-    display_name: String,
-    #[serde(default)]
-    kind: Option<ScipSymbolKindJson>,
-    #[serde(default)]
-    relationships: Vec<ScipRelationshipJson>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum ScipSymbolKindJson {
-    Numeric(i64),
-    Text(String),
-}
-
-#[derive(Debug, Deserialize)]
-struct ScipRelationshipJson {
-    symbol: String,
-    #[serde(default)]
-    is_reference: bool,
-    #[serde(default)]
-    is_implementation: bool,
-    #[serde(default)]
-    is_type_definition: bool,
-    #[serde(default)]
-    is_definition: bool,
-}
-
 #[derive(Debug)]
 struct ParsedScipDocument {
     repository_id: String,
@@ -726,26 +664,30 @@ impl SymbolGraph {
         let started_at = Instant::now();
         enforce_elapsed_budget(artifact_label, started_at, budgets, "decoding payload")?;
 
-        let index_json = match encoding {
-            ScipPayloadEncoding::Json => parse_scip_json(artifact_label, payload)?,
-            ScipPayloadEncoding::Protobuf => parse_scip_protobuf(artifact_label, payload)?,
-        };
-        let documents_len = u64::try_from(index_json.documents.len()).unwrap_or(u64::MAX);
-        let max_documents = u64::try_from(budgets.max_documents).unwrap_or(u64::MAX);
-        if documents_len > max_documents {
-            return Err(resource_budget_exceeded(
-                artifact_label,
-                ScipResourceBudgetCode::Documents,
-                "scip document count exceeds configured budget",
-                max_documents,
-                documents_len,
-            ));
-        }
-
+        let documents = ScipDocuments::open(artifact_label, encoding, payload, budgets)?;
         enforce_elapsed_budget(artifact_label, started_at, budgets, "mapping documents")?;
-        let mapped_documents = map_scip_documents(repository_id, artifact_label, index_json)?;
+        // Map every document once before the graph changes, so an invalid one leaves it untouched.
+        let mut order = Vec::with_capacity(documents.len());
+        for index in 0..documents.len() {
+            let document = documents.map(repository_id, artifact_label, index)?;
+            order.push((document.path, index));
+        }
+        order.sort_unstable();
         enforce_elapsed_budget(artifact_label, started_at, budgets, "applying documents")?;
-        let summary = apply_scip_documents(self, artifact_label, &mapped_documents, mode);
+        let mut summary = ScipIngestSummary {
+            artifact_label: artifact_label.to_owned(),
+            documents_ingested: documents.len(),
+            symbols_upserted: 0,
+            occurrences_upserted: 0,
+            relationships_upserted: 0,
+        };
+        for (_, index) in order {
+            let document = documents.map(repository_id, artifact_label, index)?;
+            apply_scip_document(self, &document, mode);
+            summary.symbols_upserted += document.symbols.len();
+            summary.occurrences_upserted += document.occurrences.len();
+            summary.relationships_upserted += document.relationships.len();
+        }
         enforce_elapsed_budget(artifact_label, started_at, budgets, "finalizing ingest")?;
         Ok(summary)
     }

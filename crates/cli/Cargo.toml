@@ -32,7 +32,6 @@ jsonschema = { version = "0.46.10", default-features = false }
 memchr.workspace = true
 notify.workspace = true
 petgraph.workspace = true
-protobuf.workspace = true
 rayon.workspace = true
 regex.workspace = true
 reqwest.workspace = true
@@ -40,7 +39,6 @@ rmcp.workspace = true
 rusqlite.workspace = true
 rustls.workspace = true
 schemars.workspace = true
-scip.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 smallvec.workspace = true
@@ -88,8 +86,10 @@ cc = "1.4.7"
 
 [dev-dependencies]
 criterion = "0.8.2"
+protobuf.workspace = true
 rmcp = { workspace = true, features = ["client"] }
 rusqlite.workspace = true
+scip.workspace = true
 
 [[bench]]
 name = "manifest_build"
