@@ -109,7 +109,10 @@ impl FriggMcpServer {
                     workspace_roots: vec![target_corpus.root.clone()],
                     ..(*self.config).clone()
                 },
-                vec![target_corpus.runtime_repository_id.clone()],
+                vec![SearchRepositoryId {
+                    repository_id: target_corpus.repository_id.clone(),
+                    storage_repository_id: target_corpus.runtime_repository_id.clone(),
+                }],
             );
             let limit = resource_budgets
                 .source_max_files

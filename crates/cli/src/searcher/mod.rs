@@ -144,9 +144,9 @@ pub use types::{
 pub(crate) use types::{
     HybridGraphFileAnalysis, HybridGraphFileAnalysisCacheKey, ManifestCandidateFilesBuild,
     NormalizedSearchFilters, RepositoryCandidateUniverse, SearchCandidateFile,
-    SearchCandidateUniverse, SearchCandidateUniverseBuild, empty_channel_result,
-    hybrid_execution_note_from_channel_results, hybrid_lexical_only_mode, match_count_for_hits,
-    search_diagnostics_to_channel_diagnostics,
+    SearchCandidateUniverse, SearchCandidateUniverseBuild, SearchRepositoryId,
+    empty_channel_result, hybrid_execution_note_from_channel_results, hybrid_lexical_only_mode,
+    match_count_for_hits, search_diagnostics_to_channel_diagnostics,
 };
 
 #[cfg(test)]
@@ -277,7 +277,7 @@ fn rank_hybrid_evidence_for_query_with_witness(
 /// graph, path-witness, and optional semantic signals into ranked evidence for higher layers.
 pub struct TextSearcher {
     config: FriggConfig,
-    runtime_repository_ids: Vec<String>,
+    repository_ids: Vec<SearchRepositoryId>,
     validated_manifest_candidate_cache: Arc<RwLock<ValidatedManifestCandidateCache>>,
     projection_store_service: ProjectionStoreService,
     hybrid_graph_file_analysis_cache:
@@ -362,7 +362,7 @@ impl TextSearcher {
     ) -> Self {
         Self {
             config,
-            runtime_repository_ids: Vec::new(),
+            repository_ids: Vec::new(),
             validated_manifest_candidate_cache,
             projection_store_service,
             hybrid_graph_file_analysis_cache: Arc::new(RwLock::new(BTreeMap::new())),
@@ -370,22 +370,29 @@ impl TextSearcher {
         }
     }
 
-    pub(crate) fn with_runtime_repository_ids(mut self, repository_ids: Vec<String>) -> Self {
-        self.runtime_repository_ids = repository_ids;
+    /// Names the configured workspace roots, in their order.
+    pub(crate) fn with_repository_ids(mut self, repository_ids: Vec<SearchRepositoryId>) -> Self {
+        self.repository_ids = repository_ids;
         self
     }
 
-    pub(crate) fn repositories(&self) -> Vec<RepositoryRecord> {
-        let mut repositories = self.config.repositories();
-        if self.runtime_repository_ids.len() == repositories.len() {
-            for (repository, repository_id) in repositories
-                .iter_mut()
-                .zip(self.runtime_repository_ids.iter())
-            {
-                repository.repository_id = RepositoryId(repository_id.clone());
-            }
-        }
-        repositories
+    /// The searched repositories with the id of their stored rows.
+    pub(crate) fn repositories(&self) -> Vec<(RepositoryRecord, String)> {
+        self.config
+            .repositories()
+            .into_iter()
+            .enumerate()
+            .map(|(index, mut repository)| {
+                let storage_repository_id = match self.repository_ids.get(index) {
+                    Some(ids) => {
+                        repository.repository_id = RepositoryId(ids.repository_id.clone());
+                        ids.storage_repository_id.clone()
+                    }
+                    None => repository.repository_id.0.clone(),
+                };
+                (repository, storage_repository_id)
+            })
+            .collect()
     }
 
     pub(crate) fn repository_matches_filter(
@@ -1155,6 +1162,7 @@ fn partition_candidate_universe_for_ripgrep(
         if !ripgrep_candidates.is_empty() {
             ripgrep_repositories.push(RepositoryCandidateUniverse {
                 repository_id: repository.repository_id.clone(),
+                storage_repository_id: repository.storage_repository_id.clone(),
                 root: repository.root.clone(),
                 snapshot_id: repository.snapshot_id.clone(),
                 candidates: ripgrep_candidates,
@@ -1163,6 +1171,7 @@ fn partition_candidate_universe_for_ripgrep(
         if !native_candidates.is_empty() {
             native_repositories.push(RepositoryCandidateUniverse {
                 repository_id: repository.repository_id.clone(),
+                storage_repository_id: repository.storage_repository_id.clone(),
                 root: repository.root.clone(),
                 snapshot_id: repository.snapshot_id.clone(),
                 candidates: native_candidates,

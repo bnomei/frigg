@@ -1,6 +1,7 @@
 //! Regression tests for hybrid semantic-channel ranking across docs, runtime, test, and contract witness surfaces.
 
 use super::*;
+use crate::searcher::SearchRepositoryId;
 
 #[test]
 fn hybrid_ranking_semantic_channel_surfaces_docs_runtime_and_tests_witnesses() -> FriggResult<()> {
@@ -114,8 +115,10 @@ fn hybrid_semantic_uses_runtime_repository_id_override_for_storage() -> FriggRes
 
     let mut config = FriggConfig::from_workspace_roots(vec![root.clone()])?;
     config.semantic_runtime = semantic_runtime_enabled(false);
-    let searcher =
-        TextSearcher::new(config).with_runtime_repository_ids(vec![runtime_repository_id.clone()]);
+    let searcher = TextSearcher::new(config).with_repository_ids(vec![SearchRepositoryId {
+        repository_id: "public-id".to_owned(),
+        storage_repository_id: runtime_repository_id.clone(),
+    }]);
 
     let candidate_universe = searcher.build_candidate_universe_with_attribution(
         &SearchTextQuery {
@@ -128,7 +131,7 @@ fn hybrid_semantic_uses_runtime_repository_id_override_for_storage() -> FriggRes
     assert_eq!(candidate_universe.manifest_backed_repository_count, 1);
     assert_eq!(
         candidate_universe.universe.repositories[0].repository_id,
-        runtime_repository_id
+        "public-id"
     );
     assert_eq!(
         candidate_universe.universe.repositories[0]
@@ -158,7 +161,7 @@ fn hybrid_semantic_uses_runtime_repository_id_override_for_storage() -> FriggRes
     assert!(output.note.semantic_reason.is_none());
     assert!(
         output.matches.iter().any(|matched| {
-            matched.document.repository_id == runtime_repository_id
+            matched.document.repository_id == "public-id"
                 && matched.document.path == "src/lib.rs"
                 && matched.semantic_score > 0.0
         }),

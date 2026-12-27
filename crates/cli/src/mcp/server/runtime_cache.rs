@@ -16,14 +16,14 @@ impl FriggMcpServer {
         )
     }
 
-    /// TextSearcher restricted to an explicit repository-id scope for multi-repo sessions.
+    /// TextSearcher whose workspace roots have these ids, in the same order.
     pub(super) fn runtime_text_searcher_with_repository_ids(
         &self,
         config: FriggConfig,
-        repository_ids: Vec<String>,
+        repository_ids: Vec<SearchRepositoryId>,
     ) -> TextSearcher {
         self.runtime_text_searcher(config)
-            .with_runtime_repository_ids(repository_ids)
+            .with_repository_ids(repository_ids)
     }
 
     /// Increments process telemetry counters for one runtime-cache family event.

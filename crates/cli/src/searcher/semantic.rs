@@ -305,7 +305,7 @@ pub(super) fn search_semantic_channel_hits(
         .into_iter()
         .enumerate()
         .collect::<Vec<_>>();
-    repositories.sort_by(|(_, left), (_, right)| {
+    repositories.sort_by(|(_, (left, _)), (_, (right, _))| {
         left.repository_id
             .cmp(&right.repository_id)
             .then(left.root_path.cmp(&right.root_path))
@@ -319,7 +319,7 @@ pub(super) fn search_semantic_channel_hits(
     let mut snapshot_id_by_hit = BTreeMap::<(String, String), String>::new();
     let mut degraded_reasons = Vec::new();
     let mut unavailable_reasons = Vec::new();
-    for (index, repo) in repositories {
+    for (index, (repo, storage_repository_id)) in repositories {
         if crate::mcp::search_work_should_stop() {
             return Err(FriggError::Internal(
                 "semantic search was cancelled".to_owned(),
@@ -338,12 +338,12 @@ pub(super) fn search_semantic_channel_hits(
         let root = Path::new(&repo.root_path);
         let db_path = resolve_provenance_db_path(root).map_err(|err| {
             FriggError::Internal(format!(
-                "semantic storage path resolution failed for repository '{repository_id}': {err}"
+                "semantic storage path resolution failed for repository '{storage_repository_id}': {err}"
             ))
         })?;
         if !db_path.exists() {
             unavailable_reasons.push(format!(
-                "repository '{repository_id}' has no semantic storage database at '{}'",
+                "repository '{storage_repository_id}' has no semantic storage database at '{}'",
                 db_path.display()
             ));
             continue;
@@ -353,18 +353,18 @@ pub(super) fn search_semantic_channel_hits(
         let storage = Storage::new(db_path);
         let read_context = storage.open_semantic_read_context().map_err(|err| {
             FriggError::Internal(format!(
-                "semantic storage read-context setup failed for repository '{repository_id}': {err}"
+                "semantic storage read-context setup failed for repository '{storage_repository_id}': {err}"
             ))
         })?;
         let Some(validated_snapshot) = latest_validated_manifest_snapshot(
             &storage,
-            &repository_id,
+            &storage_repository_id,
             root,
             Some(&searcher.validated_manifest_candidate_cache),
         )?
         else {
             unavailable_reasons.push(format!(
-                "repository '{repository_id}' has no valid manifest snapshot"
+                "repository '{storage_repository_id}' has no valid manifest snapshot"
             ));
             continue;
         };
@@ -378,13 +378,13 @@ pub(super) fn search_semantic_channel_hits(
         latest_snapshot_ids_by_repository.insert(repository_id.clone(), latest_snapshot_id.clone());
         let selected_snapshot_id = if let Some(ready_snapshot_id) = read_context
             .load_latest_manifest_snapshot_id_with_semantic_embeddings_for_repository_model(
-                &repository_id,
+                &storage_repository_id,
                 provider.as_str(),
                 model,
             )
             .map_err(|err| {
                 FriggError::Internal(format!(
-                    "semantic storage fallback snapshot lookup failed for repository '{repository_id}' provider '{}' model '{}': {err}",
+                    "semantic storage fallback snapshot lookup failed for repository '{storage_repository_id}' provider '{}' model '{}': {err}",
                     provider.as_str(),
                     model,
                 ))
@@ -392,14 +392,14 @@ pub(super) fn search_semantic_channel_hits(
         {
             if ready_snapshot_id != latest_snapshot_id {
                 degraded_reasons.push(format!(
-                    "repository '{repository_id}' using semantic fallback snapshot '{ready_snapshot_id}' because latest manifest snapshot '{latest_snapshot_id}' has no live semantic embeddings for provider '{}' model '{}'",
+                    "repository '{storage_repository_id}' using semantic fallback snapshot '{ready_snapshot_id}' because latest manifest snapshot '{latest_snapshot_id}' has no live semantic embeddings for provider '{}' model '{}'",
                     provider.as_str(),
                     model,
                 ));
             }
             ready_snapshot_id
         } else if storage.semantic_index_covers_snapshot(
-            &repository_id,
+            &storage_repository_id,
             &latest_snapshot_id,
             provider.as_str(),
             model,
@@ -408,7 +408,7 @@ pub(super) fn search_semantic_channel_hits(
             continue;
         } else {
             unavailable_reasons.push(format!(
-                "repository '{repository_id}' latest manifest snapshot '{}' has no live semantic embeddings for provider '{}' model '{}'",
+                "repository '{storage_repository_id}' latest manifest snapshot '{}' has no live semantic embeddings for provider '{}' model '{}'",
                 latest_snapshot_id,
                 provider.as_str(),
                 model
@@ -417,7 +417,7 @@ pub(super) fn search_semantic_channel_hits(
         };
         let topk_matches = read_context
             .load_semantic_vector_topk_for_repository_snapshot_model(
-                &repository_id,
+                &storage_repository_id,
                 &selected_snapshot_id,
                 provider.as_str(),
                 model,
@@ -427,7 +427,7 @@ pub(super) fn search_semantic_channel_hits(
             )
             .map_err(|err| {
                 FriggError::Internal(format!(
-                    "semantic storage vector top-k load failed for repository '{repository_id}' snapshot '{}': {err}",
+                    "semantic storage vector top-k load failed for repository '{storage_repository_id}' snapshot '{}': {err}",
                     selected_snapshot_id
                 ))
             })?;
@@ -444,7 +444,7 @@ pub(super) fn search_semantic_channel_hits(
                 raw_distance: vector_hit.distance,
             });
         }
-        read_contexts_by_repository.insert(repository_id, read_context);
+        read_contexts_by_repository.insert(repository_id, (storage_repository_id, read_context));
     }
 
     pending_hits.sort_by(|left, right| {
@@ -475,18 +475,20 @@ pub(super) fn search_semantic_channel_hits(
                 "semantic search was cancelled".to_owned(),
             ));
         }
-        let Some(read_context) = read_contexts_by_repository.get(&repository_id) else {
+        let Some((storage_repository_id, read_context)) =
+            read_contexts_by_repository.get(&repository_id)
+        else {
             continue;
         };
         let previews = read_context
             .load_semantic_chunk_previews_for_repository_snapshot(
-                &repository_id,
+                storage_repository_id,
                 &snapshot_id,
                 &chunk_ids,
             )
             .map_err(|err| {
                 FriggError::Internal(format!(
-                    "semantic storage chunk preview load failed for repository '{repository_id}' snapshot '{snapshot_id}': {err}"
+                    "semantic storage chunk preview load failed for repository '{storage_repository_id}' snapshot '{snapshot_id}': {err}"
                 ))
             })?;
         chunk_previews_by_group.insert((repository_id, snapshot_id), previews);
@@ -585,18 +587,20 @@ pub(super) fn search_semantic_channel_hits(
                 "semantic search was cancelled".to_owned(),
             ));
         }
-        let Some(read_context) = read_contexts_by_repository.get(&repository_id) else {
+        let Some((storage_repository_id, read_context)) =
+            read_contexts_by_repository.get(&repository_id)
+        else {
             continue;
         };
         let payloads = read_context
             .load_semantic_chunk_payloads_for_repository_snapshot(
-                &repository_id,
+                storage_repository_id,
                 &snapshot_id,
                 &chunk_ids,
             )
             .map_err(|err| {
                 FriggError::Internal(format!(
-                    "semantic storage chunk payload load failed for repository '{repository_id}' snapshot '{snapshot_id}': {err}"
+                    "semantic storage chunk payload load failed for repository '{storage_repository_id}' snapshot '{snapshot_id}': {err}"
                 ))
             })?;
         chunk_payloads_by_group.insert((repository_id, snapshot_id), payloads);

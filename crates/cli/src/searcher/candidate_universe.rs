@@ -68,7 +68,7 @@ impl TextSearcher {
         let mut candidate_intake_elapsed_us = 0_u64;
         let mut freshness_validation_elapsed_us = 0_u64;
         let mut manifest_backed_repository_count = 0_usize;
-        repositories.sort_by(|(_, left), (_, right)| {
+        repositories.sort_by(|(_, (left, _)), (_, (right, _))| {
             left.repository_id
                 .cmp(&right.repository_id)
                 .then(left.root_path.cmp(&right.root_path))
@@ -76,17 +76,18 @@ impl TextSearcher {
 
         let repositories = repositories
             .into_iter()
-            .filter(|(index, repository)| {
+            .filter(|(index, (repository, _))| {
                 filters.repository_id.as_ref().is_none_or(|repository_id| {
                     self.repository_matches_filter(repository, *index, repository_id)
                 })
             })
-            .map(|(_, repository)| {
+            .map(|(_, (repository, storage_repository_id))| {
                 let repository_id = repository.repository_id.0;
                 let root = PathBuf::from(repository.root_path);
                 let manifest_candidates = self
                     .manifest_candidate_files_for_repository_with_attribution(
                         &repository_id,
+                        &storage_repository_id,
                         &root,
                         query,
                         filters,
@@ -163,6 +164,7 @@ impl TextSearcher {
                 );
                 RepositoryCandidateUniverse {
                     repository_id,
+                    storage_repository_id,
                     root,
                     snapshot_id,
                     candidates,
@@ -245,6 +247,7 @@ impl TextSearcher {
     fn manifest_candidate_files_for_repository_with_attribution(
         &self,
         repository_id: &str,
+        storage_repository_id: &str,
         root: &Path,
         query: &SearchTextQuery,
         filters: &NormalizedSearchFilters,
@@ -261,7 +264,7 @@ impl TextSearcher {
         let freshness_started_at = Instant::now();
         let Some(validated_snapshot) = latest_validated_manifest_snapshot(
             &storage,
-            repository_id,
+            storage_repository_id,
             root,
             Some(&self.validated_manifest_candidate_cache),
         )?
@@ -270,7 +273,7 @@ impl TextSearcher {
         };
         // Without a readable key the cached rows stay, which is better than failing the search.
         if let Ok(Some(scip_key)) =
-            storage.load_projection_scip_key(repository_id, &validated_snapshot.snapshot_id)
+            storage.load_projection_scip_key(storage_repository_id, &validated_snapshot.snapshot_id)
         {
             self.projection_store_service
                 .observe_scip_key(repository_id, root, scip_key);

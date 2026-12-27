@@ -484,6 +484,7 @@ pub(super) fn candidate_universe_delta(
 
         repositories.push(RepositoryCandidateUniverse {
             repository_id: repository.repository_id.clone(),
+            storage_repository_id: repository.storage_repository_id.clone(),
             root: repository.root.clone(),
             snapshot_id: repository.snapshot_id.clone(),
             candidates,

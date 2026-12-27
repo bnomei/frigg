@@ -1190,7 +1190,7 @@ impl FriggMcpServer {
     pub(super) fn scoped_search_config(
         &self,
         scoped_workspaces: &[AttachedWorkspace],
-    ) -> (FriggConfig, Vec<String>, BTreeMap<String, String>) {
+    ) -> (FriggConfig, Vec<SearchRepositoryId>) {
         let scoped_config = FriggConfig {
             workspace_roots: scoped_workspaces
                 .iter()
@@ -1198,23 +1198,14 @@ impl FriggMcpServer {
                 .collect(),
             ..(*self.config).clone()
         };
-        let runtime_repository_ids = scoped_workspaces
+        let repository_ids = scoped_workspaces
             .iter()
-            .map(|workspace| workspace.runtime_repository_id.clone())
-            .collect::<Vec<_>>();
-        let mut repository_id_map = BTreeMap::new();
-        for (temporary, actual) in scoped_config
-            .repositories()
-            .into_iter()
-            .zip(scoped_workspaces.iter())
-        {
-            repository_id_map.insert(temporary.repository_id.0, actual.repository_id.clone());
-            repository_id_map.insert(
-                actual.runtime_repository_id.clone(),
-                actual.repository_id.clone(),
-            );
-        }
-        (scoped_config, runtime_repository_ids, repository_id_map)
+            .map(|workspace| SearchRepositoryId {
+                repository_id: workspace.repository_id.clone(),
+                storage_repository_id: workspace.runtime_repository_id.clone(),
+            })
+            .collect();
+        (scoped_config, repository_ids)
     }
 
     pub(super) fn canonicalize_existing_ancestor(
@@ -1391,27 +1382,73 @@ mod tests {
             .expect("empty serving config should be valid");
         let server = FriggMcpServer::new_with_runtime_options(config, false);
 
-        let (scoped_config, runtime_repository_ids, repository_id_map) =
+        let (scoped_config, repository_ids) =
             server.scoped_search_config(std::slice::from_ref(&workspace));
 
-        assert_eq!(scoped_config.repositories()[0].repository_id.0, "repo-001");
-        assert_eq!(runtime_repository_ids, vec![runtime_repository_id.clone()]);
-        assert_eq!(
-            repository_id_map.get("repo-001"),
-            Some(&public_repository_id)
-        );
-        assert_eq!(
-            repository_id_map.get(&runtime_repository_id),
-            Some(&public_repository_id)
-        );
-
         let searcher =
-            server.runtime_text_searcher_with_repository_ids(scoped_config, runtime_repository_ids);
-        assert_eq!(
-            searcher.repositories()[0].repository_id.0,
-            runtime_repository_id
-        );
+            server.runtime_text_searcher_with_repository_ids(scoped_config, repository_ids);
+        let (repository, storage_repository_id) = searcher
+            .repositories()
+            .pop()
+            .expect("the scoped workspace should be searched");
+        assert_eq!(repository.repository_id.0, public_repository_id);
+        assert_eq!(storage_repository_id, runtime_repository_id);
 
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn results_name_their_own_repository_when_stored_ids_are_equal() {
+        let workspaces = ["first", "second", "third"].map(|name| {
+            let root = temp_workspace_root(name);
+            fs::create_dir_all(&root).expect("fixture root should be creatable");
+            fs::write(
+                root.join("shared.rs"),
+                format!("fn shared_marker() {{}} // {name}\n"),
+            )
+            .expect("fixture source should be writable");
+            AttachedWorkspace {
+                repository_id: name.to_owned(),
+                runtime_repository_id: "repo-001".to_owned(),
+                display_name: name.to_owned(),
+                db_path: root.join(".frigg/storage.sqlite3"),
+                root,
+            }
+        });
+        let config = FriggConfig::from_optional_workspace_roots(Vec::new())
+            .expect("empty serving config should be valid");
+        let server = FriggMcpServer::new_with_runtime_options(config, false);
+
+        let (scoped_config, repository_ids) = server.scoped_search_config(&workspaces);
+        let searcher =
+            server.runtime_text_searcher_with_repository_ids(scoped_config, repository_ids);
+        let found = searcher
+            .search_literal_with_filters_diagnostics(
+                SearchTextQuery {
+                    query: "shared_marker".to_owned(),
+                    path_regex: None,
+                    limit: 10,
+                },
+                SearchFilters::default(),
+            )
+            .expect("search should run");
+
+        let mut rows = found
+            .matches
+            .iter()
+            .map(|found| {
+                let source = found.excerpt.rsplit(' ').next().unwrap_or_default();
+                (found.repository_id.as_str(), source)
+            })
+            .collect::<Vec<_>>();
+        rows.sort_unstable();
+        assert_eq!(
+            rows,
+            [("first", "first"), ("second", "second"), ("third", "third")]
+        );
+
+        for workspace in &workspaces {
+            let _ = fs::remove_dir_all(&workspace.root);
+        }
     }
 }

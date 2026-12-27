@@ -122,7 +122,7 @@ impl ProjectionStoreService {
         let storage = Storage::new(db_path);
         if let Some(head) = storage
             .load_retrieval_projection_head_for_repository_snapshot_family(
-                &repository.repository_id,
+                &repository.storage_repository_id,
                 snapshot_id,
                 RETRIEVAL_PROJECTION_FAMILY_PATH_WITNESS,
             )
@@ -132,7 +132,7 @@ impl ProjectionStoreService {
         {
             let rows = storage
                 .load_path_witness_projections_for_repository_snapshot(
-                    &repository.repository_id,
+                    &repository.storage_repository_id,
                     snapshot_id,
                 )
                 .ok()?;
@@ -160,7 +160,7 @@ impl ProjectionStoreService {
 
         let mut rows = storage
             .load_path_witness_projections_for_repository_snapshot(
-                &repository.repository_id,
+                &repository.storage_repository_id,
                 snapshot_id,
             )
             .ok()?;
@@ -173,7 +173,7 @@ impl ProjectionStoreService {
             rows = build_path_witness_projection_records_from_paths(&expected_paths).ok()?;
             storage
                 .replace_path_witness_projections_for_repository_snapshot(
-                    &repository.repository_id,
+                    &repository.storage_repository_id,
                     snapshot_id,
                     &rows,
                 )
@@ -275,7 +275,7 @@ impl ProjectionStoreService {
         let storage = Storage::new(db_path);
         if let Some(head) = storage
             .load_retrieval_projection_head_for_repository_snapshot_family(
-                &repository.repository_id,
+                &repository.storage_repository_id,
                 snapshot_id,
                 RETRIEVAL_PROJECTION_FAMILY_TEST_SUBJECT,
             )
@@ -285,7 +285,7 @@ impl ProjectionStoreService {
         {
             let rows = storage
                 .load_test_subject_projections_for_repository_snapshot(
-                    &repository.repository_id,
+                    &repository.storage_repository_id,
                     snapshot_id,
                 )
                 .ok()?;
@@ -314,14 +314,14 @@ impl ProjectionStoreService {
             { build_test_subject_projection_records_from_paths(&expected_paths).ok()? };
         let mut rows = storage
             .load_test_subject_projections_for_repository_snapshot(
-                &repository.repository_id,
+                &repository.storage_repository_id,
                 snapshot_id,
             )
             .ok()?;
         if rows != expected_rows {
             storage
                 .replace_test_subject_projections_for_repository_snapshot(
-                    &repository.repository_id,
+                    &repository.storage_repository_id,
                     snapshot_id,
                     &expected_rows,
                 )
@@ -425,7 +425,7 @@ impl ProjectionStoreService {
         let storage = Storage::new(db_path);
         if let Some(head) = storage
             .load_retrieval_projection_head_for_repository_snapshot_family(
-                &repository.repository_id,
+                &repository.storage_repository_id,
                 snapshot_id,
                 RETRIEVAL_PROJECTION_FAMILY_ENTRYPOINT_SURFACE,
             )
@@ -437,7 +437,7 @@ impl ProjectionStoreService {
         {
             let rows = storage
                 .load_entrypoint_surface_projections_for_repository_snapshot(
-                    &repository.repository_id,
+                    &repository.storage_repository_id,
                     snapshot_id,
                 )
                 .ok()?;
@@ -467,14 +467,14 @@ impl ProjectionStoreService {
             { build_entrypoint_surface_projection_records_from_paths(&expected_paths).ok()? };
         let mut rows = storage
             .load_entrypoint_surface_projections_for_repository_snapshot(
-                &repository.repository_id,
+                &repository.storage_repository_id,
                 snapshot_id,
             )
             .ok()?;
         if rows != expected_rows {
             storage
                 .replace_entrypoint_surface_projections_for_repository_snapshot(
-                    &repository.repository_id,
+                    &repository.storage_repository_id,
                     snapshot_id,
                     &expected_rows,
                 )
@@ -547,7 +547,7 @@ impl ProjectionStoreService {
             let storage = Storage::new(db_path);
             if let Some(head) = storage
                 .load_retrieval_projection_head_for_repository_snapshot_family(
-                    &repository.repository_id,
+                    &repository.storage_repository_id,
                     snapshot_id,
                     RETRIEVAL_PROJECTION_FAMILY_PATH_RELATION,
                 )
@@ -557,7 +557,7 @@ impl ProjectionStoreService {
             {
                 let rows = storage
                     .load_path_relation_projections_for_repository_snapshot(
-                        &repository.repository_id,
+                        &repository.storage_repository_id,
                         snapshot_id,
                     )
                     .ok()?;
@@ -610,7 +610,7 @@ impl ProjectionStoreService {
             &mut rows,
         );
         augment_path_relation_projection_records_with_scip_evidence(
-            &repository.repository_id,
+            &repository.storage_repository_id,
             repository.root.as_path(),
             path_witness.as_ref(),
             &mut rows,
@@ -683,7 +683,7 @@ impl ProjectionStoreService {
             let storage = Storage::new(db_path);
             if let Some(head) = storage
                 .load_retrieval_projection_head_for_repository_snapshot_family(
-                    &repository.repository_id,
+                    &repository.storage_repository_id,
                     snapshot_id,
                     RETRIEVAL_PROJECTION_FAMILY_SUBTREE_COVERAGE,
                 )
@@ -695,7 +695,7 @@ impl ProjectionStoreService {
             {
                 let rows = storage
                     .load_subtree_coverage_projections_for_repository_snapshot(
-                        &repository.repository_id,
+                        &repository.storage_repository_id,
                         snapshot_id,
                     )
                     .ok()?;
@@ -786,7 +786,7 @@ impl ProjectionStoreService {
             let storage = Storage::new(db_path);
             if let Some(head) = storage
                 .load_retrieval_projection_head_for_repository_snapshot_family(
-                    &repository.repository_id,
+                    &repository.storage_repository_id,
                     snapshot_id,
                     RETRIEVAL_PROJECTION_FAMILY_PATH_SURFACE_TERM,
                 )
@@ -798,7 +798,7 @@ impl ProjectionStoreService {
             {
                 let rows = storage
                     .load_path_surface_term_projections_for_repository_snapshot(
-                        &repository.repository_id,
+                        &repository.storage_repository_id,
                         snapshot_id,
                     )
                     .ok()?;
@@ -906,7 +906,7 @@ impl ProjectionStoreService {
             let storage = Storage::new(db_path);
             if let Some(head) = storage
                 .load_retrieval_projection_head_for_repository_snapshot_family(
-                    &repository.repository_id,
+                    &repository.storage_repository_id,
                     snapshot_id,
                     RETRIEVAL_PROJECTION_FAMILY_PATH_ANCHOR_SKETCH,
                 )
@@ -918,7 +918,7 @@ impl ProjectionStoreService {
             {
                 let rows = storage
                     .load_path_anchor_sketch_projections_for_repository_snapshot(
-                        &repository.repository_id,
+                        &repository.storage_repository_id,
                         snapshot_id,
                     )
                     .ok()?;

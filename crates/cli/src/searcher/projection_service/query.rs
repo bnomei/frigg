@@ -621,6 +621,7 @@ mod tests {
         let service = ProjectionStoreService::new();
         let repository = RepositoryCandidateUniverse {
             repository_id: "repo-001".to_owned(),
+            storage_repository_id: "repo-001".to_owned(),
             root: "/tmp/repo-001".into(),
             snapshot_id: Some("snapshot-001".to_owned()),
             candidates: Vec::new(),

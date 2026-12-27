@@ -120,7 +120,7 @@ impl FriggMcpServer {
                     )?;
                     let scoped_workspaces = scoped_execution_context.scoped_workspaces.clone();
                     scoped_repository_ids = scoped_execution_context.scoped_repository_ids.clone();
-                    let (scoped_config, scoped_runtime_repository_ids, repository_id_map) =
+                    let (scoped_config, scoped_search_repository_ids) =
                         server.scoped_search_config(&scoped_workspaces);
 
                     let weights = {
@@ -147,7 +147,7 @@ impl FriggMcpServer {
 
                     let searcher = server.runtime_text_searcher_with_repository_ids(
                         scoped_config,
-                        scoped_runtime_repository_ids,
+                        scoped_search_repository_ids,
                     );
                     let search_query = SearchHybridQuery {
                         query: query.clone(),
@@ -222,13 +222,6 @@ impl FriggMcpServer {
                         .into_iter()
                         .map(Self::search_hybrid_match_from_evidence)
                         .collect::<Vec<_>>();
-                    for found in &mut matches {
-                        if let Some(actual_repository_id) =
-                            repository_id_map.get(&found.repository_id)
-                        {
-                            found.repository_id = actual_repository_id.clone();
-                        }
-                    }
                     let exact_pivot_probe = Self::search_hybrid_exact_pivot_probe(
                         &query,
                         detected_query_shape,
@@ -242,7 +235,6 @@ impl FriggMcpServer {
                             params_for_blocking.language.as_deref(),
                             &searcher,
                             &matches,
-                            &repository_id_map,
                         )?
                     } else {
                         None
@@ -818,7 +810,6 @@ impl FriggMcpServer {
         language: Option<&str>,
         searcher: &TextSearcher,
         matches: &[SearchHybridMatch],
-        repository_id_map: &BTreeMap<String, String>,
     ) -> Result<Option<SearchHybridExactPivotAssistInternal>, ErrorData> {
         let relevant_paths = matches
             .iter()
@@ -897,11 +888,7 @@ impl FriggMcpServer {
             )
             .map_err(Self::map_frigg_error)?;
         for text_match in text_hits.matches {
-            let repository_id = repository_id_map
-                .get(&text_match.repository_id)
-                .cloned()
-                .unwrap_or_else(|| text_match.repository_id.clone());
-            let key = (repository_id, text_match.path);
+            let key = (text_match.repository_id, text_match.path);
             if !relevant_paths.contains(&key) {
                 continue;
             }
@@ -1507,10 +1494,9 @@ mod tests {
             .iter()
             .find(|workspace| workspace.root == canonical_second)
             .expect("second workspace should be registered");
-        let (scoped_config, runtime_repository_ids, repository_id_map) =
-            server.scoped_search_config(&workspaces);
+        let (scoped_config, repository_ids) = server.scoped_search_config(&workspaces);
         let searcher =
-            server.runtime_text_searcher_with_repository_ids(scoped_config, runtime_repository_ids);
+            server.runtime_text_searcher_with_repository_ids(scoped_config, repository_ids);
         let matches = vec![
             hybrid_match_fixture_for_repository(
                 &first_workspace.repository_id,
@@ -1535,7 +1521,6 @@ mod tests {
             None,
             &searcher,
             &matches,
-            &repository_id_map,
         )
         .expect("exact pivot assistance should run")
         .expect("exact pivot assistance should be returned");
@@ -1580,10 +1565,9 @@ mod tests {
                 .expect("test workspace should be adoptable");
         }
         let workspace = workspaces.first().expect("workspace should be registered");
-        let (scoped_config, runtime_repository_ids, repository_id_map) =
-            server.scoped_search_config(&workspaces);
+        let (scoped_config, repository_ids) = server.scoped_search_config(&workspaces);
         let searcher =
-            server.runtime_text_searcher_with_repository_ids(scoped_config, runtime_repository_ids);
+            server.runtime_text_searcher_with_repository_ids(scoped_config, repository_ids);
         let matches = vec![hybrid_match_fixture_for_repository(
             &workspace.repository_id,
             "src/zzz_worker.rs",
@@ -1593,13 +1577,7 @@ mod tests {
         )];
 
         let assistance = FriggMcpServer::search_hybrid_exact_pivot_assistance(
-            &server,
-            "handler",
-            None,
-            None,
-            &searcher,
-            &matches,
-            &repository_id_map,
+            &server, "handler", None, None, &searcher, &matches,
         )
         .expect("exact pivot assistance should run")
         .expect("exact pivot assistance should be returned");
@@ -1635,10 +1613,9 @@ mod tests {
                 .expect("test workspace should be adoptable");
         }
         let workspace = workspaces.first().expect("workspace should be registered");
-        let (scoped_config, runtime_repository_ids, repository_id_map) =
-            server.scoped_search_config(&workspaces);
+        let (scoped_config, repository_ids) = server.scoped_search_config(&workspaces);
         let searcher =
-            server.runtime_text_searcher_with_repository_ids(scoped_config, runtime_repository_ids);
+            server.runtime_text_searcher_with_repository_ids(scoped_config, repository_ids);
         let matches = vec![hybrid_match_fixture_for_repository(
             &workspace.repository_id,
             "src/worker.rs",
@@ -1648,13 +1625,7 @@ mod tests {
         )];
 
         let assistance = FriggMcpServer::search_hybrid_exact_pivot_assistance(
-            &server,
-            "handler",
-            None,
-            None,
-            &searcher,
-            &matches,
-            &repository_id_map,
+            &server, "handler", None, None, &searcher, &matches,
         )
         .expect("exact pivot assistance should run")
         .expect("exact pivot assistance should be returned");

@@ -50,8 +50,8 @@ use crate::manifest_validation::{
 use crate::path_class::{repository_path_class, repository_path_class_rank};
 use crate::searcher::{
     HybridChannelWeights, ProjectionStoreService, SearchDiagnosticKind, SearchFilters,
-    SearchHybridQuery, SearchTextQuery, TextSearcher, ValidatedManifestCandidateCache,
-    compile_safe_regex,
+    SearchHybridQuery, SearchRepositoryId, SearchTextQuery, TextSearcher,
+    ValidatedManifestCandidateCache, compile_safe_regex,
 };
 use crate::settings::SemanticRuntimeCredentials;
 use crate::settings::{FriggConfig, SemanticRuntimeConfig};

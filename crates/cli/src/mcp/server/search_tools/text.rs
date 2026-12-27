@@ -150,12 +150,12 @@ impl FriggMcpServer {
                             })?,
                         None => 0,
                     };
-                    let (scoped_config, scoped_runtime_repository_ids, repository_id_map) =
+                    let (scoped_config, scoped_search_repository_ids) =
                         server.scoped_search_config(&scoped_workspaces);
 
                     let searcher = server.runtime_text_searcher_with_repository_ids(
                         scoped_config,
-                        scoped_runtime_repository_ids,
+                        scoped_search_repository_ids,
                     );
                     let execution_options = SearchTextExecutionOptions {
                         include_glob: glob_regex,
@@ -204,14 +204,7 @@ impl FriggMcpServer {
                         search_output.lexical_backend,
                         search_output.lexical_backend_note.clone(),
                     );
-                    let mut matches = search_output.matches;
-                    for found in &mut matches {
-                        if let Some(actual_repository_id) =
-                            repository_id_map.get(&found.repository_id)
-                        {
-                            found.repository_id = actual_repository_id.clone();
-                        }
-                    }
+                    let matches = search_output.matches;
                     let total_rows = search_output.total_rows;
                     let page = matches
                         .into_iter()

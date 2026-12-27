@@ -227,9 +227,19 @@ pub(crate) struct SearchCandidateFile {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RepositoryCandidateUniverse {
     pub(crate) repository_id: String,
+    pub(crate) storage_repository_id: String,
     pub(crate) root: PathBuf,
     pub(crate) snapshot_id: Option<String>,
     pub(crate) candidates: Vec<SearchCandidateFile>,
+}
+
+/// The two names of a searched repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SearchRepositoryId {
+    /// Names the repository in results and caches. Unique within one search.
+    pub(crate) repository_id: String,
+    /// Names its rows inside its own database. Several repositories can have the same one.
+    pub(crate) storage_repository_id: String,
 }
 
 /// Multi-repo candidate universe plus walk/read diagnostics from universe construction.
