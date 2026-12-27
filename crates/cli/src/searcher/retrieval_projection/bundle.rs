@@ -119,7 +119,6 @@ pub(crate) fn build_retrieval_projection_bundle(
         scip_artifacts,
         &stored_path_witness,
         &mut path_relations,
-        &mut path_surface_terms,
         &mut path_anchor_sketches,
         &mut input_modes,
     );

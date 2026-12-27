@@ -495,7 +495,7 @@ fn index_materializes_authoritative_retrieval_projection_heads() -> FriggResult<
             "path_surface_term",
         )?
         .expect("expected path surface term head");
-    assert_eq!(path_surface_term_head.heuristic_version, 1);
+    assert_eq!(path_surface_term_head.heuristic_version, 2);
     assert_eq!(
         path_surface_term_head.input_modes,
         vec!["ast".to_owned(), "path".to_owned()]
@@ -605,7 +605,7 @@ fn index_materializes_retrieval_projection_heads_with_scip_inputs() -> FriggResu
         .expect("expected path surface term head");
     assert_eq!(
         path_surface_term_head.input_modes,
-        vec!["ast".to_owned(), "path".to_owned(), "scip".to_owned()]
+        vec!["ast".to_owned(), "path".to_owned()]
     );
 
     let path_anchor_sketch_head = storage

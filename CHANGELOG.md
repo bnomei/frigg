@@ -29,7 +29,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   limit for one file. Only the strongest SCIP relation of a file counts, so a file with many
   relations does not win for that alone. Stored relations never matched their row count before, so
   Frigg ignored them and rebuilt all relations on many queries. Files are no longer related through
-  SCIP local symbols or Go packages.
+  SCIP local symbols or Go packages. The names of SCIP symbols are no longer search terms of a file,
+  so SCIP files do not change which files the text search reads.
 - Go navigation works with indexes from scip-go 0.2.10, whose typed occurrence ranges Frigg
   refused.
 - `go_to_definition` on a local variable returns that variable only. SCIP numbers local variables

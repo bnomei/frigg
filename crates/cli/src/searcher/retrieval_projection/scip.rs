@@ -1,7 +1,8 @@
 //! SCIP-backed enrichment for retrieval projection bundles.
 //!
-//! Applies bounded SCIP artifact ingestion to augment path relations and surface terms when live
-//! symbol graphs are available alongside manifest path witnesses.
+//! Applies bounded SCIP artifact ingestion to augment path relations and anchor sketches when live
+//! symbol graphs are available alongside manifest path witnesses. It adds no surface terms: they help
+//! to choose the files that are searched, and SCIP files must not hide text matches.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -11,15 +12,13 @@ use crate::graph::{
     PreciseOccurrenceRecord, PreciseSymbolRecord, ScipEncoding, ScipResourceBudgets, SymbolGraph,
     is_local_symbol,
 };
-use crate::storage::{
-    PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection,
-};
+use crate::storage::{PathAnchorSketchProjection, PathRelationProjection};
 
 use super::super::path_witness_projection::{
     StoredPathWitnessProjection, family_bits_for_projection,
 };
 use super::RETRIEVAL_PROJECTION_INPUT_MODE_SCIP;
-use super::builders::{push_weighted_term, trim_excerpt};
+use super::builders::trim_excerpt;
 
 const MAX_SCIP_ARTIFACTS: usize = 16;
 const MAX_SCIP_ARTIFACT_BYTES: usize = MAX_SCIP_TOTAL_BYTES;
@@ -236,13 +235,11 @@ fn push_scip_path_relations(
     path_relations.append(&mut relations);
 }
 
-#[allow(clippy::ptr_arg)]
 pub(super) fn apply_scip_projection_contributions(
     repository_id: &str,
     scip_artifacts: Vec<ScipArtifactInput>,
     path_witness: &[StoredPathWitnessProjection],
     path_relations: &mut Vec<PathRelationProjection>,
-    path_surface_terms: &mut Vec<PathSurfaceTermProjection>,
     path_anchor_sketches: &mut Vec<PathAnchorSketchProjection>,
     input_modes: &mut super::bundle::RetrievalProjectionInputModes,
 ) {
@@ -276,21 +273,6 @@ pub(super) fn apply_scip_projection_contributions(
         if symbol_terms.is_empty() {
             continue;
         }
-        if let Some(projection) =
-            find_path_surface_term_projection_mut(path_surface_terms, &definition.path)
-        {
-            for term in &symbol_terms {
-                push_weighted_term(&mut projection.term_weights, term, 3);
-            }
-            projection.exact_terms.extend(symbol_terms.iter().cloned());
-            if !symbol.kind.is_empty() {
-                push_weighted_term(&mut projection.term_weights, &symbol.kind, 1);
-                projection.exact_terms.push(symbol.kind.clone());
-            }
-            input_modes
-                .path_surface_term
-                .insert(RETRIEVAL_PROJECTION_INPUT_MODE_SCIP.to_owned());
-        }
         anchor_candidates
             .entry(definition.path.clone())
             .or_default()
@@ -320,13 +302,6 @@ fn symbol_projection_terms(name: &str) -> Vec<String> {
     terms.sort();
     terms.dedup();
     terms
-}
-
-fn find_path_surface_term_projection_mut<'a>(
-    rows: &'a mut [PathSurfaceTermProjection],
-    path: &str,
-) -> Option<&'a mut PathSurfaceTermProjection> {
-    rows.iter_mut().find(|projection| projection.path == path)
 }
 
 fn precise_relation_kind_name(kind: crate::graph::PreciseRelationshipKind) -> &'static str {

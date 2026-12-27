@@ -844,7 +844,7 @@ fn projected_path_witness_candidates_apply_relation_overlay_boosts_from_snapshot
                 },
                 crate::storage::RetrievalProjectionHeadRecord {
                     family: "path_surface_term".to_owned(),
-                    heuristic_version: 1,
+                    heuristic_version: 2,
                     input_modes: vec!["path".to_owned()],
                     row_count: 2,
                 },
@@ -1115,23 +1115,37 @@ fn hybrid_search_recalls_reverse_subject_runtime_files_for_test_focus_queries() 
 }
 
 #[test]
-fn hybrid_search_finds_the_same_text_with_and_without_scip_relations() -> FriggResult<()> {
-    let root = temp_workspace_root("text-with-scip-relations");
-    prepare_workspace(
-        &root,
-        &[
-            ("build/flow.rs", "// build flow\nfn flow() {}\n"),
-            ("src/main.rs", "use crate::assets::Assets;\nfn main() {}\n"),
-            ("src/assets.rs", "pub struct Assets; // binary\n"),
-        ],
-    )?;
-    seed_manifest_snapshot(
-        &root,
-        "repo-001",
-        "snapshot-001",
-        &["build/flow.rs", "src/main.rs", "src/assets.rs"],
-    )?;
+fn hybrid_search_finds_the_same_text_with_and_without_scip_files() -> FriggResult<()> {
+    let root = temp_workspace_root("text-with-scip-files");
+    // The paths of `assets.rs` and `colors.rs` have no word of the question, their text does. SCIP
+    // relates `assets.rs` to the entrypoint, and names a variable in the test of `colors.rs` `binary`.
+    let files = [
+        ("build/flow.rs", "// build flow\nfn flow() {}\n"),
+        ("src/main.rs", "use crate::assets::Assets;\nfn main() {}\n"),
+        ("src/assets.rs", "pub struct Assets; // binary\n"),
+        ("crates/theme/src/colors.rs", "pub struct Red; // binary\n"),
+        (
+            "crates/theme/tests/colors.rs",
+            "fn check() { let binary = 0; }\n",
+        ),
+    ];
+    let paths = files.map(|(path, _)| path);
+    prepare_workspace(&root, &files)?;
+    seed_manifest_snapshot(&root, "repo-001", "snapshot-001", &paths)?;
     let texts_found = || -> FriggResult<Vec<String>> {
+        let bundle = crate::searcher::retrieval_projection::build_retrieval_projection_bundle(
+            "repo-001",
+            &root,
+            &paths.map(str::to_owned),
+            &Default::default(),
+        )?
+        .0;
+        Storage::new(resolve_provenance_db_path(&root)?)
+            .replace_retrieval_projection_bundle_for_repository_snapshot(
+                "repo-001",
+                "snapshot-001",
+                bundle,
+            )?;
         let searcher = TextSearcher::new(FriggConfig::from_workspace_roots(vec![root.clone()])?);
         let output = searcher.search_hybrid(SearchHybridQuery {
             query: "Which files define the binary entrypoint and build flow?".to_owned(),
@@ -1140,17 +1154,23 @@ fn hybrid_search_finds_the_same_text_with_and_without_scip_relations() -> FriggR
             semantic: Some(false),
         })?;
         let mut texts = output
-            .matches
+            .channel_results
             .into_iter()
-            .flat_map(|entry| entry.lexical_sources)
+            .filter(|result| result.channel == crate::domain::EvidenceChannel::LexicalManifest)
+            .flat_map(|result| result.hits)
+            .flat_map(|hit| hit.provenance_ids)
             .collect::<Vec<_>>();
         texts.sort();
         Ok(texts)
     };
 
     let without_scip = texts_found()?;
-    let word = "text:src/assets.rs:1:23".to_owned();
-    assert!(without_scip.contains(&word), "{without_scip:?}");
+    for word in [
+        "text:src/assets.rs:1:23",
+        "text:crates/theme/src/colors.rs:1:20",
+    ] {
+        assert!(without_scip.contains(&word.to_owned()), "{without_scip:?}");
+    }
 
     let scip = root.join(".frigg/scip");
     fs::create_dir_all(&scip).map_err(FriggError::Io)?;
@@ -1160,13 +1180,15 @@ fn hybrid_search_finds_the_same_text_with_and_without_scip_relations() -> FriggR
             {"relative_path": "src/assets.rs",
              "occurrences": [{"symbol": "pkg assets/Assets#", "range": [0, 11, 17], "symbol_roles": 1}],
              "symbols": [{"symbol": "pkg assets/Assets#", "display_name": "Assets", "kind": "struct"}]},
+            {"relative_path": "crates/theme/tests/colors.rs",
+             "occurrences": [{"symbol": "local 0", "range": [0, 17, 23], "symbol_roles": 1}],
+             "symbols": [{"symbol": "local 0", "display_name": "binary", "kind": "variable"}]},
             {"relative_path": "src/main.rs",
              "occurrences": [{"symbol": "pkg assets/Assets#", "range": [0, 19, 25]}]}
         ]}"#,
     )
     .map_err(FriggError::Io)?;
-    let with_scip = texts_found()?;
-    assert!(with_scip.contains(&word), "{with_scip:?}");
+    assert_eq!(texts_found()?, without_scip);
 
     cleanup_workspace(&root);
     Ok(())
