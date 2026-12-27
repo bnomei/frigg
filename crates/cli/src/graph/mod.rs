@@ -244,6 +244,12 @@ pub(crate) fn is_local_symbol(symbol: &str) -> bool {
     symbol.starts_with("local ")
 }
 
+/// File of a local symbol in navigation data, where `local 3` of a file is `local <file>:local 3`.
+pub(crate) fn local_symbol_file(symbol: &str) -> Option<&str> {
+    let (file, _) = symbol.strip_prefix("local ")?.rsplit_once(":local ")?;
+    Some(file)
+}
+
 /// Extract the terminal identifier token from a SCIP/display symbol string for navigation matching.
 pub(crate) fn precise_navigation_identifier(raw: &str) -> Option<&str> {
     let trimmed = raw.trim();

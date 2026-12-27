@@ -82,6 +82,8 @@ fn prepare_scip_projection_context<'a>(
     let mut graph = SymbolGraph::default();
     let mut ingested = false;
     let mut overlay = graph.scip_overlay(repository_id);
+    // Ranking uses one definition per symbol. Kept apart, every local variable would be ranked.
+    overlay.separates_local_symbols = false;
 
     for artifact in scip_artifacts {
         let budgets = ScipResourceBudgets {
@@ -161,7 +163,7 @@ fn push_scip_path_relations(
         !is_local_symbol(id)
             && !(id.starts_with("scip-go ") && id.ends_with('/'))
             && graph
-                .precise_definitions_of_target(repository_id, symbol, None)
+                .precise_definitions_for_symbol(repository_id, id)
                 .iter()
                 .all(|other| other.path == definition.path)
     };

@@ -85,11 +85,7 @@ impl FriggMcpServer {
             };
 
             let mut precise_matches = graph
-                .precise_definitions_of_target(
-                    &corpus.repository_id,
-                    &precise_target,
-                    Some(&relative_path),
-                )
+                .precise_definitions_for_symbol(&corpus.repository_id, &precise_target.symbol)
                 .into_iter()
                 .map(|occurrence| NavigationLocation {
                     match_id: None,
@@ -244,31 +240,37 @@ impl FriggMcpServer {
         symbol_query: &str,
         target_symbol: &SymbolDefinition,
     ) -> Vec<crate::graph::PreciseSymbolRecord> {
-        let mut candidates = graph.matching_precise_symbols_for_navigation(
-            repository_id,
-            symbol_query,
-            &target_symbol.name,
-        );
-        candidates.sort_by(|left, right| {
-            Self::precise_navigation_candidate_anchor_rank(
-                graph,
+        let mut candidates = graph
+            .matching_precise_symbols_for_navigation(
                 repository_id,
-                root,
-                target_symbol,
-                left,
+                symbol_query,
+                &target_symbol.name,
             )
-            .cmp(&Self::precise_navigation_candidate_anchor_rank(
-                graph,
-                repository_id,
-                root,
-                target_symbol,
-                right,
-            ))
-            .then(left.symbol.cmp(&right.symbol))
-            .then(left.display_name.cmp(&right.display_name))
-            .then(left.kind.cmp(&right.kind))
+            .into_iter()
+            .map(|candidate| {
+                let rank = Self::precise_navigation_candidate_anchor_rank(
+                    graph,
+                    repository_id,
+                    root,
+                    target_symbol,
+                    &candidate,
+                );
+                (rank, candidate)
+            })
+            // A local symbol that is not defined at the target is a variable with the same name.
+            .filter(|((rank, ..), candidate)| {
+                *rank <= 1 || !crate::graph::is_local_symbol(&candidate.symbol)
+            })
+            .collect::<Vec<_>>();
+        candidates.sort_by(|(left_rank, left), (right_rank, right)| {
+            left_rank
+                .cmp(right_rank)
+                .then_with(|| left.symbol.cmp(&right.symbol))
         });
         candidates
+            .into_iter()
+            .map(|(_, candidate)| candidate)
+            .collect()
     }
 
     pub(in crate::mcp::server) fn select_precise_symbol_for_resolved_target(
@@ -423,28 +425,55 @@ impl FriggMcpServer {
         Ok(best_target)
     }
 
+    /// The symbol of the target, or every local symbol with its name: a name without a file may
+    /// mean the variable of any file.
+    pub(in crate::mcp::server) fn symbols_of_direct_precise_target(
+        target: &DirectPreciseNavigationTarget,
+        symbol_query: &str,
+    ) -> Vec<crate::graph::PreciseSymbolRecord> {
+        if !crate::graph::is_local_symbol(&target.precise_target.symbol) {
+            return vec![target.precise_target.clone()];
+        }
+        let mut symbols = target.graph.matching_precise_symbols_for_navigation(
+            &target.repository_id,
+            symbol_query,
+            symbol_query,
+        );
+        symbols.retain(|symbol| {
+            crate::graph::is_local_symbol(&symbol.symbol)
+                && symbol.display_name == target.precise_target.display_name
+        });
+        symbols
+    }
+
     pub(in crate::mcp::server) fn direct_precise_definition_matches_for_target(
         target: &DirectPreciseNavigationTarget,
         symbol_fallback: &str,
     ) -> Vec<NavigationLocation> {
-        let mut matches = target
-            .graph
-            .precise_definitions_of_target(&target.repository_id, &target.precise_target, None)
-            .into_iter()
-            .map(|occurrence| NavigationLocation {
+        let name = &target.precise_target.display_name;
+        let mut matches = Self::symbols_of_direct_precise_target(target, symbol_fallback)
+            .iter()
+            .flat_map(|symbol| {
+                target
+                    .graph
+                    .precise_definitions_for_symbol(&target.repository_id, &symbol.symbol)
+                    .into_iter()
+                    .map(move |occurrence| (symbol, occurrence))
+            })
+            .map(|(symbol, occurrence)| NavigationLocation {
                 match_id: None,
                 target_ref: None,
                 stable_symbol_id: None,
-                symbol: if target.precise_target.display_name.is_empty() {
+                symbol: if name.is_empty() {
                     symbol_fallback.to_owned()
                 } else {
-                    target.precise_target.display_name.clone()
+                    name.clone()
                 },
                 repository_id: target.repository_id.clone(),
                 path: Self::canonicalize_navigation_path(&target.root, &occurrence.path),
                 line: occurrence.range.start_line,
                 column: occurrence.range.start_column,
-                kind: Self::display_symbol_kind(&target.precise_target.kind),
+                kind: Self::display_symbol_kind(&symbol.kind),
                 container: None,
                 signature: None,
                 precision: Some(Self::precise_match_precision(target.coverage_mode).to_owned()),
@@ -911,6 +940,15 @@ impl FriggMcpServer {
         let Some(line) = Self::source_line_for_precise_range(source, &occurrence.range) else {
             return false;
         };
+        if crate::graph::is_local_symbol(&precise_target.symbol) {
+            // Names of local variables are short and part of many words, so only the text right
+            // behind the occurrence tells.
+            let end = occurrence.range.end_column.saturating_sub(1);
+            return line.get(end..).is_some_and(|suffix| {
+                suffix.trim_start().starts_with(['(', ':'])
+                    && rust_source_suffix_looks_like_call(suffix)
+            });
+        }
         let target_name = Self::precise_target_call_name(precise_target);
         line.match_indices(target_name.as_str()).any(|(index, _)| {
             let suffix_start = index.saturating_add(target_name.len()).min(line.len());

@@ -1527,8 +1527,8 @@ async fn navigation_go_to_definition_keeps_scip_local_symbols_in_their_own_file(
     let workspace_root = temp_workspace_root("go-to-definition-scip-local");
     let src_root = workspace_root.join("src");
     fs::create_dir_all(&src_root).expect("failed to create temporary fixture");
-    // Every file has a `local 0`, and two of them use the same name for it. No file describes the
-    // `local 1` in `clock.rs`.
+    // Three files have a `local 0`, and two of them use the same name for it, which is also the
+    // name of `local 7` in `owner.rs`. No file describes the `local 1` in `clock.rs`.
     let files = [
         (
             "clock.rs",
@@ -1536,6 +1536,7 @@ async fn navigation_go_to_definition_keeps_scip_local_symbols_in_their_own_file(
         ),
         ("guest.rs", "fn guest() -> u32 { let user = 0; user }\n"),
         ("member.rs", "fn member() -> u32 { let user = 1; user }\n"),
+        ("owner.rs", "fn owner() -> u32 { let user = 2; user }\n"),
     ];
     for (name, source) in files {
         fs::write(src_root.join(name), source).expect("failed to seed fixture source");
@@ -1570,6 +1571,14 @@ async fn navigation_go_to_definition_keeps_scip_local_symbols_in_their_own_file(
                 { "symbol": "local 0", "range": [0, 35, 39] }
               ],
               "symbols": [{ "symbol": "local 0", "display_name": "user", "kind": "variable" }]
+            },
+            {
+              "relative_path": "src/owner.rs",
+              "occurrences": [
+                { "symbol": "local 7", "range": [0, 24, 28], "symbol_roles": 1 },
+                { "symbol": "local 7", "range": [0, 34, 38] }
+              ],
+              "symbols": [{ "symbol": "local 7", "display_name": "user", "kind": "variable" }]
             }
           ]
         }"#,
@@ -1619,9 +1628,216 @@ async fn navigation_go_to_definition_keeps_scip_local_symbols_in_their_own_file(
         definitions(Some("user"), None).await,
         [
             "src/guest.rs:1:25 variable user",
-            "src/member.rs:1:26 variable user"
+            "src/member.rs:1:26 variable user",
+            "src/owner.rs:1:25 variable user"
         ]
     );
+
+    cleanup_workspace_root(&workspace_root);
+}
+
+#[tokio::test]
+async fn navigation_keeps_references_and_calls_of_scip_local_symbols_in_their_own_file() {
+    let workspace_root = temp_workspace_root("navigation-scip-local");
+    let src_root = workspace_root.join("src");
+    fs::create_dir_all(&src_root).expect("failed to create temporary fixture");
+    // `left.rs` and `right.rs` call their inner function `step`, which is `local 0` in both. The
+    // parameter `e` is not called, although `once(` ends with its name. `lib.rs` has a module and a
+    // variable named `right`, a field and a parameter named `width`, and another parameter `e`.
+    let files = [
+        (
+            "left.rs",
+            "fn left() -> u32 {\n    fn step() -> u32 { 1 }\n    step()\n}\n",
+        ),
+        (
+            "right.rs",
+            "fn right(e: u32) -> u32 {\n    fn step() -> u32 { 1 }\n    step() + once(e)\n}\n",
+        ),
+        (
+            "lib.rs",
+            "mod right;\nfn main() -> u32 {\n    let right = 1;\n    right\n}\nstruct Size {\n    width: u32,\n}\nfn grow(width: u32, e: u32) {}\n",
+        ),
+    ];
+    for (name, source) in files {
+        fs::write(src_root.join(name), source).expect("failed to seed fixture source");
+    }
+    write_scip_fixture(
+        &workspace_root,
+        "locals.json",
+        r#"{
+          "documents": [
+            {
+              "relative_path": "src/left.rs",
+              "occurrences": [
+                { "symbol": "scip-rust pkg repo#left", "range": [0, 3, 7], "symbol_roles": 1 },
+                { "symbol": "local 0", "range": [1, 7, 11], "symbol_roles": 1 },
+                { "symbol": "local 0", "range": [2, 4, 8] }
+              ],
+              "symbols": [
+                { "symbol": "scip-rust pkg repo#left", "display_name": "left", "kind": "function" },
+                { "symbol": "local 0", "display_name": "step", "kind": "function" }
+              ]
+            },
+            {
+              "relative_path": "src/right.rs",
+              "occurrences": [
+                { "symbol": "scip-rust pkg repo#right/", "range": [0, 0, 0], "symbol_roles": 1 },
+                { "symbol": "scip-rust pkg repo#right", "range": [0, 3, 8], "symbol_roles": 1 },
+                { "symbol": "local 1", "range": [0, 9, 10], "symbol_roles": 1 },
+                { "symbol": "local 0", "range": [1, 7, 11], "symbol_roles": 1 },
+                { "symbol": "local 0", "range": [2, 4, 8] },
+                { "symbol": "local 1", "range": [2, 18, 19] }
+              ],
+              "symbols": [
+                { "symbol": "scip-rust pkg repo#right/", "display_name": "right", "kind": "module" },
+                { "symbol": "scip-rust pkg repo#right", "display_name": "right", "kind": "function" },
+                { "symbol": "local 0", "display_name": "step", "kind": "function" },
+                { "symbol": "local 1", "display_name": "e", "kind": "parameter" }
+              ]
+            },
+            {
+              "relative_path": "src/lib.rs",
+              "occurrences": [
+                { "symbol": "scip-rust pkg repo#right/", "range": [0, 4, 9] },
+                { "symbol": "local 0", "range": [2, 8, 13], "symbol_roles": 1 },
+                { "symbol": "local 0", "range": [3, 4, 9] },
+                { "symbol": "scip-rust pkg repo#Size#width.", "range": [6, 4, 9], "symbol_roles": 1 },
+                { "symbol": "local 1", "range": [8, 8, 13], "symbol_roles": 1 },
+                { "symbol": "local 2", "range": [8, 20, 21], "symbol_roles": 1 }
+              ],
+              "symbols": [
+                { "symbol": "local 0", "display_name": "right", "kind": "variable" },
+                { "symbol": "scip-rust pkg repo#Size#width.", "display_name": "width", "kind": "field" },
+                { "symbol": "local 1", "display_name": "width", "kind": "parameter" },
+                { "symbol": "local 2", "display_name": "e", "kind": "parameter" }
+              ]
+            }
+          ]
+        }"#,
+    );
+    let server = server_for_workspace_root(&workspace_root).await;
+    let path = || Some("src/right.rs".to_owned());
+
+    for (path, line, column, expected) in [
+        (
+            "src/right.rs",
+            3,
+            6,
+            [("src/right.rs", 2, 8), ("src/right.rs", 3, 5)],
+        ),
+        (
+            "src/lib.rs",
+            1,
+            6,
+            [("src/lib.rs", 1, 5), ("src/right.rs", 1, 1)],
+        ),
+    ] {
+        let references = server
+            .find_references(Parameters(FindReferencesParams {
+                path: Some(path.to_owned()),
+                line: Some(line),
+                column: Some(column),
+                include_definition: Some(true),
+                ..Default::default()
+            }))
+            .await
+            .expect("find_references should resolve the symbol")
+            .0;
+        assert_eq!(
+            references
+                .matches
+                .iter()
+                .map(|found| (found.path.as_str(), found.line, found.column))
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+
+    // A name without a file means the field, or the variables of all files if nothing else has it.
+    for (name, expected) in [
+        ("width", vec![("src/lib.rs", 7, 5)]),
+        (
+            "e",
+            vec![
+                ("src/lib.rs", 9, 21),
+                ("src/right.rs", 1, 10),
+                ("src/right.rs", 3, 19),
+            ],
+        ),
+    ] {
+        let references = server
+            .find_references(Parameters(FindReferencesParams {
+                symbol: Some(name.to_owned()),
+                include_definition: Some(true),
+                ..Default::default()
+            }))
+            .await
+            .expect("find_references should resolve the name")
+            .0;
+        assert_eq!(
+            references
+                .matches
+                .iter()
+                .map(|found| (found.path.as_str(), found.line, found.column))
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+
+    let declarations = server
+        .find_declarations(Parameters(FindDeclarationsParams {
+            path: path(),
+            line: Some(3),
+            column: Some(6),
+            ..Default::default()
+        }))
+        .await
+        .expect("find_declarations should resolve a local function")
+        .0;
+    assert_eq!(
+        declarations
+            .matches
+            .iter()
+            .map(|found| (found.path.as_str(), found.line, found.column))
+            .collect::<Vec<_>>(),
+        [("src/right.rs", 2, 8)]
+    );
+
+    let incoming = server
+        .incoming_calls(Parameters(IncomingCallsParams {
+            path: path(),
+            line: Some(2),
+            column: Some(8),
+            ..Default::default()
+        }))
+        .await
+        .expect("incoming_calls should resolve a local function")
+        .0;
+    let outgoing = server
+        .outgoing_calls(Parameters(OutgoingCallsParams {
+            path: path(),
+            line: Some(1),
+            column: Some(4),
+            ..Default::default()
+        }))
+        .await
+        .expect("outgoing_calls should find a local function")
+        .0;
+    for (calls, line) in [(incoming.matches, 1), (outgoing.matches, 2)] {
+        assert_eq!(
+            calls
+                .iter()
+                .map(|call| (
+                    call.source_symbol.as_str(),
+                    call.target_symbol.as_str(),
+                    call.path.as_str(),
+                    call.line,
+                    call.precision.as_deref(),
+                ))
+                .collect::<Vec<_>>(),
+            [("right", "step", "src/right.rs", line, Some("precise"))]
+        );
+    }
 
     cleanup_workspace_root(&workspace_root);
 }

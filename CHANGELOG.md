@@ -74,9 +74,10 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   so SCIP files do not change which files the text search reads.
 - Go navigation works with indexes from scip-go 0.2.10, whose typed occurrence ranges Frigg
   refused.
-- `go_to_definition` on a local variable returns that variable only. SCIP numbers local variables
-  per file, and Frigg returned the ones with the same number in every file, often under the wrong
-  name.
+- Navigation tools keep local variables of different files apart. SCIP numbers local variables per
+  file, and Frigg mixed up the ones with the same number, often under the wrong name.
+  `go_to_definition` and `find_references` also find local variables by name, if no other symbol has
+  that name.
 - Blade templates are parsed by Frigg itself. In `search_structural`, a directive has one
   `parameter`, directives inside a tag are directives, `@lang`, custom directives,
   `@section … @stop` and `<x-slot:title>…</x-slot>` parse, and void elements end at their own tag.

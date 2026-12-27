@@ -589,14 +589,7 @@ impl FriggMcpServer {
                                     .as_ref()
                                     .map(|precise_target| {
                                         graph
-                                            .precise_definitions_of_target(
-                                                &target_corpus.repository_id,
-                                                precise_target,
-                                                Some(&Self::relative_display_path(
-                                                    &target.root,
-                                                    &target.symbol.path,
-                                                )),
-                                            )
+                                            .precise_definitions_for_symbol(&target_corpus.repository_id, &precise_target.symbol)
                                             .into_iter()
                                             .map(|occurrence| {
                                                 Self::selected_target_navigation_location(
@@ -890,14 +883,7 @@ impl FriggMcpServer {
                                 .as_ref()
                                 .map(|precise_target| {
                                     graph
-                                        .precise_definitions_of_target(
-                                            &target_corpus.repository_id,
-                                            precise_target,
-                                            Some(&Self::relative_display_path(
-                                                &target.root,
-                                                &target.symbol.path,
-                                            )),
-                                        )
+                                        .precise_definitions_for_symbol(&target_corpus.repository_id, &precise_target.symbol)
                                         .into_iter()
                                         .map(|occurrence| {
                                             Self::selected_target_navigation_location(
@@ -1180,14 +1166,7 @@ impl FriggMcpServer {
                                     .as_ref()
                                     .map(|precise_target| {
                                         graph
-                                        .precise_definitions_of_target(
-                                            &target_corpus.repository_id,
-                                            precise_target,
-                                            Some(&Self::relative_display_path(
-                                                &target.root,
-                                                &target.symbol.path,
-                                            )),
-                                        )
+                                        .precise_definitions_for_symbol(&target_corpus.repository_id, &precise_target.symbol)
                                         .into_iter()
                                         .map(|occurrence| {
                                             Self::selected_target_navigation_location(

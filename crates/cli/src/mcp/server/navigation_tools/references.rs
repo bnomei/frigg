@@ -572,17 +572,30 @@ impl FriggMcpServer {
                                 source_files_discovered =
                                     direct_precise_target.source_files_discovered;
 
-                                let precise_references = if include_definition {
-                                    direct_precise_target.graph.precise_occurrences_for_symbol(
-                                        &direct_precise_target.repository_id,
-                                        &direct_precise_target.precise_target.symbol,
-                                    )
-                                } else {
-                                    direct_precise_target.graph.precise_references_for_symbol(
-                                        &direct_precise_target.repository_id,
-                                        &direct_precise_target.precise_target.symbol,
-                                    )
-                                };
+                                let mut precise_references = Self::symbols_of_direct_precise_target(
+                                    &direct_precise_target,
+                                    &symbol_query,
+                                )
+                                .iter()
+                                .flat_map(|symbol| {
+                                    let graph = &direct_precise_target.graph;
+                                    let repository_id = &direct_precise_target.repository_id;
+                                    if include_definition {
+                                        graph.precise_occurrences_for_symbol(
+                                            repository_id,
+                                            &symbol.symbol,
+                                        )
+                                    } else {
+                                        graph.precise_references_for_symbol(
+                                            repository_id,
+                                            &symbol.symbol,
+                                        )
+                                    }
+                                })
+                                .collect::<Vec<_>>();
+                                precise_references.sort_by(|left, right| {
+                                    (&left.path, &left.range).cmp(&(&right.path, &right.range))
+                                });
                                 precise_reference_count = precise_references.len();
                                 total_matches = precise_reference_count;
 

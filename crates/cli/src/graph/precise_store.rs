@@ -43,14 +43,6 @@ pub(super) struct SymbolLabels {
     pub kind: u32,
 }
 
-/// Symbol information as the document at `path` gives it.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct SymbolDescription {
-    pub path: u32,
-    pub symbol: u32,
-    pub labels: SymbolLabels,
-}
-
 /// Lists of consecutive array positions, one list per number.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Partition {
@@ -88,9 +80,6 @@ pub(super) struct PreciseRepository {
     pub labels: StringTable,
     /// By symbol; `None` for symbols without symbol information.
     pub symbol_labels: Vec<Option<SymbolLabels>>,
-    /// Local symbols of every document, sorted by path and symbol. `symbol_labels` holds only one
-    /// description per number, whichever document it came from.
-    pub local_descriptions: Vec<SymbolDescription>,
     /// Sorted by path, then by [`StoredOccurrence`] order.
     pub occurrences: Vec<StoredOccurrence>,
     pub occurrences_by_path: Partition,
@@ -176,37 +165,34 @@ impl PreciseRepository {
             .map(|(_, symbol)| *symbol)
     }
 
+    /// The symbol, or `None` without symbol information. Local symbols do not need any, and one
+    /// without a name is called `local 3`, as in its file.
     pub(super) fn symbol_record(
         &self,
         repository_id: &str,
         symbol: u32,
     ) -> Option<PreciseSymbolRecord> {
-        let labels = self.symbol_labels[symbol as usize]?;
+        let text = self.symbols.get(symbol);
+        let file = local_symbol_file(text);
+        let (mut display_name, kind) = match self.symbol_labels[symbol as usize] {
+            Some(labels) => (
+                self.labels.get(labels.display_name),
+                self.labels.get(labels.kind),
+            ),
+            None if file.is_some() => ("", "unknown"),
+            None => return None,
+        };
+        if let Some(file) = file
+            && display_name.is_empty()
+        {
+            display_name = &text["local :".len() + file.len()..];
+        }
         Some(PreciseSymbolRecord {
             repository_id: repository_id.to_owned(),
-            symbol: self.symbols.get(symbol).to_owned(),
-            display_name: self.labels.get(labels.display_name).to_owned(),
-            kind: self.labels.get(labels.kind).to_owned(),
+            symbol: text.to_owned(),
+            display_name: display_name.to_owned(),
+            kind: kind.to_owned(),
         })
-    }
-
-    /// Display name and kind that the document at `path` gives one of its local symbols.
-    pub(super) fn local_name_and_kind(&self, path: &str, symbol: u32) -> (&str, &str) {
-        let descriptions = &self.local_descriptions;
-        self.paths
-            .find(path)
-            .and_then(|path| {
-                descriptions
-                    .binary_search_by_key(&(path, symbol), |item| (item.path, item.symbol))
-                    .ok()
-            })
-            .map_or(("", "unknown"), |index| {
-                let labels = descriptions[index].labels;
-                (
-                    self.labels.get(labels.display_name),
-                    self.labels.get(labels.kind),
-                )
-            })
     }
 
     /// Numbers and display names of the symbols that have symbol information, in symbol order.

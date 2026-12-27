@@ -9,8 +9,7 @@ use std::time::Instant;
 use serde::Deserialize;
 
 use super::precise_store::{
-    Partition, PreciseRepository, StoredOccurrence, StoredRelationship, SymbolDescription,
-    SymbolLabels,
+    Partition, PreciseRepository, StoredOccurrence, StoredRelationship, SymbolLabels,
 };
 use super::scip::ScipSymbolKind;
 use super::scip::reader::{
@@ -44,13 +43,13 @@ struct ScipDocumentJson<'a> {
 /// An artifact that fails leaves no trace. Call [`ScipOverlay::finish`] to make the data visible.
 #[must_use = "the repository has no precise data until `finish` is called"]
 pub struct ScipOverlay<'g> {
+    /// Whether `local 3` in two files is two symbols, see [`local_symbol_file`].
+    pub(crate) separates_local_symbols: bool,
     target: &'g mut PreciseRepository,
     paths: Interner,
     symbols: Interner,
     labels: Interner,
     symbol_labels: Vec<Option<SymbolLabels>>,
-    /// In the order they were added.
-    local_descriptions: Vec<SymbolDescription>,
     /// Grouped into `runs`, and sorted and distinct within a run.
     occurrences: Vec<StoredOccurrence>,
     runs: Vec<OccurrenceRun>,
@@ -63,6 +62,12 @@ pub struct ScipOverlay<'g> {
 struct OccurrenceRun {
     path: u32,
     end: u32,
+}
+
+struct SymbolDescription {
+    path: u32,
+    symbol: u32,
+    labels: SymbolLabels,
 }
 
 /// Lengths of the growing collections, to return to when an artifact fails.
@@ -83,12 +88,12 @@ impl<'g> ScipOverlay<'g> {
             .map(|(path, end)| OccurrenceRun { path, end: *end })
             .collect();
         Self {
+            separates_local_symbols: true,
             target,
             paths: Interner::new(stored.paths),
             symbols: Interner::new(stored.symbols),
             labels: Interner::new(stored.labels),
             symbol_labels: stored.symbol_labels,
-            local_descriptions: stored.local_descriptions,
             occurrences: stored.occurrences,
             runs,
             relationships: stored.relationships,
@@ -219,6 +224,18 @@ impl<'g> ScipOverlay<'g> {
         let table_full = |TableFull| store_full(artifact_label);
         let path = document_path(artifact_label, relative_path)?;
         let path_id = self.paths.intern(&path).map_err(table_full)?;
+        let separates_local_symbols = self.separates_local_symbols;
+        let mut local_name = format!("local {path}:");
+        let prefix_length = local_name.len();
+        let mut intern_symbol = |symbols: &mut Interner, symbol: &str| {
+            if separates_local_symbols && is_local_symbol(symbol) {
+                local_name.truncate(prefix_length);
+                local_name.push_str(symbol);
+                symbols.intern(&local_name).map_err(table_full)
+            } else {
+                symbols.intern(symbol).map_err(table_full)
+            }
+        };
 
         let mut occurrences = Vec::new();
         for record in occurrence_records {
@@ -230,7 +247,7 @@ impl<'g> ScipOverlay<'g> {
                 start_column,
                 end_line,
                 end_column,
-                symbol: self.symbols.intern(symbol).map_err(table_full)?,
+                symbol: intern_symbol(&mut self.symbols, symbol)?,
                 roles,
             });
         }
@@ -256,7 +273,7 @@ impl<'g> ScipOverlay<'g> {
                     format!("document '{path}' contains symbol info with empty symbol"),
                 ));
             }
-            let symbol_id = self.symbols.intern(symbol).map_err(table_full)?;
+            let symbol_id = intern_symbol(&mut self.symbols, symbol)?;
             let kind = symbol_kind(record.kind.as_ref());
             let labels = SymbolLabels {
                 display_name: self
@@ -273,7 +290,7 @@ impl<'g> ScipOverlay<'g> {
             for relationship in &record.relationships {
                 let (target, kinds) =
                     checked_relationship(artifact_label, &path, symbol, relationship)?;
-                let to = self.symbols.intern(target).map_err(table_full)?;
+                let to = intern_symbol(&mut self.symbols, target)?;
                 relationships.extend(kinds.map(|kind| StoredRelationship {
                     from: symbol_id,
                     to,
@@ -318,9 +335,6 @@ impl<'g> ScipOverlay<'g> {
         self.symbol_labels.resize(self.symbols.len(), None);
         for description in &self.descriptions {
             self.symbol_labels[description.symbol as usize] = Some(description.labels);
-            if is_local_symbol(self.symbols.get(description.symbol)) {
-                self.local_descriptions.push(*description);
-            }
         }
     }
 
@@ -333,22 +347,6 @@ impl<'g> ScipOverlay<'g> {
         for (rank, labels) in symbol_ranks.iter().zip(self.symbol_labels) {
             symbol_labels[*rank as usize] = labels;
         }
-
-        let mut local_descriptions = self.local_descriptions;
-        for description in &mut local_descriptions {
-            description.path = path_ranks[description.path as usize];
-            description.symbol = symbol_ranks[description.symbol as usize];
-        }
-        // The sort is stable and the last description of a symbol wins, as in `symbol_labels`.
-        local_descriptions.sort_by_key(|item| (item.path, item.symbol));
-        local_descriptions.dedup_by(|later, kept| {
-            let same = (later.path, later.symbol) == (kept.path, kept.symbol);
-            if same {
-                *kept = *later;
-            }
-            same
-        });
-        local_descriptions.shrink_to_fit();
 
         let mut start = 0;
         let mut runs = Vec::with_capacity(self.runs.len());
@@ -394,7 +392,6 @@ impl<'g> ScipOverlay<'g> {
             symbols,
             labels: self.labels.into_table(),
             symbol_labels,
-            local_descriptions,
             occurrences,
             occurrences_by_path: Partition::from_ends(path_ends),
             relationships,
