@@ -735,13 +735,10 @@ impl FriggMcpServer {
                 .read()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .has_active_task_for_repository(RuntimeTaskKind::PreciseGenerate, repository_id);
-            let pending = self
-                .runtime_state
-                .precise_generation_pending_dirty_paths
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .contains_key(repository_id);
-            if active || pending {
+            // Queued dirty paths are not work in progress. A running generator takes them when it
+            // finishes, and without one, for example after its thread failed to start, nothing
+            // ever would and this worker would block forever.
+            if active {
                 idle_observations = 0;
             } else {
                 // A finishing generator releases its task before it spawns a queued replay.

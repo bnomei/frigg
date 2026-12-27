@@ -487,6 +487,79 @@ printf '%s' "fake-scip-rust"
 }
 
 #[test]
+fn attach_finishes_when_precise_generation_thread_fails_to_start() {
+    let workspace_root = temp_workspace_root("precise-attach-spawn-failure");
+    let bin_dir = temp_workspace_root("precise-attach-spawn-failure-bin");
+    fs::create_dir_all(workspace_root.join("src")).expect("failed to create source fixture");
+    fs::create_dir_all(&bin_dir).expect("failed to create fake bin dir");
+    fs::write(
+        workspace_root.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("failed to write Cargo fixture");
+    fs::write(workspace_root.join("src/lib.rs"), "pub fn alpha() {}\n")
+        .expect("failed to write source fixture");
+
+    with_fake_precise_generator_path(&bin_dir, || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime should build");
+        let server = FriggMcpServer::new(
+            FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
+                .expect("workspace root must produce valid config"),
+        );
+        let workspace = server
+            .known_workspaces()
+            .into_iter()
+            .next()
+            .expect("server should register workspace");
+
+        FriggMcpServer::force_next_precise_generation_thread_spawn_failure();
+        runtime
+            .block_on(
+                server.workspace(Parameters(crate::mcp::types::WorkspaceParams {
+                    path: Some(workspace_root.display().to_string()),
+                    ..Default::default()
+                })),
+            )
+            .expect("workspace should attach");
+
+        let preparing = || {
+            server
+                .runtime_state
+                .runtime_task_registry
+                .read()
+                .expect("runtime task registry should not be poisoned")
+                .has_active_task_for_repository(
+                    RuntimeTaskKind::WorkspaceIndex,
+                    &workspace.repository_id,
+                )
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while preparing() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let stuck = preparing();
+        // Dropping the runtime would wait for a stuck worker and hang the test instead of failing.
+        runtime.shutdown_background();
+        assert!(
+            !stuck,
+            "attach must not wait for a generation that never started"
+        );
+        assert!(
+            server
+                .take_pending_precise_dirty_paths(&workspace.repository_id)
+                .is_some(),
+            "the failed start should keep its dirty paths for the next generation"
+        );
+    });
+
+    let _ = fs::remove_dir_all(workspace_root);
+    let _ = fs::remove_dir_all(bin_dir);
+}
+
+#[test]
 fn precise_generation_handoff_does_not_strand_pending_paths_after_finish() {
     let workspace_root = temp_workspace_root("precise-handoff-no-strand");
     let bin_dir = temp_workspace_root("precise-handoff-no-strand-bin");
