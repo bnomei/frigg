@@ -28,15 +28,20 @@ pub fn extract_symbols_from_source_with_identity_path(
     identity_path: &Path,
     source: &str,
 ) -> FriggResult<Vec<SymbolDefinition>> {
-    let mut parser = parser_for_path(language, path)?;
-    let tree = parser.parse(source, None).ok_or_else(|| {
-        FriggError::Internal(format!(
-            "failed to parse source for symbol extraction: {}",
-            path.display()
-        ))
-    })?;
     let mut symbols = Vec::new();
-    collect_symbols_from_tree(language, path, source, &tree, &mut symbols);
+    if language == SymbolLanguage::Blade {
+        // Blade symbols are scanned from the text, so a syntax tree would go unused.
+        collect_blade_symbols_from_source(path, source, &mut symbols);
+    } else {
+        let mut parser = parser_for_path(language, path)?;
+        let tree = parser.parse(source, None).ok_or_else(|| {
+            FriggError::Internal(format!(
+                "failed to parse source for symbol extraction: {}",
+                path.display()
+            ))
+        })?;
+        collect_symbols_from_tree(language, path, source, &tree, &mut symbols);
+    }
     assign_symbol_identity_path(&mut symbols, identity_path);
     symbols.sort_by(symbol_definition_order);
     Ok(symbols)
@@ -173,10 +178,6 @@ fn collect_symbols_from_tree(
     tree: &Tree,
     symbols: &mut Vec<SymbolDefinition>,
 ) {
-    if language == SymbolLanguage::Blade {
-        collect_blade_symbols_from_source(path, source, symbols);
-        return;
-    }
     if language == SymbolLanguage::Blood {
         for (kind, name, span) in blood_declarations(source, tree.root_node()) {
             push_symbol_definition(symbols, language, kind, path, &name, span);
