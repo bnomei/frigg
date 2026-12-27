@@ -1,0 +1,128 @@
+{
+  "schema": "frigg.repo_showcase.v1",
+  "repo_slug": "context-dot-dev/blood-browser",
+  "repo_url": "https://github.com/context-dot-dev/blood-browser",
+  "language_family": "blood-application",
+  "source_profile": "blood-application",
+  "notes": [
+    "This file is a public showcase catalog, not a full replay packet.",
+    "A good answer can be a ranked file list or a source-backed summary that cites matching paths.",
+    "Expected paths were chosen by reading commit 122090ecb96fc79dd2f4f1afed855645023bce49."
+  ],
+  "cases": [
+    {
+      "case_id": "application-entrypoint",
+      "question": "Where does the blood browser program start and dispatch its commands?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "pkg/app/main.blood",
+        "pkg/app/cli.blood"
+      ],
+      "expected_paths_should": [
+        "pkg/app/package.blood",
+        "pkg/app/serve.blood",
+        "pkg/app/mcp.blood"
+      ],
+      "expected_kinds": [
+        "entrypoints",
+        "cli"
+      ]
+    },
+    {
+      "case_id": "mcp-server-and-tools",
+      "question": "Which files implement the MCP server and the browser tools it exposes?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "pkg/app/mcp.blood",
+        "pkg/app/mcp_rpc.blood",
+        "pkg/app/tools.blood"
+      ],
+      "expected_paths_should": [
+        "pkg/app/tools_page.blood",
+        "pkg/app/tools_elements.blood",
+        "pkg/app/tools_front.blood",
+        "pkg/app/tools_tests.blood"
+      ],
+      "expected_kinds": [
+        "mcp",
+        "tools"
+      ]
+    },
+    {
+      "case_id": "html-tokenizer-and-tree",
+      "question": "Where are HTML bytes tokenized and turned into a document tree?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "pkg/html/tokenizer.blood",
+        "pkg/html/tree.blood",
+        "pkg/html/parser.blood"
+      ],
+      "expected_paths_should": [
+        "pkg/html/start.blood",
+        "pkg/html/end.blood",
+        "pkg/html/modes.blood",
+        "pkg/html/source.blood"
+      ],
+      "expected_kinds": [
+        "parser",
+        "html"
+      ]
+    },
+    {
+      "case_id": "page-to-markdown",
+      "question": "Where is a finished page converted to Markdown?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "pkg/extract/markdown.blood",
+        "pkg/extract/write.blood"
+      ],
+      "expected_paths_should": [
+        "pkg/extract/main_content.blood",
+        "pkg/extract/grid.blood",
+        "pkg/extract/code.blood",
+        "pkg/extract/tree.blood"
+      ],
+      "expected_kinds": [
+        "extraction",
+        "markdown"
+      ]
+    },
+    {
+      "case_id": "cookies-and-response-cache",
+      "question": "Where are cookies stored and HTTP responses cached?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "pkg/netio/jar.blood",
+        "pkg/netio/cache.blood"
+      ],
+      "expected_paths_should": [
+        "pkg/netio/cache_search.blood",
+        "pkg/netio/session_cache.blood",
+        "pkg/netio/headers.blood"
+      ],
+      "expected_kinds": [
+        "network",
+        "storage"
+      ]
+    },
+    {
+      "case_id": "webdriver-sessions",
+      "question": "Which files implement WebDriver sessions and commands?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "pkg/app/webdriver.blood",
+        "pkg/app/webdriver_session.blood"
+      ],
+      "expected_paths_should": [
+        "pkg/app/webdriver_service.blood",
+        "pkg/app/webdriver_bridge.blood",
+        "pkg/app/webdriver_dialog.blood",
+        "pkg/app/webdriver_tests.blood"
+      ],
+      "expected_kinds": [
+        "webdriver",
+        "protocol"
+      ]
+    }
+  ]
+}

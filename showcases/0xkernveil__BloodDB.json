@@ -1,0 +1,105 @@
+{
+  "schema": "frigg.repo_showcase.v1",
+  "repo_slug": "0xkernveil/BloodDB",
+  "repo_url": "https://github.com/0xkernveil/BloodDB",
+  "language_family": "blood-application",
+  "source_profile": "blood-application",
+  "notes": [
+    "This file is a public showcase catalog, not a full replay packet.",
+    "A good answer can be a ranked file list or a source-backed summary that cites matching paths.",
+    "Expected paths were chosen by reading commit 809feab239cf4e5713c80909504f40f3a844f316."
+  ],
+  "cases": [
+    {
+      "case_id": "command-dispatch",
+      "question": "Where does blooddb start and dispatch its commands?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/main.blood",
+        "src/cli2.blood"
+      ],
+      "expected_paths_should": [
+        "src/session_cmd.blood",
+        "src/output.blood",
+        "package.blood"
+      ],
+      "expected_kinds": [
+        "entrypoints",
+        "cli"
+      ]
+    },
+    {
+      "case_id": "transaction-publication",
+      "question": "Where are transactions staged and published to the file?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/transaction.blood",
+        "src/stream2.blood"
+      ],
+      "expected_paths_should": [
+        "src/pages.blood",
+        "src/format2.blood",
+        "src/transaction_tests.blood",
+        "src/publication_tests.blood"
+      ],
+      "expected_kinds": [
+        "storage",
+        "transactions"
+      ]
+    },
+    {
+      "case_id": "recovery-and-replay",
+      "question": "Which files verify, replay and repair a damaged database?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/recovery2.blood",
+        "src/replay2.blood"
+      ],
+      "expected_paths_should": [
+        "src/recovery_tests.blood",
+        "src/compact.blood",
+        "src/archive.blood",
+        "src/fault_tests.blood"
+      ],
+      "expected_kinds": [
+        "recovery",
+        "durability"
+      ]
+    },
+    {
+      "case_id": "ranked-search",
+      "question": "Where is BM25 document search combined with vector scores?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/search.blood"
+      ],
+      "expected_paths_should": [
+        "src/vector.blood",
+        "src/vector_math.blood",
+        "src/search_tests.blood"
+      ],
+      "expected_kinds": [
+        "search",
+        "ranking"
+      ]
+    },
+    {
+      "case_id": "branch-merge",
+      "question": "How are two branch histories merged and conflicts reported?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/merge.blood",
+        "src/merge_json.blood"
+      ],
+      "expected_paths_should": [
+        "src/graph.blood",
+        "src/diff.blood",
+        "docs/branches.md"
+      ],
+      "expected_kinds": [
+        "merge",
+        "versioning"
+      ]
+    }
+  ]
+}

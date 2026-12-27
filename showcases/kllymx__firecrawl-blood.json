@@ -1,0 +1,79 @@
+{
+  "schema": "frigg.repo_showcase.v1",
+  "repo_slug": "kllymx/firecrawl-blood",
+  "repo_url": "https://github.com/kllymx/firecrawl-blood",
+  "language_family": "blood-application",
+  "source_profile": "blood-application",
+  "notes": [
+    "This file is a public showcase catalog, not a full replay packet.",
+    "A good answer can be a ranked file list or a source-backed summary that cites matching paths.",
+    "Expected paths were chosen by reading commit c1fb66e18eff123d9f4d37de294614c0aabebdd1."
+  ],
+  "cases": [
+    {
+      "case_id": "cli-entrypoint",
+      "question": "Where are the command line arguments parsed and the scrape, map and crawl commands run?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "main.blood"
+      ],
+      "expected_paths_should": [
+        "scrape.blood",
+        "crawl.blood",
+        "serve.blood"
+      ],
+      "expected_kinds": [
+        "entrypoints",
+        "cli"
+      ]
+    },
+    {
+      "case_id": "robots-and-crawl-frontier",
+      "question": "Where are robots.txt rules and sitemaps read during a crawl?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "crawl.blood"
+      ],
+      "expected_paths_should": [
+        "fcb_tests.blood",
+        "fetch.blood"
+      ],
+      "expected_kinds": [
+        "crawler"
+      ]
+    },
+    {
+      "case_id": "html-to-markdown",
+      "question": "Which files convert HTML to Markdown, and which tests cover it?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "html.blood",
+        "html_tests.blood"
+      ],
+      "expected_paths_should": [
+        "scrape.blood",
+        "links_tests.blood"
+      ],
+      "expected_kinds": [
+        "conversion",
+        "tests"
+      ]
+    },
+    {
+      "case_id": "charset-decoding",
+      "question": "Where is a page's character encoding detected and decoded?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "charset.blood"
+      ],
+      "expected_paths_should": [
+        "charset_tables.blood",
+        "fetch.blood",
+        "tools/mkcharsets.py"
+      ],
+      "expected_kinds": [
+        "encoding"
+      ]
+    }
+  ]
+}

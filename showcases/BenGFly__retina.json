@@ -1,0 +1,103 @@
+{
+  "schema": "frigg.repo_showcase.v1",
+  "repo_slug": "BenGFly/retina",
+  "repo_url": "https://github.com/BenGFly/retina",
+  "language_family": "blood-library",
+  "source_profile": "blood-library",
+  "notes": [
+    "This file is a public showcase catalog, not a full replay packet.",
+    "A good answer can be a ranked file list or a source-backed summary that cites matching paths.",
+    "Expected paths were chosen by reading commit f131d6615f0762b4f7fc7999925e65d26977a39c."
+  ],
+  "cases": [
+    {
+      "case_id": "render-a-frame",
+      "question": "Where does the render engine trace and develop one frame?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/motor/fotograma.blood",
+        "src/motor/render.blood"
+      ],
+      "expected_paths_should": [
+        "src/motor/envio.blood",
+        "src/motor/revela.blood",
+        "src/motor/limpia.blood"
+      ],
+      "expected_kinds": [
+        "rendering",
+        "gpu"
+      ]
+    },
+    {
+      "case_id": "glb-import",
+      "question": "Which files import GLB scenes with meshes, materials and animation?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/motor/glb.blood",
+        "src/motor/glb_mallas.blood",
+        "src/motor/glb_materiales.blood",
+        "src/motor/glb_animacion.blood"
+      ],
+      "expected_paths_should": [
+        "src/motor/glb_json.blood",
+        "src/motor/glb_datos.blood",
+        "src/motor/glb_luces.blood",
+        "src/motor/glb_tests.blood"
+      ],
+      "expected_kinds": [
+        "importer",
+        "gltf"
+      ]
+    },
+    {
+      "case_id": "vulkan-pipeline-cache",
+      "question": "Where is the Vulkan pipeline cache stored on disk, and which tests cover it?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/motor/cache_tuberias.blood",
+        "src/motor/cache_tuberias_tests.blood"
+      ],
+      "expected_paths_should": [
+        "src/motor/tuberias.blood"
+      ],
+      "expected_kinds": [
+        "cache",
+        "tests"
+      ]
+    },
+    {
+      "case_id": "c-abi",
+      "question": "Which files define the C ABI for hosts that are not written in Blood?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/motor/c_api.blood"
+      ],
+      "expected_paths_should": [
+        "src/motor/c_api_tests.blood",
+        "c_api/example.c",
+        "c_api/check.c"
+      ],
+      "expected_kinds": [
+        "ffi",
+        "c-api"
+      ]
+    },
+    {
+      "case_id": "fur-and-hair",
+      "question": "Where are hair and fur strands built and intersected?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/motor/pelo.blood",
+        "src/motor/paso_pelo.blood"
+      ],
+      "expected_paths_should": [
+        "src/motor/pelo_tests.blood",
+        "src/motor/comprueba_pelo.blood"
+      ],
+      "expected_kinds": [
+        "geometry",
+        "hair"
+      ]
+    }
+  ]
+}

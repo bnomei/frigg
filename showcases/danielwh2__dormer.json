@@ -1,0 +1,88 @@
+{
+  "schema": "frigg.repo_showcase.v1",
+  "repo_slug": "danielwh2/dormer",
+  "repo_url": "https://github.com/danielwh2/dormer",
+  "language_family": "blood-application",
+  "source_profile": "blood-application",
+  "notes": [
+    "This file is a public showcase catalog, not a full replay packet.",
+    "A good answer can be a ranked file list or a source-backed summary that cites matching paths.",
+    "Expected paths were chosen by reading commit 79d4fdf30af306a498016826011afeba841ef371."
+  ],
+  "cases": [
+    {
+      "case_id": "workspace-members",
+      "question": "Which Blood packages make up the dormer workspace?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "workspace.blood",
+        "cli/package.blood",
+        "runtime/package.blood"
+      ],
+      "expected_paths_should": [
+        "web/package.blood",
+        "media/package.blood",
+        "scene/package.blood",
+        "registry/package.blood",
+        "contract/package.blood",
+        "cabi/package.blood"
+      ],
+      "expected_kinds": [
+        "manifests",
+        "workspace"
+      ]
+    },
+    {
+      "case_id": "cli-commands",
+      "question": "Where does the dormer command line start and run check, debug and render?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "cli/main.blood",
+        "cli/check.blood",
+        "cli/debug.blood",
+        "cli/render.blood"
+      ],
+      "expected_paths_should": [
+        "cli/replay.blood"
+      ],
+      "expected_kinds": [
+        "entrypoints",
+        "cli"
+      ]
+    },
+    {
+      "case_id": "mcp-requests",
+      "question": "Where are MCP JSON-RPC requests handled and dispatched to tools?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "runtime/mcp.blood",
+        "runtime/kit.blood"
+      ],
+      "expected_paths_should": [
+        "registry/registry.blood",
+        "runtime/mcp_tests.blood"
+      ],
+      "expected_kinds": [
+        "mcp",
+        "dispatch"
+      ]
+    },
+    {
+      "case_id": "tool-contract-validation",
+      "question": "Where is a tool's schema built and its arguments validated?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "contract/tool.blood"
+      ],
+      "expected_paths_should": [
+        "contract/tool_tests.blood",
+        "registry/registry.blood",
+        "web/tools.blood"
+      ],
+      "expected_kinds": [
+        "schema",
+        "validation"
+      ]
+    }
+  ]
+}

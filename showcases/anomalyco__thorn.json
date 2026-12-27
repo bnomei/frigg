@@ -1,0 +1,100 @@
+{
+  "schema": "frigg.repo_showcase.v1",
+  "repo_slug": "anomalyco/thorn",
+  "repo_url": "https://github.com/anomalyco/thorn",
+  "language_family": "blood-application",
+  "source_profile": "blood-application",
+  "notes": [
+    "This file is a public showcase catalog, not a full replay packet.",
+    "A good answer can be a ranked file list or a source-backed summary that cites matching paths.",
+    "Expected paths were chosen by reading commit 09cbc7b63f8d21a33768423d40206fd404f372fa."
+  ],
+  "cases": [
+    {
+      "case_id": "cli-entrypoint",
+      "question": "Where does the thorn command line start and render its results?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "cli/main.blood",
+        "cli/render.blood"
+      ],
+      "expected_paths_should": [
+        "cli/ui.blood",
+        "cli/package.blood"
+      ],
+      "expected_kinds": [
+        "entrypoints",
+        "cli"
+      ]
+    },
+    {
+      "case_id": "lock-resolution",
+      "question": "Where are package versions resolved and written to thorn.lock?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/resolve.blood",
+        "src/catalog.blood"
+      ],
+      "expected_paths_should": [
+        "src/registry.blood",
+        "src/source.blood",
+        "src/link.blood"
+      ],
+      "expected_kinds": [
+        "resolver",
+        "lockfile"
+      ]
+    },
+    {
+      "case_id": "build-execution",
+      "question": "Which files schedule build steps and run them in a sandbox?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/scheduler.blood",
+        "src/runner.blood",
+        "src/execute.blood"
+      ],
+      "expected_paths_should": [
+        "src/direct.blood",
+        "src/cache.blood"
+      ],
+      "expected_kinds": [
+        "scheduler",
+        "execution"
+      ]
+    },
+    {
+      "case_id": "garbage-collection",
+      "question": "Where does thorn collect unused store outputs?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/gc.blood"
+      ],
+      "expected_paths_should": [
+        "tests/gc.sh",
+        "src/profile.blood"
+      ],
+      "expected_kinds": [
+        "store",
+        "gc"
+      ]
+    },
+    {
+      "case_id": "embedding-api",
+      "question": "Which files define the library API for a host that embeds thorn, and show how to use it?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/api.blood",
+        "examples/embed/app/main.blood"
+      ],
+      "expected_paths_should": [
+        "tests/embedding/main.blood",
+        "LIBRARY.md"
+      ],
+      "expected_kinds": [
+        "library",
+        "examples"
+      ]
+    }
+  ]
+}

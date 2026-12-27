@@ -1,0 +1,149 @@
+{
+  "schema": "frigg.repo_showcase.v1",
+  "repo_slug": "anomalyco/blood",
+  "repo_url": "https://github.com/anomalyco/blood",
+  "language_family": "blood-compiler",
+  "source_profile": "blood-compiler",
+  "notes": [
+    "This file is a public showcase catalog, not a full replay packet.",
+    "A good answer can be a ranked file list or a source-backed summary that cites matching paths.",
+    "Expected paths were chosen by reading commit a063899b551315d6c1f7d45cb735c668f032b554."
+  ],
+  "cases": [
+    {
+      "case_id": "language-server-navigation",
+      "question": "Where does the blood language server handle hover, go to definition and document symbol requests?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "compiler/drive/lsp/handlers.blood",
+        "compiler/drive/lsp/nav.blood",
+        "compiler/drive/lsp/index.blood"
+      ],
+      "expected_paths_should": [
+        "compiler/drive/lsp/state.blood",
+        "compiler/drive/lsp/implicit.blood"
+      ],
+      "expected_kinds": [
+        "language-server",
+        "navigation"
+      ]
+    },
+    {
+      "case_id": "driver-entrypoint-and-verbs",
+      "question": "Where does the blood command line driver start, and where are its verbs and flags parsed?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "compiler/drive/cli.blood",
+        "compiler/drive/cli_parse.blood"
+      ],
+      "expected_paths_should": [
+        "package.blood",
+        "compiler/drive/cli_guide.blood"
+      ],
+      "expected_kinds": [
+        "entrypoints",
+        "cli"
+      ]
+    },
+    {
+      "case_id": "ownership-and-loan-checking",
+      "question": "Which compiler files check ownership, loans and liveness of moved values?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "compiler/own/check.blood",
+        "compiler/own/flow.blood",
+        "compiler/own/live.blood"
+      ],
+      "expected_paths_should": [
+        "compiler/own/mode.blood",
+        "compiler/own/plan.blood",
+        "compiler/own/crossing.blood",
+        "compiler/own/types.blood",
+        "compiler/own/diag.blood"
+      ],
+      "expected_kinds": [
+        "compiler-pass",
+        "ownership"
+      ]
+    },
+    {
+      "case_id": "lint-rules",
+      "question": "Where are the blood lint rules implemented?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "compiler/lint/rules.blood",
+        "compiler/lint/walk_rules.blood",
+        "compiler/lint/idiom_rules.blood",
+        "compiler/lint/perf_rules.blood",
+        "compiler/lint/copy_rules.blood"
+      ],
+      "expected_paths_should": [
+        "compiler/lint/types.blood",
+        "compiler/lint/std_naming.blood",
+        "compiler/lint/ask.blood"
+      ],
+      "expected_kinds": [
+        "lint",
+        "rules"
+      ]
+    },
+    {
+      "case_id": "http-client-layers",
+      "question": "Which layers of the http client add retries, redirects, cookies and bearer tokens?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "pkg/http/client/layers.blood",
+        "pkg/http/client/retry.blood",
+        "pkg/http/client/redirect.blood"
+      ],
+      "expected_paths_should": [
+        "pkg/http/client/cookie_jar.blood",
+        "pkg/http/client/service.blood",
+        "pkg/http/client_layers_tests.blood"
+      ],
+      "expected_kinds": [
+        "layers",
+        "http-client"
+      ]
+    },
+    {
+      "case_id": "pattern-match-tests",
+      "question": "Which tests cover checking of match patterns and pattern guards?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "compiler/check/pattern_tests.blood",
+        "compiler/check/pattern_guard_tests.blood",
+        "compiler/check/pattern_bare_tests.blood",
+        "compiler/check/const_pattern_tests.blood"
+      ],
+      "expected_paths_should": [
+        "compiler/check/pattern.blood",
+        "compiler/check/match_useful_ctor_tests.blood",
+        "compiler/check/pat_guard_method_tests.blood"
+      ],
+      "expected_kinds": [
+        "tests",
+        "compiler-pass"
+      ]
+    },
+    {
+      "case_id": "bgrep-search-engine",
+      "question": "How does bgrep choose a prefilter and search files?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "apps/bgrep/prefilter.blood",
+        "apps/bgrep/engine.blood",
+        "apps/bgrep/search.blood"
+      ],
+      "expected_paths_should": [
+        "apps/bgrep/main.blood",
+        "apps/bgrep/pattern.blood",
+        "apps/bgrep/fragments.blood"
+      ],
+      "expected_kinds": [
+        "application",
+        "search"
+      ]
+    }
+  ]
+}

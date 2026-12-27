@@ -1,0 +1,98 @@
+{
+  "schema": "frigg.repo_showcase.v1",
+  "repo_slug": "orhun/batatui",
+  "repo_url": "https://github.com/orhun/batatui",
+  "language_family": "blood-library",
+  "source_profile": "blood-library",
+  "notes": [
+    "This file is a public showcase catalog, not a full replay packet.",
+    "A good answer can be a ranked file list or a source-backed summary that cites matching paths.",
+    "Expected paths were chosen by reading commit 148b86ce2f21cf4f38402358762f7bb8d625d682."
+  ],
+  "cases": [
+    {
+      "case_id": "backend-and-terminal",
+      "question": "Which files define the terminal backend trait and draw completed frames?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/backend.blood",
+        "src/terminal.blood"
+      ],
+      "expected_paths_should": [
+        "src/core.blood",
+        "src/event.blood"
+      ],
+      "expected_kinds": [
+        "terminal",
+        "backend"
+      ]
+    },
+    {
+      "case_id": "layout-constraints",
+      "question": "Where are layout constraints solved into rectangles?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/layout.blood"
+      ],
+      "expected_paths_should": [
+        "src/core.blood",
+        "src/apps/app_layout.blood"
+      ],
+      "expected_kinds": [
+        "layout"
+      ]
+    },
+    {
+      "case_id": "widgets",
+      "question": "Which files implement the chart, gauge and calendar widgets?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/widgets/chart.blood",
+        "src/widgets/gauge.blood",
+        "src/widgets/calendar.blood"
+      ],
+      "expected_paths_should": [
+        "src/widget.blood",
+        "src/widgets/barchart.blood",
+        "src/widgets/canvas.blood"
+      ],
+      "expected_kinds": [
+        "widgets"
+      ]
+    },
+    {
+      "case_id": "keyboard-and-mouse-events",
+      "question": "Where are keyboard and mouse escape sequences decoded into events?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/event.blood"
+      ],
+      "expected_paths_should": [
+        "src/apps/app_input.blood",
+        "src/apps/app_pointer.blood"
+      ],
+      "expected_kinds": [
+        "events",
+        "input"
+      ]
+    },
+    {
+      "case_id": "application-entrypoint",
+      "question": "Where does batatui start and choose which example to run?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/main.blood",
+        "src/examples.blood"
+      ],
+      "expected_paths_should": [
+        "src/apps/apps.blood",
+        "src/gallery.blood",
+        "package.blood"
+      ],
+      "expected_kinds": [
+        "entrypoints",
+        "examples"
+      ]
+    }
+  ]
+}

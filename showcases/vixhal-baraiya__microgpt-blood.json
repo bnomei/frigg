@@ -1,0 +1,59 @@
+{
+  "schema": "frigg.repo_showcase.v1",
+  "repo_slug": "vixhal-baraiya/microgpt-blood",
+  "repo_url": "https://github.com/vixhal-baraiya/microgpt-blood",
+  "language_family": "blood-application",
+  "source_profile": "blood-application",
+  "notes": [
+    "This file is a public showcase catalog, not a full replay packet.",
+    "A good answer can be a ranked file list or a source-backed summary that cites matching paths.",
+    "Expected paths were chosen by reading commit 4047c5838a7f32e91960b852d9f0c366e0990090."
+  ],
+  "cases": [
+    {
+      "case_id": "training-loop",
+      "question": "Where are the forward pass, backward pass and Adam step of the model implemented?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/microgpt.blood"
+      ],
+      "expected_paths_should": [
+        "src/microgpt_tests.blood",
+        "docs/PERFORMANCE.md"
+      ],
+      "expected_kinds": [
+        "training",
+        "model"
+      ]
+    },
+    {
+      "case_id": "tests",
+      "question": "Which tests check the gradients and the tokenizer?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/microgpt_tests.blood"
+      ],
+      "expected_paths_should": [
+        "src/microgpt.blood"
+      ],
+      "expected_kinds": [
+        "tests"
+      ]
+    },
+    {
+      "case_id": "package-manifest",
+      "question": "Which file declares the package name and entry point?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "package.blood"
+      ],
+      "expected_paths_should": [
+        "src/microgpt.blood"
+      ],
+      "expected_kinds": [
+        "manifest",
+        "entrypoints"
+      ]
+    }
+  ]
+}

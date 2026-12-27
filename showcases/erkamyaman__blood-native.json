@@ -1,0 +1,108 @@
+{
+  "schema": "frigg.repo_showcase.v1",
+  "repo_slug": "erkamyaman/blood-native",
+  "repo_url": "https://github.com/erkamyaman/blood-native",
+  "language_family": "blood-library",
+  "source_profile": "blood-library",
+  "notes": [
+    "This file is a public showcase catalog, not a full replay packet.",
+    "A good answer can be a ranked file list or a source-backed summary that cites matching paths.",
+    "Expected paths were chosen by reading commit 5d12d4aae4c104e0119b6994dc349aadd0926454."
+  ],
+  "cases": [
+    {
+      "case_id": "runtime-event-loop",
+      "question": "Where does the blood native runtime step state and handle events from the phone?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "blood/native/runtime.blood",
+        "blood/native/events.blood"
+      ],
+      "expected_paths_should": [
+        "blood/native/view.blood",
+        "blood/native/cmds.blood",
+        "blood/native/wire.blood"
+      ],
+      "expected_kinds": [
+        "runtime",
+        "events"
+      ]
+    },
+    {
+      "case_id": "navigation-and-tabs",
+      "question": "Which files implement stack navigation, sheets and tab bars?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "blood/native/nav.blood",
+        "blood/native/tabs.blood"
+      ],
+      "expected_paths_should": [
+        "blood/native/nav_tests.blood",
+        "blood/native/tabs_tests.blood"
+      ],
+      "expected_kinds": [
+        "navigation",
+        "ui"
+      ]
+    },
+    {
+      "case_id": "list-scrolling",
+      "question": "How do long lists decide which rows to draw while scrolling?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "blood/native/list.blood",
+        "blood/native/feed.blood",
+        "blood/native/rows.blood"
+      ],
+      "expected_paths_should": [
+        "blood/native/jump.blood",
+        "blood/native/list_tests.blood",
+        "blood/native/feed_tests.blood"
+      ],
+      "expected_kinds": [
+        "lists",
+        "scrolling"
+      ]
+    },
+    {
+      "case_id": "record-and-replay",
+      "question": "Where are taps recorded and replayed, and which tests cover the recorder?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "blood/native/recorder.blood",
+        "blood/native/recorder_tests.blood"
+      ],
+      "expected_paths_should": [
+        "blood/native/capture.blood",
+        "blood/native/capture_tests.blood",
+        "blood/native/record_path_tests.blood"
+      ],
+      "expected_kinds": [
+        "recorder",
+        "tests"
+      ]
+    },
+    {
+      "case_id": "example-apps",
+      "question": "Which files are the entry points of the example apps?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "examples/counter/src/main.blood",
+        "examples/news/src/main.blood",
+        "examples/pint/src/main.blood",
+        "examples/tour/src/main.blood"
+      ],
+      "expected_paths_should": [
+        "examples/power/src/main.blood",
+        "examples/replay/src/main.blood",
+        "examples/speed/src/main.blood",
+        "examples/automatic/src/main.blood",
+        "examples/bench/src/main.blood"
+      ],
+      "expected_kinds": [
+        "examples",
+        "entrypoints"
+      ]
+    }
+  ]
+}
