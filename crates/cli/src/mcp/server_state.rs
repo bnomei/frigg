@@ -607,6 +607,241 @@ fn now_unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Execution summary for `search_symbol`, including corpus diagnostics and effective limit.
+pub(crate) struct SearchSymbolExecution {
+    pub result: Result<Json<SearchSymbolResponse>, ErrorData>,
+    pub scoped_repository_ids: Vec<String>,
+    pub diagnostics_count: usize,
+    pub manifest_walk_diagnostics_count: usize,
+    pub manifest_read_diagnostics_count: usize,
+    pub symbol_extraction_diagnostics_count: usize,
+    pub effective_limit: Option<usize>,
+}
+
+/// Symbol match after navigation-aware rank, path-class rank, and context rank are assigned.
+#[derive(Debug, Clone)]
+pub(crate) struct RankedSymbolMatch {
+    pub rank: u8,
+    pub path_class_rank: u8,
+    pub context_rank: u8,
+    pub matched: SymbolMatch,
+}
+
+/// Execution summary for `find_references`, including precise and source fallback budgets.
+#[allow(dead_code)]
+pub(crate) struct FindReferencesExecution {
+    pub result: Result<Json<FindReferencesResponse>, ErrorData>,
+    pub provenance_result: Result<(), ErrorData>,
+    pub scoped_repository_ids: Vec<String>,
+    pub total_matches: usize,
+    pub selected_symbol_id: Option<String>,
+    pub selected_precise_symbol: Option<String>,
+    pub resolution_precision: Option<String>,
+    pub resolution_source: Option<String>,
+    pub diagnostics_count: usize,
+    pub manifest_walk_diagnostics_count: usize,
+    pub manifest_read_diagnostics_count: usize,
+    pub symbol_extraction_diagnostics_count: usize,
+    pub source_read_diagnostics_count: usize,
+    pub precise_artifacts_discovered: usize,
+    pub precise_artifacts_discovered_bytes: u64,
+    pub precise_artifacts_ingested: usize,
+    pub precise_artifacts_ingested_bytes: u64,
+    pub precise_artifacts_failed: usize,
+    pub precise_artifacts_failed_bytes: u64,
+    pub precise_reference_count: usize,
+    pub source_files_discovered: usize,
+    pub source_files_loaded: usize,
+    pub source_bytes_loaded: u64,
+    pub effective_limit: Option<usize>,
+}
+
+/// One failed precise-artifact candidate retained for user-facing ingest diagnostics.
+#[derive(Debug, Clone)]
+pub(crate) struct PreciseArtifactFailureSample {
+    pub artifact_label: String,
+    pub stage: String,
+    pub detail: String,
+}
+
+/// Precise-artifact discovery and ingest counters collected during graph build.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PreciseIngestStats {
+    pub candidate_directories: Vec<String>,
+    pub discovered_artifacts: Vec<String>,
+    pub artifacts_discovered: usize,
+    pub artifacts_discovered_bytes: u64,
+    pub artifacts_ingested: usize,
+    pub artifacts_ingested_bytes: u64,
+    pub artifacts_failed: usize,
+    pub artifacts_failed_bytes: u64,
+    pub failed_artifacts: Vec<PreciseArtifactFailureSample>,
+}
+
+/// Resource ceilings that keep reference search bounded across SCIP artifacts and source fallback.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FindReferencesResourceBudgets {
+    pub scip_max_artifacts: usize,
+    pub scip_max_artifact_bytes: usize,
+    pub scip_max_total_bytes: usize,
+    pub scip_max_documents_per_artifact: usize,
+    pub scip_max_elapsed_ms: u64,
+    pub source_max_files: usize,
+    pub source_max_file_bytes: usize,
+    pub source_max_total_bytes: usize,
+    pub source_max_elapsed_ms: u64,
+}
+
+/// Cache key for one ingested precise symbol graph.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct PreciseGraphCacheKey {
+    pub repository_id: String,
+    pub scip_signature: String,
+    pub corpus_signature: String,
+}
+
+/// Cached precise graph with ingest stats and artifact discovery metadata.
+#[derive(Debug, Clone)]
+pub(crate) struct CachedPreciseGraph {
+    pub graph: Arc<SymbolGraph>,
+    pub ingest_stats: PreciseIngestStats,
+    pub corpus_signature: String,
+    pub discovery: ScipArtifactDiscovery,
+    pub coverage_mode: PreciseCoverageMode,
+}
+
+/// How completely precise artifacts cover navigation for one repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PreciseCoverageMode {
+    Full,
+    Partial,
+    None,
+}
+
+impl PreciseCoverageMode {
+    /// Wire-stable coverage label (`full` / `partial` / `none`).
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Partial => "partial",
+            Self::None => "none",
+        }
+    }
+}
+
+/// Stable file metadata digest for a discovered SCIP artifact candidate.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ScipArtifactDigest {
+    pub path: PathBuf,
+    pub format: ScipArtifactFormat,
+    pub size_bytes: u64,
+    pub mtime_ns: Option<u64>,
+}
+
+/// Discovered SCIP artifact and candidate-directory digests for precise ingest.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ScipArtifactDiscovery {
+    pub candidate_directories: Vec<String>,
+    pub candidate_directory_digests: Vec<ScipCandidateDirectoryDigest>,
+    pub artifact_digests: Vec<ScipArtifactDigest>,
+}
+
+/// Stable existence and freshness digest for a directory probed during SCIP discovery.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ScipCandidateDirectoryDigest {
+    pub path: PathBuf,
+    pub exists: bool,
+    pub mtime_ns: Option<u64>,
+}
+
+/// On-disk encoding supported for SCIP precise-artifact ingest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ScipArtifactFormat {
+    Json,
+    Protobuf,
+}
+
+impl ScipArtifactFormat {
+    /// Infers encoding from extension (`.json` or `.scip`); unknown extensions yield `None`.
+    pub(crate) fn from_path(path: &Path) -> Option<Self> {
+        match path.extension().and_then(|ext| ext.to_str()) {
+            Some("json") => Some(Self::Json),
+            Some("scip") => Some(Self::Protobuf),
+            _ => None,
+        }
+    }
+
+    /// Wire-stable format label for discovery digests.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Json => "json",
+            Self::Protobuf => "protobuf",
+        }
+    }
+}
+
+/// Small deterministic FNV-style hasher used for cache signatures that must not vary by process.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DeterministicSignatureHasher {
+    state: u64,
+}
+
+impl DeterministicSignatureHasher {
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+    /// Starts a new FNV-1a hash from the fixed offset basis.
+    pub(crate) fn new() -> Self {
+        Self {
+            state: Self::OFFSET_BASIS,
+        }
+    }
+
+    /// Mixes raw bytes into the running signature.
+    pub(crate) fn write_bytes(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.state ^= u64::from(*byte);
+            self.state = self.state.wrapping_mul(Self::FNV_PRIME);
+        }
+    }
+
+    /// Field delimiter so adjacent string/u64 writes cannot collide.
+    pub(crate) fn write_separator(&mut self) {
+        self.write_bytes(&[0xff]);
+    }
+
+    /// Writes a UTF-8 string followed by the field separator.
+    pub(crate) fn write_str(&mut self, value: &str) {
+        self.write_bytes(value.as_bytes());
+        self.write_separator();
+    }
+
+    /// Writes a little-endian u64 followed by the field separator.
+    pub(crate) fn write_u64(&mut self, value: u64) {
+        self.write_bytes(&value.to_le_bytes());
+        self.write_separator();
+    }
+
+    /// Tagged optional u64 so `None` and `Some(0)` remain distinct.
+    pub(crate) fn write_optional_u64(&mut self, value: Option<u64>) {
+        match value {
+            Some(value) => {
+                self.write_bytes(&[1]);
+                self.write_u64(value);
+            }
+            None => {
+                self.write_bytes(&[0]);
+                self.write_separator();
+            }
+        }
+    }
+
+    /// Final 16-character lowercase hex digest of the running state.
+    pub(crate) fn finish_hex(self) -> String {
+        format!("{:016x}", self.state)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -897,240 +1132,5 @@ mod tests {
             recent[0].detail.as_deref(),
             Some("failed to spawn precise prewarm thread: unavailable")
         );
-    }
-}
-
-/// Execution summary for `search_symbol`, including corpus diagnostics and effective limit.
-pub(crate) struct SearchSymbolExecution {
-    pub result: Result<Json<SearchSymbolResponse>, ErrorData>,
-    pub scoped_repository_ids: Vec<String>,
-    pub diagnostics_count: usize,
-    pub manifest_walk_diagnostics_count: usize,
-    pub manifest_read_diagnostics_count: usize,
-    pub symbol_extraction_diagnostics_count: usize,
-    pub effective_limit: Option<usize>,
-}
-
-/// Symbol match after navigation-aware rank, path-class rank, and context rank are assigned.
-#[derive(Debug, Clone)]
-pub(crate) struct RankedSymbolMatch {
-    pub rank: u8,
-    pub path_class_rank: u8,
-    pub context_rank: u8,
-    pub matched: SymbolMatch,
-}
-
-/// Execution summary for `find_references`, including precise and source fallback budgets.
-#[allow(dead_code)]
-pub(crate) struct FindReferencesExecution {
-    pub result: Result<Json<FindReferencesResponse>, ErrorData>,
-    pub provenance_result: Result<(), ErrorData>,
-    pub scoped_repository_ids: Vec<String>,
-    pub total_matches: usize,
-    pub selected_symbol_id: Option<String>,
-    pub selected_precise_symbol: Option<String>,
-    pub resolution_precision: Option<String>,
-    pub resolution_source: Option<String>,
-    pub diagnostics_count: usize,
-    pub manifest_walk_diagnostics_count: usize,
-    pub manifest_read_diagnostics_count: usize,
-    pub symbol_extraction_diagnostics_count: usize,
-    pub source_read_diagnostics_count: usize,
-    pub precise_artifacts_discovered: usize,
-    pub precise_artifacts_discovered_bytes: u64,
-    pub precise_artifacts_ingested: usize,
-    pub precise_artifacts_ingested_bytes: u64,
-    pub precise_artifacts_failed: usize,
-    pub precise_artifacts_failed_bytes: u64,
-    pub precise_reference_count: usize,
-    pub source_files_discovered: usize,
-    pub source_files_loaded: usize,
-    pub source_bytes_loaded: u64,
-    pub effective_limit: Option<usize>,
-}
-
-/// One failed precise-artifact candidate retained for user-facing ingest diagnostics.
-#[derive(Debug, Clone)]
-pub(crate) struct PreciseArtifactFailureSample {
-    pub artifact_label: String,
-    pub stage: String,
-    pub detail: String,
-}
-
-/// Precise-artifact discovery and ingest counters collected during graph build.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct PreciseIngestStats {
-    pub candidate_directories: Vec<String>,
-    pub discovered_artifacts: Vec<String>,
-    pub artifacts_discovered: usize,
-    pub artifacts_discovered_bytes: u64,
-    pub artifacts_ingested: usize,
-    pub artifacts_ingested_bytes: u64,
-    pub artifacts_failed: usize,
-    pub artifacts_failed_bytes: u64,
-    pub failed_artifacts: Vec<PreciseArtifactFailureSample>,
-}
-
-/// Resource ceilings that keep reference search bounded across SCIP artifacts and source fallback.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct FindReferencesResourceBudgets {
-    pub scip_max_artifacts: usize,
-    pub scip_max_artifact_bytes: usize,
-    pub scip_max_total_bytes: usize,
-    pub scip_max_documents_per_artifact: usize,
-    pub scip_max_elapsed_ms: u64,
-    pub source_max_files: usize,
-    pub source_max_file_bytes: usize,
-    pub source_max_total_bytes: usize,
-    pub source_max_elapsed_ms: u64,
-}
-
-/// Cache key for one ingested precise symbol graph.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct PreciseGraphCacheKey {
-    pub repository_id: String,
-    pub scip_signature: String,
-    pub corpus_signature: String,
-}
-
-/// Cached precise graph with ingest stats and artifact discovery metadata.
-#[derive(Debug, Clone)]
-pub(crate) struct CachedPreciseGraph {
-    pub graph: Arc<SymbolGraph>,
-    pub ingest_stats: PreciseIngestStats,
-    pub corpus_signature: String,
-    pub discovery: ScipArtifactDiscovery,
-    pub coverage_mode: PreciseCoverageMode,
-}
-
-/// How completely precise artifacts cover navigation for one repository.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PreciseCoverageMode {
-    Full,
-    Partial,
-    None,
-}
-
-impl PreciseCoverageMode {
-    /// Wire-stable coverage label (`full` / `partial` / `none`).
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Full => "full",
-            Self::Partial => "partial",
-            Self::None => "none",
-        }
-    }
-}
-
-/// Stable file metadata digest for a discovered SCIP artifact candidate.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct ScipArtifactDigest {
-    pub path: PathBuf,
-    pub format: ScipArtifactFormat,
-    pub size_bytes: u64,
-    pub mtime_ns: Option<u64>,
-}
-
-/// Discovered SCIP artifact and candidate-directory digests for precise ingest.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct ScipArtifactDiscovery {
-    pub candidate_directories: Vec<String>,
-    pub candidate_directory_digests: Vec<ScipCandidateDirectoryDigest>,
-    pub artifact_digests: Vec<ScipArtifactDigest>,
-}
-
-/// Stable existence and freshness digest for a directory probed during SCIP discovery.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct ScipCandidateDirectoryDigest {
-    pub path: PathBuf,
-    pub exists: bool,
-    pub mtime_ns: Option<u64>,
-}
-
-/// On-disk encoding supported for SCIP precise-artifact ingest.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum ScipArtifactFormat {
-    Json,
-    Protobuf,
-}
-
-impl ScipArtifactFormat {
-    /// Infers encoding from extension (`.json` or `.scip`); unknown extensions yield `None`.
-    pub(crate) fn from_path(path: &Path) -> Option<Self> {
-        match path.extension().and_then(|ext| ext.to_str()) {
-            Some("json") => Some(Self::Json),
-            Some("scip") => Some(Self::Protobuf),
-            _ => None,
-        }
-    }
-
-    /// Wire-stable format label for discovery digests.
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Json => "json",
-            Self::Protobuf => "protobuf",
-        }
-    }
-}
-
-/// Small deterministic FNV-style hasher used for cache signatures that must not vary by process.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct DeterministicSignatureHasher {
-    state: u64,
-}
-
-impl DeterministicSignatureHasher {
-    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-
-    /// Starts a new FNV-1a hash from the fixed offset basis.
-    pub(crate) fn new() -> Self {
-        Self {
-            state: Self::OFFSET_BASIS,
-        }
-    }
-
-    /// Mixes raw bytes into the running signature.
-    pub(crate) fn write_bytes(&mut self, bytes: &[u8]) {
-        for byte in bytes {
-            self.state ^= u64::from(*byte);
-            self.state = self.state.wrapping_mul(Self::FNV_PRIME);
-        }
-    }
-
-    /// Field delimiter so adjacent string/u64 writes cannot collide.
-    pub(crate) fn write_separator(&mut self) {
-        self.write_bytes(&[0xff]);
-    }
-
-    /// Writes a UTF-8 string followed by the field separator.
-    pub(crate) fn write_str(&mut self, value: &str) {
-        self.write_bytes(value.as_bytes());
-        self.write_separator();
-    }
-
-    /// Writes a little-endian u64 followed by the field separator.
-    pub(crate) fn write_u64(&mut self, value: u64) {
-        self.write_bytes(&value.to_le_bytes());
-        self.write_separator();
-    }
-
-    /// Tagged optional u64 so `None` and `Some(0)` remain distinct.
-    pub(crate) fn write_optional_u64(&mut self, value: Option<u64>) {
-        match value {
-            Some(value) => {
-                self.write_bytes(&[1]);
-                self.write_u64(value);
-            }
-            None => {
-                self.write_bytes(&[0]);
-                self.write_separator();
-            }
-        }
-    }
-
-    /// Final 16-character lowercase hex digest of the running state.
-    pub(crate) fn finish_hex(self) -> String {
-        format!("{:016x}", self.state)
     }
 }

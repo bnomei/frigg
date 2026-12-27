@@ -578,7 +578,7 @@ pub(crate) enum SkillProvider {
 mod tests {
     #![allow(clippy::panic)]
 
-    use std::path::PathBuf;
+    use std::path::Path;
 
     use clap::Parser;
 
@@ -602,7 +602,7 @@ mod tests {
             make.command,
             Some(Command::Cache {
                 action: CacheAction::Make { archive }
-            }) if archive == PathBuf::from("frigg-cache.zip")
+            }) if archive == Path::new("frigg-cache.zip")
         ));
 
         let load =
@@ -611,7 +611,7 @@ mod tests {
             load.command,
             Some(Command::Cache {
                 action: CacheAction::Load { archive }
-            }) if archive == PathBuf::from("frigg-cache.zip")
+            }) if archive == Path::new("frigg-cache.zip")
         ));
     }
 
@@ -623,7 +623,7 @@ mod tests {
             cli.command,
             Some(Command::Cache {
                 action: CacheAction::Make { archive }
-            }) if archive == PathBuf::from("custom.zip")
+            }) if archive == Path::new("custom.zip")
         ));
         assert!(Cli::try_parse_from(["frigg", "cache", "make", "--output", "custom.zip"]).is_err());
     }

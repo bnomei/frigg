@@ -248,7 +248,7 @@ pub(in crate::searcher) fn is_typescript_runtime_module_index_path(path: &str) -
     }
 
     let path_tokens = hybrid_identifier_tokens(&normalized);
-    if path_tokens.iter().any(|token| {
+    !path_tokens.iter().any(|token| {
         matches!(
             token.as_str(),
             "bench"
@@ -266,11 +266,7 @@ pub(in crate::searcher) fn is_typescript_runtime_module_index_path(path: &str) -
                 | "test"
                 | "tests"
         )
-    }) {
-        return false;
-    }
-
-    true
+    })
 }
 
 pub(in crate::searcher) fn is_go_entrypoint_runtime_path(path: &str) -> bool {
