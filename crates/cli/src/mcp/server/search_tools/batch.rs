@@ -254,13 +254,8 @@ impl FriggMcpServer {
                 .map(|action| action.order)
                 .max()
                 .map_or(0, |order| order.saturating_add(1));
-            let mut target_actions = top
-                .target_ref
-                .as_ref()
-                .filter(|target| self.target_is_semantically_resolvable(target))
-                .map_or_else(Vec::new, |target| {
-                    Self::target_follow_up_actions(Some(target))
-                });
+            let mut target_actions =
+                Self::target_follow_up_actions(self.first_resolvable_target(&top.target_ref, &[]));
             for (offset, action) in target_actions.iter_mut().enumerate() {
                 action.order = next_order.saturating_add(offset as u16);
             }

@@ -362,6 +362,7 @@ impl FriggMcpServer {
                         response,
                         params_for_blocking.response_mode,
                         Some(&params_for_blocking),
+                        &corpora,
                     )))
                 })();
 

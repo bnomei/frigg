@@ -77,27 +77,47 @@ impl FriggMcpServer {
         ]
     }
 
-    pub(super) fn target_is_semantically_resolvable(
+    /// First target that resolves to exactly one symbol. A corpus lookup reloads manifest metadata
+    /// and may rebuild the corpus, so each repository is fetched at most once for the whole result
+    /// page, and not at all when the caller already holds its corpus.
+    pub(super) fn first_resolvable_target<'a>(
         &self,
-        target: &crate::mcp::types::TargetRef,
-    ) -> bool {
-        let Ok(repository_id) = self.navigation_target_repository_hint(Some(target), None) else {
-            return false;
-        };
-        let Ok(corpora) = self.collect_repository_symbol_corpora(repository_id.as_deref()) else {
-            return false;
-        };
-        self.resolve_target_ref(&corpora, target).is_ok()
+        targets: impl IntoIterator<Item = &'a crate::mcp::types::TargetRef>,
+        held_corpora: &[Arc<RepositorySymbolCorpus>],
+    ) -> Option<&'a crate::mcp::types::TargetRef> {
+        let mut corpora_by_repository = held_corpora
+            .iter()
+            .map(|corpus| {
+                let repository_id = Some(corpus.repository_id.clone());
+                (repository_id, Some(vec![Arc::clone(corpus)]))
+            })
+            .collect::<BTreeMap<_, _>>();
+        let mut targets = targets
+            .into_iter()
+            .take_while(|_| !crate::mcp::search_work_should_stop());
+        targets.find(|target| {
+            let Ok(repository_id) = self.navigation_target_repository_hint(Some(target), None)
+            else {
+                return false;
+            };
+            corpora_by_repository
+                .entry(repository_id)
+                .or_insert_with_key(|repository_id| {
+                    self.collect_repository_symbol_corpora(repository_id.as_deref())
+                        .ok()
+                })
+                .as_ref()
+                .is_some_and(|corpora| self.resolve_target_ref(corpora, target).is_ok())
+        })
     }
 
     fn append_target_follow_up_actions<'a>(
         &self,
         recovery: &mut RecoveryFields,
         targets: impl IntoIterator<Item = &'a crate::mcp::types::TargetRef>,
+        held_corpora: &[Arc<RepositorySymbolCorpus>],
     ) {
-        let target = targets
-            .into_iter()
-            .find(|target| self.target_is_semantically_resolvable(target));
+        let target = self.first_resolvable_target(targets, held_corpora);
         let mut actions = std::mem::take(&mut recovery.next_actions);
         let next_order = actions
             .iter()
@@ -1257,6 +1277,7 @@ impl FriggMcpServer {
                 .matches
                 .iter()
                 .filter_map(|matched| matched.target_ref.as_ref()),
+            &[],
         );
         let (handle_scope, handle_expires) =
             Self::attach_handle_metadata(&response.result_handle, "search_text");
@@ -1516,6 +1537,7 @@ impl FriggMcpServer {
                 .matches
                 .iter()
                 .filter_map(|matched| matched.target_ref.as_ref()),
+            &[],
         );
         self.validate_recovery_actions(&mut response.recovery);
         response
@@ -1526,6 +1548,7 @@ impl FriggMcpServer {
         mut response: SearchSymbolResponse,
         response_mode: Option<ResponseMode>,
         params: Option<&SearchSymbolParams>,
+        held_corpora: &[Arc<RepositorySymbolCorpus>],
     ) -> SearchSymbolResponse {
         response.result_handle =
             self.assign_result_handle_for_symbol_matches("search_symbol", &mut response.matches);
@@ -1535,6 +1558,7 @@ impl FriggMcpServer {
                 .matches
                 .iter()
                 .filter_map(|matched| matched.target_ref.as_ref()),
+            held_corpora,
         );
         let (handle_scope, handle_expires) =
             Self::attach_handle_metadata(&response.result_handle, "search_symbol");
@@ -1656,6 +1680,7 @@ impl FriggMcpServer {
                 .matches
                 .iter()
                 .filter_map(|matched| matched.target_ref.as_ref()),
+            &[],
         );
         let (handle_scope, handle_expires) =
             Self::attach_handle_metadata(&response.result_handle, "find_references");
@@ -1697,6 +1722,7 @@ impl FriggMcpServer {
                 .matches
                 .iter()
                 .filter_map(|matched| matched.target_ref.as_ref()),
+            &[],
         );
         let (handle_scope, handle_expires) =
             Self::attach_handle_metadata(&response.result_handle, "go_to_definition");
@@ -1738,6 +1764,7 @@ impl FriggMcpServer {
                 .matches
                 .iter()
                 .filter_map(|matched| matched.target_ref.as_ref()),
+            &[],
         );
         if response.matches.is_empty() {
             let index = self.zero_hit_index_for_repositories(&[]);
@@ -1775,6 +1802,7 @@ impl FriggMcpServer {
                 .matches
                 .iter()
                 .filter_map(|matched| matched.target_ref.as_ref()),
+            &[],
         );
         if response.matches.is_empty() {
             let index = self.zero_hit_index_for_repositories(&[]);
@@ -1812,6 +1840,7 @@ impl FriggMcpServer {
                 .matches
                 .iter()
                 .filter_map(|matched| matched.target_ref.as_ref()),
+            &[],
         );
         if response.matches.is_empty() {
             let index = self.zero_hit_index_for_repositories(&[]);
@@ -1849,6 +1878,7 @@ impl FriggMcpServer {
                 .matches
                 .iter()
                 .filter_map(|matched| matched.target_ref.as_ref()),
+            &[],
         );
         response = response.with_provisional_honesty();
         if response.matches.is_empty() {
@@ -3027,6 +3057,7 @@ mod tests {
                 path_class: Some(SearchSymbolPathClass::Runtime),
                 ..Default::default()
             }),
+            &[],
         );
         assert!(!symbol.recovery.is_empty());
         let symbol_value = serde_json::to_value(&symbol).expect("serialize symbol");

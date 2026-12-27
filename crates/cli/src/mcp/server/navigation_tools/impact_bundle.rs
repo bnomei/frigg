@@ -238,6 +238,7 @@ impl FriggMcpServer {
                 },
                 params.response_mode,
                 None,
+                &[],
             )
         } else {
             self.search_symbol_impl(SearchSymbolParams {
