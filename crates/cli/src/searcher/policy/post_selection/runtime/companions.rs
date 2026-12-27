@@ -34,6 +34,7 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_surfa
     }
 
     let state = selection_guardrail_state(&matches, ctx);
+    let cluster_support = RuntimeClusterSupport::new(&matches, ctx);
     let query_wants_android_ui_surface = hybrid_query_has_kotlin_android_ui_terms(ctx.query_text);
     let surface_matches_query = |entry: &HybridRankedEvidence| {
         runtime_companion_surface_supports_query(entry, &state, ctx, query_wants_android_ui_surface)
@@ -62,7 +63,7 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_surfa
             runtime_companion_surface_guardrail_cmp(
                 &matches[*left],
                 &matches[*right],
-                &matches,
+                &cluster_support,
                 &state,
                 ctx,
             )
@@ -79,7 +80,7 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_surfa
         .filter(|entry| is_runtime_companion_surface_candidate_path(&entry.document.path))
         .filter(|entry| surface_matches_query(entry))
         .max_by(|left, right| {
-            runtime_companion_surface_guardrail_cmp(left, right, &matches, &state, ctx)
+            runtime_companion_surface_guardrail_cmp(left, right, &cluster_support, &state, ctx)
         })
         .cloned();
     let witness_candidate = ctx
@@ -95,7 +96,7 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_surfa
         .max_by(|left, right| selection_guardrail_cmp_from_hit(left, right, &state, ctx))
         .map(hybrid_ranked_evidence_from_witness_hit);
     let candidate = choose_best_candidate(grouped_candidate, witness_candidate, |left, right| {
-        runtime_companion_surface_guardrail_cmp(left, right, &matches, &state, ctx)
+        runtime_companion_surface_guardrail_cmp(left, right, &cluster_support, &state, ctx)
     });
     let should_promote = match (candidate.as_ref(), selected_best.as_ref()) {
         (Some(candidate), Some(selected_path)) => {
@@ -105,7 +106,11 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_surfa
 
             (candidate_has_rescue_signal && !selected_has_rescue_signal)
                 || runtime_companion_surface_guardrail_cmp(
-                    candidate, selected, &matches, &state, ctx,
+                    candidate,
+                    selected,
+                    &cluster_support,
+                    &state,
+                    ctx,
                 )
                 .is_gt()
                 || selection_guardrail_score(candidate, &state, ctx)
@@ -128,7 +133,7 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_surfa
             runtime_companion_surface_guardrail_cmp(
                 &matches[best_index],
                 &matches[lead_index],
-                &matches,
+                &cluster_support,
                 &state,
                 ctx,
             )

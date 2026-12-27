@@ -643,7 +643,7 @@ const WORKSPACE_SUBTREE_BOUNDARIES: &[&str] = &[
     "wrapper",
 ];
 
-pub(super) fn shared_leading_segments(left: &[String], right: &[String]) -> usize {
+fn shared_leading_segments(left: &[String], right: &[String]) -> usize {
     left.iter()
         .zip(right)
         .take_while(|(left, right)| left == right)

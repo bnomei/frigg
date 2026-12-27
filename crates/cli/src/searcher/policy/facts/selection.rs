@@ -8,9 +8,7 @@ use super::super::super::intent::HybridRankingIntent;
 use super::super::super::laravel::LaravelUiSurfaceClass;
 use super::super::super::surfaces::HybridSourceClass;
 use super::super::rules;
-use super::shared::{
-    SelectionCoverageState, SharedExcerptQueryMatch, SharedPathQueryMatch, shared_leading_segments,
-};
+use super::shared::{SelectionCoverageState, SharedExcerptQueryMatch, SharedPathQueryMatch};
 use super::{PathQualityFacts, PolicyQueryContext, SharedIntentFacts, SharedPathFacts};
 
 /// Facts that depend only on a candidate's path and the query. One query compares the same few
@@ -42,8 +40,10 @@ impl SelectionPathFacts {
         }
     }
 
-    pub(crate) fn shares_workspace_with(&self, other: &Self) -> bool {
-        shared_leading_segments(&self.workspace_segments, &other.workspace_segments) > 0
+    /// Outermost directory of the path's workspace subtree. Two paths have some subtree affinity
+    /// exactly when this is the same.
+    pub(crate) fn workspace(&self) -> Option<&str> {
+        self.workspace_segments.first().map(String::as_str)
     }
 }
 

@@ -82,65 +82,86 @@ pub(super) fn runtime_companion_surface_supports_query(
         || (facts.has_path_witness_source && facts.path_overlap > 0)
 }
 
-fn runtime_companion_surface_cluster_support(
-    entry: &HybridRankedEvidence,
-    matches: &[HybridRankedEvidence],
-    ctx: &PostSelectionContext<'_>,
-) -> usize {
-    let mut support_paths = BTreeSet::new();
-    let entry_path = entry.document.path.as_str();
-    let entry_facts = ctx.path_facts(entry_path);
-    let shared_intent = SharedIntentFacts::from_intent(ctx.intent);
-    let other_paths = matches
-        .iter()
-        .chain(ctx.candidate_pool)
-        .map(|other| other.document.path.as_str())
-        .chain(
-            ctx.witness_hits
-                .iter()
-                .map(|hit| hit.document.path.as_str()),
-        );
-    for other_path in other_paths {
-        if other_path == entry_path || support_paths.contains(other_path) {
-            continue;
+/// How many other support surfaces of the query share a workspace with a path. Counted once for a
+/// match list, because picking the best candidate asks about the same paths in every comparison.
+pub(super) struct RuntimeClusterSupport<'a> {
+    support_paths: BTreeSet<&'a str>,
+    count_by_workspace: BTreeMap<String, usize>,
+}
+
+impl<'a> RuntimeClusterSupport<'a> {
+    pub(super) fn new(
+        matches: &'a [HybridRankedEvidence],
+        ctx: &'a PostSelectionContext<'_>,
+    ) -> Self {
+        let shared_intent = SharedIntentFacts::from_intent(ctx.intent);
+        let mut support_paths = BTreeSet::new();
+        let mut count_by_workspace = BTreeMap::new();
+        let paths = matches
+            .iter()
+            .chain(ctx.candidate_pool)
+            .map(|entry| entry.document.path.as_str())
+            .chain(
+                ctx.witness_hits
+                    .iter()
+                    .map(|hit| hit.document.path.as_str()),
+            );
+        for path in paths {
+            if support_paths.contains(path) {
+                continue;
+            }
+
+            let path_facts = ctx.path_facts(path);
+            let facts = &path_facts.shared_path;
+            let support_surface = matches!(
+                facts.class,
+                HybridSourceClass::Runtime | HybridSourceClass::Support | HybridSourceClass::Tests
+            ) || facts.is_runtime_config_artifact
+                || facts.is_entrypoint_runtime
+                || facts.is_test_support;
+            if !support_surface
+                || facts.is_ci_workflow
+                || facts.is_repo_metadata
+                || facts.is_generic_runtime_witness_doc
+                || facts.effective_frontend_runtime_noise(&shared_intent)
+            {
+                continue;
+            }
+
+            if let Some(workspace) = path_facts.workspace() {
+                support_paths.insert(path);
+                *count_by_workspace.entry(workspace.to_owned()).or_insert(0) += 1;
+            }
         }
 
-        let other_path_facts = ctx.path_facts(other_path);
-        let other_facts = &other_path_facts.shared_path;
-        let support_surface = matches!(
-            other_facts.class,
-            HybridSourceClass::Runtime | HybridSourceClass::Support | HybridSourceClass::Tests
-        ) || other_facts.is_runtime_config_artifact
-            || other_facts.is_entrypoint_runtime
-            || other_facts.is_test_support;
-        if !support_surface
-            || other_facts.is_ci_workflow
-            || other_facts.is_repo_metadata
-            || other_facts.is_generic_runtime_witness_doc
-            || other_facts.effective_frontend_runtime_noise(&shared_intent)
-        {
-            continue;
-        }
-
-        if entry_facts.shares_workspace_with(&other_path_facts) {
-            support_paths.insert(other_path);
+        Self {
+            support_paths,
+            count_by_workspace,
         }
     }
 
-    support_paths.len()
+    fn of(&self, path: &str, ctx: &PostSelectionContext<'_>) -> usize {
+        let path_facts = ctx.path_facts(path);
+        let in_workspace = path_facts
+            .workspace()
+            .and_then(|workspace| self.count_by_workspace.get(workspace))
+            .copied()
+            .unwrap_or(0);
+        in_workspace - usize::from(self.support_paths.contains(path))
+    }
 }
 
 pub(super) fn runtime_companion_surface_guardrail_cmp(
     left: &HybridRankedEvidence,
     right: &HybridRankedEvidence,
-    matches: &[HybridRankedEvidence],
+    cluster_support: &RuntimeClusterSupport<'_>,
     state: &SelectionState,
     ctx: &PostSelectionContext<'_>,
 ) -> Ordering {
     let left_facts = selection_guardrail_facts(left, state, ctx);
     let right_facts = selection_guardrail_facts(right, state, ctx);
-    let left_cluster_support = runtime_companion_surface_cluster_support(left, matches, ctx);
-    let right_cluster_support = runtime_companion_surface_cluster_support(right, matches, ctx);
+    let left_cluster_support = cluster_support.of(&left.document.path, ctx);
+    let right_cluster_support = cluster_support.of(&right.document.path, ctx);
 
     left_cluster_support
         .cmp(&right_cluster_support)
