@@ -262,7 +262,8 @@ impl FriggMcpServer {
 
         let storage = Storage::new(&workspace.db_path);
         let schema_version = storage.schema_version().map_err(|err| err.to_string())?;
-        if schema_version == 0 {
+        // The index of an older Frigg counts as missing, because the next index run replaces it.
+        if schema_version < crate::storage::latest_storage_schema_version() {
             return Ok(crate::manifest_validation::RepositoryFreshnessStatus {
                 snapshot_id: None,
                 manifest_entry_count: None,

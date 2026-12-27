@@ -171,11 +171,60 @@ fn initialize_is_idempotent() -> FriggResult<()> {
 }
 
 #[test]
-fn initialize_rejects_incompatible_existing_schema() -> FriggResult<()> {
-    let db_path = temp_db_path("init-incompatible-schema");
+fn initialize_replaces_the_schema_of_an_older_frigg() -> FriggResult<()> {
+    let db_path = temp_db_path("init-outdated-schema");
+    let conn = open_test_connection(&db_path)?;
+    // As in version 11: `repository` had other columns, and a sqlite-vec table stood beside the
+    // ordinary tables that hold its data.
+    conn.execute_batch(
+        r#"
+        CREATE TABLE schema_version (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          version INTEGER NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        INSERT INTO schema_version (id, version, updated_at) VALUES (1, 11, CURRENT_TIMESTAMP);
+        CREATE TABLE repository (old_id TEXT PRIMARY KEY);
+        CREATE TABLE old_child (old_id TEXT REFERENCES repository (old_id));
+        INSERT INTO repository VALUES ('repo-1');
+        INSERT INTO old_child VALUES ('repo-1');
+        CREATE TABLE embedding_vectors_chunks (chunk_id INTEGER PRIMARY KEY AUTOINCREMENT);
+        INSERT INTO embedding_vectors_chunks DEFAULT VALUES;
+        PRAGMA writable_schema = ON;
+        INSERT INTO sqlite_schema (type, name, tbl_name, rootpage, sql)
+        VALUES ('table', 'embedding_vectors', 'embedding_vectors', 0,
+          'CREATE VIRTUAL TABLE embedding_vectors USING vec0(embedding float[3])');
+        PRAGMA writable_schema = RESET;
+        "#,
+    )
+    .map_err(|err| FriggError::Internal(format!("failed to seed outdated schema: {err}")))?;
+
+    // The connection above stays open, as a running server's would.
+    let storage = Storage::new(&db_path);
+    storage.initialize()?;
+    storage.verify_runtime_readiness()?;
+
+    let old_tables: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_schema WHERE name LIKE 'old_%' OR name LIKE 'embedding_vectors%'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|err| FriggError::Internal(format!("failed to count old tables: {err}")))?;
+    assert_eq!(old_tables, 0);
+    assert_eq!(storage.sole_repository_id()?, None);
+
+    cleanup_db(&db_path);
+    Ok(())
+}
+
+#[test]
+fn initialize_leaves_the_schema_of_a_newer_frigg_alone() -> FriggResult<()> {
+    let db_path = temp_db_path("init-newer-schema");
+    let newer_version = CURRENT_SCHEMA_VERSION + 1;
     {
         let conn = open_test_connection(&db_path)?;
-        conn.execute_batch(
+        conn.execute_batch(&format!(
             r#"
             CREATE TABLE schema_version (
               id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -183,12 +232,10 @@ fn initialize_rejects_incompatible_existing_schema() -> FriggResult<()> {
               updated_at TEXT NOT NULL
             );
             INSERT INTO schema_version (id, version, updated_at)
-            VALUES (1, 10, CURRENT_TIMESTAMP);
+            VALUES (1, {newer_version}, CURRENT_TIMESTAMP);
             "#,
-        )
-        .map_err(|err| {
-            FriggError::Internal(format!("failed to seed incompatible schema version: {err}"))
-        })?;
+        ))
+        .map_err(|err| FriggError::Internal(format!("failed to seed newer schema: {err}")))?;
     }
 
     let storage = Storage::new(&db_path);
@@ -208,6 +255,7 @@ fn initialize_rejects_incompatible_existing_schema() -> FriggResult<()> {
         message.contains("delete"),
         "incompatible-schema error should tell the user to delete and regenerate: {message}"
     );
+    assert_eq!(storage.schema_version()?, newer_version);
 
     cleanup_db(&db_path);
     Ok(())

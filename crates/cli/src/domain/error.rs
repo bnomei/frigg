@@ -33,9 +33,9 @@ pub enum FriggError {
     #[error("semantic_status=strict_failure: {reason}")]
     StrictSemanticFailure { reason: String },
 
-    /// Local index schema epoch mismatch; rebuild required (no auto-migration).
+    /// The local index has another schema version. `Storage::initialize` replaces an older one.
     #[error(
-        "internal error: storage schema is incompatible (found {found_version}, expected {expected_version}); automatic schema migrations are disabled for Frigg's regenerable local index; delete '{}' and run `frigg index` to rebuild it",
+        "internal error: storage schema is incompatible (found {found_version}, expected {expected_version}); run `frigg index` to rebuild an older index, or delete '{}' first if a newer Frigg or another program wrote it",
         db_path.display()
     )]
     StorageSchemaIncompatible {
@@ -87,7 +87,7 @@ mod tests {
                 db_path: "/tmp/frigg.db".into(),
             }
             .to_string(),
-            "internal error: storage schema is incompatible (found 10, expected 11); automatic schema migrations are disabled for Frigg's regenerable local index; delete '/tmp/frigg.db' and run `frigg index` to rebuild it"
+            "internal error: storage schema is incompatible (found 10, expected 11); run `frigg index` to rebuild an older index, or delete '/tmp/frigg.db' first if a newer Frigg or another program wrote it"
         );
     }
 

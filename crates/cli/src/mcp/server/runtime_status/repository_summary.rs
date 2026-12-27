@@ -49,7 +49,7 @@ impl FriggMcpServer {
                     initialized: true,
                     index_state: WorkspaceStorageIndexState::Error,
                     error: Some(format!(
-                        "storage schema is incompatible (found {version}, expected {}); delete '{}' and rerun `frigg init` or `frigg index` to regenerate storage",
+                        "storage schema is incompatible (found {version}, expected {}); run `frigg index` to rebuild an older index, or delete '{}' first if a newer Frigg wrote it",
                         crate::storage::latest_storage_schema_version(),
                         workspace.db_path.display(),
                         version = inspection.schema_version,

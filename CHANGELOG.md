@@ -2,8 +2,10 @@
 
 ## Unreleased
 
-Upgrading needs a new index: delete `.frigg/storage.sqlite3` in each repository and run
-`frigg index`. The storage schema is now version 13, and all embeddings are computed again.
+The storage schema changed. Frigg replaces the index of an older version by itself, on the next
+`frigg index`, `frigg init` or attach, or when `frigg serve` starts. All embeddings are computed
+again, which costs API calls with a hosted provider. Restart running servers after upgrading: an
+older Frigg refuses the new index. Frigg also refuses an index written by a newer version.
 
 - Added Blood: symbols, dotted names, navigation, structural search, and ranking of entry points
   and tests.

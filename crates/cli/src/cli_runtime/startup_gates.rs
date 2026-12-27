@@ -110,7 +110,11 @@ pub(crate) fn run_strict_startup_storage_readiness_gate_with_output(
             return Err(reported_io_error(err_message));
         }
         let storage = Storage::new(&db_path);
-        if let Err(err) = storage.verify_runtime_readiness() {
+        // This empties the index of an older Frigg. The watcher then finds no snapshot and fills it.
+        if let Err(err) = storage
+            .initialize()
+            .and_then(|()| storage.verify_runtime_readiness())
+        {
             let err_message = format!(
                 "startup strict storage readiness failed repository_id={} root={} db={}: {err}",
                 repo.repository_id.0,

@@ -206,7 +206,7 @@ impl FriggMcpServer {
             } => FriggErrorTranslation {
                 transport_code: FriggErrorTransportCode::Internal,
                 message: format!(
-                    "storage schema is incompatible (found {found_version}, expected {expected_version}); automatic schema migrations are disabled for Frigg's regenerable local index; delete '{}' and run `frigg index` to rebuild it",
+                    "storage schema is incompatible (found {found_version}, expected {expected_version}); run `frigg index` to rebuild an older index, or delete '{}' first if a newer Frigg or another program wrote it",
                     db_path.display()
                 ),
                 error_code: "storage_schema_incompatible",

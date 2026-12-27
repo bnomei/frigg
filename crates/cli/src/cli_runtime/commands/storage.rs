@@ -40,10 +40,14 @@ fn storage_failure_next_step(command_name: &str, error: &str, db_path: &Path) ->
         );
     }
 
-    if error.contains("storage schema is incompatible")
-        || error.contains("schema version mismatch")
-        || error.contains("missing required table")
-    {
+    if error.contains("storage schema is incompatible") {
+        return format!(
+            "run `frigg index` to rebuild an older index; if a newer Frigg or another program wrote {}, delete it first",
+            db_path.display()
+        );
+    }
+
+    if error.contains("schema version mismatch") || error.contains("missing required table") {
         return format!(
             "delete {} and run `frigg index` to rebuild Frigg's local index state",
             db_path.display()

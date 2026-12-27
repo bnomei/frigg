@@ -22,7 +22,9 @@ impl Storage {
         &self.db_path
     }
 
-    /// Opens storage and creates the current schema when it is empty.
+    /// Opens storage and creates the current schema when it is empty or from an older Frigg.
+    ///
+    /// A newer schema, or a database that is not Frigg's, is refused and left as it is.
     pub fn initialize(&self) -> FriggResult<()> {
         let mut conn = open_connection(&self.db_path)?;
 
@@ -100,12 +102,68 @@ impl Storage {
         Ok(())
     }
 
-    fn create_current_schema(&self, conn: &mut Connection) -> FriggResult<()> {
-        let tx = conn.transaction().map_err(|err| {
+    /// Empties a database written by an older Frigg and creates the current schema in it.
+    ///
+    /// This happens in one transaction and keeps the file, so other connections see either the old
+    /// tables or the new ones.
+    fn replace_outdated_schema(&self, conn: &mut Connection) -> FriggResult<()> {
+        let failed = |err: rusqlite::Error| {
             FriggError::Internal(format!(
-                "failed to start current schema initialization transaction: {err}"
+                "failed to replace the outdated storage schema in '{}': {err}",
+                self.db_path.display()
             ))
-        })?;
+        };
+        // Tables are dropped in any order. SQLite ignores this pragma inside a transaction.
+        conn.execute_batch("PRAGMA foreign_keys = OFF;")
+            .map_err(failed)?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(failed)?;
+
+        // Another process may have replaced the schema while this one waited for the write lock.
+        let found_version = read_schema_version(&tx)?;
+        if found_version == CURRENT_SCHEMA_VERSION {
+            return Ok(());
+        }
+        if found_version > CURRENT_SCHEMA_VERSION {
+            return Err(self.incompatible_schema_error(found_version));
+        }
+
+        // Frigg 0.11.0 and older have a sqlite-vec table. SQLite cannot drop a virtual table
+        // without its extension, so its schema row goes first. Its data lives in ordinary tables.
+        tx.execute_batch(
+            r#"
+            PRAGMA writable_schema = ON;
+            DELETE FROM sqlite_schema WHERE type = 'table' AND rootpage = 0;
+            PRAGMA writable_schema = RESET;
+            "#,
+        )
+        .map_err(failed)?;
+        let tables = tx
+            .prepare(
+                "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+            )
+            .and_then(|mut statement| {
+                statement
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .map_err(failed)?;
+        for table in tables {
+            tx.execute_batch(&format!("DROP TABLE \"{}\"", table.replace('"', "\"\"")))
+                .map_err(failed)?;
+        }
+        self.create_current_schema(tx)?;
+        tracing::warn!(
+            db = %self.db_path.display(),
+            found_version,
+            current_version = CURRENT_SCHEMA_VERSION,
+            "replaced an outdated storage schema; the repository has to be indexed again"
+        );
+        Ok(())
+    }
+
+    fn create_current_schema(&self, tx: rusqlite::Transaction<'_>) -> FriggResult<()> {
         tx.execute_batch(CURRENT_SCHEMA_SQL).map_err(|err| {
             FriggError::Internal(format!(
                 "failed to initialize current storage schema: {err}"
@@ -125,10 +183,18 @@ impl Storage {
             if database_has_user_tables(conn)? {
                 return Err(self.incompatible_schema_error(0));
             }
-            return self.create_current_schema(conn);
+            let tx = conn.transaction().map_err(|err| {
+                FriggError::Internal(format!(
+                    "failed to start current schema initialization transaction: {err}"
+                ))
+            })?;
+            return self.create_current_schema(tx);
         }
 
         let current_version = read_schema_version(conn)?;
+        if current_version < CURRENT_SCHEMA_VERSION {
+            return self.replace_outdated_schema(conn);
+        }
         if current_version != CURRENT_SCHEMA_VERSION {
             return Err(self.incompatible_schema_error(current_version));
         }
