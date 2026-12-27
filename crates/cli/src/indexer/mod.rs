@@ -56,7 +56,7 @@ use semantic::{build_file_semantic_chunks, build_semantic_chunk_candidates};
 pub(crate) use source_facts::{SourceEvidence, SourceFacts, StoredSourceFacts, source_facts_key};
 pub use symbols::{
     HeuristicReference, HeuristicReferenceConfidence, HeuristicReferenceEvidence,
-    HeuristicReferenceResolver, STABLE_SYMBOL_ID_ALGORITHM_VERSION, SourceSpan,
+    HeuristicReferenceResolver, STABLE_SYMBOL_ID_ALGORITHM_VERSION, SourceSpan, StructuralQuery,
     StructuralQueryAnchorSelection, StructuralQueryCapture, StructuralQueryMatch,
     StructuralQueryResultMode, SymbolDefinition, SymbolExtractionDiagnostic,
     SymbolExtractionOutput, SymbolKind, SyntaxTreeInspection, SyntaxTreeInspectionNode,

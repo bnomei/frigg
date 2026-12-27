@@ -3,7 +3,9 @@
 //! Regression tests for structural tree-sitter search captures, grouped anchors, and deterministic query replay.
 
 use super::support::*;
-use crate::indexer::{StructuralQueryAnchorSelection, search_structural_grouped_in_source};
+use crate::indexer::{
+    StructuralQuery, StructuralQueryAnchorSelection, search_structural_grouped_in_source,
+};
 
 #[test]
 fn structural_search_rust_returns_deterministic_captures() -> FriggResult<()> {
@@ -12,8 +14,18 @@ fn structural_search_rust_returns_deterministic_captures() -> FriggResult<()> {
     let path = Path::new("fixtures/structural.rs");
     let query = "(function_item) @function";
 
-    let first = search_structural_in_source(SymbolLanguage::Rust, path, source, query)?;
-    let second = search_structural_in_source(SymbolLanguage::Rust, path, source, query)?;
+    let first = search_structural_in_source(
+        SymbolLanguage::Rust,
+        path,
+        source,
+        &StructuralQuery::new(query),
+    )?;
+    let second = search_structural_in_source(
+        SymbolLanguage::Rust,
+        path,
+        source,
+        &StructuralQuery::new(query),
+    )?;
 
     assert_eq!(first, second, "structural captures should be deterministic");
     assert_eq!(first.len(), 2);
@@ -42,7 +54,7 @@ fn structural_search_typescript_tsx_uses_extension_aware_grammar() -> FriggResul
         SymbolLanguage::TypeScript,
         Path::new("fixtures/component.tsx"),
         typescript_tsx_fixture(),
-        "(jsx_self_closing_element) @jsx",
+        &StructuralQuery::new("(jsx_self_closing_element) @jsx"),
     )?;
 
     assert_eq!(matches.len(), 1);
@@ -54,18 +66,63 @@ fn structural_search_typescript_tsx_uses_extension_aware_grammar() -> FriggResul
 }
 
 #[test]
+fn one_structural_query_searches_files_of_different_grammars() -> FriggResult<()> {
+    let query = StructuralQuery::new("(function_declaration) @fn");
+    for (language, path, source, excerpt) in [
+        (
+            SymbolLanguage::TypeScript,
+            "a.ts",
+            "function a() {}",
+            "function a() {}",
+        ),
+        (
+            SymbolLanguage::TypeScript,
+            "b.tsx",
+            "function b() { return <Button /> }",
+            "function b() { return <Button /> }",
+        ),
+        (
+            SymbolLanguage::Go,
+            "c.go",
+            "package c\nfunc c() {}\n",
+            "func c() {}",
+        ),
+        (
+            SymbolLanguage::TypeScript,
+            "d.ts",
+            "let d = <T>x;\nfunction d() {}",
+            "function d() {}",
+        ),
+    ] {
+        let matches = search_structural_in_source(language, Path::new(path), source, &query)?;
+        assert_eq!(matches.len(), 1, "{path}");
+        assert_eq!(matches[0].excerpt, excerpt, "{path}");
+    }
+    let error =
+        search_structural_in_source(SymbolLanguage::Rust, Path::new("e.rs"), "fn e() {}", &query)
+            .expect_err("rust has no function_declaration");
+    assert!(
+        error
+            .to_string()
+            .contains("invalid structural query for rust"),
+        "{error}"
+    );
+    Ok(())
+}
+
+#[test]
 fn structural_search_python_returns_deterministic_captures() -> FriggResult<()> {
     let first = search_structural_in_source(
         SymbolLanguage::Python,
         Path::new("fixtures/python_symbols.py"),
         python_symbols_fixture(),
-        "(function_definition) @fn",
+        &StructuralQuery::new("(function_definition) @fn"),
     )?;
     let second = search_structural_in_source(
         SymbolLanguage::Python,
         Path::new("fixtures/python_symbols.py"),
         python_symbols_fixture(),
-        "(function_definition) @fn",
+        &StructuralQuery::new("(function_definition) @fn"),
     )?;
 
     assert_eq!(first, second);
@@ -82,13 +139,13 @@ fn structural_search_go_returns_deterministic_captures() -> FriggResult<()> {
         SymbolLanguage::Go,
         Path::new("fixtures/go_symbols.go"),
         go_symbols_fixture(),
-        "(function_declaration) @fn",
+        &StructuralQuery::new("(function_declaration) @fn"),
     )?;
     let second = search_structural_in_source(
         SymbolLanguage::Go,
         Path::new("fixtures/go_symbols.go"),
         go_symbols_fixture(),
-        "(function_declaration) @fn",
+        &StructuralQuery::new("(function_declaration) @fn"),
     )?;
 
     assert_eq!(first, second);
@@ -104,13 +161,13 @@ fn structural_search_kotlin_returns_deterministic_captures() -> FriggResult<()> 
         SymbolLanguage::Kotlin,
         Path::new("fixtures/kotlin_symbols.kt"),
         kotlin_symbols_fixture(),
-        "(function_declaration) @fn",
+        &StructuralQuery::new("(function_declaration) @fn"),
     )?;
     let second = search_structural_in_source(
         SymbolLanguage::Kotlin,
         Path::new("fixtures/kotlin_symbols.kt"),
         kotlin_symbols_fixture(),
-        "(function_declaration) @fn",
+        &StructuralQuery::new("(function_declaration) @fn"),
     )?;
 
     assert_eq!(first, second);
@@ -127,13 +184,13 @@ fn structural_search_java_returns_deterministic_captures() -> FriggResult<()> {
         SymbolLanguage::Java,
         Path::new("fixtures/java_symbols.java"),
         java_symbols_fixture(),
-        "(method_declaration) @fn",
+        &StructuralQuery::new("(method_declaration) @fn"),
     )?;
     let second = search_structural_in_source(
         SymbolLanguage::Java,
         Path::new("fixtures/java_symbols.java"),
         java_symbols_fixture(),
-        "(method_declaration) @fn",
+        &StructuralQuery::new("(method_declaration) @fn"),
     )?;
 
     assert_eq!(first, second);
@@ -150,13 +207,13 @@ fn structural_search_lua_returns_deterministic_captures() -> FriggResult<()> {
         SymbolLanguage::Lua,
         Path::new("fixtures/lua_symbols.lua"),
         lua_symbols_fixture(),
-        "(function_declaration) @fn",
+        &StructuralQuery::new("(function_declaration) @fn"),
     )?;
     let second = search_structural_in_source(
         SymbolLanguage::Lua,
         Path::new("fixtures/lua_symbols.lua"),
         lua_symbols_fixture(),
-        "(function_declaration) @fn",
+        &StructuralQuery::new("(function_declaration) @fn"),
     )?;
 
     assert_eq!(first, second);
@@ -173,13 +230,13 @@ fn structural_search_nim_returns_deterministic_captures() -> FriggResult<()> {
         SymbolLanguage::Nim,
         Path::new("fixtures/nim_symbols.nim"),
         nim_symbols_fixture(),
-        "(proc_declaration) @proc",
+        &StructuralQuery::new("(proc_declaration) @proc"),
     )?;
     let second = search_structural_in_source(
         SymbolLanguage::Nim,
         Path::new("fixtures/nim_symbols.nim"),
         nim_symbols_fixture(),
-        "(proc_declaration) @proc",
+        &StructuralQuery::new("(proc_declaration) @proc"),
     )?;
 
     assert_eq!(first, second);
@@ -195,13 +252,13 @@ fn structural_search_roc_returns_deterministic_captures() -> FriggResult<()> {
         SymbolLanguage::Roc,
         Path::new("fixtures/roc_symbols.roc"),
         roc_symbols_fixture(),
-        "(value_declaration) @value",
+        &StructuralQuery::new("(value_declaration) @value"),
     )?;
     let second = search_structural_in_source(
         SymbolLanguage::Roc,
         Path::new("fixtures/roc_symbols.roc"),
         roc_symbols_fixture(),
-        "(value_declaration) @value",
+        &StructuralQuery::new("(value_declaration) @value"),
     )?;
 
     assert_eq!(first, second);
@@ -218,7 +275,7 @@ fn structural_search_rejects_invalid_query_with_typed_error() {
         SymbolLanguage::Rust,
         Path::new("fixtures/structural.rs"),
         "pub fn first() {}\n",
-        "(function_item @broken",
+        &StructuralQuery::new("(function_item @broken"),
     )
     .expect_err("invalid query must return error");
 
@@ -237,8 +294,13 @@ fn structural_search_grouped_mode_groups_multi_capture_matches() -> FriggResult<
     let path = Path::new("fixtures/structural.rs");
     let query = "(function_item name: (identifier) @name) @match";
 
-    let grouped =
-        search_structural_grouped_in_source(SymbolLanguage::Rust, path, source, query, None)?;
+    let grouped = search_structural_grouped_in_source(
+        SymbolLanguage::Rust,
+        path,
+        source,
+        &StructuralQuery::new(query),
+        None,
+    )?;
 
     assert_eq!(grouped.len(), 2);
     assert_eq!(grouped[0].anchor_capture_name.as_deref(), Some("match"));
@@ -264,7 +326,7 @@ fn structural_search_grouped_mode_honors_primary_capture() -> FriggResult<()> {
         SymbolLanguage::Rust,
         path,
         source,
-        query,
+        &StructuralQuery::new(query),
         Some("name"),
     )?;
 
@@ -551,8 +613,10 @@ fn structural_search_blade_reports_lines_and_byte_columns() -> FriggResult<()> {
         SymbolLanguage::Blade,
         Path::new("resources/views/home.blade.php"),
         source,
-        r#"(conditional (parameter) @condition (element (self_closing_tag (tag_name) @tag)))
+        &StructuralQuery::new(
+            r#"(conditional (parameter) @condition (element (self_closing_tag (tag_name) @tag)))
            (php_statement) @echo"#,
+        ),
         Some("tag"),
     )?;
 
@@ -579,7 +643,7 @@ fn structural_search_blade_names_the_unsupported_part_of_a_query() {
         SymbolLanguage::Blade,
         Path::new("resources/views/home.blade.php"),
         "<p>x</p>",
-        "(element name: (tag_name) @name)",
+        &StructuralQuery::new("(element name: (tag_name) @name)"),
     )
     .expect_err("fields are not supported");
 
@@ -611,7 +675,12 @@ fn generated_follow_up_structural_runs_on_blade_templates() -> FriggResult<()> {
             )?;
             for follow_up in follow_ups {
                 let query = &follow_up.params.query;
-                let rows = search_structural_in_source(SymbolLanguage::Blade, path, source, query)?;
+                let rows = search_structural_in_source(
+                    SymbolLanguage::Blade,
+                    path,
+                    source,
+                    &StructuralQuery::new(query),
+                )?;
                 let nodes = std::iter::once(&inspection.focus).chain(&inspection.ancestors);
                 let mut spans = nodes.map(|node| &node.span);
                 assert!(

@@ -3,7 +3,9 @@
 //! Frigg parses and queries Blade templates itself; Tree-sitter does it for every other language.
 //! Callers see the same nodes, spans and captures either way.
 
+use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::*;
 use crate::languages::{blade_query, blade_syntax, tree_sitter_language_for_path};
@@ -28,6 +30,54 @@ pub(super) enum SyntaxNode<'t> {
 pub(super) enum SyntaxQuery {
     TreeSitter(Query),
     Blade(blade_query::Query),
+}
+
+/// A structural query for any number of files. Compiling it often takes longer than searching a
+/// file, so every grammar compiles it once.
+pub struct StructuralQuery {
+    text: String,
+    /// Compiled queries by Tree-sitter grammar, `None` for Blade.
+    compiled: Mutex<HashMap<Option<tree_sitter::Language>, Arc<SyntaxQuery>>>,
+}
+
+impl StructuralQuery {
+    pub fn new(text: &str) -> Self {
+        Self {
+            text: text.trim().to_owned(),
+            compiled: Mutex::default(),
+        }
+    }
+
+    pub(super) fn compiled_for(
+        &self,
+        language: SymbolLanguage,
+        path: &Path,
+    ) -> FriggResult<Arc<SyntaxQuery>> {
+        if self.text.is_empty() {
+            return Err(FriggError::InvalidInput(
+                "structural query must not be empty".to_owned(),
+            ));
+        }
+        let grammar = match language {
+            SymbolLanguage::Blade => None,
+            _ => Some(tree_sitter_language_for_path(language, path)?),
+        };
+        let mut compiled = self.compiled.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(query) = compiled.get(&grammar) {
+            return Ok(Arc::clone(query));
+        }
+        let query = match &grammar {
+            None => blade_query::Query::parse(&self.text)
+                .map(SyntaxQuery::Blade)
+                .map_err(|error| invalid_query(language, error))?,
+            Some(grammar) => Query::new(grammar, &self.text)
+                .map(SyntaxQuery::TreeSitter)
+                .map_err(|error| invalid_query(language, error))?,
+        };
+        let query = Arc::new(query);
+        compiled.insert(grammar, Arc::clone(&query));
+        Ok(query)
+    }
 }
 
 /// A captured node and the name the query gives it.
@@ -142,17 +192,6 @@ impl<'t> SyntaxNode<'t> {
 }
 
 impl SyntaxQuery {
-    pub(super) fn compile(language: SymbolLanguage, path: &Path, query: &str) -> FriggResult<Self> {
-        if language == SymbolLanguage::Blade {
-            return blade_query::Query::parse(query)
-                .map(Self::Blade)
-                .map_err(|error| invalid_query(language, error));
-        }
-        Query::new(&tree_sitter_language_for_path(language, path)?, query)
-            .map(Self::TreeSitter)
-            .map_err(|error| invalid_query(language, error))
-    }
-
     /// The captured nodes of every match.
     pub(super) fn matches<'q, 't>(
         &'q self,

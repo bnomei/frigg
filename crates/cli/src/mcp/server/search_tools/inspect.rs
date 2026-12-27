@@ -5,16 +5,27 @@
 
 use super::*;
 use crate::indexer::{
-    search_structural_grouped_in_source, search_structural_grouped_with_follow_up_in_source,
+    StructuralQuery, search_structural_grouped_in_source,
+    search_structural_grouped_with_follow_up_in_source,
 };
+use crate::languages::BladeSourceEvidence;
 use crate::mcp::server_cache::ContinuationBinding;
 use crate::mcp::types::{
     DocumentSymbolsParams, NextActionRole, NextActionTarget, ResultCompleteness,
     ResultIncompleteReason, ResultTruncationReason, ResultUnit, canonical_next_action,
 };
 use crate::mcp::types::{StructuralAnchorSelection, StructuralCaptureItem, StructuralResultMode};
+use rayon::prelude::*;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::AtomicUsize;
+
+/// What one file adds to a `search_structural` answer.
+struct StructuralFileRows {
+    fingerprint: String,
+    matches: Vec<crate::mcp::types::StructuralMatch>,
+    blade_evidence: Option<BladeSourceEvidence>,
+}
 
 impl FriggMcpServer {
     const INSPECT_SYNTAX_TREE_DEFAULT_MAX_ANCESTORS: usize = 8;
@@ -504,8 +515,9 @@ impl FriggMcpServer {
                     .map(|corpus| corpus.repository_id.clone())
                     .collect::<Vec<_>>();
 
-                let mut matches = Vec::new();
-                for corpus in corpora {
+                let structural_query = StructuralQuery::new(&query);
+                let mut files = Vec::new();
+                for corpus in &corpora {
                     for source_path in &corpus.source_paths {
                         let Some(language) = supported_language_for_path(
                             source_path,
@@ -524,148 +536,186 @@ impl FriggMcpServer {
                         {
                             continue;
                         }
-                        files_scanned = files_scanned.saturating_add(1);
+                        files.push((corpus, source_path, display_path, language));
+                    }
+                }
 
-                        if !Self::navigation_path_within_root(&corpus.root, source_path) {
-                            diagnostics_count = diagnostics_count.saturating_add(1);
+                // Returns nothing for a file that has to be skipped.
+                let search_file = |(corpus, source_path, display_path, language): &(
+                    &Arc<RepositorySymbolCorpus>,
+                    &PathBuf,
+                    String,
+                    SymbolLanguage,
+                )|
+                 -> Result<Option<StructuralFileRows>, ErrorData> {
+                    let language = *language;
+                    if !Self::navigation_path_within_root(&corpus.root, source_path) {
+                        warn!(
+                            repository_id = corpus.repository_id,
+                            path = %source_path.display(),
+                            root = %corpus.root.display(),
+                            "skipping source file outside repository root for structural search"
+                        );
+                        return Ok(None);
+                    }
+
+                    let source = match fs::read_to_string(source_path) {
+                        Ok(source) => source,
+                        Err(err) => {
                             warn!(
                                 repository_id = corpus.repository_id,
                                 path = %source_path.display(),
-                                root = %corpus.root.display(),
-                                "skipping source file outside repository root for structural search"
+                                error = %err,
+                                "skipping source file for structural search"
                             );
-                            continue;
+                            return Ok(None);
                         }
+                    };
+                    let fingerprint = format!(
+                        "{}:{}:{}",
+                        corpus.repository_id,
+                        display_path,
+                        blake3::hash(source.as_bytes()).to_hex()
+                    );
 
-                        let source = match fs::read_to_string(source_path) {
-                            Ok(source) => source,
-                            Err(err) => {
-                                diagnostics_count = diagnostics_count.saturating_add(1);
-                                warn!(
-                                    repository_id = corpus.repository_id,
-                                    path = %source_path.display(),
-                                    error = %err,
-                                    "skipping source file for structural search"
-                                );
-                                continue;
+                    let structural_matches = match if include_follow_up_structural {
+                        match result_mode {
+                            StructuralResultMode::Matches =>
+                                search_structural_grouped_with_follow_up_in_source(
+                                    language,
+                                    source_path,
+                                    display_path,
+                                    &source,
+                                    &structural_query,
+                                    primary_capture,
+                                    &corpus.repository_id,
+                                ),
+                            StructuralResultMode::Captures =>
+                                search_structural_with_follow_up_in_source(
+                                    language,
+                                    source_path,
+                                    display_path,
+                                    &source,
+                                    &structural_query,
+                                    &corpus.repository_id,
+                                ),
+                        }
+                    } else {
+                        match result_mode {
+                            StructuralResultMode::Matches =>
+                                search_structural_grouped_in_source(
+                                    language,
+                                    source_path,
+                                    &source,
+                                    &structural_query,
+                                    primary_capture,
+                                ),
+                            StructuralResultMode::Captures =>
+                                search_structural_in_source(
+                                    language,
+                                    source_path,
+                                    &source,
+                                    &structural_query,
+                                ),
+                        }
+                    } {
+                            Ok(matches) => matches,
+                            Err(FriggError::InvalidInput(message))
+                                if message.starts_with("invalid structural query") =>
+                            {
+                                return Err(Self::structural_invalid_query_error(
+                                    &query,
+                                    language,
+                                    &message,
+                                ));
                             }
+                            Err(err) => return Err(Self::map_frigg_error(err)),
                         };
-                        snapshot_fingerprints.push(format!(
-                            "{}:{}:{}",
-                            corpus.repository_id,
-                            display_path,
-                            blake3::hash(source.as_bytes()).to_hex()
-                        ));
+                    let matches = structural_matches
+                        .into_iter()
+                        .map(|structural_match| crate::mcp::types::StructuralMatch {
+                            repository_id: corpus.repository_id.clone(),
+                            path: display_path.clone(),
+                            line: structural_match.span.start_line,
+                            column: structural_match.span.start_column,
+                            end_line: structural_match.span.end_line,
+                            end_column: structural_match.span.end_column,
+                            excerpt: structural_match.excerpt,
+                            anchor_capture_name: structural_match.anchor_capture_name,
+                            anchor_selection: match structural_match.anchor_selection {
+                                crate::indexer::StructuralQueryAnchorSelection::PrimaryCapture => StructuralAnchorSelection::PrimaryCapture,
+                                crate::indexer::StructuralQueryAnchorSelection::MatchCapture => StructuralAnchorSelection::MatchCapture,
+                                crate::indexer::StructuralQueryAnchorSelection::FirstUsefulNamedCapture => StructuralAnchorSelection::FirstUsefulNamedCapture,
+                                crate::indexer::StructuralQueryAnchorSelection::FirstCapture => StructuralAnchorSelection::FirstCapture,
+                                crate::indexer::StructuralQueryAnchorSelection::CaptureRow => StructuralAnchorSelection::CaptureRow,
+                            },
+                            captures: structural_match
+                                .captures
+                                .into_iter()
+                                .map(Self::structural_capture_item)
+                                .collect(),
+                            follow_up_structural: structural_match.follow_up_structural,
+                        })
+                        .collect();
+                    Ok(Some(StructuralFileRows {
+                        fingerprint,
+                        matches,
+                        blade_evidence: (language == SymbolLanguage::Blade)
+                            .then(|| extract_blade_source_evidence_from_source(&source, &[])),
+                    }))
+                };
+                // The first failing file decides the answer, so files behind one are left out.
+                let first_failure = AtomicUsize::new(usize::MAX);
+                let rows_by_file = files
+                    .par_iter()
+                    .enumerate()
+                    .map(|(index, file)| {
+                        if index > first_failure.load(Ordering::Relaxed) {
+                            return Ok(None);
+                        }
+                        search_file(file).inspect_err(|_| {
+                            first_failure.fetch_min(index, Ordering::Relaxed);
+                        })
+                    })
+                    .collect::<Vec<_>>();
 
-                        let structural_matches = match if include_follow_up_structural {
-                            match result_mode {
-                                StructuralResultMode::Matches =>
-                                    search_structural_grouped_with_follow_up_in_source(
-                                        language,
-                                        source_path,
-                                        &display_path,
-                                        &source,
-                                        &query,
-                                        primary_capture,
-                                        &corpus.repository_id,
-                                    ),
-                                StructuralResultMode::Captures =>
-                                    search_structural_with_follow_up_in_source(
-                                        language,
-                                        source_path,
-                                        &display_path,
-                                        &source,
-                                        &query,
-                                        &corpus.repository_id,
-                                    ),
-                            }
-                        } else {
-                            match result_mode {
-                                StructuralResultMode::Matches =>
-                                    search_structural_grouped_in_source(
-                                        language,
-                                        source_path,
-                                        &source,
-                                        &query,
-                                        primary_capture,
-                                    ),
-                                StructuralResultMode::Captures =>
-                                    search_structural_in_source(
-                                        language,
-                                        source_path,
-                                        &source,
-                                        &query,
-                                    ),
-                            }
-                        } {
-                                Ok(matches) => matches,
-                                Err(FriggError::InvalidInput(message))
-                                    if message.starts_with("invalid structural query") =>
-                                {
-                                    return Err(Self::structural_invalid_query_error(
-                                        &query,
-                                        language,
-                                        &message,
-                                    ));
-                                }
-                                Err(err) => return Err(Self::map_frigg_error(err)),
-                            };
-                        if language == SymbolLanguage::Blade {
-                            let blade_evidence =
-                                extract_blade_source_evidence_from_source(&source, &[]);
-                            blade_relations_detected = blade_relations_detected
-                                .saturating_add(blade_evidence.relations.len());
-                            blade_livewire_components
-                                .extend(blade_evidence.livewire_components);
-                            blade_wire_directives.extend(blade_evidence.wire_directives);
-                            blade_flux_components.extend(blade_evidence.flux_components);
-                        }
-                        files_matched = files_matched
-                            .saturating_add(usize::from(!structural_matches.is_empty()));
-                        capture_rows_total = capture_rows_total.saturating_add(
-                            structural_matches
-                                .iter()
-                                .map(|matched| matched.captures.len().max(1))
-                                .sum::<usize>(),
-                        );
-                        if result_mode == StructuralResultMode::Matches {
-                            grouped_rows_total =
-                                grouped_rows_total.saturating_add(structural_matches.len());
-                            grouped_rows_with_multiple_captures = grouped_rows_with_multiple_captures
-                                .saturating_add(
-                                    structural_matches
-                                        .iter()
-                                        .filter(|matched| matched.captures.len() > 1)
-                                        .count(),
-                                );
-                        }
-
-                        for structural_match in structural_matches {
-                            matches.push(crate::mcp::types::StructuralMatch {
-                                repository_id: corpus.repository_id.clone(),
-                                path: display_path.clone(),
-                                line: structural_match.span.start_line,
-                                column: structural_match.span.start_column,
-                                end_line: structural_match.span.end_line,
-                                end_column: structural_match.span.end_column,
-                                excerpt: structural_match.excerpt,
-                                anchor_capture_name: structural_match.anchor_capture_name,
-                                anchor_selection: match structural_match.anchor_selection {
-                                    crate::indexer::StructuralQueryAnchorSelection::PrimaryCapture => StructuralAnchorSelection::PrimaryCapture,
-                                    crate::indexer::StructuralQueryAnchorSelection::MatchCapture => StructuralAnchorSelection::MatchCapture,
-                                    crate::indexer::StructuralQueryAnchorSelection::FirstUsefulNamedCapture => StructuralAnchorSelection::FirstUsefulNamedCapture,
-                                    crate::indexer::StructuralQueryAnchorSelection::FirstCapture => StructuralAnchorSelection::FirstCapture,
-                                    crate::indexer::StructuralQueryAnchorSelection::CaptureRow => StructuralAnchorSelection::CaptureRow,
-                                },
-                                captures: structural_match
-                                    .captures
-                                    .into_iter()
-                                    .map(Self::structural_capture_item)
-                                    .collect(),
-                                follow_up_structural: structural_match.follow_up_structural,
-                            });
-                        }
+                let mut matches = Vec::new();
+                for file_rows in rows_by_file {
+                    files_scanned = files_scanned.saturating_add(1);
+                    let Some(file_rows) = file_rows? else {
+                        diagnostics_count = diagnostics_count.saturating_add(1);
+                        continue;
+                    };
+                    snapshot_fingerprints.push(file_rows.fingerprint);
+                    if let Some(blade_evidence) = file_rows.blade_evidence {
+                        blade_relations_detected = blade_relations_detected
+                            .saturating_add(blade_evidence.relations.len());
+                        blade_livewire_components.extend(blade_evidence.livewire_components);
+                        blade_wire_directives.extend(blade_evidence.wire_directives);
+                        blade_flux_components.extend(blade_evidence.flux_components);
                     }
+                    files_matched =
+                        files_matched.saturating_add(usize::from(!file_rows.matches.is_empty()));
+                    capture_rows_total = capture_rows_total.saturating_add(
+                        file_rows
+                            .matches
+                            .iter()
+                            .map(|matched| matched.captures.len().max(1))
+                            .sum::<usize>(),
+                    );
+                    if result_mode == StructuralResultMode::Matches {
+                        grouped_rows_total =
+                            grouped_rows_total.saturating_add(file_rows.matches.len());
+                        grouped_rows_with_multiple_captures = grouped_rows_with_multiple_captures
+                            .saturating_add(
+                                file_rows
+                                    .matches
+                                    .iter()
+                                    .filter(|matched| matched.captures.len() > 1)
+                                    .count(),
+                            );
+                    }
+                    matches.extend(file_rows.matches);
                 }
 
                 matches.sort_by(|left, right| {

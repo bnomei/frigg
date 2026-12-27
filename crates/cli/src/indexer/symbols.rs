@@ -48,6 +48,7 @@ pub use model::*;
 pub(crate) use spans::{
     byte_offset_for_line_column, line_column_for_offset, source_span, source_span_from_offsets,
 };
+pub use syntax::StructuralQuery;
 
 /// Registers extracted symbol definitions into the repository symbol graph.
 pub fn register_symbol_definitions(

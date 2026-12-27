@@ -3,7 +3,7 @@
 //! Runs capture-based structural searches and emits low-noise follow-up query hints that MCP
 //! structural tools and indexer diagnostics can replay without re-parsing sources.
 
-use super::syntax::{SyntaxNode, SyntaxQuery, SyntaxTree};
+use super::syntax::{StructuralQuery, SyntaxNode, SyntaxTree};
 use super::*;
 use crate::domain::model::{
     GeneratedStructuralFollowUp, GeneratedStructuralFollowUpBasis,
@@ -59,7 +59,7 @@ pub fn search_structural_in_source(
     language: SymbolLanguage,
     path: &Path,
     source: &str,
-    query: &str,
+    query: &StructuralQuery,
 ) -> FriggResult<Vec<StructuralQueryMatch>> {
     search_structural_matches_in_source(
         language,
@@ -78,7 +78,7 @@ pub fn search_structural_with_follow_up_in_source(
     path: &Path,
     display_path: &str,
     source: &str,
-    query: &str,
+    query: &StructuralQuery,
     repository_id: &str,
 ) -> FriggResult<Vec<StructuralQueryMatch>> {
     search_structural_matches_in_source(
@@ -100,7 +100,7 @@ pub fn search_structural_grouped_in_source(
     language: SymbolLanguage,
     path: &Path,
     source: &str,
-    query: &str,
+    query: &StructuralQuery,
     primary_capture: Option<&str>,
 ) -> FriggResult<Vec<StructuralQueryMatch>> {
     search_structural_matches_in_source(
@@ -120,7 +120,7 @@ pub fn search_structural_grouped_with_follow_up_in_source(
     path: &Path,
     display_path: &str,
     source: &str,
-    query: &str,
+    query: &StructuralQuery,
     primary_capture: Option<&str>,
     repository_id: &str,
 ) -> FriggResult<Vec<StructuralQueryMatch>> {
@@ -278,19 +278,12 @@ fn search_structural_matches_in_source(
     language: SymbolLanguage,
     path: &Path,
     source: &str,
-    query: &str,
+    query: &StructuralQuery,
     result_mode: StructuralQueryResultMode,
     primary_capture: Option<&str>,
     follow_up_context: Option<StructuralFollowUpContext<'_>>,
 ) -> FriggResult<Vec<StructuralQueryMatch>> {
-    let query = query.trim();
-    if query.is_empty() {
-        return Err(FriggError::InvalidInput(
-            "structural query must not be empty".to_owned(),
-        ));
-    }
-
-    let compiled_query = SyntaxQuery::compile(language, path, query)?;
+    let compiled_query = query.compiled_for(language, path)?;
     let tree = SyntaxTree::parse(language, path, source, "structural search")?;
     let mut matches = Vec::new();
     match result_mode {
