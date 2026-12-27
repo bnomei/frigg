@@ -153,9 +153,21 @@ fn push_scip_path_relations(
         witness_by_path,
         definitions_by_symbol,
     } = prepared;
+    // Some symbols do not say which file they mean, so they relate no files. Local symbols are
+    // numbered per file. A Go package is a folder: scip-go 0.2.10 defines it in every file of the
+    // package, and 0.1.26 in one of them. Other symbols can have several defining files too.
+    let means_one_file = |symbol: &PreciseSymbolRecord, definition: &PreciseOccurrenceRecord| {
+        let id = symbol.symbol.as_str();
+        !is_local_symbol(id)
+            && !(id.starts_with("scip-go ") && id.ends_with('/'))
+            && graph
+                .precise_definitions_of_target(repository_id, symbol, None)
+                .iter()
+                .all(|other| other.path == definition.path)
+    };
     let mut relations = Vec::new();
-    for (symbol_id, (_, definition, src_family_bits)) in definitions_by_symbol {
-        if is_local_symbol(symbol_id) {
+    for (symbol_id, (symbol, definition, src_family_bits)) in definitions_by_symbol {
+        if !means_one_file(symbol, definition) {
             continue;
         }
         for reference in graph.precise_references_for_symbol(repository_id, symbol_id) {
@@ -180,12 +192,14 @@ fn push_scip_path_relations(
         }
 
         for relation in graph.precise_relationships_from_symbol(repository_id, symbol_id) {
-            let Some((_, target_definition, dst_family_bits)) =
+            let Some((target, target_definition, dst_family_bits)) =
                 definitions_by_symbol.get(&relation.to_symbol)
             else {
                 continue;
             };
-            if target_definition.path == definition.path || is_local_symbol(&relation.to_symbol) {
+            if target_definition.path == definition.path
+                || !means_one_file(target, target_definition)
+            {
                 continue;
             }
             relations.push(PathRelationProjection {

@@ -1371,19 +1371,26 @@ fn path_relations_include_scip_rows_whether_stored_or_rebuilt() -> FriggResult<(
                 r#"{"documents": [
                     {"relative_path": "src/clock.rs",
                      "occurrences": [{"symbol": "local 0", "range": [0, 15, 19], "symbol_roles": 1},
-                                     {"symbol": "local 0", "range": [0, 25, 29]}],
-                     "symbols": [{"symbol": "local 0", "display_name": "time", "kind": "variable"}]},
+                                     {"symbol": "local 0", "range": [0, 25, 29]},
+                                     {"symbol": "pkg shop/", "range": [0, 0, 2], "symbol_roles": 1},
+                                     {"symbol": "scip-go gomod shop 1 shop/", "range": [0, 0, 2], "symbol_roles": 1}],
+                     "symbols": [{"symbol": "local 0", "display_name": "time", "kind": "variable"},
+                                 {"symbol": "pkg shop/", "display_name": "shop", "kind": "package"},
+                                 {"symbol": "scip-go gomod shop 1 shop/", "display_name": "shop", "kind": "package"}]},
                     {"relative_path": "src/user.rs",
                      "occurrences": [{"symbol": "pkg user/User#", "range": [0, 11, 15], "symbol_roles": 1},
                                      {"symbol": "pkg user/Role#", "range": [1, 11, 15], "symbol_roles": 1},
                                      {"symbol": "local 0", "range": [2, 14, 18], "symbol_roles": 1},
-                                     {"symbol": "local 0", "range": [2, 24, 28]}],
+                                     {"symbol": "local 0", "range": [2, 24, 28]},
+                                     {"symbol": "pkg shop/", "range": [2, 0, 2], "symbol_roles": 1}],
                      "symbols": [{"symbol": "pkg user/User#", "display_name": "User", "kind": "struct"},
                                  {"symbol": "pkg user/Role#", "display_name": "Role", "kind": "struct"},
                                  {"symbol": "local 0", "display_name": "user", "kind": "variable"}]},
                     {"relative_path": "src/order.rs",
                      "occurrences": [{"symbol": "pkg user/User#", "range": [0, 24, 28]},
-                                     {"symbol": "pkg user/Role#", "range": [0, 18, 22]}]}
+                                     {"symbol": "pkg user/Role#", "range": [0, 18, 22]},
+                                     {"symbol": "pkg shop/", "range": [0, 0, 3]},
+                                     {"symbol": "scip-go gomod shop 1 shop/", "range": [0, 0, 3]}]}
                 ]}"#,
             ),
         ],
@@ -1398,7 +1405,8 @@ fn path_relations_include_scip_rows_whether_stored_or_rebuilt() -> FriggResult<(
     )?
     .0
     .path_relations;
-    // Two symbols link two of the files, and still they share one row. `local 0` links none.
+    // Two symbols link two of the files, and still they share one row. `local 0`, a symbol with two
+    // defining files and a Go package link none.
     let scip_rows = stored
         .iter()
         .filter(|row| row.evidence_source == "scip")

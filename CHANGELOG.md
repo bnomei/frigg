@@ -27,7 +27,7 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - SCIP relations now count in `search_hybrid`, which changes the order of some answers in
   repositories with a SCIP file of up to 2 MB. Stored relations never matched their row count
   before, so Frigg ignored them and rebuilt all relations on many queries. Files are no longer
-  related through SCIP local symbols.
+  related through SCIP local symbols or Go packages.
 - Go navigation works with indexes from scip-go 0.2.10, whose typed occurrence ranges Frigg
   refused.
 - `go_to_definition` on a local variable returns that variable only. SCIP numbers local variables
