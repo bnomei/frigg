@@ -171,6 +171,8 @@ pub(crate) fn build_test_subject_projection_records(
     let mut retained = links_by_subject
         .into_values()
         .flatten()
+        .collect::<Vec<_>>()
+        .into_par_iter()
         .filter_map(|(_, test_path, subject)| {
             build_test_subject_projection_from_candidates(
                 tests_by_path[test_path],
@@ -184,15 +186,15 @@ pub(crate) fn build_test_subject_projection_records(
     });
 
     retained
-        .into_iter()
-        .map(|projection| encode_test_subject_projection_record(&projection))
+        .par_iter()
+        .map(encode_test_subject_projection_record)
         .collect()
 }
 
 pub(crate) fn decode_test_subject_projection_records(
     rows: &[TestSubjectProjection],
 ) -> FriggResult<Vec<StoredTestSubjectProjection>> {
-    rows.iter()
+    rows.par_iter()
         .map(decode_test_subject_projection_record)
         .collect()
 }
@@ -247,7 +249,7 @@ pub(crate) fn build_entrypoint_surface_projection_records_from_paths(
     paths: &[String],
 ) -> FriggResult<Vec<EntrypointSurfaceProjection>> {
     let mut rows = paths
-        .iter()
+        .par_iter()
         .filter_map(|path| build_entrypoint_surface_projection_record(path).transpose())
         .collect::<FriggResult<Vec<_>>>()?;
     rows.sort_by(|left, right| left.path.cmp(&right.path));
