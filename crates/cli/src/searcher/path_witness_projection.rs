@@ -8,6 +8,7 @@ use std::path::Path;
 use crate::domain::{FriggError, FriggResult, PathClass, SourceClass};
 use crate::path_class::classify_repository_path;
 use crate::storage::PathWitnessProjection;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -200,7 +201,7 @@ pub(crate) fn build_path_witness_projection_records_from_paths(
     paths: &[String],
 ) -> FriggResult<Vec<PathWitnessProjection>> {
     let mut rows = paths
-        .iter()
+        .par_iter()
         .map(|path| build_path_witness_projection(path))
         .collect::<FriggResult<Vec<_>>>()?;
     rows.sort_by(|left, right| left.path.cmp(&right.path));
@@ -260,7 +261,9 @@ pub(super) fn decode_path_witness_projection(
 pub(crate) fn decode_path_witness_projection_records(
     rows: &[PathWitnessProjection],
 ) -> FriggResult<Vec<StoredPathWitnessProjection>> {
-    rows.iter().map(decode_path_witness_projection).collect()
+    rows.par_iter()
+        .map(decode_path_witness_projection)
+        .collect()
 }
 
 fn file_stem_for_path(path: &str) -> String {
