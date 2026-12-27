@@ -713,6 +713,101 @@ fn changed_only_index_stores_the_same_projections_as_a_fresh_full_index() -> Fri
     Ok(())
 }
 
+#[test]
+fn stored_projections_follow_scip_files_that_change_after_an_index() -> FriggResult<()> {
+    let db_path = temp_db_path("index-scip-follows-files");
+    let workspace_root = temp_workspace_root("index-scip-follows-files");
+    prepare_workspace(
+        &workspace_root,
+        &[
+            ("src/user.rs", "pub struct User;\n"),
+            ("src/order.rs", "use crate::user::User;\n"),
+            ("src/invoice.rs", "use crate::user::User;\n"),
+        ],
+    )?;
+    let scip_file = workspace_root.join(".frigg/scip/rust.json");
+    fs::create_dir_all(workspace_root.join(".frigg/scip")).map_err(FriggError::Io)?;
+    let relate_user_to = |path: &str| {
+        let scip = format!(
+            r#"{{"documents": [
+                {{"relative_path": "src/user.rs",
+                  "occurrences": [{{"symbol": "pkg user/User#", "range": [0, 11, 15], "symbol_roles": 1}}],
+                  "symbols": [{{"symbol": "pkg user/User#", "display_name": "User", "kind": "struct"}}]}},
+                {{"relative_path": "{path}",
+                  "occurrences": [{{"symbol": "pkg user/User#", "range": [0, 17, 21]}}]}}
+            ]}}"#
+        );
+        fs::write(&scip_file, scip).map_err(FriggError::Io)
+    };
+    let index =
+        |mode| index_repository_without_semantic("repo-001", &workspace_root, &db_path, mode);
+    let refresh = || {
+        crate::indexer::refresh_projections_after_scip_change("repo-001", &workspace_root, &db_path)
+    };
+    // The files that SCIP relates to `src/user.rs`, after a comparison with a fresh index.
+    let related_files = |snapshot_id: &str| -> FriggResult<Vec<String>> {
+        let fresh_db_path = temp_db_path("index-scip-fresh");
+        let fresh = index_repository_without_semantic(
+            "repo-001",
+            &workspace_root,
+            &fresh_db_path,
+            IndexMode::Full,
+        )?;
+        assert_eq!(
+            stored_projection_rows(&db_path, snapshot_id)?,
+            stored_projection_rows(&fresh_db_path, &fresh.snapshot_id)?
+        );
+        cleanup_db(&fresh_db_path);
+        Ok(Storage::new(&db_path)
+            .load_path_relation_projections_for_repository_snapshot("repo-001", snapshot_id)?
+            .into_iter()
+            .filter(|row| row.evidence_source == "scip")
+            .map(|row| row.dst_path)
+            .collect())
+    };
+
+    let snapshot_id = index(IndexMode::Full)?.snapshot_id;
+    assert!(!refresh()?, "no SCIP files");
+    let oversized = fs::File::create(&scip_file).map_err(FriggError::Io)?;
+    oversized.set_len(64 << 20).map_err(FriggError::Io)?;
+    assert!(
+        !refresh()?,
+        "a file above the size limit contributes nothing"
+    );
+
+    relate_user_to("src/order.rs")?;
+    assert!(refresh()?, "generator wrote its first file");
+    assert_eq!(related_files(&snapshot_id)?, ["src/order.rs"]);
+    relate_user_to("src/order.rs")?;
+    assert!(!refresh()?, "generator wrote the same content again");
+
+    // Without a refresh, an index run without edits notices the change itself.
+    relate_user_to("src/invoice.rs")?;
+    assert_eq!(index(IndexMode::ChangedOnly)?.snapshot_id, snapshot_id);
+    assert_eq!(related_files(&snapshot_id)?, ["src/invoice.rs"]);
+    fs::remove_file(&scip_file).map_err(FriggError::Io)?;
+    assert_eq!(index(IndexMode::ChangedOnly)?.snapshot_id, snapshot_id);
+    assert!(related_files(&snapshot_id)?.is_empty());
+
+    // The rows must describe the files of their snapshot, so an edit leaves them to the next run.
+    let rows_before_edit = stored_projection_rows(&db_path, &snapshot_id)?;
+    relate_user_to("src/order.rs")?;
+    let edited = "use crate::user::User;\npub struct Order;\n";
+    fs::write(workspace_root.join("src/order.rs"), edited).map_err(FriggError::Io)?;
+    assert!(!refresh()?, "a file was edited after the snapshot");
+    assert_eq!(
+        stored_projection_rows(&db_path, &snapshot_id)?,
+        rows_before_edit
+    );
+    let edited_snapshot_id = index(IndexMode::ChangedOnly)?.snapshot_id;
+    assert_ne!(edited_snapshot_id, snapshot_id);
+    assert_eq!(related_files(&edited_snapshot_id)?, ["src/order.rs"]);
+
+    cleanup_workspace(&workspace_root);
+    cleanup_db(&db_path);
+    Ok(())
+}
+
 fn stored_projection_rows(db_path: &Path, snapshot_id: &str) -> FriggResult<Vec<String>> {
     let storage = Storage::new(db_path);
     let relations =

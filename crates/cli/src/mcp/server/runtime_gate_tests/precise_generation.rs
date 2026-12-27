@@ -2194,3 +2194,149 @@ exit 1
     let _ = fs::remove_dir_all(workspace_root);
     let _ = fs::remove_dir_all(bin_dir);
 }
+
+#[test]
+fn generated_scip_relations_reach_a_running_server_without_another_generation() {
+    let workspace_root = temp_workspace_root("precise-relations-reach-server");
+    let bin_dir = temp_workspace_root("precise-relations-reach-server-bin");
+    fs::create_dir_all(workspace_root.join("src")).expect("failed to create source fixture");
+    for (path, contents) in [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+        ),
+        ("src/lib.rs", "pub struct User;\n"),
+        ("src/order.rs", "use crate::User;\n"),
+    ] {
+        fs::write(workspace_root.join(path), contents).expect("failed to write fixture");
+    }
+
+    let scip_fixture =
+        fs::File::create(bin_dir.join("rust-analyzer.scip")).expect("scip fixture should open");
+    let metadata = ScipMetadata {
+        tool_name: "frigg-test",
+        tool_version: "1.0.0",
+        project_root: "file:///fixture",
+    };
+    let mut writer =
+        ScipWriter::new(scip_fixture, &metadata).expect("scip metadata should persist");
+    let user = "scip-rust pkg repo#User";
+    writer
+        .write_document(&ScipDocument {
+            language: "rust",
+            relative_path: "src/lib.rs",
+            occurrences: &[ScipOccurrence {
+                symbol: user,
+                range: ScipRange::on_line(0, 11, 15),
+                symbol_roles: 1,
+            }],
+            symbols: &[ScipSymbol {
+                symbol: user,
+                display_name: "User",
+                kind: ScipSymbolKind::Class,
+                relationships: &[],
+            }],
+        })
+        .expect("definition should persist");
+    writer
+        .write_document(&ScipDocument {
+            language: "rust",
+            relative_path: "src/order.rs",
+            occurrences: &[ScipOccurrence {
+                symbol: user,
+                range: ScipRange::on_line(0, 11, 15),
+                symbol_roles: 8,
+            }],
+            symbols: &[],
+        })
+        .expect("reference should persist");
+    writer.finish().expect("scip fixture should be complete");
+    // Each run appends its number as an unknown field, so no two runs write the same bytes.
+    let _rust_analyzer = write_fake_precise_generator_script_with_body(
+        &bin_dir,
+        "rust-analyzer",
+        r#"#!/bin/sh
+if [ "${1:-}" = "--version" ] || [ "${1:-}" = "version" ]; then
+  printf '%s\n' "rust-analyzer 1.85.0"
+  exit 0
+fi
+printf x >> "$0.runs"
+cat "$0.scip"
+printf '\172\002%02d' "$(($(wc -c < "$0.runs")))"
+"#,
+    );
+
+    with_fake_precise_generator_path(&bin_dir, || {
+        let server = FriggMcpServer::new(
+            FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
+                .expect("workspace root must produce valid config"),
+        );
+        let workspace = server
+            .known_workspaces()
+            .into_iter()
+            .next()
+            .expect("server should register workspace");
+        fs::create_dir_all(workspace_root.join(".frigg")).expect("storage dir should be creatable");
+        let snapshot_id = crate::indexer::index_repository(
+            &workspace.runtime_repository_id,
+            &workspace.root,
+            &workspace.db_path,
+            IndexMode::Full,
+        )
+        .expect("workspace should index")
+        .snapshot_id;
+        // What a query of the running server uses, through its shared projection cache.
+        let scip_relations = || {
+            let repository = server
+                .runtime_text_searcher(server.config.as_ref().clone())
+                .first_repository_candidate_universe()
+                .expect("expected manifest-backed repository");
+            server
+                .runtime_state
+                .searcher_projection_store_service
+                .load_read_only_path_relation_projections_for_repository(&repository, &snapshot_id)
+                .expect("relations should load")
+                .iter()
+                .filter(|relation| relation.evidence_source == "scip")
+                .map(|relation| (relation.src_path.clone(), relation.dst_path.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert!(scip_relations().is_empty());
+
+        for run in 1..=2 {
+            server.maybe_spawn_workspace_precise_generation(
+                &workspace,
+                &["Cargo.toml".to_owned()],
+                &[],
+            );
+            for _ in 0..400 {
+                let registry = server
+                    .runtime_state
+                    .runtime_task_registry
+                    .read()
+                    .expect("runtime task registry should not be poisoned");
+                if !registry.has_active_task_for_repository(
+                    RuntimeTaskKind::PreciseGenerate,
+                    &workspace.repository_id,
+                ) {
+                    break;
+                }
+                drop(registry);
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            assert_eq!(
+                scip_relations(),
+                [("src/lib.rs".to_owned(), "src/order.rs".to_owned())]
+            );
+            let runs = fs::read(bin_dir.join("rust-analyzer.runs")).expect("generator should run");
+            assert_eq!(
+                runs.len(),
+                run,
+                "storing the rows must not start a generator"
+            );
+        }
+    });
+
+    let _ = fs::remove_dir_all(workspace_root);
+    let _ = fs::remove_dir_all(bin_dir);
+}

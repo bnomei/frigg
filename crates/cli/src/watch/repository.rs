@@ -115,6 +115,7 @@ pub(super) fn startup_refresh_status(
                     &repository.repository_id,
                     snapshot_id,
                     &crate::searcher::required_retrieval_projection_versions(),
+                    &crate::searcher::current_scip_key(&repository.root),
                 )
             })
             .transpose()?

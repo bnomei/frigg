@@ -5,7 +5,7 @@
 //! user can delete and rebuild them instead of running migrations.
 
 /// Latest durable storage schema version written to empty SQLite databases.
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 13;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 14;
 
 /// Full SQLite DDL for the current durable storage schema.
 pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
@@ -151,6 +151,7 @@ pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
       heuristic_version INTEGER NOT NULL,
       input_modes_json TEXT NOT NULL,
       row_count INTEGER NOT NULL,
+      scip_key TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (snapshot_id, family)

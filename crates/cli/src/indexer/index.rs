@@ -8,6 +8,7 @@ mod plan;
 mod semantic;
 mod store;
 
+pub(crate) use execution::refresh_projections_after_scip_change;
 #[cfg(test)]
 pub(crate) use plan::build_index_plan_for_tests;
 pub use plan::{

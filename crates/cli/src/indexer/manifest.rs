@@ -210,6 +210,16 @@ fn hash_manifest_path(path: PathBuf) -> std::io::Result<FileDigest> {
     })
 }
 
+/// Whether every file still has the size and modification time that the manifest recorded.
+pub(super) fn manifest_files_unchanged(entries: &[FileDigest]) -> bool {
+    entries.par_iter().all(|entry| {
+        entry.path.metadata().is_ok_and(|metadata| {
+            metadata.len() == entry.size_bytes
+                && metadata.modified().ok().and_then(system_time_to_unix_nanos) == entry.mtime_ns
+        })
+    })
+}
+
 fn hash_manifest_path_with_diagnostic(
     path: PathBuf,
 ) -> Result<FileDigest, ManifestBuildDiagnostic> {

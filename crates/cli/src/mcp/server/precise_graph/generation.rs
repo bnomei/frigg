@@ -1488,6 +1488,32 @@ impl FriggMcpServer {
         finish(generation_result)
     }
 
+    /// Brings the stored projections in line with the SCIP files that a generator just wrote.
+    ///
+    /// A failure leaves the previous rows, which the next index run replaces.
+    fn refresh_projections_for_generated_scip(&self, workspace: &AttachedWorkspace) {
+        match crate::indexer::refresh_projections_after_scip_change(
+            &workspace.runtime_repository_id,
+            &workspace.root,
+            &workspace.db_path,
+        ) {
+            Ok(true) => {
+                for repository_id in Self::runtime_task_repository_aliases(workspace) {
+                    self.runtime_state
+                        .searcher_projection_store_service
+                        .invalidate_repository(repository_id);
+                }
+            }
+            Ok(false) => {}
+            Err(err) => warn!(
+                repository_id = %workspace.repository_id,
+                root = %workspace.root.display(),
+                error = %err,
+                "failed to refresh retrieval projections after precise generation"
+            ),
+        }
+    }
+
     /// CLI-facing synchronous run of selected SCIP generators, with cache invalidation and graph prewarm on success.
     #[doc(hidden)]
     pub fn run_precise_generation_for_repository(
@@ -1529,6 +1555,7 @@ impl FriggMcpServer {
         }
 
         if any_success {
+            self.refresh_projections_for_generated_scip(&workspace);
             self.invalidate_repository_navigation_caches(&workspace.repository_id);
             self.invalidate_repository_precise_graph_caches(&workspace.repository_id);
             if let Err(err) = self.prewarm_precise_graph_for_workspace(&workspace) {
@@ -1728,6 +1755,9 @@ impl FriggMcpServer {
                         spec.generator_id,
                         summary,
                     );
+                }
+                if succeeded > 0 {
+                    server.refresh_projections_for_generated_scip(&workspace);
                 }
                 server.invalidate_repository_navigation_caches(&workspace.repository_id);
                 server.invalidate_repository_precise_graph_caches(&workspace.repository_id);

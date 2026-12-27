@@ -799,6 +799,7 @@ fn hybrid_path_witness_recall_treats_partial_snapshot_rows_as_read_only_fallback
         "repo-001",
         "snapshot-001",
         crate::storage::RetrievalProjectionBundle {
+            scip_key: String::new(),
             heads: vec![crate::storage::RetrievalProjectionHeadRecord {
                 family: "path_witness".to_owned(),
                 heuristic_version: PATH_WITNESS_PROJECTION_HEURISTIC_VERSION,
@@ -870,6 +871,7 @@ fn hybrid_path_witness_recall_uses_authoritative_current_snapshot_projection_row
         "repo-001",
         "snapshot-001",
         crate::storage::RetrievalProjectionBundle {
+            scip_key: String::new(),
             heads: vec![crate::storage::RetrievalProjectionHeadRecord {
                 family: "path_witness".to_owned(),
                 heuristic_version: 1,
@@ -948,6 +950,7 @@ fn hybrid_path_witness_recall_prefers_authoritative_anchor_sketch_excerpt() -> F
         "repo-001",
         "snapshot-001",
         crate::storage::RetrievalProjectionBundle {
+            scip_key: String::new(),
             heads: vec![
                 crate::storage::RetrievalProjectionHeadRecord {
                     family: "path_witness".to_owned(),

@@ -721,6 +721,7 @@ fn retrieval_projection_bundle_replace_and_load_roundtrip() -> FriggResult<()> {
     ];
 
     let bundle = RetrievalProjectionBundle {
+        scip_key: String::new(),
         heads: vec![
             RetrievalProjectionHeadRecord {
                 family: "path_witness".to_owned(),
@@ -844,6 +845,7 @@ fn delete_snapshot_removes_retrieval_projection_bundle_rows() -> FriggResult<()>
         "repo-1",
         "snapshot-001",
         RetrievalProjectionBundle {
+            scip_key: String::new(),
             heads: vec![RetrievalProjectionHeadRecord {
                 family: "path_anchor_sketch".to_owned(),
                 heuristic_version: 1,
@@ -926,6 +928,48 @@ fn delete_snapshot_removes_retrieval_projection_bundle_rows() -> FriggResult<()>
 }
 
 #[test]
+fn projections_are_not_rebuilt_for_a_superseded_snapshot() -> FriggResult<()> {
+    let db_path = temp_db_path("retrieval-projection-superseded-snapshot");
+    let storage = Storage::new(&db_path);
+    storage.initialize()?;
+    let files = [manifest_entry("src/main.rs", "hash-main", 10, Some(100))];
+    storage.upsert_manifest("repo-1", "snapshot-001", &files)?;
+    let mut session = storage.open_session()?;
+    // Another process stores a newer snapshot while this session builds rows for the first one.
+    storage.upsert_manifest("repo-1", "snapshot-002", &files)?;
+
+    let head = RetrievalProjectionHeadRecord {
+        family: "path_relation".to_owned(),
+        heuristic_version: 1,
+        input_modes: vec!["scip".to_owned()],
+        row_count: 0,
+    };
+    for (snapshot_id, written) in [("snapshot-001", false), ("snapshot-002", true)] {
+        let bundle = RetrievalProjectionBundle {
+            heads: vec![head.clone()],
+            ..Default::default()
+        };
+        assert_eq!(
+            session.replace_retrieval_projection_bundle_if_latest_snapshot(
+                "repo-1",
+                snapshot_id,
+                bundle,
+            )?,
+            written
+        );
+        let stored = storage.load_retrieval_projection_head_for_repository_snapshot_family(
+            "repo-1",
+            snapshot_id,
+            "path_relation",
+        )?;
+        assert_eq!(stored.is_some(), written, "{snapshot_id}");
+    }
+
+    cleanup_db(&db_path);
+    Ok(())
+}
+
+#[test]
 fn stale_or_missing_retrieval_projection_families_flags_version_mismatch() -> FriggResult<()> {
     let db_path = temp_db_path("retrieval-projection-stale-version");
     let storage = Storage::new(&db_path);
@@ -939,6 +983,7 @@ fn stale_or_missing_retrieval_projection_families_flags_version_mismatch() -> Fr
         "repo-1",
         "snapshot-001",
         RetrievalProjectionBundle {
+            scip_key: String::new(),
             heads: vec![RetrievalProjectionHeadRecord {
                 family: "path_anchor_sketch".to_owned(),
                 heuristic_version: 1,
@@ -969,6 +1014,7 @@ fn stale_or_missing_retrieval_projection_families_flags_version_mismatch() -> Fr
                 "repo-1",
                 "snapshot-001",
                 &[("path_anchor_sketch", 1)],
+                "",
             )?
             .is_empty()
     );
@@ -977,6 +1023,16 @@ fn stale_or_missing_retrieval_projection_families_flags_version_mismatch() -> Fr
             "repo-1",
             "snapshot-001",
             &[("path_anchor_sketch", 2)],
+            "",
+        )?,
+        vec!["path_anchor_sketch".to_owned()]
+    );
+    assert_eq!(
+        storage.stale_or_missing_retrieval_projection_families_for_repository_snapshot(
+            "repo-1",
+            "snapshot-001",
+            &[("path_anchor_sketch", 1)],
+            "other-scip-files",
         )?,
         vec!["path_anchor_sketch".to_owned()]
     );
@@ -989,6 +1045,7 @@ fn stale_or_missing_retrieval_projection_families_flags_version_mismatch() -> Fr
             "repo-1",
             "snapshot-001",
             &current_path_anchor_version,
+            "",
         )?,
         vec!["path_anchor_sketch".to_owned()]
     );
@@ -997,6 +1054,7 @@ fn stale_or_missing_retrieval_projection_families_flags_version_mismatch() -> Fr
             "repo-1",
             "snapshot-001",
             &[("path_witness", 1)],
+            "",
         )?,
         vec!["path_witness".to_owned()]
     );

@@ -112,9 +112,11 @@ pub(crate) fn build_retrieval_projection_bundle(
             .path_relation
             .insert(RETRIEVAL_PROJECTION_INPUT_MODE_AST.to_owned());
     }
+    let scip_artifacts = super::scip::read_scip_artifact_inputs(workspace_root);
+    let scip_key = super::scip::scip_input_key(&scip_artifacts);
     super::scip::apply_scip_projection_contributions(
         repository_id,
-        workspace_root,
+        scip_artifacts,
         &stored_path_witness,
         &mut path_relations,
         &mut path_surface_terms,
@@ -127,6 +129,7 @@ pub(crate) fn build_retrieval_projection_bundle(
     normalize_path_anchor_sketch_projection_records(&mut path_anchor_sketches);
 
     let bundle = RetrievalProjectionBundle {
+        scip_key,
         heads: vec![
             head(
                 RETRIEVAL_PROJECTION_FAMILY_PATH_WITNESS,

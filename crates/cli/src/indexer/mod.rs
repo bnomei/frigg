@@ -33,6 +33,7 @@ mod source_facts;
 mod symbols;
 #[cfg(test)]
 pub(crate) use index::build_index_plan_for_tests;
+pub(crate) use index::refresh_projections_after_scip_change;
 pub use index::{
     IndexDiagnostics, IndexMode, IndexPlan, IndexProgressEvent, IndexProgressPhase,
     IndexProgressStatus, IndexSummary, ManifestSnapshotPlan, ManifestStore, SemanticRefreshMode,

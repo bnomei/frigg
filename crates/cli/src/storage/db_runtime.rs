@@ -362,7 +362,6 @@ pub(super) fn load_manifest_metadata_entries_for_snapshot(
     })
 }
 
-#[allow(dead_code)]
 pub(super) fn load_latest_manifest_snapshot_id_for_repository(
     conn: &Connection,
     repository_id: &str,
@@ -370,7 +369,6 @@ pub(super) fn load_latest_manifest_snapshot_id_for_repository(
     load_latest_snapshot_id_for_repository_and_kind(conn, repository_id, SNAPSHOT_KIND_MANIFEST)
 }
 
-#[allow(dead_code)]
 pub(super) fn load_latest_snapshot_id_for_repository_and_kind(
     conn: &Connection,
     repository_id: &str,

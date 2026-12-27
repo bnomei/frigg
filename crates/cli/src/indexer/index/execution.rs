@@ -4,17 +4,23 @@
 //! phase order with rollback hooks so partial failures leave stored snapshots consistent.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Instant;
 
 use crate::domain::{FriggError, FriggResult};
-use crate::searcher::{build_retrieval_projection_bundle, required_retrieval_projection_versions};
+use crate::searcher::{
+    build_retrieval_projection_bundle, current_scip_key, required_retrieval_projection_versions,
+};
 use crate::settings::{SemanticRuntimeConfig, SemanticRuntimeCredentials};
-use crate::storage::StorageSession;
+use crate::storage::{RetrievalProjectionBundle, Storage, StorageSession};
 use tracing::warn;
 
-use super::super::manifest::{file_digest_to_manifest_entry, normalize_repository_relative_path};
-use super::super::source_facts_key;
+use super::super::manifest::{
+    file_digest_to_manifest_entry, manifest_entry_to_file_digest, manifest_files_unchanged,
+    normalize_repository_relative_path,
+};
+use super::super::{FileDigest, source_facts_key};
 use super::plan::{
     IndexMode, IndexPlan, IndexProgressEvent, IndexProgressPhase, IndexProgressStatus,
     ManifestSnapshotPlan, SemanticRefreshMode,
@@ -40,6 +46,19 @@ impl IndexExecutionPhase {
             Self::PruneManifestSnapshots => "prune_manifest_snapshots",
         }
     }
+}
+
+/// Lock that index runs and projection rebuilds of one database hold in this process.
+///
+/// SQLite only serializes single transactions. A run reads the newest snapshot first and writes
+/// several transactions later.
+pub(super) fn index_lock(db_path: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = LazyLock::new(Mutex::default);
+    let key = db_path
+        .canonicalize()
+        .unwrap_or_else(|_| db_path.to_path_buf());
+    let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    Arc::clone(locks.entry(key).or_default())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -289,6 +308,7 @@ fn execute_retrieval_projection_phase(
                 repository_id,
                 snapshot_id,
                 &required_retrieval_projection_versions(),
+                &current_scip_key(workspace_root),
             )
             .map_err(|err| {
                 wrap_index_phase_error(IndexExecutionPhase::RefreshRetrievalProjections, err)
@@ -299,19 +319,20 @@ fn execute_retrieval_projection_phase(
         return Ok(false);
     }
 
-    let manifest_paths = plan
-        .current_manifest
-        .iter()
-        .map(|entry| normalize_repository_relative_path(workspace_root, &entry.path))
-        .collect::<FriggResult<Vec<_>>>()?;
-
-    let refreshed = refresh_retrieval_projections(
+    let refreshed = build_snapshot_projections(
         repository_id,
         workspace_root,
-        plan,
-        &manifest_paths,
+        &plan.current_manifest,
+        plan.mode == IndexMode::ChangedOnly,
         storage_session,
     )
+    .and_then(|bundle| {
+        storage_session.replace_retrieval_projection_bundle_for_repository_snapshot(
+            repository_id,
+            snapshot_id,
+            bundle,
+        )
+    })
     .map_err(|err| wrap_index_phase_error(IndexExecutionPhase::RefreshRetrievalProjections, err));
 
     if let Err(err) = refreshed {
@@ -329,28 +350,86 @@ fn execute_retrieval_projection_phase(
     Ok(true)
 }
 
-/// Builds and stores the projections of a snapshot.
+/// Rebuilds the projections of the newest snapshot if the SCIP files changed since they were built.
 ///
-/// A changed-only run parses the files without current facts. A full run parses everything, which
-/// also replaces facts that should not be trusted.
-fn refresh_retrieval_projections(
+/// For callers that wrote SCIP files after an index run. The rows describe the files as the
+/// snapshot recorded them, so nothing is written once a file was edited or a newer snapshot exists.
+/// The index run that picks up the edit builds them instead. Returns whether rows were written.
+pub(crate) fn refresh_projections_after_scip_change(
     repository_id: &str,
     workspace_root: &Path,
-    plan: &IndexPlan,
-    manifest_paths: &[String],
+    db_path: &Path,
+) -> FriggResult<bool> {
+    if !db_path.exists() {
+        return Ok(false);
+    }
+    let lock = index_lock(db_path);
+    let _index_guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut storage_session = Storage::new(db_path).open_session()?;
+    let Some(snapshot) = storage_session.load_latest_manifest_for_repository(repository_id)? else {
+        return Ok(false);
+    };
+    let outdated_families = storage_session
+        .stale_or_missing_retrieval_projection_families_for_repository_snapshot(
+            repository_id,
+            &snapshot.snapshot_id,
+            &required_retrieval_projection_versions(),
+            &current_scip_key(workspace_root),
+        )?;
+    if outdated_families.is_empty() {
+        return Ok(false);
+    }
+
+    let manifest = snapshot
+        .entries
+        .into_iter()
+        .map(manifest_entry_to_file_digest)
+        .collect::<Vec<_>>();
+    if !manifest_files_unchanged(&manifest) {
+        return Ok(false);
+    }
+    let bundle = build_snapshot_projections(
+        repository_id,
+        workspace_root,
+        &manifest,
+        true,
+        &mut storage_session,
+    )?;
+    // An edit during the build may have reached the rows.
+    if !manifest_files_unchanged(&manifest) {
+        return Ok(false);
+    }
+    storage_session.replace_retrieval_projection_bundle_if_latest_snapshot(
+        repository_id,
+        &snapshot.snapshot_id,
+        bundle,
+    )
+}
+
+/// Builds the projections of a snapshot and stores the facts of the files it parsed.
+///
+/// With `reuse_facts` only files without current facts are parsed. Without it everything is, which
+/// also replaces facts that should not be trusted.
+fn build_snapshot_projections(
+    repository_id: &str,
+    workspace_root: &Path,
+    manifest: &[FileDigest],
+    reuse_facts: bool,
     storage_session: &mut StorageSession,
-) -> FriggResult<()> {
+) -> FriggResult<RetrievalProjectionBundle> {
+    let manifest_paths = manifest
+        .iter()
+        .map(|entry| normalize_repository_relative_path(workspace_root, &entry.path))
+        .collect::<FriggResult<Vec<_>>>()?;
     let content_keys = manifest_paths
         .iter()
-        .zip(&plan.current_manifest)
+        .zip(manifest)
         .map(|(path, file)| (path.as_str(), source_facts_key(&file.hash_blake3_hex)))
         .collect::<HashMap<_, _>>();
     let mut unchanged_facts = HashMap::new();
     let mut outdated_paths = Vec::new();
     for record in storage_session.load_source_facts(repository_id)? {
-        if plan.mode == IndexMode::ChangedOnly
-            && content_keys.get(record.path.as_str()) == Some(&record.content_key)
-        {
+        if reuse_facts && content_keys.get(record.path.as_str()) == Some(&record.content_key) {
             unchanged_facts.insert(record.path, record.facts);
         } else {
             outdated_paths.push(record.path);
@@ -360,15 +439,11 @@ fn refresh_retrieval_projections(
     let (bundle, parsed_facts) = build_retrieval_projection_bundle(
         repository_id,
         workspace_root,
-        manifest_paths,
+        &manifest_paths,
         &unchanged_facts,
     )?;
     storage_session.update_source_facts(repository_id, &outdated_paths, &parsed_facts)?;
-    storage_session.replace_retrieval_projection_bundle_for_repository_snapshot(
-        repository_id,
-        plan.snapshot_plan.snapshot_id(),
-        bundle,
-    )
+    Ok(bundle)
 }
 
 #[allow(clippy::too_many_arguments)]

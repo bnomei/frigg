@@ -6,9 +6,11 @@
 use crate::domain::{FriggError, FriggResult};
 use crate::storage::{
     RetrievalProjectionBundle, RetrievalProjectionHeadRecord, Storage, StorageSession,
-    db_runtime::{i64_to_u64, u64_to_i64, usize_to_i64},
+    db_runtime::{
+        i64_to_u64, load_latest_manifest_snapshot_id_for_repository, u64_to_i64, usize_to_i64,
+    },
 };
-use rusqlite::OptionalExtension;
+use rusqlite::{OptionalExtension, TransactionBehavior};
 
 use super::common::normalize_repository_snapshot_ids;
 
@@ -141,12 +143,14 @@ impl Storage {
             .collect())
     }
 
-    /// Returns projection families that are absent or behind the requested heuristic epoch.
+    /// Returns projection families that are absent, behind the requested heuristic epoch, or built
+    /// from other SCIP files.
     pub fn stale_or_missing_retrieval_projection_families_for_repository_snapshot(
         &self,
         repository_id: &str,
         snapshot_id: &str,
         expected_versions: &[(&str, i64)],
+        scip_key: &str,
     ) -> FriggResult<Vec<String>> {
         let conn = self.open_current_schema_connection()?;
         stale_or_missing_retrieval_projection_families_on_connection(
@@ -154,6 +158,7 @@ impl Storage {
             repository_id,
             snapshot_id,
             expected_versions,
+            scip_key,
         )
     }
 }
@@ -185,18 +190,47 @@ impl StorageSession {
         Ok(())
     }
 
-    /// Session-scoped freshness check against expected heuristic versions per family.
+    /// Replaces the bundle of `snapshot_id`, unless the repository has a newer snapshot by now.
+    /// Returns whether it was written.
+    pub(crate) fn replace_retrieval_projection_bundle_if_latest_snapshot(
+        &mut self,
+        repository_id: &str,
+        snapshot_id: &str,
+        bundle: RetrievalProjectionBundle,
+    ) -> FriggResult<bool> {
+        let failed = |err: rusqlite::Error| {
+            FriggError::Internal(format!(
+                "failed to replace projections of the latest snapshot '{snapshot_id}' for repository '{repository_id}': {err}"
+            ))
+        };
+        // Taking the write lock first keeps other processes from adding a snapshot after the check.
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(failed)?;
+        let latest = load_latest_manifest_snapshot_id_for_repository(&tx, repository_id)?;
+        if latest.as_deref() != Some(snapshot_id) {
+            return Ok(false);
+        }
+        replace_bundle_rows(&tx, repository_id, snapshot_id, bundle)?;
+        tx.commit().map_err(failed)?;
+        Ok(true)
+    }
+
+    /// Session-scoped freshness check against heuristic versions per family and the SCIP files.
     pub(crate) fn stale_or_missing_retrieval_projection_families_for_repository_snapshot(
         &self,
         repository_id: &str,
         snapshot_id: &str,
         expected_versions: &[(&str, i64)],
+        scip_key: &str,
     ) -> FriggResult<Vec<String>> {
         stale_or_missing_retrieval_projection_families_on_connection(
             &self.conn,
             repository_id,
             snapshot_id,
             expected_versions,
+            scip_key,
         )
     }
 }
@@ -206,6 +240,7 @@ fn stale_or_missing_retrieval_projection_families_on_connection(
     repository_id: &str,
     snapshot_id: &str,
     expected_versions: &[(&str, i64)],
+    scip_key: &str,
 ) -> FriggResult<Vec<String>> {
     let (repository_id, snapshot_id) =
         normalize_repository_snapshot_ids(repository_id, snapshot_id)?;
@@ -213,7 +248,7 @@ fn stale_or_missing_retrieval_projection_families_on_connection(
     let mut stmt = conn
         .prepare(
             r#"
-            SELECT family, heuristic_version
+            SELECT family, heuristic_version, scip_key
             FROM retrieval_projection_head
             WHERE repository_id = ?1 AND snapshot_id = ?2
             "#,
@@ -225,14 +260,17 @@ fn stale_or_missing_retrieval_projection_families_on_connection(
         })?;
     let present_versions = stmt
         .query_map((repository_id.as_str(), snapshot_id.as_str()), |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                (row.get::<_, i64>(1)?, row.get::<_, String>(2)?),
+            ))
         })
         .map_err(|err| {
             FriggError::Internal(format!(
                 "failed to query retrieval projection versions for repository '{repository_id}' snapshot '{snapshot_id}': {err}"
             ))
         })?
-        .collect::<Result<std::collections::BTreeMap<String, i64>, _>>()
+        .collect::<Result<std::collections::BTreeMap<String, (i64, String)>, _>>()
         .map_err(|err| {
             FriggError::Internal(format!(
                 "failed to decode retrieval projection versions for repository '{repository_id}' snapshot '{snapshot_id}': {err}"
@@ -242,7 +280,9 @@ fn stale_or_missing_retrieval_projection_families_on_connection(
     Ok(expected_versions
         .iter()
         .filter(|(family, expected_version)| {
-            present_versions.get(*family) != Some(expected_version)
+            present_versions
+                .get(*family)
+                .is_none_or(|(version, key)| version != expected_version || key != scip_key)
         })
         .map(|(family, _)| (*family).to_owned())
         .collect())
@@ -633,9 +673,10 @@ fn replace_bundle_rows(
                   family,
                   heuristic_version,
                   input_modes_json,
-                  row_count
+                  row_count,
+                  scip_key
                 )
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                 "#,
             ).map_err(|err| {
                 FriggError::Internal(format!(
@@ -654,6 +695,7 @@ fn replace_bundle_rows(
                         ))
                     })?,
                     usize_to_i64(record.row_count, "row_count")?,
+                    bundle.scip_key.as_str(),
                 )).map_err(|err| {
                     FriggError::Internal(format!(
                         "failed to insert retrieval projection head for repository '{repository_id}' snapshot '{snapshot_id}': {err}"

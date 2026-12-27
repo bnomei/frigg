@@ -26,11 +26,34 @@ const MAX_SCIP_TOTAL_BYTES: usize = 8 * 1024 * 1024;
 const MAX_SCIP_DOCUMENTS_PER_ARTIFACT: usize = 2_048;
 const MAX_SCIP_ELAPSED_MS: u64 = 5_000;
 
-#[derive(Debug, Clone)]
-struct ScipArtifactInput {
+/// One SCIP file within the size limits, with its content.
+pub(super) struct ScipArtifactInput {
     path: std::path::PathBuf,
     label: String,
     encoding: ScipEncoding,
+    payload: Vec<u8>,
+}
+
+/// Names the SCIP files that contribute to projections, by file name and content. Empty without
+/// any, so a file that is regenerated with the same bytes, or is over the limits, changes nothing.
+pub(super) fn scip_input_key(artifacts: &[ScipArtifactInput]) -> String {
+    if artifacts.is_empty() {
+        return String::new();
+    }
+    let mut hasher = blake3::Hasher::new();
+    for artifact in artifacts {
+        let name = artifact.path.file_name().unwrap_or_default();
+        for part in [name.as_encoded_bytes(), &artifact.payload] {
+            hasher.update(&(part.len() as u64).to_le_bytes());
+            hasher.update(part);
+        }
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
+/// Key of the SCIP files that are on disk now.
+pub(crate) fn current_scip_key(workspace_root: &Path) -> String {
+    scip_input_key(&read_scip_artifact_inputs(workspace_root))
 }
 
 /// Precise data of a repository, limited to symbols that are defined in an indexed file.
@@ -44,10 +67,9 @@ struct PreparedScipProjectionContext<'a> {
 
 fn prepare_scip_projection_context<'a>(
     repository_id: &'a str,
-    workspace_root: &Path,
+    scip_artifacts: Vec<ScipArtifactInput>,
     path_witness: &'a [StoredPathWitnessProjection],
 ) -> Option<PreparedScipProjectionContext<'a>> {
-    let scip_artifacts = collect_scip_artifact_inputs(workspace_root);
     if scip_artifacts.is_empty() {
         return None;
     }
@@ -57,27 +79,21 @@ fn prepare_scip_projection_context<'a>(
         .map(|projection| (projection.path.clone(), projection))
         .collect::<BTreeMap<_, _>>();
     let mut graph = SymbolGraph::default();
-    let mut processed_total_bytes = 0usize;
     let mut ingested = false;
     let mut overlay = graph.scip_overlay(repository_id);
 
-    for artifact in scip_artifacts.into_iter().take(MAX_SCIP_ARTIFACTS) {
-        let Ok(payload) = fs::read(&artifact.path) else {
-            continue;
-        };
-        if payload.len() > MAX_SCIP_ARTIFACT_BYTES {
-            continue;
-        }
-        if processed_total_bytes.saturating_add(payload.len()) > MAX_SCIP_TOTAL_BYTES {
-            break;
-        }
-        processed_total_bytes = processed_total_bytes.saturating_add(payload.len());
+    for artifact in scip_artifacts {
         let budgets = ScipResourceBudgets {
             max_payload_bytes: MAX_SCIP_ARTIFACT_BYTES,
             max_documents: MAX_SCIP_DOCUMENTS_PER_ARTIFACT,
             max_elapsed_ms: MAX_SCIP_ELAPSED_MS,
         };
-        let result = overlay.add(&artifact.label, artifact.encoding, &payload, budgets);
+        let result = overlay.add(
+            &artifact.label,
+            artifact.encoding,
+            &artifact.payload,
+            budgets,
+        );
         if result.is_ok() {
             ingested = true;
         }
@@ -118,8 +134,9 @@ pub(crate) fn augment_path_relation_projection_records_with_scip_evidence(
     path_witness: &[StoredPathWitnessProjection],
     path_relations: &mut Vec<PathRelationProjection>,
 ) {
+    let scip_artifacts = read_scip_artifact_inputs(workspace_root);
     if let Some(prepared) =
-        prepare_scip_projection_context(repository_id, workspace_root, path_witness)
+        prepare_scip_projection_context(repository_id, scip_artifacts, path_witness)
     {
         push_scip_path_relations(&prepared, path_relations);
     }
@@ -209,7 +226,7 @@ fn push_scip_path_relations(
 #[allow(clippy::ptr_arg)]
 pub(super) fn apply_scip_projection_contributions(
     repository_id: &str,
-    workspace_root: &Path,
+    scip_artifacts: Vec<ScipArtifactInput>,
     path_witness: &[StoredPathWitnessProjection],
     path_relations: &mut Vec<PathRelationProjection>,
     path_surface_terms: &mut Vec<PathSurfaceTermProjection>,
@@ -217,7 +234,7 @@ pub(super) fn apply_scip_projection_contributions(
     input_modes: &mut super::bundle::RetrievalProjectionInputModes,
 ) {
     let Some(prepared) =
-        prepare_scip_projection_context(repository_id, workspace_root, path_witness)
+        prepare_scip_projection_context(repository_id, scip_artifacts, path_witness)
     else {
         return;
     };
@@ -317,7 +334,8 @@ fn precise_relation_score_hint(kind: crate::graph::PreciseRelationshipKind) -> u
     }
 }
 
-fn collect_scip_artifact_inputs(workspace_root: &Path) -> Vec<ScipArtifactInput> {
+/// Reads the SCIP files that projections use, in name order and within the size limits.
+pub(super) fn read_scip_artifact_inputs(workspace_root: &Path) -> Vec<ScipArtifactInput> {
     let scip_root = workspace_root.join(".frigg/scip");
     let Ok(read_dir) = fs::read_dir(&scip_root) else {
         return Vec::new();
@@ -335,13 +353,33 @@ fn collect_scip_artifact_inputs(workspace_root: &Path) -> Vec<ScipArtifactInput>
                 Some("scip") => ScipEncoding::Protobuf,
                 _ => return None,
             };
-            Some(ScipArtifactInput {
-                label: format!("index:{}", path.display()),
-                path,
-                encoding,
-            })
+            Some((path, encoding, metadata.len()))
         })
         .collect::<Vec<_>>();
-    artifacts.sort_by(|left, right| left.path.cmp(&right.path));
-    artifacts
+    artifacts.sort_by(|left, right| left.0.cmp(&right.0));
+
+    let mut inputs = Vec::new();
+    let mut total_bytes = 0usize;
+    for (path, encoding, file_bytes) in artifacts.into_iter().take(MAX_SCIP_ARTIFACTS) {
+        if file_bytes > MAX_SCIP_ARTIFACT_BYTES as u64 {
+            continue;
+        }
+        let Ok(payload) = fs::read(&path) else {
+            continue;
+        };
+        if payload.len() > MAX_SCIP_ARTIFACT_BYTES {
+            continue;
+        }
+        if total_bytes.saturating_add(payload.len()) > MAX_SCIP_TOTAL_BYTES {
+            break;
+        }
+        total_bytes = total_bytes.saturating_add(payload.len());
+        inputs.push(ScipArtifactInput {
+            label: format!("index:{}", path.display()),
+            path,
+            encoding,
+            payload,
+        });
+    }
+    inputs
 }

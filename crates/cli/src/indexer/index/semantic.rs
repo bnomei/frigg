@@ -6,6 +6,7 @@
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::PoisonError;
 use std::time::Instant;
 
 use crate::domain::{FriggError, FriggResult};
@@ -26,7 +27,7 @@ use super::super::{
     FileDigest, IndexDiagnostics, ManifestBuilder, ManifestDiff, SemanticRefreshMode,
     SemanticRefreshPlan,
 };
-use super::execution::execute_index_plan;
+use super::execution::{execute_index_plan, index_lock};
 use super::plan::{
     IndexMode, IndexPlan, IndexProgressEvent, IndexProgressPhase, IndexProgressStatus,
     IndexSummary, build_index_plan,
@@ -272,6 +273,8 @@ fn index_repository_with_semantic_executor_and_dirty_paths(
     mut on_progress: impl FnMut(IndexProgressEvent),
 ) -> FriggResult<IndexSummary> {
     let started_at = Instant::now();
+    let lock = index_lock(db_path);
+    let _index_guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
     let db_preexisted = db_path.exists();
     let initialize_storage_started_at = Instant::now();
     on_progress(IndexProgressEvent::new(

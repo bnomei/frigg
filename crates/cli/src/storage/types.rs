@@ -201,6 +201,8 @@ pub(crate) struct SourceFactsRecord {
 /// Atomic bundle of retrieval projection families written per manifest snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RetrievalProjectionBundle {
+    /// Names the SCIP files the rows were built from. Empty without any.
+    pub scip_key: String,
     pub heads: Vec<RetrievalProjectionHeadRecord>,
     pub path_witness: Vec<PathWitnessProjection>,
     pub test_subject: Vec<TestSubjectProjection>,
