@@ -135,6 +135,7 @@ fn push_scip_path_relations(
         witness_by_path,
         definitions_by_symbol,
     } = prepared;
+    let mut relations = Vec::new();
     for (symbol_id, (_, definition, src_family_bits)) in definitions_by_symbol {
         for reference in graph.precise_references_for_symbol(repository_id, symbol_id) {
             let Some(dst_projection) = witness_by_path.get(&reference.path) else {
@@ -143,7 +144,7 @@ fn push_scip_path_relations(
             if reference.path == definition.path {
                 continue;
             }
-            path_relations.push(PathRelationProjection {
+            relations.push(PathRelationProjection {
                 src_path: definition.path.clone(),
                 dst_path: reference.path.clone(),
                 relation_kind: "symbol_reference".to_owned(),
@@ -166,7 +167,7 @@ fn push_scip_path_relations(
             if target_definition.path == definition.path {
                 continue;
             }
-            path_relations.push(PathRelationProjection {
+            relations.push(PathRelationProjection {
                 src_path: definition.path.clone(),
                 dst_path: target_definition.path.clone(),
                 relation_kind: precise_relation_kind_name(relation.kind).to_owned(),
@@ -180,6 +181,24 @@ fn push_scip_path_relations(
             });
         }
     }
+
+    // Ranking adds up the rows of a file and keeps eight per source, so two files get one row per
+    // kind however many symbols link them. The strongest stays.
+    relations.sort_by(|left, right| {
+        left.src_path
+            .cmp(&right.src_path)
+            .then(left.dst_path.cmp(&right.dst_path))
+            .then(left.relation_kind.cmp(&right.relation_kind))
+            .then(right.score_hint.cmp(&left.score_hint))
+            .then(left.src_symbol_id.cmp(&right.src_symbol_id))
+            .then(left.dst_symbol_id.cmp(&right.dst_symbol_id))
+    });
+    relations.dedup_by(|later, kept| {
+        later.src_path == kept.src_path
+            && later.dst_path == kept.dst_path
+            && later.relation_kind == kept.relation_kind
+    });
+    path_relations.append(&mut relations);
 }
 
 #[allow(clippy::ptr_arg)]

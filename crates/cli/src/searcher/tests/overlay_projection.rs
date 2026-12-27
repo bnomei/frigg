@@ -1300,16 +1300,19 @@ fn path_relations_include_scip_rows_whether_stored_or_rebuilt() -> FriggResult<(
     prepare_workspace(
         &root,
         &[
-            ("src/order.rs", "use crate::user::User;\n"),
-            ("src/user.rs", "pub struct User;\n"),
+            ("src/order.rs", "use crate::user::{Role, User};\n"),
+            ("src/user.rs", "pub struct User;\npub struct Role;\n"),
             (
                 ".frigg/scip/fixture.json",
                 r#"{"documents": [
                     {"relative_path": "src/user.rs",
-                     "occurrences": [{"symbol": "pkg user/User#", "range": [0, 11, 15], "symbol_roles": 1}],
-                     "symbols": [{"symbol": "pkg user/User#", "display_name": "User", "kind": "struct"}]},
+                     "occurrences": [{"symbol": "pkg user/User#", "range": [0, 11, 15], "symbol_roles": 1},
+                                     {"symbol": "pkg user/Role#", "range": [1, 11, 15], "symbol_roles": 1}],
+                     "symbols": [{"symbol": "pkg user/User#", "display_name": "User", "kind": "struct"},
+                                 {"symbol": "pkg user/Role#", "display_name": "Role", "kind": "struct"}]},
                     {"relative_path": "src/order.rs",
-                     "occurrences": [{"symbol": "pkg user/User#", "range": [0, 17, 21]}]}
+                     "occurrences": [{"symbol": "pkg user/User#", "range": [0, 24, 28]},
+                                     {"symbol": "pkg user/Role#", "range": [0, 18, 22]}]}
                 ]}"#,
             ),
         ],
@@ -1324,6 +1327,7 @@ fn path_relations_include_scip_rows_whether_stored_or_rebuilt() -> FriggResult<(
     )?
     .0
     .path_relations;
+    // Two symbols link the files, and still they share one row.
     let scip_rows = stored
         .iter()
         .filter(|row| row.evidence_source == "scip")
