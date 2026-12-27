@@ -225,6 +225,12 @@ def compare_directories(old_dir: pathlib.Path, new_dir: pathlib.Path, show_drift
                     for swap in ties:
                         print(f"{slug}  {query}\n    tie      {swap}")
             strict = [entry for entry in found if not entry["diagnostic"]]
+            reason = accepted_reason(slug, query, strict)
+            if reason:
+                print(f"{slug}  {query}\n    accepted {strict[0]['detail']}  {reason}")
+                totals["accepted"] += 1
+                found = [entry for entry in found if entry["diagnostic"]]
+                strict = []
             drift = [entry for entry in found if entry["diagnostic"]]
             table[tool]["differ"] += bool(strict)
             table[tool]["drift"] += bool(drift)
@@ -263,6 +269,8 @@ def compare_directories(old_dir: pathlib.Path, new_dir: pathlib.Path, show_drift
     )
     if totals["unstable_old"]:
         print(f"The old recording contradicts itself on {totals['unstable_old']} repeated answers.")
+    if totals["accepted"]:
+        print(f"Accepted: {totals['accepted']} answers changed exactly as accepted.json lists.")
     if totals["ties"]:
         print(f"Accepted: {totals['ties']} answers swap chunks that tie exactly at the cut-off.")
     if totals["both_timed_out"]:
@@ -276,6 +284,16 @@ def compare_directories(old_dir: pathlib.Path, new_dir: pathlib.Path, show_drift
         return 2
     print("PASS")
     return 0
+
+
+def accepted_reason(slug: str, query: str, strict: list[dict]) -> str | None:
+    """Return why this answer may differ, but only when it differs in exactly the listed way."""
+    for entry in json.loads((HERE / "accepted.json").read_text()):
+        if (entry["corpus"], entry["answer"]) == (slug, query):
+            seen = [{key: found[key] for key in ("kind", "where", "detail")} for found in strict]
+            if seen == entry["differences"]:
+                return entry["reason"]
+    return None
 
 
 def compare(args) -> int:

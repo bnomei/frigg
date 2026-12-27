@@ -1,0 +1,26 @@
+[
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "search_structural/blade:0",
+    "reason": "b7294f0 parses Blade with Frigg's own code: eight @if inside a tag now count, one @empty that stood in an ERROR node no longer does.",
+    "differences": [
+      {"kind": "changed", "where": "[0].completeness.total", "detail": "413 -> 420"},
+      {"kind": "changed", "where": "[0].metadata.capture_rows_total", "detail": "413 -> 420"},
+      {"kind": "changed", "where": "[0].metadata.grouped_rows_total", "detail": "413 -> 420"},
+      {"kind": "changed", "where": "[0].note.capture_rows_total", "detail": "413 -> 420"},
+      {"kind": "changed", "where": "[0].note.grouped_rows_total", "detail": "413 -> 420"}
+    ]
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "search_structural/blade:1",
+    "reason": "b7294f0 parses Blade with Frigg's own code: ten end tags that stood in ERROR nodes now count.",
+    "differences": [
+      {"kind": "changed", "where": "[0].completeness.total", "detail": "2243 -> 2253"},
+      {"kind": "changed", "where": "[0].metadata.capture_rows_total", "detail": "2243 -> 2253"},
+      {"kind": "changed", "where": "[0].metadata.grouped_rows_total", "detail": "2243 -> 2253"},
+      {"kind": "changed", "where": "[0].note.capture_rows_total", "detail": "2243 -> 2253"},
+      {"kind": "changed", "where": "[0].note.grouped_rows_total", "detail": "2243 -> 2253"}
+    ]
+  }
+]

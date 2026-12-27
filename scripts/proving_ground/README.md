@@ -55,6 +55,10 @@ continuation pages, filters, zero-hit queries and targets passed from one tool t
 | edited, restored | Do answers match after `index --changed`, and after undoing the edit? |
 | semantic, semantic-edited, semantic-restored | Do hybrid and batch answers match with the local embedding model, on a fresh index, after an edit and after undoing it? Only with `--semantic`. |
 
+An answer that changed on purpose is listed in `accepted.json` with its reason, and with the kind,
+place and detail of every difference as `compare` prints them. It passes only when it differs in
+exactly that way. Add an entry only when the owner of the change confirms it.
+
 Excluded: result handles, match ids, continuation tokens, snapshot ids, durations, modification
 times and cache budgets. Stage counters are reported as drift.
 
