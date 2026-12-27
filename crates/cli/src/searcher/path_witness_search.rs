@@ -240,9 +240,16 @@ impl TextSearcher {
                 .repositories
                 .iter()
                 .find(|candidate| candidate.repository_id == repository.repository_id);
-            let overlay_boosts_by_path = self
-                .projection_store_service
-                .overlay_boosts_for_repository(repository, base_repository, intent, query_context);
+            // SCIP relations score files, but they do not choose which files are searched. A seed
+            // file without a query term in its path is not searched, so they could hide a file.
+            let overlay_boosts_by_path =
+                self.projection_store_service.overlay_boosts_for_repository(
+                    repository,
+                    base_repository,
+                    intent,
+                    query_context,
+                    false,
+                );
             let mut scored = BoundedOverlaySeedFrontier::new(per_repository_limit);
             let mut overlay_scored = BoundedOverlaySeedFrontier::new(per_repository_limit);
             for candidate in &repository.candidates {

@@ -144,6 +144,7 @@ impl ProjectionStoreService {
             Some(base_repository),
             intent,
             query_context,
+            true,
         );
         let mut scored = Vec::new();
         for (rel_path, path) in &base_candidates_by_path {
@@ -227,6 +228,7 @@ impl ProjectionStoreService {
         base_repository: Option<&RepositoryCandidateUniverse>,
         intent: &HybridRankingIntent,
         query_context: &HybridPathWitnessQueryContext,
+        include_scip: bool,
     ) -> BTreeMap<String, PathOverlayBoost> {
         let mut overlay_boosts_by_path = BTreeMap::<String, PathOverlayBoost>::new();
         let base_repository = base_repository.unwrap_or(repository);
@@ -265,6 +267,7 @@ impl ProjectionStoreService {
                         path_surface_terms.as_ref(),
                         intent,
                         query_context,
+                        include_scip,
                     ) {
                         merge_path_overlay_boost(&mut overlay_boosts_by_path, path, boost);
                     }

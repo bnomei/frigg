@@ -11,7 +11,7 @@ use crate::domain::{FriggError, FriggResult, PathClass, SourceClass};
 use crate::languages::SymbolLanguage;
 use crate::path_class::classify_repository_path;
 use crate::searcher::lexical_channel::HybridPathWitnessQueryContext;
-use crate::searcher::retrieval_projection::insert_bounded;
+use crate::searcher::retrieval_projection::{RETRIEVAL_PROJECTION_INPUT_MODE_SCIP, insert_bounded};
 use crate::storage::{
     EntrypointSurfaceProjection, PathRelationProjection, PathSurfaceTermProjection,
     TestSubjectProjection,
@@ -594,6 +594,7 @@ pub(in crate::searcher) fn accumulate_relation_overlay_boosts(
     surface_terms_by_path: &BTreeMap<String, PathSurfaceTermProjection>,
     intent: &HybridRankingIntent,
     query_context: &HybridPathWitnessQueryContext,
+    include_scip: bool,
 ) -> BTreeMap<String, PathOverlayBoost> {
     if !wants_companion_surface_overlay(intent) {
         return BTreeMap::new();
@@ -601,6 +602,9 @@ pub(in crate::searcher) fn accumulate_relation_overlay_boosts(
 
     let mut boosts = BTreeMap::<String, PathOverlayBoost>::new();
     for relation in relations {
+        if !include_scip && relation.evidence_source == RETRIEVAL_PROJECTION_INPUT_MODE_SCIP {
+            continue;
+        }
         let relation_bonus = relation_kind_bonus(relation, intent);
         if relation_bonus == 0 {
             continue;

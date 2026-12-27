@@ -1115,6 +1115,64 @@ fn hybrid_search_recalls_reverse_subject_runtime_files_for_test_focus_queries() 
 }
 
 #[test]
+fn hybrid_search_finds_the_same_text_with_and_without_scip_relations() -> FriggResult<()> {
+    let root = temp_workspace_root("text-with-scip-relations");
+    prepare_workspace(
+        &root,
+        &[
+            ("build/flow.rs", "// build flow\nfn flow() {}\n"),
+            ("src/main.rs", "use crate::assets::Assets;\nfn main() {}\n"),
+            ("src/assets.rs", "pub struct Assets; // binary\n"),
+        ],
+    )?;
+    seed_manifest_snapshot(
+        &root,
+        "repo-001",
+        "snapshot-001",
+        &["build/flow.rs", "src/main.rs", "src/assets.rs"],
+    )?;
+    let texts_found = || -> FriggResult<Vec<String>> {
+        let searcher = TextSearcher::new(FriggConfig::from_workspace_roots(vec![root.clone()])?);
+        let output = searcher.search_hybrid(SearchHybridQuery {
+            query: "Which files define the binary entrypoint and build flow?".to_owned(),
+            limit: 5,
+            weights: HybridChannelWeights::default(),
+            semantic: Some(false),
+        })?;
+        let mut texts = output
+            .matches
+            .into_iter()
+            .flat_map(|entry| entry.lexical_sources)
+            .collect::<Vec<_>>();
+        texts.sort();
+        Ok(texts)
+    };
+
+    let without_scip = texts_found()?;
+    let word = "text:src/assets.rs:1:23".to_owned();
+    assert!(without_scip.contains(&word), "{without_scip:?}");
+
+    let scip = root.join(".frigg/scip");
+    fs::create_dir_all(&scip).map_err(FriggError::Io)?;
+    fs::write(
+        scip.join("fixture.json"),
+        r#"{"documents": [
+            {"relative_path": "src/assets.rs",
+             "occurrences": [{"symbol": "pkg assets/Assets#", "range": [0, 11, 17], "symbol_roles": 1}],
+             "symbols": [{"symbol": "pkg assets/Assets#", "display_name": "Assets", "kind": "struct"}]},
+            {"relative_path": "src/main.rs",
+             "occurrences": [{"symbol": "pkg assets/Assets#", "range": [0, 19, 25]}]}
+        ]}"#,
+    )
+    .map_err(FriggError::Io)?;
+    let with_scip = texts_found()?;
+    assert!(with_scip.contains(&word), "{with_scip:?}");
+
+    cleanup_workspace(&root);
+    Ok(())
+}
+
+#[test]
 fn overlay_aware_path_witness_seed_universe_recalls_hidden_ci_workflows() -> FriggResult<()> {
     let root = temp_workspace_root("overlay-seed-ci-workflow-recall");
     let mut files = vec![
