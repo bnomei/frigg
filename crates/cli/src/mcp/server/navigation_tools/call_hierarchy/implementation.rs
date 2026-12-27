@@ -33,12 +33,14 @@ impl FriggMcpServer {
         resolved_target: Option<ResolvedNavigationTarget>,
     ) -> Result<Json<FindImplementationsResponse>, ErrorData> {
         let page_limit = self.navigation_page_limit(params.limit)?;
-        let (resume_offset, continuation_binding) = self.navigation_continuation_context(
-            "find_implementations",
-            &params,
-            params.repository_id.clone(),
-            ResultUnit::Implementation,
-        )?;
+        let (resume_offset, continuation_binding) = self
+            .navigation_continuation_context(
+                "find_implementations",
+                &params,
+                params.repository_id.clone(),
+                ResultUnit::Implementation,
+            )
+            .await?;
         let execution_context = self
             .read_only_tool_execution_context("find_implementations", params.repository_id.clone());
         let execution_context_for_blocking = execution_context.clone();
@@ -59,7 +61,8 @@ impl FriggMcpServer {
             let mut precise_artifacts_failed = 0usize;
             let mut match_count = 0usize;
             let mut fallback_reason: Option<String> = None;
-            (|| -> Result<Json<FindImplementationsResponse>, ErrorData> {
+            let mut held_corpora = Vec::new();
+            let result = (|| -> Result<Json<FindImplementationsResponse>, ErrorData> {
                 let limit = usize::MAX;
                 let include_follow_up_structural =
                     params_for_blocking.include_follow_up_structural == Some(true);
@@ -79,6 +82,7 @@ impl FriggMcpServer {
                 let corpora = server.collect_repository_symbol_corpora(
                     params_for_blocking.repository_id.as_deref(),
                 )?;
+                held_corpora = corpora.clone();
                 scoped_repository_ids = corpora
                     .iter()
                     .map(|corpus| corpus.repository_id.clone())
@@ -276,19 +280,24 @@ impl FriggMcpServer {
                     note,
                     recovery: RecoveryFields::default(),
                 }))
-            })()
+            })();
+            result.map(|Json(mut response)| {
+                server.paginate_navigation_rows(
+                    &mut response.matches,
+                    &mut response.completeness,
+                    response.mode,
+                    page_limit,
+                    resume_offset,
+                    continuation_binding,
+                );
+                Json(server.present_find_implementations_response(
+                    response,
+                    params_for_blocking.response_mode,
+                    &held_corpora,
+                ))
+            })
         });
-        execution.await?.map(|Json(mut response)| {
-            self.paginate_navigation_rows(
-                &mut response.matches,
-                &mut response.completeness,
-                response.mode,
-                page_limit,
-                resume_offset,
-                continuation_binding.clone(),
-            );
-            Json(self.present_find_implementations_response(response, params.response_mode))
-        })
+        execution.await?
     }
 
     pub(in crate::mcp::server) async fn incoming_calls_impl(
@@ -317,12 +326,14 @@ impl FriggMcpServer {
         resolved_target: Option<ResolvedNavigationTarget>,
     ) -> Result<Json<IncomingCallsResponse>, ErrorData> {
         let page_limit = self.navigation_page_limit(params.limit)?;
-        let (resume_offset, continuation_binding) = self.navigation_continuation_context(
-            "incoming_calls",
-            &params,
-            params.repository_id.clone(),
-            ResultUnit::IncomingCall,
-        )?;
+        let (resume_offset, continuation_binding) = self
+            .navigation_continuation_context(
+                "incoming_calls",
+                &params,
+                params.repository_id.clone(),
+                ResultUnit::IncomingCall,
+            )
+            .await?;
         let execution_context =
             self.read_only_tool_execution_context("incoming_calls", params.repository_id.clone());
         let execution_context_for_blocking = execution_context.clone();
@@ -340,7 +351,8 @@ impl FriggMcpServer {
             let mut target_selection_same_rank_count = 0usize;
             let mut precise_artifacts_ingested = 0usize;
             let mut precise_artifacts_failed = 0usize;
-            (|| -> Result<Json<IncomingCallsResponse>, ErrorData> {
+            let mut held_corpora = Vec::new();
+            let result = (|| -> Result<Json<IncomingCallsResponse>, ErrorData> {
                 let limit = usize::MAX;
                 let include_follow_up_structural =
                     params_for_blocking.include_follow_up_structural == Some(true);
@@ -357,6 +369,7 @@ impl FriggMcpServer {
                 let corpora = server.collect_repository_symbol_corpora(
                     params_for_blocking.repository_id.as_deref(),
                 )?;
+                held_corpora = corpora.clone();
                 scoped_repository_ids = corpora
                     .iter()
                     .map(|corpus| corpus.repository_id.clone())
@@ -724,19 +737,24 @@ impl FriggMcpServer {
 
                     recovery: RecoveryFields::default(),
                 }))
-            })()
+            })();
+            result.map(|Json(mut response)| {
+                server.paginate_navigation_rows(
+                    &mut response.matches,
+                    &mut response.completeness,
+                    response.mode,
+                    page_limit,
+                    resume_offset,
+                    continuation_binding,
+                );
+                Json(server.present_incoming_calls_response(
+                    response,
+                    params_for_blocking.response_mode,
+                    &held_corpora,
+                ))
+            })
         });
-        execution.await?.map(|Json(mut response)| {
-            self.paginate_navigation_rows(
-                &mut response.matches,
-                &mut response.completeness,
-                response.mode,
-                page_limit,
-                resume_offset,
-                continuation_binding.clone(),
-            );
-            Json(self.present_incoming_calls_response(response, params.response_mode))
-        })
+        execution.await?
     }
 
     pub(in crate::mcp::server) async fn outgoing_calls_impl(
@@ -755,12 +773,14 @@ impl FriggMcpServer {
             params.repository_id.as_deref(),
         )?;
         let page_limit = self.navigation_page_limit(params.limit)?;
-        let (resume_offset, continuation_binding) = self.navigation_continuation_context(
-            "outgoing_calls",
-            &params,
-            params.repository_id.clone(),
-            ResultUnit::OutgoingCall,
-        )?;
+        let (resume_offset, continuation_binding) = self
+            .navigation_continuation_context(
+                "outgoing_calls",
+                &params,
+                params.repository_id.clone(),
+                ResultUnit::OutgoingCall,
+            )
+            .await?;
         let execution_context =
             self.read_only_tool_execution_context("outgoing_calls", params.repository_id.clone());
         let execution_context_for_blocking = execution_context.clone();
@@ -777,7 +797,8 @@ impl FriggMcpServer {
             let mut target_selection_same_rank_count = 0usize;
             let mut precise_artifacts_ingested = 0usize;
             let mut precise_artifacts_failed = 0usize;
-            (|| -> Result<Json<OutgoingCallsResponse>, ErrorData> {
+            let mut held_corpora = Vec::new();
+            let result = (|| -> Result<Json<OutgoingCallsResponse>, ErrorData> {
                 let limit = usize::MAX;
                 let include_follow_up_structural =
                     params_for_blocking.include_follow_up_structural == Some(true);
@@ -794,6 +815,7 @@ impl FriggMcpServer {
                 let corpora = server.collect_repository_symbol_corpora(
                     params_for_blocking.repository_id.as_deref(),
                 )?;
+                held_corpora = corpora.clone();
                 scoped_repository_ids = corpora
                     .iter()
                     .map(|corpus| corpus.repository_id.clone())
@@ -1176,19 +1198,24 @@ impl FriggMcpServer {
                     trust_note: crate::mcp::types::OUTGOING_CALLS_TRUST_NOTE.to_owned(),
                     recovery: RecoveryFields::default(),
                 }))
-            })()
+            })();
+            result.map(|Json(mut response)| {
+                server.paginate_navigation_rows(
+                    &mut response.matches,
+                    &mut response.completeness,
+                    response.mode,
+                    page_limit,
+                    resume_offset,
+                    continuation_binding,
+                );
+                Json(server.present_outgoing_calls_response(
+                    response,
+                    params_for_blocking.response_mode,
+                    &held_corpora,
+                ))
+            })
         });
-        execution.await?.map(|Json(mut response)| {
-            self.paginate_navigation_rows(
-                &mut response.matches,
-                &mut response.completeness,
-                response.mode,
-                page_limit,
-                resume_offset,
-                continuation_binding.clone(),
-            );
-            Json(self.present_outgoing_calls_response(response, params.response_mode))
-        })
+        execution.await?
     }
 
     fn heuristic_symbol_body_has_call_like_reference(

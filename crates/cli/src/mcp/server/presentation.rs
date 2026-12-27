@@ -175,7 +175,27 @@ impl FriggMcpServer {
     /// rows rather than retaining them, so the binding deliberately carries only identity and
     /// offset. This is also used for branches whose target resolution discovers the final scope
     /// late (route helpers, direct precise fallback, and disambiguation).
-    pub(super) fn navigation_continuation_context<T: serde::Serialize>(
+    ///
+    /// The scope comes from the symbol corpus, which may have to be built first.
+    pub(super) async fn navigation_continuation_context<T>(
+        &self,
+        tool: &'static str,
+        params: &T,
+        repository_hint: Option<String>,
+        unit: ResultUnit,
+    ) -> Result<(usize, Option<ContinuationBinding>), ErrorData>
+    where
+        T: serde::Serialize + Clone + Send + 'static,
+    {
+        let server = self.clone();
+        let params = params.clone();
+        Self::run_blocking_task(tool, move || {
+            server.navigation_continuation_context_blocking(tool, &params, repository_hint, unit)
+        })
+        .await?
+    }
+
+    fn navigation_continuation_context_blocking<T: serde::Serialize>(
         &self,
         tool: &'static str,
         params: &T,
@@ -1671,6 +1691,7 @@ impl FriggMcpServer {
         &self,
         mut response: FindReferencesResponse,
         response_mode: Option<ResponseMode>,
+        held_corpora: &[Arc<RepositorySymbolCorpus>],
     ) -> FindReferencesResponse {
         response.result_handle = self
             .assign_result_handle_for_reference_matches("find_references", &mut response.matches);
@@ -1680,7 +1701,7 @@ impl FriggMcpServer {
                 .matches
                 .iter()
                 .filter_map(|matched| matched.target_ref.as_ref()),
-            &[],
+            held_corpora,
         );
         let (handle_scope, handle_expires) =
             Self::attach_handle_metadata(&response.result_handle, "find_references");
@@ -1711,6 +1732,7 @@ impl FriggMcpServer {
         &self,
         mut response: GoToDefinitionResponse,
         response_mode: Option<ResponseMode>,
+        held_corpora: &[Arc<RepositorySymbolCorpus>],
     ) -> GoToDefinitionResponse {
         response.result_handle = self.assign_result_handle_for_navigation_locations(
             "go_to_definition",
@@ -1722,7 +1744,7 @@ impl FriggMcpServer {
                 .matches
                 .iter()
                 .filter_map(|matched| matched.target_ref.as_ref()),
-            &[],
+            held_corpora,
         );
         let (handle_scope, handle_expires) =
             Self::attach_handle_metadata(&response.result_handle, "go_to_definition");
@@ -1753,6 +1775,7 @@ impl FriggMcpServer {
         &self,
         mut response: FindDeclarationsResponse,
         response_mode: Option<ResponseMode>,
+        held_corpora: &[Arc<RepositorySymbolCorpus>],
     ) -> FindDeclarationsResponse {
         response.result_handle = self.assign_result_handle_for_navigation_locations(
             "find_declarations",
@@ -1764,7 +1787,7 @@ impl FriggMcpServer {
                 .matches
                 .iter()
                 .filter_map(|matched| matched.target_ref.as_ref()),
-            &[],
+            held_corpora,
         );
         if response.matches.is_empty() {
             let index = self.zero_hit_index_for_repositories(&[]);
@@ -1791,6 +1814,7 @@ impl FriggMcpServer {
         &self,
         mut response: FindImplementationsResponse,
         response_mode: Option<ResponseMode>,
+        held_corpora: &[Arc<RepositorySymbolCorpus>],
     ) -> FindImplementationsResponse {
         response.result_handle = self.assign_result_handle_for_implementation_matches(
             "find_implementations",
@@ -1802,7 +1826,7 @@ impl FriggMcpServer {
                 .matches
                 .iter()
                 .filter_map(|matched| matched.target_ref.as_ref()),
-            &[],
+            held_corpora,
         );
         if response.matches.is_empty() {
             let index = self.zero_hit_index_for_repositories(&[]);
@@ -1829,6 +1853,7 @@ impl FriggMcpServer {
         &self,
         mut response: IncomingCallsResponse,
         response_mode: Option<ResponseMode>,
+        held_corpora: &[Arc<RepositorySymbolCorpus>],
     ) -> IncomingCallsResponse {
         response.result_handle = self.assign_result_handle_for_call_hierarchy_matches(
             "incoming_calls",
@@ -1840,7 +1865,7 @@ impl FriggMcpServer {
                 .matches
                 .iter()
                 .filter_map(|matched| matched.target_ref.as_ref()),
-            &[],
+            held_corpora,
         );
         if response.matches.is_empty() {
             let index = self.zero_hit_index_for_repositories(&[]);
@@ -1867,6 +1892,7 @@ impl FriggMcpServer {
         &self,
         mut response: OutgoingCallsResponse,
         response_mode: Option<ResponseMode>,
+        held_corpora: &[Arc<RepositorySymbolCorpus>],
     ) -> OutgoingCallsResponse {
         response.result_handle = self.assign_result_handle_for_call_hierarchy_matches(
             "outgoing_calls",
@@ -1878,7 +1904,7 @@ impl FriggMcpServer {
                 .matches
                 .iter()
                 .filter_map(|matched| matched.target_ref.as_ref()),
-            &[],
+            held_corpora,
         );
         response = response.with_provisional_honesty();
         if response.matches.is_empty() {
@@ -3094,6 +3120,7 @@ mod tests {
                 recovery: RecoveryFields::default(),
             },
             None,
+            &[],
         );
         assert_eq!(
             refs.recovery.zero_hit_reason,
@@ -3126,6 +3153,7 @@ mod tests {
                 recovery: RecoveryFields::default(),
             },
             None,
+            &[],
         );
         assert!(!defs.recovery.is_empty());
         let defs_value = serde_json::to_value(&defs).expect("serialize defs");
@@ -3360,6 +3388,7 @@ mod tests {
                 recovery: RecoveryFields::default(),
             },
             None,
+            &[],
         );
         assert_eq!(
             refs.recovery.error_code.as_deref(),
@@ -3408,6 +3437,7 @@ mod tests {
                 recovery: RecoveryFields::default(),
             },
             None,
+            &[],
         );
         assert_eq!(
             defs.recovery.error_code.as_deref(),

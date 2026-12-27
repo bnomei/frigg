@@ -907,6 +907,7 @@ fn compact_navigation_presenters_strip_metadata_and_keep_handles() {
             recovery: RecoveryFields::default(),
         },
         None,
+        &[],
     );
     let serialized = assert_compact_shape("find_references", &references);
     assert_eq!(references.total_matches, 1);
@@ -942,6 +943,7 @@ fn compact_navigation_presenters_strip_metadata_and_keep_handles() {
             recovery: RecoveryFields::default(),
         },
         None,
+        &[],
     );
     assert_compact_shape("find_declarations", &declarations);
     assert_eq!(declarations.mode, NavigationMode::PrecisePartial);
@@ -975,6 +977,7 @@ fn compact_navigation_presenters_strip_metadata_and_keep_handles() {
             recovery: RecoveryFields::default(),
         },
         None,
+        &[],
     );
     assert_compact_shape("find_implementations", &implementations);
     assert_eq!(implementations.mode, NavigationMode::HeuristicNoPrecise);
@@ -1018,6 +1021,7 @@ fn compact_navigation_presenters_strip_metadata_and_keep_handles() {
             recovery: RecoveryFields::default(),
         },
         None,
+        &[],
     );
     let serialized = assert_compact_shape("incoming_calls", &incoming);
     assert_eq!(incoming.matches[0].match_id.as_deref(), Some("nav:m1"));
@@ -1067,6 +1071,7 @@ fn compact_navigation_presenters_strip_metadata_and_keep_handles() {
             recovery: RecoveryFields::default(),
         },
         None,
+        &[],
     );
     let serialized = assert_compact_shape("outgoing_calls", &outgoing);
     assert_eq!(outgoing.matches[0].match_id.as_deref(), Some("nav:m1"));

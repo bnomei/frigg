@@ -87,20 +87,26 @@ impl FriggMcpServer {
         // A stable target is authoritative. Resolve it before touching the symbol index so
         // target-only callers do not fail the legacy required-symbol validation (and never let a
         // caller-provided name override the issued target).
-        let resolved_target = if let Some(target) = params.target.as_ref() {
-            let corpora =
-                self.collect_repository_symbol_corpora(params.repository_id.as_deref())?;
-            Some(self.resolve_navigation_request(
-                &corpora,
-                Some(target),
-                None,
-                None,
-                None,
-                None,
-                params.repository_id.as_deref(),
-            )?)
+        let (resolved_target, target_corpora) = if let Some(target) = params.target.as_ref() {
+            let server = self.clone();
+            let target = target.clone();
+            let repository_id = params.repository_id.clone();
+            Self::run_blocking_task("impact_bundle", move || {
+                let corpora = server.collect_repository_symbol_corpora(repository_id.as_deref())?;
+                let resolved_target = server.resolve_navigation_request(
+                    &corpora,
+                    Some(&target),
+                    None,
+                    None,
+                    None,
+                    None,
+                    repository_id.as_deref(),
+                )?;
+                Ok::<_, ErrorData>((Some(resolved_target), corpora))
+            })
+            .await??
         } else {
-            None
+            (None, Vec::new())
         };
         let symbol = resolved_target
             .as_ref()
@@ -238,7 +244,7 @@ impl FriggMcpServer {
                 },
                 params.response_mode,
                 None,
-                &[],
+                &target_corpora,
             )
         } else {
             self.search_symbol_impl(SearchSymbolParams {
@@ -366,17 +372,23 @@ impl FriggMcpServer {
         }
 
         let legacy_selection = if params.target.is_none() {
-            let corpora =
-                self.collect_repository_symbol_corpora(params.repository_id.as_deref())?;
-            Some((
-                Self::resolve_navigation_symbol_request_with_path_class(
-                    &corpora,
-                    &symbol,
-                    path_class,
-                    params.repository_id.as_deref(),
-                )?,
-                corpora,
-            ))
+            let server = self.clone();
+            let symbol = symbol.clone();
+            let repository_id = params.repository_id.clone();
+            Some(
+                Self::run_blocking_task("impact_bundle", move || {
+                    let corpora =
+                        server.collect_repository_symbol_corpora(repository_id.as_deref())?;
+                    let selection = Self::resolve_navigation_symbol_request_with_path_class(
+                        &corpora,
+                        &symbol,
+                        path_class,
+                        repository_id.as_deref(),
+                    )?;
+                    Ok::<_, ErrorData>((selection, corpora))
+                })
+                .await??,
+            )
         } else {
             None
         };

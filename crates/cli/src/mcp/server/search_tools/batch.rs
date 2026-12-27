@@ -180,91 +180,97 @@ impl FriggMcpServer {
             recovery: RecoveryFields::default(),
         };
 
-        response.result_handle =
-            self.assign_result_handle_for_batch_matches("search_batch", &mut response.matches);
-        if response.result_handle.is_some() {
-            response.handle_scope = Some("batch".to_owned());
-            response.handle_expires = Some("session".to_owned());
-        }
-        for summary in &mut response.probe_summary {
-            if summary.hits != 0 {
-                // Successful child responses are rebound into one aggregate batch handle below.
-                // Their child proof/target actions address private child handles and must not be
-                // copied into the public probe summary. The aggregate recovery is built from the
-                // final top-level row after rebinding.
-                summary.set_next_actions(Vec::new());
+        // Binding handles reads the matched files and may build a symbol corpus.
+        let server = self.clone();
+        Self::run_blocking_task("search_batch", move || {
+            response.result_handle = server
+                .assign_result_handle_for_batch_matches("search_batch", &mut response.matches);
+            if response.result_handle.is_some() {
+                response.handle_scope = Some("batch".to_owned());
+                response.handle_expires = Some("session".to_owned());
             }
-        }
+            for summary in &mut response.probe_summary {
+                if summary.hits != 0 {
+                    // Successful child responses are rebound into one aggregate batch handle below.
+                    // Their child proof/target actions address private child handles and must not be
+                    // copied into the public probe summary. The aggregate recovery is built from the
+                    // final top-level row after rebinding.
+                    summary.set_next_actions(Vec::new());
+                }
+            }
 
-        let all_zero = response
-            .probe_summary
-            .iter()
-            .all(|summary| summary.hits == 0);
-        if all_zero {
-            let strongest_reason = strongest_batch_zero_reason(&response.probe_summary);
-            let batch_actions = response
+            let all_zero = response
                 .probe_summary
                 .iter()
-                .flat_map(|summary| summary.next_actions.iter().cloned())
-                .take(6)
-                .collect::<Vec<_>>();
-            response.recovery =
-                RecoveryFields::batch_all_zero_actions(strongest_reason, batch_actions);
-        } else if let Some(top) = response.matches.first() {
-            let mut actions = Vec::new();
-            if let (Some(result_handle), Some(match_id)) =
-                (response.result_handle.as_ref(), top.match_id.as_ref())
-            {
+                .all(|summary| summary.hits == 0);
+            if all_zero {
+                let strongest_reason = strongest_batch_zero_reason(&response.probe_summary);
+                let batch_actions = response
+                    .probe_summary
+                    .iter()
+                    .flat_map(|summary| summary.next_actions.iter().cloned())
+                    .take(6)
+                    .collect::<Vec<_>>();
+                response.recovery =
+                    RecoveryFields::batch_all_zero_actions(strongest_reason, batch_actions);
+            } else if let Some(top) = response.matches.first() {
+                let mut actions = Vec::new();
+                if let (Some(result_handle), Some(match_id)) =
+                    (response.result_handle.as_ref(), top.match_id.as_ref())
+                {
+                    actions.push(canonical_next_action(
+                        "batch-proof",
+                        NextActionRole::ProofRead,
+                        0,
+                        NextActionTarget::ReadMatch(ReadMatchParams {
+                            result_handle: result_handle.clone(),
+                            match_id: match_id.clone(),
+                            before: None,
+                            after: None,
+                            presentation_mode: None,
+                            include_context_efficiency: None,
+                            origin: Some(NextActionOrigin(ReplayOriginTarget::SearchBatch(
+                                params.clone(),
+                            ))),
+                        }),
+                        "proof-read the strongest merged batch hit",
+                    ));
+                }
                 actions.push(canonical_next_action(
-                    "batch-proof",
-                    NextActionRole::ProofRead,
-                    0,
-                    NextActionTarget::ReadMatch(ReadMatchParams {
-                        result_handle: result_handle.clone(),
-                        match_id: match_id.clone(),
-                        before: None,
-                        after: None,
+                    "batch-file",
+                    NextActionRole::Inspect,
+                    1,
+                    NextActionTarget::ReadFile(ReadFileParams {
+                        path: top.path.clone(),
+                        repository_id: Some(top.repository_id.clone()),
+                        max_bytes: None,
+                        start_line: None,
+                        end_line: None,
+                        line_count: None,
                         presentation_mode: None,
                         include_context_efficiency: None,
-                        origin: Some(NextActionOrigin(ReplayOriginTarget::SearchBatch(
-                            params.clone(),
-                        ))),
                     }),
-                    "proof-read the strongest merged batch hit",
+                    "bounded proof read of the strongest merged hit",
                 ));
+                let next_order = actions
+                    .iter()
+                    .map(|action| action.order)
+                    .max()
+                    .map_or(0, |order| order.saturating_add(1));
+                let mut target_actions = Self::target_follow_up_actions(
+                    server.first_resolvable_target(&top.target_ref, &[]),
+                );
+                for (offset, action) in target_actions.iter_mut().enumerate() {
+                    action.order = next_order.saturating_add(offset as u16);
+                }
+                actions.extend(target_actions);
+                response.recovery.set_next_actions(actions);
             }
-            actions.push(canonical_next_action(
-                "batch-file",
-                NextActionRole::Inspect,
-                1,
-                NextActionTarget::ReadFile(ReadFileParams {
-                    path: top.path.clone(),
-                    repository_id: Some(top.repository_id.clone()),
-                    max_bytes: None,
-                    start_line: None,
-                    end_line: None,
-                    line_count: None,
-                    presentation_mode: None,
-                    include_context_efficiency: None,
-                }),
-                "bounded proof read of the strongest merged hit",
-            ));
-            let next_order = actions
-                .iter()
-                .map(|action| action.order)
-                .max()
-                .map_or(0, |order| order.saturating_add(1));
-            let mut target_actions =
-                Self::target_follow_up_actions(self.first_resolvable_target(&top.target_ref, &[]));
-            for (offset, action) in target_actions.iter_mut().enumerate() {
-                action.order = next_order.saturating_add(offset as u16);
-            }
-            actions.extend(target_actions);
-            response.recovery.set_next_actions(actions);
-        }
-        self.validate_recovery_actions(&mut response.recovery);
+            server.validate_recovery_actions(&mut response.recovery);
 
-        Ok(Json(response))
+            Json(response)
+        })
+        .await
     }
 
     /// Build one continuation identity across every effective child scope. We recompute child

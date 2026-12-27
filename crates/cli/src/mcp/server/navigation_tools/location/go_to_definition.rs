@@ -241,15 +241,18 @@ impl FriggMcpServer {
             return Ok(Json(self.present_go_to_definition_response(
                 response,
                 params.response_mode,
+                &[],
             )));
         }
 
-        let (resume_offset, continuation_binding) = self.navigation_continuation_context(
-            "go_to_definition",
-            &params,
-            params.repository_id.clone(),
-            ResultUnit::Definition,
-        )?;
+        let (resume_offset, continuation_binding) = self
+            .navigation_continuation_context(
+                "go_to_definition",
+                &params,
+                params.repository_id.clone(),
+                ResultUnit::Definition,
+            )
+            .await?;
 
         let execution_context =
             self.read_only_tool_execution_context("go_to_definition", params.repository_id.clone());
@@ -270,6 +273,7 @@ impl FriggMcpServer {
                 let mut precise_artifacts_ingested = 0usize;
                 let mut precise_artifacts_failed = 0usize;
                 let mut match_count = 0usize;
+                let mut held_corpora = Vec::new();
                 let result = (|| -> Result<Json<GoToDefinitionResponse>, ErrorData> {
                     let limit = usize::MAX;
                     let include_follow_up_structural =
@@ -290,6 +294,7 @@ impl FriggMcpServer {
                             let corpora = server.collect_repository_symbol_corpora(
                                 params_for_blocking.repository_id.as_deref(),
                             )?;
+                            held_corpora = corpora.clone();
                             scoped_repository_ids = corpora
                                 .iter()
                                 .map(|corpus| corpus.repository_id.clone())
@@ -780,6 +785,7 @@ impl FriggMcpServer {
                             let corpora = server.collect_repository_symbol_corpora(
                                 params_for_blocking.repository_id.as_deref(),
                             )?;
+                            held_corpora = corpora.clone();
                             scoped_repository_ids = corpora
                                 .iter()
                                 .map(|corpus| corpus.repository_id.clone())
@@ -1070,6 +1076,7 @@ impl FriggMcpServer {
                         let corpora = server.collect_repository_symbol_corpora(
                             params_for_blocking.repository_id.as_deref(),
                         )?;
+                        held_corpora = corpora.clone();
                         scoped_repository_ids = corpora
                             .iter()
                             .map(|corpus| corpus.repository_id.clone())
@@ -1485,6 +1492,71 @@ impl FriggMcpServer {
                     Some(metadata),
                 );
 
+                let result = result.map(|Json(mut response)| {
+                    if !has_symbol && has_location {
+                        let dense = server.dense_location_warning_for_params(&params_for_blocking);
+                        if response.location_warning.is_none() {
+                            response.location_warning = dense.or_else(|| {
+                                Some(
+                                    "path+line without symbol can be ambiguous on dense lines; prefer symbol=<name> or pass column when known."
+                                        .to_owned(),
+                                )
+                            });
+                        }
+                        response.ambiguous_location = Some(true);
+                        if !response.matches.is_empty() {
+                            if response.recovery.correction_hint.is_none() {
+                                response.recovery.correction_hint = Some(
+                                    "Path+line without symbol is ambiguous. Retry go_to_definition with symbol=<name> from search_symbol (pass column when the hit includes one)."
+                                        .to_owned(),
+                                );
+                            }
+                            if response.recovery.related_tools.is_empty() {
+                                response.recovery.related_tools =
+                                    vec!["search_symbol".to_owned(), "go_to_definition".to_owned()];
+                            }
+                            // This branch knows an exact file but not a symbol. Keep the warning and
+                            // offer only the complete document-symbol target; never invent a symbol
+                            // retry from the ambiguous path+line anchor.
+                            if let Some(path) = params_for_blocking
+                                .path
+                                .as_ref()
+                                .filter(|path| !path.trim().is_empty())
+                            {
+                                response.recovery.set_next_actions([canonical_next_action(
+                                    "definition-document-symbols",
+                                    NextActionRole::ResolveTarget,
+                                    0,
+                                    NextActionTarget::DocumentSymbols(DocumentSymbolsParams {
+                                        target: None,
+                                        path: path.clone(),
+                                        repository_id: params_for_blocking.repository_id.clone(),
+                                        include_follow_up_structural: None,
+                                        top_level_only: None,
+                                        limit: None,
+                                        resume_from: None,
+                                        continuation: None,
+                                        response_mode: params_for_blocking.response_mode,
+                                    }),
+                                    "inspect document symbols to choose a concrete symbol before retrying definition lookup",
+                                )]);
+                            }
+                        }
+                    }
+                    server.paginate_navigation_rows(
+                        &mut response.matches,
+                        &mut response.completeness,
+                        response.mode,
+                        page_limit,
+                        resume_offset,
+                        continuation_binding,
+                    );
+                    Json(server.present_go_to_definition_response(
+                        response,
+                        params_for_blocking.response_mode,
+                        &held_corpora,
+                    ))
+                });
                 GoToDefinitionExecution {
                     result,
                     provenance_result,
@@ -1492,64 +1564,11 @@ impl FriggMcpServer {
             })
             .await?;
 
-        let result = execution.result.map(|Json(mut response)| {
-            if !has_symbol && has_location {
-                let dense = self.dense_location_warning_for_params(&params);
-                if response.location_warning.is_none() {
-                    response.location_warning = dense.or_else(|| {
-                        Some(
-                            "path+line without symbol can be ambiguous on dense lines; prefer symbol=<name> or pass column when known."
-                                .to_owned(),
-                        )
-                    });
-                }
-                response.ambiguous_location = Some(true);
-                if !response.matches.is_empty() {
-                    if response.recovery.correction_hint.is_none() {
-                        response.recovery.correction_hint = Some(
-                            "Path+line without symbol is ambiguous. Retry go_to_definition with symbol=<name> from search_symbol (pass column when the hit includes one)."
-                                .to_owned(),
-                        );
-                    }
-                    if response.recovery.related_tools.is_empty() {
-                        response.recovery.related_tools =
-                            vec!["search_symbol".to_owned(), "go_to_definition".to_owned()];
-                    }
-                    // This branch knows an exact file but not a symbol. Keep the warning and
-                    // offer only the complete document-symbol target; never invent a symbol
-                    // retry from the ambiguous path+line anchor.
-                    if let Some(path) = params.path.as_ref().filter(|path| !path.trim().is_empty()) {
-                        response.recovery.set_next_actions([canonical_next_action(
-                            "definition-document-symbols",
-                            NextActionRole::ResolveTarget,
-                            0,
-                            NextActionTarget::DocumentSymbols(DocumentSymbolsParams {
-                                target: None,
-                                path: path.clone(),
-                                repository_id: params.repository_id.clone(),
-                                include_follow_up_structural: None,
-                                top_level_only: None,
-                                limit: None,
-                                resume_from: None,
-                                continuation: None,
-                                response_mode: params.response_mode,
-                            }),
-                            "inspect document symbols to choose a concrete symbol before retrying definition lookup",
-                        )]);
-                    }
-                }
-            }
-            self.paginate_navigation_rows(
-                &mut response.matches,
-                &mut response.completeness,
-                response.mode,
-                page_limit,
-                resume_offset,
-                continuation_binding.clone(),
-            );
-            Json(self.present_go_to_definition_response(response, params.response_mode))
-        });
-        self.finalize_read_only_tool(&execution_context, result, execution.provenance_result)
+        self.finalize_read_only_tool(
+            &execution_context,
+            execution.result,
+            execution.provenance_result,
+        )
     }
 
     /// Soft warning when path+line without `symbol` sits on a dense/ambiguous line.
@@ -1620,12 +1639,14 @@ impl FriggMcpServer {
         }
 
         let page_limit = self.navigation_page_limit(params.limit)?;
-        let (resume_offset, continuation_binding) = self.navigation_continuation_context(
-            "find_declarations",
-            &params,
-            params.repository_id.clone(),
-            ResultUnit::Declaration,
-        )?;
+        let (resume_offset, continuation_binding) = self
+            .navigation_continuation_context(
+                "find_declarations",
+                &params,
+                params.repository_id.clone(),
+                ResultUnit::Declaration,
+            )
+            .await?;
 
         let execution_context = self
             .read_only_tool_execution_context("find_declarations", params.repository_id.clone());
@@ -1647,6 +1668,7 @@ impl FriggMcpServer {
                 let mut precise_artifacts_failed = 0usize;
                 let mut match_count = 0usize;
 
+                let mut held_corpora = Vec::new();
                 let result = (|| -> Result<Json<FindDeclarationsResponse>, ErrorData> {
                     let limit = usize::MAX;
                     let include_follow_up_structural =
@@ -1662,6 +1684,7 @@ impl FriggMcpServer {
                     let corpora = server.collect_repository_symbol_corpora(
                         params_for_blocking.repository_id.as_deref(),
                     )?;
+                    held_corpora = corpora.clone();
                     scoped_repository_ids = corpora
                         .iter()
                         .map(|corpus| corpus.repository_id.clone())
@@ -1981,6 +2004,21 @@ impl FriggMcpServer {
                     finalization.normalized_workload,
                 );
 
+                let result = result.map(|Json(mut response)| {
+                    server.paginate_navigation_rows(
+                        &mut response.matches,
+                        &mut response.completeness,
+                        response.mode,
+                        page_limit,
+                        resume_offset,
+                        continuation_binding,
+                    );
+                    Json(server.present_find_declarations_response(
+                        response,
+                        params_for_blocking.response_mode,
+                        &held_corpora,
+                    ))
+                });
                 FindDeclarationsExecution {
                     result,
                     provenance_result,
@@ -1988,17 +2026,10 @@ impl FriggMcpServer {
             })
             .await?;
 
-        let result = execution.result.map(|Json(mut response)| {
-            self.paginate_navigation_rows(
-                &mut response.matches,
-                &mut response.completeness,
-                response.mode,
-                page_limit,
-                resume_offset,
-                continuation_binding.clone(),
-            );
-            Json(self.present_find_declarations_response(response, params.response_mode))
-        });
-        self.finalize_read_only_tool(&execution_context, result, execution.provenance_result)
+        self.finalize_read_only_tool(
+            &execution_context,
+            execution.result,
+            execution.provenance_result,
+        )
     }
 }

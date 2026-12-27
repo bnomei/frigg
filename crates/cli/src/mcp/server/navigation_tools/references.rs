@@ -435,6 +435,7 @@ impl FriggMcpServer {
             let mut continuation_binding: Option<ContinuationBinding> = None;
             let mut target_selection_candidate_count = 0usize;
             let mut target_selection_same_rank_count = 0usize;
+            let mut held_corpora = Vec::new();
             let result = (|| -> Result<Json<FindReferencesResponse>, ErrorData> {
                 let scoped_execution_context = server.scoped_read_only_tool_execution_context(
                     execution_context_for_blocking.tool_name,
@@ -452,6 +453,7 @@ impl FriggMcpServer {
 
                 let corpora = server
                     .collect_repository_symbol_corpora(params_for_blocking.repository_id.as_deref())?;
+                held_corpora = corpora.clone();
                 scoped_repository_ids = corpora
                     .iter()
                     .map(|corpus| corpus.repository_id.clone())
@@ -1289,6 +1291,13 @@ impl FriggMcpServer {
                 Some(metadata),
             );
 
+            let result = result.map(|Json(response)| {
+                Json(server.present_find_references_response(
+                    response,
+                    params_for_blocking.response_mode,
+                    &held_corpora,
+                ))
+            });
             FindReferencesExecution {
                 result,
                 provenance_result,
@@ -1318,10 +1327,11 @@ impl FriggMcpServer {
         })
         .await?;
 
-        let result = execution.result.map(|Json(response)| {
-            Json(self.present_find_references_response(response, params.response_mode))
-        });
-        self.finalize_read_only_tool(&execution_context, result, execution.provenance_result)
+        self.finalize_read_only_tool(
+            &execution_context,
+            execution.result,
+            execution.provenance_result,
+        )
     }
 }
 
