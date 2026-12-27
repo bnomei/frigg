@@ -177,6 +177,12 @@ fn collect_symbols_from_tree(
         collect_blade_symbols_from_source(path, source, symbols);
         return;
     }
+    if language == SymbolLanguage::Blood {
+        for (kind, name, span) in blood_declarations(source, tree.root_node()) {
+            push_symbol_definition(symbols, language, kind, path, &name, span);
+        }
+        return;
+    }
     collect_symbols_from_node(language, path, source, tree.root_node(), symbols);
 }
 

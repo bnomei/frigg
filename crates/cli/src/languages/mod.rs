@@ -26,7 +26,9 @@ pub(crate) use blade::{
     mark_local_flux_overlays,
     resolve_relation_evidence_edges as resolve_blade_relation_evidence_edges,
 };
-pub(crate) use blood::{is_blood_manifest_path, is_blood_path, is_blood_test_path};
+pub(crate) use blood::{
+    blood_declarations, is_blood_manifest_path, is_blood_path, is_blood_test_path,
+};
 #[allow(unused_imports)]
 pub(crate) use php::{
     PhpDeclarationRelation, PhpGraphSourceAnalysis, PhpLiteralEvidence, PhpSourceEvidence,

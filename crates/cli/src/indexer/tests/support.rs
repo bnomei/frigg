@@ -488,6 +488,23 @@ pub(super) fn nim_symbols_fixture() -> &'static str {
     )
 }
 
+pub(super) fn blood_symbols_fixture() -> &'static str {
+    concat!(
+        "namespace shop.cart\n",
+        "@derive(Copy) pub struct Line { sku: str, qty: u64 = 1 }\n",
+        "pub enum Status { Open, Paid { at: u64 } }\n",
+        "type Percent = u64 where self <= 100\n",
+        "priv const LIMIT: u64 = 8\n",
+        "pub trait Priced { fn total(l: Self) -> u64 }\n",
+        "impl Priced for Line { fn total(l: Line) -> u64 { l.qty * 3 } }\n",
+        "pub service Store { fn load(id: u64) -> Line }\n",
+        "pub layer Memory: Store { fn load(id: u64) -> Line { Line { sku: \"a\" } } }\n",
+        "pub fn Line.discount(l: Line) -> u64 { l.qty }\n",
+        "pub fn shop.text.split(s: str) -> u64 { 0 }\n",
+        "test \"adds a line\" { assert LIMIT == 8 }\n",
+    )
+}
+
 pub(super) fn roc_symbols_fixture() -> &'static str {
     concat!(
         "UserId := U64\n",

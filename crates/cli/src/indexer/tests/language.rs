@@ -408,6 +408,48 @@ fn symbols_lua_extracts_definition_metadata() -> FriggResult<()> {
 }
 
 #[test]
+fn symbols_blood_extracts_definition_metadata() -> FriggResult<()> {
+    let path = Path::new("fixtures/blood_symbols.blood");
+    let symbols =
+        extract_symbols_from_source(SymbolLanguage::Blood, path, blood_symbols_fixture())?;
+
+    let found = symbols
+        .iter()
+        .map(|symbol| (symbol.span.start_line, symbol.kind, symbol.name.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        found,
+        [
+            (1, SymbolKind::Module, "shop.cart"),
+            (2, SymbolKind::Struct, "Line"),
+            (3, SymbolKind::Enum, "Status"),
+            (3, SymbolKind::EnumCase, "Open"),
+            (3, SymbolKind::EnumCase, "Paid"),
+            (4, SymbolKind::TypeAlias, "Percent"),
+            (5, SymbolKind::Const, "LIMIT"),
+            (6, SymbolKind::Trait, "Priced"),
+            (6, SymbolKind::Method, "total"),
+            (7, SymbolKind::Impl, "impl Priced for Line"),
+            (7, SymbolKind::Method, "total"),
+            (8, SymbolKind::Interface, "Store"),
+            (8, SymbolKind::Method, "load"),
+            (9, SymbolKind::Class, "Memory"),
+            (9, SymbolKind::Method, "load"),
+            (10, SymbolKind::Method, "discount"),
+            (11, SymbolKind::Function, "split"),
+            (12, SymbolKind::Function, "test \"adds a line\""),
+        ]
+    );
+    let line = &symbols[1];
+    assert_eq!(
+        line.span.start_column, 15,
+        "a span starts after its attributes"
+    );
+
+    Ok(())
+}
+
+#[test]
 fn symbols_nim_extracts_definition_metadata() -> FriggResult<()> {
     let path = Path::new("fixtures/nim_symbols.nim");
     let symbols = extract_symbols_from_source(SymbolLanguage::Nim, path, nim_symbols_fixture())?;

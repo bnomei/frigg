@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use crate::domain::{FriggError, FriggResult};
 use crate::graph::{HeuristicConfidence, SymbolGraph, SymbolNode};
 use crate::languages::{
-    SymbolLanguage, collect_blade_symbols_from_source, parser_for_path, symbol_from_node,
-    tree_sitter_language_for_path,
+    SymbolLanguage, blood_declarations, collect_blade_symbols_from_source, parser_for_path,
+    symbol_from_node, tree_sitter_language_for_path,
 };
 use blake3::Hasher;
 use serde::{Deserialize, Serialize};
