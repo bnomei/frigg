@@ -28,6 +28,7 @@ use crate::searcher::retrieval_projection::{
     RETRIEVAL_PROJECTION_FAMILY_SUBTREE_COVERAGE, RETRIEVAL_PROJECTION_FAMILY_TEST_SUBJECT,
     SUBTREE_COVERAGE_PROJECTION_HEURISTIC_VERSION, TEST_SUBJECT_PROJECTION_HEURISTIC_VERSION,
     augment_path_relation_projection_records_with_ast_relation_evidence,
+    augment_path_relation_projection_records_with_scip_evidence,
     build_path_anchor_sketch_projection_records, build_path_relation_projection_records,
     build_path_surface_term_projection_records, build_subtree_coverage_projection_records,
     normalize_path_relation_projection_records,
@@ -605,6 +606,12 @@ impl ProjectionStoreService {
         augment_path_relation_projection_records_with_ast_relation_evidence(
             repository.root.as_path(),
             &absolute_source_paths,
+            path_witness.as_ref(),
+            &mut rows,
+        );
+        augment_path_relation_projection_records_with_scip_evidence(
+            &repository.repository_id,
+            repository.root.as_path(),
             path_witness.as_ref(),
             &mut rows,
         );

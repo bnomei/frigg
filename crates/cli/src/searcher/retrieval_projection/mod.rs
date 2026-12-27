@@ -80,3 +80,4 @@ pub(crate) use normalize::{
     normalize_path_anchor_sketch_projection_records, normalize_path_relation_projection_records,
     normalize_path_surface_term_projection_records,
 };
+pub(crate) use scip::augment_path_relation_projection_records_with_scip_evidence;

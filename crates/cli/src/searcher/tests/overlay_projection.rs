@@ -1292,3 +1292,66 @@ fn path_witness_hits_preserve_score_hints_and_overlay_provenance() {
         "path witness hits should append overlay provenance instead of replacing it"
     );
 }
+
+#[test]
+fn path_relations_include_scip_rows_whether_stored_or_rebuilt() -> FriggResult<()> {
+    let root = temp_workspace_root("path-relations-scip-stored-and-rebuilt");
+    let paths = ["src/order.rs", "src/user.rs"];
+    prepare_workspace(
+        &root,
+        &[
+            ("src/order.rs", "use crate::user::User;\n"),
+            ("src/user.rs", "pub struct User;\n"),
+            (
+                ".frigg/scip/fixture.json",
+                r#"{"documents": [
+                    {"relative_path": "src/user.rs",
+                     "occurrences": [{"symbol": "pkg user/User#", "range": [0, 11, 15], "symbol_roles": 1}],
+                     "symbols": [{"symbol": "pkg user/User#", "display_name": "User", "kind": "struct"}]},
+                    {"relative_path": "src/order.rs",
+                     "occurrences": [{"symbol": "pkg user/User#", "range": [0, 17, 21]}]}
+                ]}"#,
+            ),
+        ],
+    )?;
+    seed_manifest_snapshot(&root, "repo-001", "snapshot-001", &paths)?;
+
+    let stored = crate::searcher::retrieval_projection::build_retrieval_projection_bundle(
+        "repo-001",
+        &root,
+        &paths.map(str::to_owned),
+        &Default::default(),
+    )?
+    .0
+    .path_relations;
+    let scip_rows = stored
+        .iter()
+        .filter(|row| row.evidence_source == "scip")
+        .map(|row| (row.src_path.as_str(), row.dst_path.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(scip_rows, [("src/user.rs", "src/order.rs")]);
+
+    // The snapshot has no stored projections, so this load rebuilds the relations.
+    let searcher = TextSearcher::new(FriggConfig::from_workspace_roots(vec![root.clone()])?);
+    let universe = searcher
+        .build_candidate_universe_with_attribution(
+            &SearchTextQuery {
+                query: String::new(),
+                path_regex: None,
+                limit: 32,
+            },
+            &normalize_search_filters(SearchFilters::default())?,
+        )
+        .universe;
+    let rebuilt = searcher
+        .projection_store_service
+        .load_read_only_path_relation_projections_for_repository(
+            &universe.repositories[0],
+            "snapshot-001",
+        )
+        .expect("path relations should be rebuilt");
+    assert_eq!(*rebuilt, stored);
+
+    cleanup_workspace(&root);
+    Ok(())
+}

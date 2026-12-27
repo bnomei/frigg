@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use crate::graph::{ScipEncoding, ScipResourceBudgets, SymbolGraph};
+use crate::graph::{
+    PreciseOccurrenceRecord, PreciseSymbolRecord, ScipEncoding, ScipResourceBudgets, SymbolGraph,
+};
 use crate::storage::{
     PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection,
 };
@@ -31,19 +33,23 @@ struct ScipArtifactInput {
     encoding: ScipEncoding,
 }
 
-#[allow(clippy::ptr_arg)]
-pub(super) fn apply_scip_projection_contributions(
-    repository_id: &str,
+/// Precise data of a repository, limited to symbols that are defined in an indexed file.
+struct PreparedScipProjectionContext<'a> {
+    repository_id: &'a str,
+    graph: SymbolGraph,
+    witness_by_path: BTreeMap<String, &'a StoredPathWitnessProjection>,
+    /// Symbol, definition, and family bits of the defining file.
+    definitions_by_symbol: BTreeMap<String, (PreciseSymbolRecord, PreciseOccurrenceRecord, u64)>,
+}
+
+fn prepare_scip_projection_context<'a>(
+    repository_id: &'a str,
     workspace_root: &Path,
-    path_witness: &[StoredPathWitnessProjection],
-    path_relations: &mut Vec<PathRelationProjection>,
-    path_surface_terms: &mut Vec<PathSurfaceTermProjection>,
-    path_anchor_sketches: &mut Vec<PathAnchorSketchProjection>,
-    input_modes: &mut super::bundle::RetrievalProjectionInputModes,
-) {
+    path_witness: &'a [StoredPathWitnessProjection],
+) -> Option<PreparedScipProjectionContext<'a>> {
     let scip_artifacts = collect_scip_artifact_inputs(workspace_root);
     if scip_artifacts.is_empty() {
-        return;
+        return None;
     }
 
     let witness_by_path = path_witness
@@ -79,19 +85,8 @@ pub(super) fn apply_scip_projection_contributions(
     overlay.finish();
 
     if !ingested {
-        return;
+        return None;
     }
-
-    let mut anchor_candidates = path_anchor_sketches
-        .drain(..)
-        .map(|projection| (projection.path.clone(), projection))
-        .fold(
-            BTreeMap::<String, Vec<PathAnchorSketchProjection>>::new(),
-            |mut acc, (path, row)| {
-                acc.entry(path).or_default().push(row);
-                acc
-            },
-        );
 
     let definitions_by_symbol = graph
         .precise_symbols_for_repository(repository_id)
@@ -108,7 +103,121 @@ pub(super) fn apply_scip_projection_contributions(
         })
         .collect::<BTreeMap<_, _>>();
 
-    for (symbol, definition, _) in definitions_by_symbol.values() {
+    Some(PreparedScipProjectionContext {
+        repository_id,
+        graph,
+        witness_by_path,
+        definitions_by_symbol,
+    })
+}
+
+/// Adds the path relations that the SCIP artifacts of a workspace contain.
+pub(crate) fn augment_path_relation_projection_records_with_scip_evidence(
+    repository_id: &str,
+    workspace_root: &Path,
+    path_witness: &[StoredPathWitnessProjection],
+    path_relations: &mut Vec<PathRelationProjection>,
+) {
+    if let Some(prepared) =
+        prepare_scip_projection_context(repository_id, workspace_root, path_witness)
+    {
+        push_scip_path_relations(&prepared, path_relations);
+    }
+}
+
+fn push_scip_path_relations(
+    prepared: &PreparedScipProjectionContext<'_>,
+    path_relations: &mut Vec<PathRelationProjection>,
+) {
+    let PreparedScipProjectionContext {
+        repository_id,
+        graph,
+        witness_by_path,
+        definitions_by_symbol,
+    } = prepared;
+    for (symbol_id, (_, definition, src_family_bits)) in definitions_by_symbol {
+        for reference in graph.precise_references_for_symbol(repository_id, symbol_id) {
+            let Some(dst_projection) = witness_by_path.get(&reference.path) else {
+                continue;
+            };
+            if reference.path == definition.path {
+                continue;
+            }
+            path_relations.push(PathRelationProjection {
+                src_path: definition.path.clone(),
+                dst_path: reference.path.clone(),
+                relation_kind: "symbol_reference".to_owned(),
+                evidence_source: RETRIEVAL_PROJECTION_INPUT_MODE_SCIP.to_owned(),
+                src_symbol_id: Some(symbol_id.clone()),
+                dst_symbol_id: None,
+                src_family_bits: *src_family_bits,
+                dst_family_bits: family_bits_for_projection(dst_projection),
+                shared_terms: Vec::new(),
+                score_hint: 120,
+            });
+        }
+
+        for relation in graph.precise_relationships_from_symbol(repository_id, symbol_id) {
+            let Some((_, target_definition, dst_family_bits)) =
+                definitions_by_symbol.get(&relation.to_symbol)
+            else {
+                continue;
+            };
+            if target_definition.path == definition.path {
+                continue;
+            }
+            path_relations.push(PathRelationProjection {
+                src_path: definition.path.clone(),
+                dst_path: target_definition.path.clone(),
+                relation_kind: precise_relation_kind_name(relation.kind).to_owned(),
+                evidence_source: RETRIEVAL_PROJECTION_INPUT_MODE_SCIP.to_owned(),
+                src_symbol_id: Some(relation.from_symbol.clone()),
+                dst_symbol_id: Some(relation.to_symbol.clone()),
+                src_family_bits: *src_family_bits,
+                dst_family_bits: *dst_family_bits,
+                shared_terms: Vec::new(),
+                score_hint: precise_relation_score_hint(relation.kind),
+            });
+        }
+    }
+}
+
+#[allow(clippy::ptr_arg)]
+pub(super) fn apply_scip_projection_contributions(
+    repository_id: &str,
+    workspace_root: &Path,
+    path_witness: &[StoredPathWitnessProjection],
+    path_relations: &mut Vec<PathRelationProjection>,
+    path_surface_terms: &mut Vec<PathSurfaceTermProjection>,
+    path_anchor_sketches: &mut Vec<PathAnchorSketchProjection>,
+    input_modes: &mut super::bundle::RetrievalProjectionInputModes,
+) {
+    let Some(prepared) =
+        prepare_scip_projection_context(repository_id, workspace_root, path_witness)
+    else {
+        return;
+    };
+
+    let relation_count_before = path_relations.len();
+    push_scip_path_relations(&prepared, path_relations);
+    if path_relations.len() > relation_count_before {
+        input_modes
+            .path_relation
+            .insert(RETRIEVAL_PROJECTION_INPUT_MODE_SCIP.to_owned());
+    }
+
+    let mut anchor_candidates = path_anchor_sketches
+        .drain(..)
+        .map(|projection| (projection.path.clone(), projection))
+        .fold(
+            BTreeMap::<String, Vec<PathAnchorSketchProjection>>::new(),
+            |mut acc, (path, row)| {
+                acc.entry(path).or_default().push(row);
+                acc
+            },
+        );
+
+    for (symbol, definition, _) in prepared.definitions_by_symbol.values() {
         let symbol_terms = symbol_projection_terms(&symbol.display_name);
         if symbol_terms.is_empty() {
             continue;
@@ -143,58 +252,6 @@ pub(super) fn apply_scip_projection_contributions(
         input_modes
             .path_anchor_sketch
             .insert(RETRIEVAL_PROJECTION_INPUT_MODE_SCIP.to_owned());
-    }
-
-    for (symbol_id, (_, definition, src_family_bits)) in &definitions_by_symbol {
-        for reference in graph.precise_references_for_symbol(repository_id, symbol_id) {
-            let Some(dst_projection) = witness_by_path.get(&reference.path) else {
-                continue;
-            };
-            if reference.path == definition.path {
-                continue;
-            }
-            path_relations.push(PathRelationProjection {
-                src_path: definition.path.clone(),
-                dst_path: reference.path.clone(),
-                relation_kind: "symbol_reference".to_owned(),
-                evidence_source: RETRIEVAL_PROJECTION_INPUT_MODE_SCIP.to_owned(),
-                src_symbol_id: Some(symbol_id.clone()),
-                dst_symbol_id: None,
-                src_family_bits: *src_family_bits,
-                dst_family_bits: family_bits_for_projection(dst_projection),
-                shared_terms: Vec::new(),
-                score_hint: 120,
-            });
-            input_modes
-                .path_relation
-                .insert(RETRIEVAL_PROJECTION_INPUT_MODE_SCIP.to_owned());
-        }
-
-        for relation in graph.precise_relationships_from_symbol(repository_id, symbol_id) {
-            let Some((_, target_definition, dst_family_bits)) =
-                definitions_by_symbol.get(&relation.to_symbol)
-            else {
-                continue;
-            };
-            if target_definition.path == definition.path {
-                continue;
-            }
-            path_relations.push(PathRelationProjection {
-                src_path: definition.path.clone(),
-                dst_path: target_definition.path.clone(),
-                relation_kind: precise_relation_kind_name(relation.kind).to_owned(),
-                evidence_source: RETRIEVAL_PROJECTION_INPUT_MODE_SCIP.to_owned(),
-                src_symbol_id: Some(relation.from_symbol.clone()),
-                dst_symbol_id: Some(relation.to_symbol.clone()),
-                src_family_bits: *src_family_bits,
-                dst_family_bits: *dst_family_bits,
-                shared_terms: Vec::new(),
-                score_hint: precise_relation_score_hint(relation.kind),
-            });
-            input_modes
-                .path_relation
-                .insert(RETRIEVAL_PROJECTION_INPUT_MODE_SCIP.to_owned());
-        }
     }
 
     *path_anchor_sketches = anchor_candidates.into_values().flatten().collect();
