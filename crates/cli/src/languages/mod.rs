@@ -38,10 +38,7 @@ pub(crate) use blood::{
 pub(crate) use php::{
     PhpDeclarationRelation, PhpLiteralEvidence, PhpSourceEvidence, PhpSymbolLookup,
     PhpTargetEvidence, PhpTargetEvidenceKind, PhpTypeEvidence, PhpTypeEvidenceKind,
-    declaration_relation_edges_for_file as php_declaration_relation_edges_for_file,
     declaration_relation_edges_for_relations as php_declaration_relation_edges_for_relations,
-    declaration_relation_edges_for_source as php_declaration_relation_edges_for_source,
-    extract_declaration_relations_from_source as extract_php_declaration_relations_from_source,
     extract_source_evidence_from_source as extract_php_source_evidence_from_source,
     extract_source_evidence_from_tree as extract_php_source_evidence_from_tree,
     heuristic_implementation_candidates_for_target as php_heuristic_implementation_candidates_for_target,

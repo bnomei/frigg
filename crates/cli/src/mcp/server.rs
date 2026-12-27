@@ -30,7 +30,7 @@ use crate::indexer::{
     extract_php_source_evidence_from_source, extract_symbols_from_source,
     generated_follow_up_structural_at_location_in_source, index_repository_with_runtime_config,
     inspect_syntax_tree_in_source, inspect_syntax_tree_with_follow_up_in_source,
-    navigation_symbol_target_rank, php_declaration_relation_edges_for_file,
+    navigation_symbol_target_rank, php_declaration_relation_edges_for_relations,
     php_heuristic_implementation_candidates_for_target, register_symbol_definitions,
     resolve_php_target_evidence_edges, search_structural_in_source,
     search_structural_with_follow_up_in_source,

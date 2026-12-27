@@ -629,28 +629,15 @@ impl FriggMcpServer {
         graph: &mut SymbolGraph,
         corpus: &RepositorySymbolCorpus,
     ) {
-        for path in &corpus.source_paths {
-            let relative_path = Self::relative_display_path(&corpus.root, path);
-            let edges = match php_declaration_relation_edges_for_file(
-                &relative_path,
-                path,
+        for (relative_path, evidence) in &corpus.php_evidence_by_relative_path {
+            let edges = php_declaration_relation_edges_for_relations(
+                relative_path,
                 &corpus.symbols,
                 &corpus.symbols_by_relative_path,
-                Some(&corpus.symbol_indices_by_name),
-                Some(&corpus.symbol_indices_by_lower_name),
-            ) {
-                Ok(edges) => edges,
-                Err(err) => {
-                    warn!(
-                        repository_id = corpus.repository_id,
-                        path = %path.display(),
-                        error = %err,
-                        "failed to build php declaration relations while building heuristic graph"
-                    );
-                    continue;
-                }
-            };
-
+                &corpus.symbol_indices_by_name,
+                &corpus.symbol_indices_by_lower_name,
+                &evidence.declaration_relations,
+            );
             for (source_symbol_index, target_symbol_index, relation) in edges {
                 let source_symbol = &corpus.symbols[source_symbol_index];
                 let target_symbol = &corpus.symbols[target_symbol_index];

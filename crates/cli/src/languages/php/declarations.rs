@@ -1,16 +1,14 @@
 //! PHP declaration relations, such as class extension, and the graph edges they resolve to.
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
 
 use tree_sitter::{Node, Tree};
 
-use crate::domain::{FriggError, FriggResult};
 use crate::graph::RelationKind;
 use crate::indexer::{SymbolDefinition, SymbolKind, source_span};
 
-use super::super::registry::{SymbolLanguage, parser_for_language};
+use super::super::registry::SymbolLanguage;
+use super::evidence::PhpSourceEvidence;
 use super::resolution::{
     PhpSymbolLookup, php_relation_targets_symbol_name, resolve_php_declaration_relation_indices,
 };
@@ -54,22 +52,7 @@ pub(crate) fn symbol_indices_by_lower_name(
     indices
 }
 
-/// Parses PHP source and returns sorted declaration relations used for graph edge construction.
-pub(crate) fn extract_declaration_relations_from_source(
-    path: &Path,
-    source: &str,
-) -> FriggResult<Vec<PhpDeclarationRelation>> {
-    let mut parser = parser_for_language(SymbolLanguage::Php)?;
-    let tree = parser.parse(source, None).ok_or_else(|| {
-        FriggError::Internal(format!(
-            "failed to parse source for php declaration relations: {}",
-            path.display()
-        ))
-    })?;
-    Ok(extract_declaration_relations_from_tree(source, &tree))
-}
-
-/// Extracts the same relations from a tree the caller already has.
+/// Returns the sorted declaration relations of a parsed file, used for graph edge construction.
 pub(super) fn extract_declaration_relations_from_tree(
     source: &str,
     tree: &Tree,
@@ -81,83 +64,19 @@ pub(super) fn extract_declaration_relations_from_tree(
     relations
 }
 
-pub(crate) fn declaration_relation_edges_for_file(
-    relative_path: &str,
-    absolute_path: &Path,
-    symbols: &[SymbolDefinition],
-    symbols_by_relative_path: &BTreeMap<String, Vec<usize>>,
-    provided_symbol_indices_by_name: Option<&BTreeMap<String, Vec<usize>>>,
-    provided_symbol_indices_by_lower_name: Option<&BTreeMap<String, Vec<usize>>>,
-) -> FriggResult<Vec<(usize, usize, RelationKind)>> {
-    if SymbolLanguage::from_path(absolute_path) != Some(SymbolLanguage::Php) {
-        return Ok(Vec::new());
-    }
-
-    let source = fs::read_to_string(absolute_path).map_err(FriggError::Io)?;
-    declaration_relation_edges_for_source(
-        relative_path,
-        absolute_path,
-        &source,
-        symbols,
-        symbols_by_relative_path,
-        provided_symbol_indices_by_name,
-        provided_symbol_indices_by_lower_name,
-    )
-}
-
-pub(crate) fn declaration_relation_edges_for_source(
-    relative_path: &str,
-    absolute_path: &Path,
-    source: &str,
-    symbols: &[SymbolDefinition],
-    symbols_by_relative_path: &BTreeMap<String, Vec<usize>>,
-    provided_symbol_indices_by_name: Option<&BTreeMap<String, Vec<usize>>>,
-    provided_symbol_indices_by_lower_name: Option<&BTreeMap<String, Vec<usize>>>,
-) -> FriggResult<Vec<(usize, usize, RelationKind)>> {
-    if SymbolLanguage::from_path(absolute_path) != Some(SymbolLanguage::Php) {
-        return Ok(Vec::new());
-    }
-
-    let relations = extract_declaration_relations_from_source(absolute_path, source)?;
-    Ok(declaration_relation_edges_for_relations(
-        relative_path,
-        symbols,
-        symbols_by_relative_path,
-        provided_symbol_indices_by_name,
-        provided_symbol_indices_by_lower_name,
-        &relations,
-    ))
-}
-
 pub(crate) fn declaration_relation_edges_for_relations(
     relative_path: &str,
     symbols: &[SymbolDefinition],
     symbols_by_relative_path: &BTreeMap<String, Vec<usize>>,
-    provided_symbol_indices_by_name: Option<&BTreeMap<String, Vec<usize>>>,
-    provided_symbol_indices_by_lower_name: Option<&BTreeMap<String, Vec<usize>>>,
+    symbol_indices_by_name: &BTreeMap<String, Vec<usize>>,
+    symbol_indices_by_lower_name: &BTreeMap<String, Vec<usize>>,
     relations: &[PhpDeclarationRelation],
 ) -> Vec<(usize, usize, RelationKind)> {
-    let owned_name_index;
-    let name_index = match provided_symbol_indices_by_name {
-        Some(index) => index,
-        None => {
-            owned_name_index = self::symbol_indices_by_name(symbols);
-            &owned_name_index
-        }
-    };
-    let owned_lower_name_index;
-    let lower_name_index = match provided_symbol_indices_by_lower_name {
-        Some(index) => index,
-        None => {
-            owned_lower_name_index = self::symbol_indices_by_lower_name(symbols);
-            &owned_lower_name_index
-        }
-    };
     let lookup = PhpSymbolLookup {
         symbols,
         symbols_by_relative_path,
-        symbol_indices_by_name: name_index,
-        symbol_indices_by_lower_name: lower_name_index,
+        symbol_indices_by_name,
+        symbol_indices_by_lower_name,
     };
 
     let mut edges = Vec::new();
@@ -180,11 +99,11 @@ pub(crate) fn declaration_relation_edges_for_relations(
 
 pub(crate) fn heuristic_implementation_candidates_for_target(
     target_symbol: &SymbolDefinition,
-    candidate_files: &[(String, PathBuf)],
+    evidence_by_relative_path: &BTreeMap<String, PhpSourceEvidence>,
     symbols: &[SymbolDefinition],
     symbols_by_relative_path: &BTreeMap<String, Vec<usize>>,
-    provided_symbol_indices_by_name: Option<&BTreeMap<String, Vec<usize>>>,
-    provided_symbol_indices_by_lower_name: Option<&BTreeMap<String, Vec<usize>>>,
+    symbol_indices_by_name: &BTreeMap<String, Vec<usize>>,
+    symbol_indices_by_lower_name: &BTreeMap<String, Vec<usize>>,
 ) -> Vec<(usize, RelationKind)> {
     let target_name = target_symbol.name.trim();
     if target_name.is_empty() {
@@ -203,48 +122,21 @@ pub(crate) fn heuristic_implementation_candidates_for_target(
         return Vec::new();
     };
 
-    let owned_name_index;
-    let name_index = match provided_symbol_indices_by_name {
-        Some(index) => index,
-        None => {
-            owned_name_index = self::symbol_indices_by_name(symbols);
-            &owned_name_index
-        }
-    };
-    let owned_lower_name_index;
-    let lower_name_index = match provided_symbol_indices_by_lower_name {
-        Some(index) => index,
-        None => {
-            owned_lower_name_index = self::symbol_indices_by_lower_name(symbols);
-            &owned_lower_name_index
-        }
-    };
     let lookup = PhpSymbolLookup {
         symbols,
         symbols_by_relative_path,
-        symbol_indices_by_name: name_index,
-        symbol_indices_by_lower_name: lower_name_index,
+        symbol_indices_by_name,
+        symbol_indices_by_lower_name,
     };
 
     let mut matches = Vec::new();
-    for (relative_path, absolute_path) in candidate_files {
-        if SymbolLanguage::from_path(absolute_path) != Some(SymbolLanguage::Php) {
-            continue;
-        }
-        let Ok(source) = fs::read_to_string(absolute_path) else {
-            continue;
-        };
-        let Ok(relations) = extract_declaration_relations_from_source(absolute_path, &source)
-        else {
-            continue;
-        };
-
-        for relation in relations {
-            if !php_relation_targets_symbol_name(&relation, target_symbol) {
+    for (relative_path, evidence) in evidence_by_relative_path {
+        for relation in &evidence.declaration_relations {
+            if !php_relation_targets_symbol_name(relation, target_symbol) {
                 continue;
             }
             let Some((source_symbol_index, resolved_target_index)) =
-                resolve_php_declaration_relation_indices(&lookup, relative_path, &relation)
+                resolve_php_declaration_relation_indices(&lookup, relative_path, relation)
             else {
                 continue;
             };

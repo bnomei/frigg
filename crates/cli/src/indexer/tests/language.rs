@@ -738,10 +738,10 @@ fn php_declaration_relations_extract_extends_and_implements_deterministically() 
              class ListCompletionProvider implements ProviderInterface {}\n\
              class EnumCompletionProvider extends ListCompletionProvider implements ProviderInterface {}\n\
              enum UserIdCompletionProvider implements ProviderInterface {}\n";
-    let relations = extract_php_declaration_relations_from_source(
-        Path::new("fixtures/php_relations.php"),
-        source,
-    )?;
+    let path = Path::new("fixtures/php_relations.php");
+    let symbols = extract_symbols_from_source(SymbolLanguage::Php, path, source)?;
+    let relations =
+        extract_php_source_evidence_from_source(path, source, &symbols)?.declaration_relations;
 
     assert_eq!(
         relations,

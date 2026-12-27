@@ -627,19 +627,14 @@ impl FriggMcpServer {
         target_corpus: &RepositorySymbolCorpus,
         target_root: &Path,
     ) -> Vec<ImplementationMatch> {
-        let candidate_files = target_corpus
-            .source_paths
-            .iter()
-            .map(|path| (Self::relative_display_path(target_root, path), path.clone()))
-            .collect::<Vec<_>>();
         let mut matches = Vec::new();
         for (source_symbol_index, relation) in php_heuristic_implementation_candidates_for_target(
             target_symbol,
-            &candidate_files,
+            &target_corpus.php_evidence_by_relative_path,
             &target_corpus.symbols,
             &target_corpus.symbols_by_relative_path,
-            Some(&target_corpus.symbol_indices_by_name),
-            Some(&target_corpus.symbol_indices_by_lower_name),
+            &target_corpus.symbol_indices_by_name,
+            &target_corpus.symbol_indices_by_lower_name,
         ) {
             let source_symbol = &target_corpus.symbols[source_symbol_index];
             if source_symbol.stable_id == target_symbol.stable_id {

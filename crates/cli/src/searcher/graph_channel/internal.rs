@@ -1212,8 +1212,8 @@ fn register_search_php_declaration_relations(
             relative_path,
             symbols,
             symbols_by_relative_path,
-            Some(&symbol_indices_by_name),
-            Some(&symbol_indices_by_lower_name),
+            &symbol_indices_by_name,
+            &symbol_indices_by_lower_name,
             &evidence.declaration_relations,
         );
         for (source_symbol_index, target_symbol_index, relation) in edges {
