@@ -3,9 +3,10 @@
 //! Scores path-witness candidates from cached projections, applies overlay boosts, and assembles
 //! the read-only graph adjacency view used by the graph channel.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
+use crate::domain::EvidenceDocumentRef;
 use crate::storage::{PathRelationProjection, PathSurfaceTermProjection};
 
 use super::super::intent::HybridRankingIntent;
@@ -24,6 +25,7 @@ use super::super::path_witness_projection::{
 };
 use super::super::path_witness_search::PathWitnessCandidate;
 use super::super::retrieval_projection::PATH_RELATION_PROJECTION_HEURISTIC_VERSION;
+use super::super::surfaces::coverage_subtree_root;
 use super::super::types::{HybridPathWitnessProjectionCacheKey, RepositoryCandidateUniverse};
 
 use super::{
@@ -348,9 +350,12 @@ impl ProjectionStoreService {
         overlay_boosts_by_path
     }
 
+    /// Coverage hints of the found files, keyed by repository id and path. A repository can hold
+    /// tens of thousands of relations, and ranking only asks about files that a channel found.
     pub(crate) fn coverage_hint_keys_for_repositories(
         &self,
         repositories: &[RepositoryCandidateUniverse],
+        found_files: &[&EvidenceDocumentRef],
     ) -> BTreeMap<(String, String), Vec<(GenericWitnessSurfaceFamily, String)>> {
         let mut hints =
             BTreeMap::<(String, String), Vec<(GenericWitnessSurfaceFamily, String)>>::new();
@@ -358,6 +363,11 @@ impl ProjectionStoreService {
             let Some(snapshot_id) = repository.snapshot_id.as_deref() else {
                 continue;
             };
+            let found_paths = found_files
+                .iter()
+                .filter(|document| document.repository_id == repository.repository_id)
+                .map(|document| document.path.as_str())
+                .collect::<HashSet<_>>();
             let Some(rows) = self.load_read_only_subtree_coverage_projections_for_repository(
                 repository,
                 snapshot_id,
@@ -365,6 +375,9 @@ impl ProjectionStoreService {
                 continue;
             };
             for row in rows.iter() {
+                if !found_paths.contains(row.exemplar_path.as_str()) {
+                    continue;
+                }
                 let Some(family) = generic_surface_family_from_name(&row.family) else {
                     continue;
                 };
@@ -382,26 +395,22 @@ impl ProjectionStoreService {
                         continue;
                     }
 
-                    let src_families = generic_surface_families_from_bits(row.src_family_bits);
-                    let dst_families = generic_surface_families_from_bits(row.dst_family_bits);
-                    let src_projection = StoredPathWitnessProjection::from_path(&row.src_path);
-                    let dst_projection = StoredPathWitnessProjection::from_path(&row.dst_path);
-
-                    if let Some(subtree_root) = src_projection.subtree_root.as_deref() {
-                        for family in &dst_families {
-                            hints
-                                .entry((repository.repository_id.clone(), row.src_path.clone()))
-                                .or_default()
-                                .push((*family, subtree_root.to_owned()));
+                    // Each end of a relation gets the families of the other end.
+                    for (path, other_family_bits) in [
+                        (&row.src_path, row.dst_family_bits),
+                        (&row.dst_path, row.src_family_bits),
+                    ] {
+                        if !found_paths.contains(path.as_str()) {
+                            continue;
                         }
-                    }
-
-                    if let Some(subtree_root) = dst_projection.subtree_root.as_deref() {
-                        for family in &src_families {
+                        let Some(subtree_root) = coverage_subtree_root(path) else {
+                            continue;
+                        };
+                        for family in generic_surface_families_from_bits(other_family_bits) {
                             hints
-                                .entry((repository.repository_id.clone(), row.dst_path.clone()))
+                                .entry((repository.repository_id.clone(), path.clone()))
                                 .or_default()
-                                .push((*family, subtree_root.to_owned()));
+                                .push((family, subtree_root.clone()));
                         }
                     }
                 }

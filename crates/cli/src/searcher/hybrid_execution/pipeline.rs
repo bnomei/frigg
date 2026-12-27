@@ -451,9 +451,16 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
         + witness_hits.len()
         + graph_hits.len()
         + semantic_channel_result.hits.len();
+    let found_files = ranking_lexical_hits
+        .iter()
+        .chain(&witness_hits)
+        .chain(&graph_hits)
+        .chain(&semantic_channel_result.hits)
+        .map(|hit| &hit.document)
+        .collect::<Vec<_>>();
     let coverage_hints = searcher
         .projection_store_service
-        .coverage_hint_keys_for_repositories(&candidate_universe.repositories);
+        .coverage_hint_keys_for_repositories(&candidate_universe.repositories, &found_files);
     let fusion_result = run_hybrid_fusion(
         &ranking_lexical_hits,
         &witness_hits,
