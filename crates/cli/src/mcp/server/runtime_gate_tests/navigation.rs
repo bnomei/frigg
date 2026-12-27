@@ -545,6 +545,111 @@ fn concurrent_requests_share_one_symbol_corpus_and_see_later_edits() {
 }
 
 #[test]
+fn symbol_corpus_from_stored_parse_results_equals_one_parsed_from_disk() {
+    let workspace_root = temp_workspace_root("symbol-corpus-stored-facts");
+    let files = [
+        (
+            "src/Alpha.php",
+            "<?php\nnamespace App;\nclass Alpha { public function make(Gamma $g): Beta { return new Beta(); } }\n",
+        ),
+        ("src/Beta.php", "<?php\nnamespace App;\nclass Beta {}\n"),
+        ("src/Gamma.php", "<?php\nnamespace App;\nclass Gamma {}\n"),
+        (
+            "resources/views/page.blade.php",
+            "@extends('layout')\n@section('body')\n<x-card />\n@endsection\n",
+        ),
+        (
+            "src/lib.rs",
+            "pub trait Run { fn run(&self); }\npub struct Job;\nimpl Run for Job { fn run(&self) {} }\n",
+        ),
+    ];
+    for (path, source) in files {
+        let path = workspace_root.join(path);
+        fs::create_dir_all(path.parent().expect("fixture should have a parent"))
+            .expect("failed to create fixture directory");
+        fs::write(path, source).expect("failed to write source fixture");
+    }
+    let config = FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
+        .expect("workspace root must produce valid config");
+    let corpus = || {
+        let server = FriggMcpServer::new_with_runtime_options(config.clone(), false);
+        let workspace = server
+            .known_workspaces()
+            .into_iter()
+            .next()
+            .expect("server should register workspace");
+        server
+            .adopt_workspace(&workspace, true)
+            .expect("server should adopt known workspace");
+        server
+            .collect_repository_symbol_corpora(Some(&workspace.repository_id))
+            .expect("symbol corpus should build")
+            .remove(0)
+    };
+
+    let db_path = crate::storage::ensure_provenance_db_parent_dir(&workspace_root)
+        .expect("storage path should resolve");
+    Storage::new(&db_path)
+        .initialize()
+        .expect("storage should initialize");
+    crate::indexer::index_repository_with_runtime_config(
+        &corpus().runtime_repository_id,
+        &workspace_root,
+        &db_path,
+        IndexMode::Full,
+        &SemanticRuntimeConfig::default(),
+        &SemanticRuntimeCredentials::default(),
+    )
+    .expect("index should succeed");
+    // Same length, so only the content tells the stored row apart from the file.
+    fs::write(
+        workspace_root.join("src/Gamma.php"),
+        "<?php\nnamespace App;\nclass Delta {}\n",
+    )
+    .expect("failed to edit source fixture");
+
+    let stored = corpus();
+    let removed_rows = rusqlite::Connection::open(&db_path)
+        .expect("storage should open")
+        .execute("DELETE FROM source_facts", [])
+        .expect("stored parse results should be removable");
+    assert_eq!(removed_rows, files.len());
+    let parsed = corpus();
+
+    assert!(stored.symbol_indices_by_name.contains_key("Delta"));
+    assert!(!stored.symbol_indices_by_name.contains_key("Gamma"));
+    assert!(!stored.php_evidence_by_relative_path.is_empty());
+    assert!(!stored.blade_evidence_by_relative_path.is_empty());
+    assert_eq!(stored.symbols, parsed.symbols);
+    assert_eq!(
+        stored.container_symbol_index_by_index,
+        parsed.container_symbol_index_by_index
+    );
+    assert_eq!(
+        stored.canonical_symbol_name_by_stable_id,
+        parsed.canonical_symbol_name_by_stable_id
+    );
+    assert_eq!(
+        stored.php_evidence_by_relative_path,
+        parsed.php_evidence_by_relative_path
+    );
+    assert_eq!(
+        stored.blade_evidence_by_relative_path,
+        parsed.blade_evidence_by_relative_path
+    );
+    assert_eq!(
+        stored.rust_symbol_context_by_index,
+        parsed.rust_symbol_context_by_index
+    );
+    assert_eq!(
+        stored.rust_implementation_facts,
+        parsed.rust_implementation_facts
+    );
+
+    let _ = fs::remove_dir_all(workspace_root);
+}
+
+#[test]
 fn navigation_rejects_line_past_eof_like_read_file_bounds() {
     let workspace_root = temp_workspace_root("navigation-line-past-eof");
     fs::create_dir_all(workspace_root.join("src"))

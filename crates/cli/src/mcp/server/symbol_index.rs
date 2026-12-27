@@ -5,8 +5,15 @@
 
 use std::sync::{MutexGuard, TryLockError};
 
+use rayon::prelude::*;
+
 use super::*;
-use crate::languages::{analyze_rust_indexed_source, assign_blood_containers, blood_symbol_names};
+use crate::indexer::{SourceEvidence, SourceFacts, source_facts_key};
+use crate::languages::{
+    RustIndexedSourceAnalysis, analyze_rust_indexed_source, assign_blood_containers,
+    blood_symbol_names,
+};
+use crate::storage::SourceFactsRecord;
 
 /// Manifest state that identifies one symbol corpus and lists the files it covers.
 struct SymbolCorpusManifest {
@@ -14,6 +21,14 @@ struct SymbolCorpusManifest {
     cache_epoch: u64,
     file_digests: Arc<Vec<FileMetadataDigest>>,
     diagnostics: RepositoryDiagnosticsSummary,
+}
+
+const CORPUS_BATCH_FILES: usize = 256;
+
+/// Facts of one file that need the merged symbol list, computed in parallel, merged in path order.
+enum SymbolFacts {
+    Rust(RustIndexedSourceAnalysis),
+    Blood(Vec<(usize, String)>),
 }
 
 /// Locks `mutex` and reports whether another thread held it first.
@@ -262,80 +277,99 @@ impl FriggMcpServer {
         source_paths.sort();
         drop(file_digests);
 
-        let mut symbol_extraction = extract_symbols_for_paths(&source_paths);
-        crate::indexer::assign_repository_relative_symbol_identities(&root, &mut symbol_extraction);
-        let SymbolExtractionOutput {
-            symbols,
-            diagnostics: symbol_diagnostics,
-        } = symbol_extraction;
-        diagnostics.symbol_extraction_count = symbol_diagnostics.len();
+        let stored_facts = Self::stored_source_facts(&root, &runtime_repository_id);
+        let mut symbols = Vec::new();
+        let mut php_evidence_by_relative_path = BTreeMap::new();
+        let mut blade_evidence_by_relative_path = BTreeMap::new();
+        let mut canonical_symbol_name_by_stable_id = BTreeMap::new();
+        // Rayon starts work from other requests only when its workers run dry, so small batches let
+        // a search in another repository in between them. Merging follows the sorted path order.
+        for paths in source_paths.chunks(CORPUS_BATCH_FILES) {
+            let batch = paths
+                .par_iter()
+                .with_max_len(8)
+                .map(|path| Self::current_source_facts(&root, path, &stored_facts))
+                .collect::<Vec<_>>();
+            for (path, facts) in paths.iter().zip(batch) {
+                let Some(mut facts) = facts else {
+                    diagnostics.symbol_extraction_count += 1;
+                    continue;
+                };
+                symbols.append(&mut facts.symbols);
+                let Some(evidence) = facts.evidence else {
+                    continue;
+                };
+                if !Self::navigation_path_within_root(&root, path) {
+                    continue;
+                }
+                let relative_path = Self::relative_display_path(&root, path);
+                match evidence {
+                    SourceEvidence::Php(evidence) => {
+                        canonical_symbol_name_by_stable_id
+                            .extend(evidence.canonical_names_by_stable_id.clone());
+                        php_evidence_by_relative_path.insert(relative_path, evidence);
+                    }
+                    SourceEvidence::Blade(evidence) => {
+                        blade_evidence_by_relative_path.insert(relative_path, evidence);
+                    }
+                }
+            }
+        }
+        drop(stored_facts);
         let symbols_by_relative_path = Self::symbols_by_relative_path(&root, &symbols);
         let symbol_index_by_stable_id = Self::symbol_index_by_stable_id(&symbols);
         let symbol_indices_by_name = Self::symbol_indices_by_name(&symbols);
         let symbol_indices_by_lower_name = Self::symbol_indices_by_lower_name(&symbols);
+        for evidence in blade_evidence_by_relative_path.values_mut() {
+            mark_local_flux_overlays(evidence, &symbols, &symbol_indices_by_name);
+        }
         let mut rust_symbol_context_by_index = vec![None; symbols.len()];
         let mut rust_implementation_facts = Vec::new();
-        let mut php_evidence_by_relative_path = BTreeMap::new();
-        let mut blade_evidence_by_relative_path = BTreeMap::new();
-        let mut canonical_symbol_name_by_stable_id = BTreeMap::new();
         let mut blood_names_by_stable_id = BTreeMap::new();
 
-        for path in &source_paths {
-            let relative_path = Self::relative_display_path(&root, path);
-            let file_symbol_indices = symbols_by_relative_path
-                .get(&relative_path)
-                .cloned()
-                .unwrap_or_default();
-            if file_symbol_indices.is_empty() {
-                continue;
+        // Rust and Blood facts refer to positions in the merged symbol list.
+        let symbol_facts = |path: &PathBuf| {
+            let language = supported_language_for_path(path, LanguageCapability::SymbolCorpus)?;
+            if !matches!(language, SymbolLanguage::Rust | SymbolLanguage::Blood) {
+                return None;
             }
+            let file_symbol_indices =
+                symbols_by_relative_path.get(&Self::relative_display_path(&root, path))?;
             if !Self::navigation_path_within_root(&root, path) {
-                continue;
+                return None;
             }
-            let Ok(source) = fs::read_to_string(path) else {
-                continue;
-            };
-            match supported_language_for_path(path, LanguageCapability::SymbolCorpus) {
-                Some(SymbolLanguage::Rust) => {
-                    let analysis =
-                        analyze_rust_indexed_source(&source, &symbols, &file_symbol_indices);
-                    for (symbol_index, context) in analysis.symbol_contexts_by_index {
-                        if let Some(slot) = rust_symbol_context_by_index.get_mut(symbol_index) {
-                            *slot = Some(context);
+            let source = fs::read_to_string(path).ok()?;
+            Some(match language {
+                SymbolLanguage::Rust => SymbolFacts::Rust(analyze_rust_indexed_source(
+                    &source,
+                    &symbols,
+                    file_symbol_indices,
+                )),
+                _ => SymbolFacts::Blood(blood_symbol_names(&source, &symbols, file_symbol_indices)),
+            })
+        };
+        for paths in source_paths.chunks(CORPUS_BATCH_FILES) {
+            for facts in paths
+                .par_iter()
+                .with_max_len(8)
+                .filter_map(symbol_facts)
+                .collect::<Vec<_>>()
+            {
+                match facts {
+                    SymbolFacts::Rust(analysis) => {
+                        for (symbol_index, context) in analysis.symbol_contexts_by_index {
+                            if let Some(slot) = rust_symbol_context_by_index.get_mut(symbol_index) {
+                                *slot = Some(context);
+                            }
                         }
+                        rust_implementation_facts.extend(analysis.implementation_facts);
                     }
-                    rust_implementation_facts.extend(analysis.implementation_facts);
+                    SymbolFacts::Blood(names) => blood_names_by_stable_id.extend(
+                        names
+                            .into_iter()
+                            .map(|(index, name)| (symbols[index].stable_id.clone(), name)),
+                    ),
                 }
-                Some(SymbolLanguage::Php) => {
-                    let file_symbols = file_symbol_indices
-                        .iter()
-                        .map(|index| symbols[*index].clone())
-                        .collect::<Vec<_>>();
-                    let Ok(evidence) =
-                        extract_php_source_evidence_from_source(path, &source, &file_symbols)
-                    else {
-                        continue;
-                    };
-                    canonical_symbol_name_by_stable_id
-                        .extend(evidence.canonical_names_by_stable_id.clone());
-                    php_evidence_by_relative_path.insert(relative_path, evidence);
-                }
-                Some(SymbolLanguage::Blade) => {
-                    let file_symbols = file_symbol_indices
-                        .iter()
-                        .map(|index| symbols[*index].clone())
-                        .collect::<Vec<_>>();
-                    let mut evidence =
-                        extract_blade_source_evidence_from_source(&source, &file_symbols);
-                    mark_local_flux_overlays(&mut evidence, &symbols, &symbol_indices_by_name);
-                    blade_evidence_by_relative_path.insert(relative_path, evidence);
-                }
-                Some(SymbolLanguage::Blood) => blood_names_by_stable_id.extend(
-                    blood_symbol_names(&source, &symbols, &file_symbol_indices)
-                        .into_iter()
-                        .map(|(index, name)| (symbols[index].stable_id.clone(), name)),
-                ),
-                _ => {}
             }
         }
         let symbol_indices_by_canonical_name = Self::symbol_indices_by_canonical_name(
@@ -391,6 +425,42 @@ impl FriggMcpServer {
         }
 
         Ok(corpus)
+    }
+
+    /// Parse results that the last index run stored, by repository-relative path. They only save
+    /// parsing, so a database that cannot be read is the same as one without them.
+    fn stored_source_facts(
+        root: &Path,
+        repository_id: &str,
+    ) -> BTreeMap<String, SourceFactsRecord> {
+        resolve_provenance_db_path(root)
+            .ok()
+            .filter(|db_path| db_path.exists())
+            .and_then(|db_path| Storage::new(db_path).open_session().ok())
+            .and_then(|session| session.load_source_facts(repository_id).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|record| (record.path.clone(), record))
+            .collect()
+    }
+
+    /// Symbols and evidence of a file as it is on disk now. A stored result is used only when it
+    /// came from the same bytes. Returns `None` when the file cannot be read or parsed.
+    fn current_source_facts(
+        root: &Path,
+        path: &Path,
+        stored_facts: &BTreeMap<String, SourceFactsRecord>,
+    ) -> Option<SourceFacts> {
+        let language = SymbolLanguage::from_path(path)?;
+        let identity_path = path.strip_prefix(root).ok()?;
+        let source = fs::read_to_string(path).ok()?;
+        stored_facts
+            .get(&Self::relative_display_path(root, path))
+            .filter(|record| {
+                record.content_key == source_facts_key(&blake3::hash(source.as_bytes()).to_hex())
+            })
+            .and_then(|record| SourceFacts::decode(&record.facts, language, path, identity_path))
+            .or_else(|| SourceFacts::extract(language, path, identity_path, &source).ok())
     }
 
     pub(super) fn load_latest_manifest_snapshot(
