@@ -1639,18 +1639,8 @@ impl FriggMcpServer {
         changed_paths: &[String],
         deleted_paths: &[String],
     ) -> WorkspacePreciseGenerationAction {
-        let specs = Self::precise_generator_specs();
-        let mut selected = Vec::new();
-        for spec in specs {
-            if self.workspace_precise_generation_needed(
-                workspace,
-                &spec,
-                changed_paths,
-                deleted_paths,
-            ) {
-                selected.push(spec);
-            }
-        }
+        let selected =
+            self.selected_precise_generation_specs(workspace, changed_paths, deleted_paths);
         if selected.is_empty() {
             tracing::info!(
                 repository_id = %workspace.repository_id,
@@ -1661,10 +1651,18 @@ impl FriggMcpServer {
             );
             return WorkspacePreciseGenerationAction::SkippedNoWork;
         }
+        self.spawn_workspace_precise_generation(workspace, selected, changed_paths, deleted_paths)
+    }
 
+    fn spawn_workspace_precise_generation(
+        &self,
+        workspace: &AttachedWorkspace,
+        selected_generators: Vec<PreciseGeneratorSpec>,
+        changed_paths: &[String],
+        deleted_paths: &[String],
+    ) -> WorkspacePreciseGenerationAction {
         let server = self.clone();
         let workspace = workspace.clone();
-        let selected_generators = selected.to_vec();
         let changed_paths = changed_paths.to_vec();
         let deleted_paths = deleted_paths.to_vec();
         let selected_generator_ids = selected_generators
