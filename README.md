@@ -85,7 +85,7 @@ Expected output:
 frigg 0.11.0
 ```
 
-Frigg's source currently requires Rust 1.88 or newer.
+Frigg's source currently requires Rust 1.92 or newer.
 
 ### 2. Index a repository
 

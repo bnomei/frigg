@@ -10,7 +10,7 @@ mod enabled {
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
-    use fastembed::{EmbeddingModel, ModelTrait, TextEmbedding, TextInitOptions};
+    use fastembed::{EmbeddingModel, ModelTrait};
     use hf_hub::api::Progress;
     use hf_hub::api::sync::ApiBuilder;
     use indicatif::{HumanBytes, ProgressBar, ProgressDrawTarget, ProgressStyle};
@@ -382,13 +382,14 @@ mod enabled {
 
         prefetch_local_model_files(&artifact)?;
 
-        let options = TextInitOptions::new(DEFAULT_LOCAL_MODEL_ALIAS.fastembed_model)
-            .with_cache_dir(artifact.cache_root.clone())
-            .with_show_download_progress(false);
-        TextEmbedding::try_new(options).map_err(|err| LocalModelError::PreparationFailed {
+        crate::embeddings::local::load_model(
+            DEFAULT_LOCAL_MODEL_ALIAS.fastembed_model,
+            artifact.cache_root.clone(),
+        )
+        .map_err(|message| LocalModelError::PreparationFailed {
             model: artifact.semantic_model.clone(),
             cache_root: artifact.cache_root.clone(),
-            message: err.to_string(),
+            message,
         })?;
 
         match check_resolved_local_model_artifact(artifact.clone())? {

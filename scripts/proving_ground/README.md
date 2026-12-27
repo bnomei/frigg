@@ -34,7 +34,7 @@ uv run $P compare ~/frigg-corpora/recordings/base ~/frigg-corpora/recordings/pat
 | `--jobs 3` | Corpora recorded at once. |
 | `--drift` | Also print work counters, which may change without failing the comparison. |
 
-`gate --base <recording>...` runs rustfmt, clippy, the tests on stable and 1.88, the futura bench under
+`gate --base <recording>...` runs rustfmt, clippy, the tests on stable and 1.92, the futura bench under
 a time limit, a release build and one comparison per base recording, and prints one verdict.
 
 ## What is compared

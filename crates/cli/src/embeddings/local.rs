@@ -11,7 +11,9 @@ use std::sync::Mutex;
 use std::sync::OnceLock;
 
 use async_trait::async_trait;
-use fastembed::{TextEmbedding, TextInitOptions};
+use fastembed::{AutoDevicePolicy, EmbeddingModel, TextEmbedding, TextInitOptions};
+#[cfg(target_os = "linux")]
+use ort::environment::Environment;
 
 use super::local_model::{
     DEFAULT_LOCAL_EMBEDDING_MODEL, FRIGG_SEMANTIC_MODEL_CACHE_ENV, LocalModelArtifact,
@@ -26,11 +28,12 @@ const HF_HOME_ENV: &str = "HF_HOME";
 const ONNX_RUNTIME_LIBRARY: &str = "libonnxruntime.so.1.24.2";
 
 #[cfg(target_os = "linux")]
-static ONNX_RUNTIME_INITIALIZATION: OnceLock<Result<(), String>> = OnceLock::new();
+static ONNX_RUNTIME: OnceLock<Result<Environment, String>> = OnceLock::new();
 
+/// The one ONNX Runtime environment that a process can have.
 #[cfg(target_os = "linux")]
-fn initialize_onnx_runtime() -> Result<(), String> {
-    ONNX_RUNTIME_INITIALIZATION
+fn onnx_runtime() -> Result<Environment, String> {
+    ONNX_RUNTIME
         .get_or_init(|| {
             let sibling = std::env::current_exe()
                 .ok()
@@ -41,9 +44,8 @@ fn initialize_onnx_runtime() -> Result<(), String> {
                 .or_else(|| std::env::var_os("ORT_DYLIB_PATH").map(PathBuf::from))
                 .unwrap_or_else(|| PathBuf::from("libonnxruntime.so"));
             ort::init_from(&library)
-                .map(|builder| {
-                    let _ = builder.commit();
-                })
+                .map_err(|error| error.to_string())
+                .and_then(|builder| builder.build().map_err(|error| error.to_string()))
                 .map_err(|error| {
                     format!(
                         "failed to load ONNX Runtime from '{}': {error}",
@@ -52,6 +54,21 @@ fn initialize_onnx_runtime() -> Result<(), String> {
                 })
         })
         .clone()
+}
+
+/// Loads a model from `cache_root`, or downloads it there when it is missing.
+pub(super) fn load_model(
+    model: EmbeddingModel,
+    cache_root: PathBuf,
+) -> Result<TextEmbedding, String> {
+    let options = TextInitOptions::new(model)
+        .with_cache_dir(cache_root)
+        // The default picks Core ML on macOS, which embeds about 20 times slower than the CPU.
+        .with_auto_device(AutoDevicePolicy::PreferCPU)
+        .with_show_download_progress(false);
+    #[cfg(target_os = "linux")]
+    let options = options.with_environment(onnx_runtime()?);
+    TextEmbedding::try_new(options).map_err(|error| error.to_string())
 }
 
 pub(super) trait LocalEmbeddingBackend: Send {
@@ -81,7 +98,7 @@ impl LocalEmbeddingProvider {
     /// Loads a prepared on-disk model via fastembed; fails if artifacts are missing or HF_HOME is set.
     pub fn new(model: impl Into<String>) -> EmbeddingResult<Self> {
         #[cfg(target_os = "linux")]
-        initialize_onnx_runtime().map_err(|message| {
+        onnx_runtime().map_err(|message| {
             EmbeddingError::Provider(ProviderFailure::non_retryable(
                 EmbeddingProviderKind::Local,
                 message,
@@ -95,10 +112,7 @@ impl LocalEmbeddingProvider {
         let artifact =
             require_prepared_local_model(&model).map_err(local_model_error_to_embedding_error)?;
         reject_hf_home_override_for_provider(&artifact, hf_home_from_process_env())?;
-        let options = TextInitOptions::new(alias.fastembed_model.clone())
-            .with_cache_dir(artifact.cache_root)
-            .with_show_download_progress(false);
-        let backend = TextEmbedding::try_new(options)
+        let backend = load_model(alias.fastembed_model.clone(), artifact.cache_root)
             .map(|inner| Box::new(FastembedLocalEmbeddingBackend { inner }) as _)
             .map_err(|error| {
                 EmbeddingError::Provider(ProviderFailure::non_retryable(

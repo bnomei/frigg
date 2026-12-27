@@ -334,13 +334,13 @@ def gate(args) -> int:
         ("fmt", [*cargo, "fmt", "--all", "--", "--check"], 120),
         ("clippy", [*cargo, "clippy", "-p", "frigg", "--all-targets", "--", "-D", "warnings"], 1800),
         ("tests", [*cargo, "test", "-p", "frigg", "--all-targets", "--no-fail-fast"], 3600),
-        ("tests on 1.88", ["cargo", "+1.88", "test", "-p", "frigg", "--all-targets",
+        ("tests on 1.92", ["cargo", "+1.92", "test", "-p", "frigg", "--all-targets",
                            "--no-fail-fast"], 3600),
         ("futura", [*cargo, "test", "-p", "frigg", "--features", "futura-bench", "--test",
                     "futura_bench", "--release", "--", "--nocapture"], 1800),
         ("release build", [*cargo, "build", "--release", "-p", "frigg"], 1800),
     ]
-    # Cargo 1.88 sets this only at compile time, and the CLI tests read it while they run.
+    # Cargo 1.92 sets this only at compile time, and the CLI tests read it while they run.
     env = {**os.environ, "CARGO_BIN_EXE_frigg": str(repository / "target/debug/frigg")}
     results = []
     for name, command, limit in steps:
