@@ -1,8 +1,8 @@
 //! Current SQLite schema for repository storage.
 //!
 //! Frigg treats `.frigg/storage.sqlite3` as regenerable local index state. Empty databases are
-//! initialized with this schema; existing databases with another schema version are rejected so the
-//! user can delete and rebuild them instead of running migrations.
+//! initialized with this schema, and a database with an older schema version is emptied and indexed
+//! again instead of running migrations. A newer version is rejected.
 
 /// Latest durable storage schema version written to empty SQLite databases.
 pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 14;
