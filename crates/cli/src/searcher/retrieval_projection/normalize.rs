@@ -5,6 +5,7 @@
 
 use rayon::prelude::*;
 
+use super::RETRIEVAL_PROJECTION_INPUT_MODE_SCIP;
 use crate::storage::{
     PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection,
 };
@@ -126,6 +127,45 @@ fn flush_bounded_relations(
             .then(left.relation_kind.cmp(&right.relation_kind))
             .then(left.evidence_source.cmp(&right.evidence_source))
     });
-    group.truncate(MAX_RELATIONS_PER_SOURCE);
-    output.append(group);
+    // SCIP rows have their own limit, so they do not push out rows found from paths.
+    let (mut scip, mut others) = std::mem::take(group)
+        .into_iter()
+        .partition::<Vec<_>, _>(|row| row.evidence_source == RETRIEVAL_PROJECTION_INPUT_MODE_SCIP);
+    for rows in [&mut scip, &mut others] {
+        rows.truncate(MAX_RELATIONS_PER_SOURCE);
+        output.append(rows);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scip_relations_do_not_use_up_the_limit_of_other_relations() {
+        let mut rows = ["path", "scip"]
+            .into_iter()
+            .flat_map(|source| (0..10).map(move |index| (source, index)))
+            .map(|(source, index)| PathRelationProjection {
+                src_path: "src/lib.rs".to_owned(),
+                dst_path: format!("src/{source}_{index}.rs"),
+                relation_kind: "symbol_reference".to_owned(),
+                evidence_source: source.to_owned(),
+                src_symbol_id: None,
+                dst_symbol_id: None,
+                src_family_bits: 0,
+                dst_family_bits: 0,
+                shared_terms: Vec::new(),
+                score_hint: if source == "scip" { 120 } else { 24 },
+            })
+            .collect::<Vec<_>>();
+        normalize_path_relation_projection_records(&mut rows);
+
+        let kept = |source: &str| {
+            rows.iter()
+                .filter(|row| row.evidence_source == source)
+                .count()
+        };
+        assert_eq!((kept("path"), kept("scip")), (8, 8));
+    }
 }

@@ -838,7 +838,7 @@ fn projected_path_witness_candidates_apply_relation_overlay_boosts_from_snapshot
                 },
                 crate::storage::RetrievalProjectionHeadRecord {
                     family: "path_relation".to_owned(),
-                    heuristic_version: 1,
+                    heuristic_version: 2,
                     input_modes: vec!["path".to_owned()],
                     row_count: 1,
                 },

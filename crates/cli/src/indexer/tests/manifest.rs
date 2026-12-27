@@ -485,7 +485,7 @@ fn index_materializes_authoritative_retrieval_projection_heads() -> FriggResult<
             "path_relation",
         )?
         .expect("expected path relation head");
-    assert_eq!(path_relation_head.heuristic_version, 1);
+    assert_eq!(path_relation_head.heuristic_version, 2);
     assert_eq!(path_relation_head.input_modes, vec!["path".to_owned()]);
 
     let path_surface_term_head = storage

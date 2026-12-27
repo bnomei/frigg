@@ -601,6 +601,19 @@ pub(in crate::searcher) fn accumulate_relation_overlay_boosts(
     }
 
     let mut boosts = BTreeMap::<String, PathOverlayBoost>::new();
+    // SCIP links a central file to many others. Added up, those boosts would lift it for almost any
+    // question, so a file counts only its strongest one.
+    let mut strongest_scip = BTreeMap::<String, PathOverlayBoost>::new();
+    let mut add_boost = |relation: &PathRelationProjection, path: &str, boost: PathOverlayBoost| {
+        if relation.evidence_source == RETRIEVAL_PROJECTION_INPUT_MODE_SCIP {
+            let strongest = strongest_scip.entry(path.to_owned()).or_default();
+            if boost.bonus_millis > strongest.bonus_millis {
+                *strongest = boost;
+            }
+        } else {
+            boosts.entry(path.to_owned()).or_default().merge(boost);
+        }
+    };
     for relation in relations {
         if !include_scip && relation.evidence_source == RETRIEVAL_PROJECTION_INPUT_MODE_SCIP {
             continue;
@@ -632,10 +645,7 @@ pub(in crate::searcher) fn accumulate_relation_overlay_boosts(
                 src_match,
                 relation_bonus,
             );
-            boosts
-                .entry(relation.dst_path.clone())
-                .or_default()
-                .merge(boost);
+            add_boost(relation, &relation.dst_path, boost);
         }
         if dst_match.total >= src_match.total && dst_match.total > 0 {
             let boost = relation_overlay_boost(
@@ -645,13 +655,13 @@ pub(in crate::searcher) fn accumulate_relation_overlay_boosts(
                 dst_match,
                 relation_bonus,
             );
-            boosts
-                .entry(relation.src_path.clone())
-                .or_default()
-                .merge(boost);
+            add_boost(relation, &relation.src_path, boost);
         }
     }
 
+    for (path, boost) in strongest_scip {
+        boosts.entry(path).or_default().merge(boost);
+    }
     boosts
 }
 
@@ -1357,6 +1367,53 @@ mod tests {
                 .get("src/user_service.rs")
                 .is_some_and(|boost| boost.bonus_millis > 0)
         );
+    }
+
+    #[test]
+    fn relation_overlay_boosts_add_up_except_for_scip() {
+        let query = "editor ui runtime config main";
+        let surface_terms = ["src/a.rs", "src/b.rs"]
+            .map(|path| {
+                let terms = PathSurfaceTermProjection {
+                    path: path.to_owned(),
+                    term_weights: BTreeMap::from([("config".to_owned(), 3)]),
+                    exact_terms: Vec::new(),
+                };
+                (path.to_owned(), terms)
+            })
+            .into();
+        let bonus = |evidence_source: &str, sources: &[(&str, usize)]| {
+            let relations = sources
+                .iter()
+                .map(|(src_path, score_hint)| PathRelationProjection {
+                    src_path: (*src_path).to_owned(),
+                    dst_path: "src/shared.rs".to_owned(),
+                    relation_kind: "companion_surface".to_owned(),
+                    evidence_source: evidence_source.to_owned(),
+                    src_symbol_id: None,
+                    dst_symbol_id: None,
+                    src_family_bits: 0,
+                    dst_family_bits: 0,
+                    shared_terms: Vec::new(),
+                    score_hint: *score_hint,
+                })
+                .collect::<Vec<_>>();
+            accumulate_relation_overlay_boosts(
+                &relations,
+                &surface_terms,
+                &HybridRankingIntent::from_query(query),
+                &HybridPathWitnessQueryContext::from_query_text(query),
+                true,
+            )["src/shared.rs"]
+                .bonus_millis
+        };
+
+        let weak = bonus("scip", &[("src/a.rs", 10)]);
+        let strong = bonus("scip", &[("src/b.rs", 20)]);
+        assert!(0 < weak && weak < strong);
+        let both = [("src/a.rs", 10), ("src/b.rs", 20)];
+        assert_eq!(bonus("scip", &both), strong);
+        assert_eq!(bonus("path", &both), weak + strong);
     }
 
     #[test]
