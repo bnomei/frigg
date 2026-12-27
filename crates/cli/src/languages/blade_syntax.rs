@@ -133,6 +133,23 @@ const ARGUMENTLESS_INLINE: &[&str] = &["break", "continue", "default", "empty"];
 /// Endings of `@section` other than `@endsection`.
 const SECTION_ENDS: &[&str] = &["stop", "show", "append", "overwrite"];
 
+/// Directives, in lower case, that Laravel compiles to a PHP `if`, so `@endif` can close `@isset`.
+const COMPILED_TO_IF: &[&str] = &[
+    "auth",
+    "can",
+    "canany",
+    "cannot",
+    "empty",
+    "env",
+    "guest",
+    "hassection",
+    "if",
+    "isset",
+    "production",
+    "sectionmissing",
+    "unless",
+];
+
 /// Node of a block directive. A directive that is not listed here opens a `conditional`.
 fn block_kind(name: &str) -> &'static str {
     match name {
@@ -270,6 +287,7 @@ pub(crate) fn parse(source: &str) -> Tree {
         scopes: 1,
         absent: Vec::new(),
         unclosed_arguments: Cell::new(0),
+        in_component: false,
     };
     lexer.content();
     let mut tokens = lexer.tokens;
@@ -339,6 +357,8 @@ struct Lexer<'a> {
     /// Closing marks that do not occur in the rest of the template.
     absent: Vec<&'static str>,
     unclosed_arguments: Cell<usize>,
+    /// Inside a component that stands between the attributes of another tag.
+    in_component: bool,
 }
 
 /// Reads a character reference such as `&nbsp;` or `&#10;`.
@@ -368,7 +388,7 @@ impl Lexer<'_> {
         self.bytes.get(at).copied().unwrap_or(0)
     }
 
-    /// Finds the next closing mark. The lexer only moves forward, so a missing one stays missing.
+    /// Finds the next closing mark. A missing one stays missing as the lexer moves forward.
     fn find(&mut self, from: usize, mark: &'static str) -> Option<usize> {
         if self.absent.contains(&mark) {
             return None;
@@ -546,7 +566,7 @@ impl Lexer<'_> {
             || KEYWORDS.contains(&name)
             || ARGUMENTLESS_BLOCKS.contains(&name)
             || ARGUMENTLESS_INLINE.contains(&name)
-            || (name == "php" && place == Place::Content);
+            || name == "php";
         if place == Place::Tag
             && arguments.is_none()
             && (!stands_alone || matches!(self.byte(end), b'=' | b'.' | b':' | b'-'))
@@ -602,11 +622,14 @@ impl Lexer<'_> {
             && let Some(end) = self.find(name.end, "@endphp")
         {
             self.at = end + "@endphp".len();
-            self.tokens.push(Token::Php {
-                open: ("directive_start", true, name.clone()),
-                code: name.end..end,
-                close: Some(("directive_end", true, end..self.at)),
-            });
+            self.push_php(
+                directive.place,
+                Token::Php {
+                    open: ("directive_start", true, name.clone()),
+                    code: name.end..end,
+                    close: Some(("directive_end", true, end..self.at)),
+                },
+            );
             return;
         }
         self.at = directive
@@ -667,6 +690,7 @@ impl Lexer<'_> {
             && !self.bytes[end].is_ascii_whitespace()
             && !matches!(self.bytes[end], b'/' | b'>')
             && !self.starts(end, "{{")
+            && !self.starts(end, "{!!")
         {
             end += 1;
         }
@@ -682,6 +706,7 @@ impl Lexer<'_> {
             name: name.clone(),
         });
         self.at = name.end;
+        let mut may_hold_component = !self.in_component;
         let kind = loop {
             self.skip_space();
             if self.at == self.bytes.len() {
@@ -696,6 +721,12 @@ impl Lexer<'_> {
                 self.at += 2;
                 self.tokens.push(Token::Sign("/>", self.at - 2..self.at));
                 break "self_closing_tag";
+            }
+            if may_hold_component && self.starts(self.at, "<x-") {
+                may_hold_component = self.component_in_tag();
+                if may_hold_component {
+                    continue;
+                }
             }
             if self.byte(self.at) == b'/' {
                 self.at += 1;
@@ -714,6 +745,29 @@ impl Lexer<'_> {
         if kind == "start_tag" {
             self.raw_text(&self.source[name].to_ascii_lowercase());
         }
+    }
+
+    /// Blade compiles a component also between the attributes of another tag, where it prints some.
+    /// Reads only a self-closing one. Any other ends at the `>` that ends the outer tag too, so the
+    /// caller need not try again in that tag.
+    fn component_in_tag(&mut self) -> bool {
+        let (start, tokens, absent) = (self.at, self.tokens.len(), self.absent.len());
+        self.in_component = true;
+        self.in_new_scope(Self::tag);
+        self.in_component = false;
+        let closed = matches!(
+            self.tokens[tokens],
+            Token::Tag {
+                kind: "self_closing_tag",
+                ..
+            }
+        );
+        if !closed {
+            self.tokens.truncate(tokens);
+            self.absent.truncate(absent);
+            self.at = start;
+        }
+        closed
     }
 
     /// Scripts and styles end only at their own end tag.
@@ -744,6 +798,7 @@ impl Lexer<'_> {
             && !matches!(self.bytes[self.at], b'=' | b'>')
             && !self.starts(self.at, "/>")
             && !self.starts(self.at, "{{")
+            && (self.at == start || !self.starts(self.at, "{!!"))
         {
             self.at += 1;
         }
@@ -851,10 +906,18 @@ fn pair_directives(source: &str, tokens: &mut [Token]) {
         let scope = directive.scope;
         let name = &source[directive.name.start + 1..directive.name.end];
         if is_end(name) {
-            let place = starts_of(name)
-                .into_iter()
-                .filter_map(|start| places.get(&(scope, start))?.last().copied())
-                .max();
+            let nearest = |starts: Vec<String>| {
+                let places = starts
+                    .into_iter()
+                    .filter_map(|start| places.get(&(scope, start))?.last().copied());
+                places.max()
+            };
+            let starts = starts_of(name);
+            let is_if = COMPILED_TO_IF.contains(&starts[0].as_str());
+            let place = nearest(starts).or_else(|| {
+                let starts = COMPILED_TO_IF.iter().map(|&start| start.to_owned());
+                is_if.then(|| nearest(starts.collect())).flatten()
+            });
             let Some(place) = place else { continue };
             let start = open[place].0;
             for (_, key) in open.drain(place..) {
@@ -865,7 +928,9 @@ fn pair_directives(source: &str, tokens: &mut [Token]) {
                     directive.pairing = pairing;
                 }
             }
-        } else if !(name == "section" && section_has_content(source, directive)) {
+        } else if !(name == "section" && section_has_content(source, directive)
+            || name == "empty" && directive.arguments.is_none())
+        {
             let key = (scope, name.to_ascii_lowercase());
             places.entry(key.clone()).or_default().push(open.len());
             open.push((index, key));
@@ -1229,7 +1294,14 @@ impl<'a> Builder<'a> {
                 "attribute"
             };
             self.open(wrapper, start, Frame::Lexical);
+            let php = name == "php" && directive.arguments.is_some();
+            if php {
+                self.open("php_statement", start, Frame::Lexical);
+            }
             self.name_and_arguments("directive", start, directive);
+            if php {
+                self.close();
+            }
             self.close();
         }
     }
@@ -1405,6 +1477,25 @@ mod tests {
     }
 
     #[test]
+    fn an_end_without_its_own_start_closes_the_nearest_directive_that_compiles_to_if() {
+        assert_eq!(
+            outline("@isset($a)b@else c@endif"),
+            concat!(
+                r#"(document (conditional (directive_start "@isset") (parameter "$a") (text "b") "#,
+                r#"(conditional_keyword (directive "@else")) (text "c") (directive_end "@endif")))"#
+            )
+        );
+        // The end belongs to its own start, even when another directive between them has none.
+        assert_eq!(
+            outline("@if($a)@isset($b)c@endif"),
+            concat!(
+                r#"(document (conditional (directive_start "@if") (parameter "$a") "#,
+                r#"(directive "@isset") (parameter "$b") (text "c") (directive_end "@endif")))"#
+            )
+        );
+    }
+
+    #[test]
     fn sections_and_slots_close_with_their_documented_short_forms() {
         assert_eq!(
             outline("@section('a')x@stop"),
@@ -1413,6 +1504,35 @@ mod tests {
         assert_eq!(
             outline("<x-slot:title>x</x-slot>"),
             r#"(document (element (start_tag (tag_name "x-slot:title")) (text "x") (end_tag (tag_name "x-slot"))))"#
+        );
+    }
+
+    #[test]
+    fn a_component_between_attributes_is_an_element_in_the_tag() {
+        assert_eq!(
+            outline("<div @if($a) <x-icon b=\"c\"/> @endif d>e</div>"),
+            concat!(
+                r#"(document (element (start_tag (tag_name "div") (directive_start "@if") (parameter "$a") "#,
+                r#"(element (self_closing_tag (tag_name "x-icon") (attribute (attribute_name "b") (quoted_attribute_value (attribute_value "c"))))) "#,
+                r#"(directive_end "@endif") (attribute (attribute_name "d"))) (text "e") (end_tag (tag_name "div"))))"#
+            )
+        );
+        // The component has no end, so the tag is read again, with an echo that still has its end.
+        assert_eq!(
+            outline("<a <x-b {{ $c }} {{ d>"),
+            outline("<a <y-b {{ $c }} {{ d>").replace("<y-b", "<x-b")
+        );
+    }
+
+    #[test]
+    fn echoes_and_php_blocks_stand_where_an_attribute_would() {
+        assert_eq!(
+            outline("<li{!! $a !!} @php $b = 1 > 0; @endphp>c</li>"),
+            concat!(
+                r#"(document (element (start_tag (tag_name "li") (attribute (php_statement (php_only "$a "))) "#,
+                r#"(attribute (php_statement (directive_start "@php") (php_only "$b = 1 > 0; ") (directive_end "@endphp")))) "#,
+                r#"(text "c") (end_tag (tag_name "li"))))"#
+            )
         );
     }
 
