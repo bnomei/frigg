@@ -38,6 +38,7 @@ regex.workspace = true
 reqwest.workspace = true
 rmcp.workspace = true
 rusqlite.workspace = true
+rustls.workspace = true
 schemars.workspace = true
 scip.workspace = true
 serde.workspace = true

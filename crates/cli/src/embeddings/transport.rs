@@ -6,9 +6,19 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use reqwest::{Client, Method};
+use reqwest::{Client, ClientBuilder, Method};
 
 use super::*;
+
+/// Starts an HTTP client whose TLS uses `ring`.
+///
+/// reqwest is compiled without a default crypto provider and panics when a client is built before
+/// one is installed, so every client in the process has to start here.
+pub fn http_client_builder() -> ClientBuilder {
+    // Fails only when a provider is already installed, which is the state this needs.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    Client::builder()
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct HttpRequest {
@@ -218,8 +228,12 @@ pub(super) struct ReqwestHttpExecutor {
 }
 
 impl ReqwestHttpExecutor {
-    pub(super) fn new(client: Client) -> Self {
-        Self { client }
+    pub(super) fn new() -> Self {
+        Self {
+            client: http_client_builder()
+                .build()
+                .expect("HTTP client with the ring TLS provider should build"),
+        }
     }
 }
 

@@ -7,6 +7,7 @@ use std::error::Error;
 use std::io;
 use std::time::Duration;
 
+use frigg::embeddings::http_client_builder;
 use frigg::mcp::routing_stats::{
     ROUTING_STATS_ENV, ROUTING_STATS_RESOURCE_URI, RoutingStatsSnapshot,
 };
@@ -65,7 +66,7 @@ async fn fetch_live_routing_stats_json(
     endpoint_url: &str,
     auth_token: Option<&str>,
 ) -> Result<String, Box<dyn Error>> {
-    let client = reqwest::Client::builder()
+    let client = http_client_builder()
         .timeout(Duration::from_secs(5))
         .build()?;
     let mut request = client

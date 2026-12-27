@@ -4,7 +4,6 @@
 
 use super::*;
 use axum::{Json, Router, body::Bytes, extract::State, http::HeaderMap, routing::post};
-use reqwest::Client;
 use serde_json::json;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -829,7 +828,7 @@ async fn reqwest_http_executor_sends_parseable_openai_json_body() {
             retry_policy: RetryPolicy::default(),
         },
         EmbeddingProviderKind::OpenAi,
-        Arc::new(ReqwestHttpExecutor::new(Client::new())),
+        Arc::new(ReqwestHttpExecutor::new()),
         Arc::new(MockSleeper::default()),
     );
 

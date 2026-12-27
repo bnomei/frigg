@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use reqwest::{Client, Method};
+use reqwest::Method;
 use serde::{Deserialize, Serialize};
 
 use super::*;
@@ -109,7 +109,7 @@ impl GoogleEmbeddingProvider {
         Self::with_runtime(
             api_key.into(),
             config,
-            Arc::new(ReqwestHttpExecutor::new(Client::new())),
+            Arc::new(ReqwestHttpExecutor::new()),
             Arc::new(TokioSleeper),
         )
     }

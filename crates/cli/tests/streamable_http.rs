@@ -8,6 +8,7 @@ use std::net::{SocketAddr, TcpListener};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use frigg::embeddings::http_client_builder;
 use reqwest::{Client, Response, StatusCode};
 use serde_json::{Value, json};
 
@@ -52,7 +53,7 @@ impl Server {
             child,
             root,
             addr,
-            client: Client::builder()
+            client: http_client_builder()
                 .no_proxy()
                 .timeout(Duration::from_secs(10))
                 .build()

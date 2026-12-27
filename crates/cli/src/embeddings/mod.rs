@@ -467,6 +467,7 @@ impl EmbeddingError {
 }
 
 mod transport;
+pub use transport::http_client_builder;
 use transport::*;
 
 mod google;
