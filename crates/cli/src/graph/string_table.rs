@@ -1,7 +1,7 @@
 //! Distinct strings kept in one allocation and addressed by number.
 //!
-//! SCIP repeats long symbol strings for every occurrence. Storing each one once, without a separate
-//! allocation per string, is what keeps the precise graph small.
+//! SCIP repeats long symbol strings for every occurrence, and Tree-sitter symbols repeat their path
+//! and kind. Storing each string once, without a separate allocation, is what keeps graphs small.
 
 use std::hash::{BuildHasher, RandomState};
 
@@ -40,12 +40,18 @@ impl StringTable {
 pub(super) struct TableFull;
 
 /// Collects distinct strings and numbers them in the order they arrive.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Interner {
     table: StringTable,
     /// Open-addressing hash table of string numbers; the length is a power of two.
     slots: Vec<u32>,
     hasher: RandomState,
+}
+
+impl Default for Interner {
+    fn default() -> Self {
+        Self::new(StringTable::default())
+    }
 }
 
 impl Interner {
@@ -65,6 +71,12 @@ impl Interner {
 
     pub(super) fn get(&self, id: u32) -> &str {
         self.table.get(id)
+    }
+
+    /// Returns the number of `value` if it was added before.
+    pub(super) fn find(&self, value: &str) -> Option<u32> {
+        let id = self.slots[self.slot_for(value)];
+        (id != EMPTY).then_some(id)
     }
 
     /// Returns the number of `value`, adding it when it is new.
@@ -99,12 +111,16 @@ impl Interner {
         self.rebuild_slots();
     }
 
+    /// Returns memory reserved for growth.
+    pub(super) fn shrink_to_fit(&mut self) {
+        self.table.text.shrink_to_fit();
+        self.table.spans.shrink_to_fit();
+    }
+
     /// Finishes the table without changing any number.
-    pub(super) fn into_table(self) -> StringTable {
-        let mut table = self.table;
-        table.text.shrink_to_fit();
-        table.spans.shrink_to_fit();
-        table
+    pub(super) fn into_table(mut self) -> StringTable {
+        self.shrink_to_fit();
+        self.table
     }
 
     /// Finishes the table with numbers in string order, and returns the new number of each old one.

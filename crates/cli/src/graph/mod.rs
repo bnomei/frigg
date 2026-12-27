@@ -4,7 +4,6 @@
 
 use std::collections::BTreeMap;
 
-use petgraph::graph::{DiGraph, NodeIndex};
 use thiserror::Error;
 
 mod heuristic_graph;
@@ -13,6 +12,7 @@ mod precise_store;
 pub mod scip;
 mod scip_support;
 mod string_table;
+use heuristic_graph::HeuristicGraph;
 use precise_store::PreciseRepository;
 pub use scip_support::ScipOverlay;
 
@@ -453,8 +453,7 @@ pub type SymbolGraphResult<T> = Result<T, SymbolGraphError>;
 /// as the shared navigation substrate for heuristic and fallback workflows.
 #[derive(Debug, Clone, Default)]
 pub struct SymbolGraph {
-    graph: DiGraph<SymbolNode, RelationKind>,
-    node_by_symbol: BTreeMap<String, NodeIndex>,
+    heuristic: HeuristicGraph,
     precise: BTreeMap<String, PreciseRepository>,
 }
 
