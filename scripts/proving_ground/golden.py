@@ -125,6 +125,8 @@ def ask(session, query: dict, replacements) -> tuple[list, float]:
     producer = query.get("target_from") or query.get("match_from")
     if producer:
         found, _ = session.call(producer["tool"], producer["args"])
+        if timed_out([found]):
+            return [normalize(found, replacements)], 0.0
         rows = found.get("matches") or []
         if not rows:
             return [{"producer_returned_no_rows": True}], 0.0
