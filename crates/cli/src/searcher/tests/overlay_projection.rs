@@ -1296,20 +1296,31 @@ fn path_witness_hits_preserve_score_hints_and_overlay_provenance() {
 #[test]
 fn path_relations_include_scip_rows_whether_stored_or_rebuilt() -> FriggResult<()> {
     let root = temp_workspace_root("path-relations-scip-stored-and-rebuilt");
-    let paths = ["src/order.rs", "src/user.rs"];
+    let paths = ["src/clock.rs", "src/order.rs", "src/user.rs"];
     prepare_workspace(
         &root,
         &[
+            ("src/clock.rs", "fn now() { let time = 0; time }\n"),
             ("src/order.rs", "use crate::user::{Role, User};\n"),
-            ("src/user.rs", "pub struct User;\npub struct Role;\n"),
+            (
+                "src/user.rs",
+                "pub struct User;\npub struct Role;\nfn id() { let user = 0; user }\n",
+            ),
             (
                 ".frigg/scip/fixture.json",
                 r#"{"documents": [
+                    {"relative_path": "src/clock.rs",
+                     "occurrences": [{"symbol": "local 0", "range": [0, 15, 19], "symbol_roles": 1},
+                                     {"symbol": "local 0", "range": [0, 25, 29]}],
+                     "symbols": [{"symbol": "local 0", "display_name": "time", "kind": "variable"}]},
                     {"relative_path": "src/user.rs",
                      "occurrences": [{"symbol": "pkg user/User#", "range": [0, 11, 15], "symbol_roles": 1},
-                                     {"symbol": "pkg user/Role#", "range": [1, 11, 15], "symbol_roles": 1}],
+                                     {"symbol": "pkg user/Role#", "range": [1, 11, 15], "symbol_roles": 1},
+                                     {"symbol": "local 0", "range": [2, 14, 18], "symbol_roles": 1},
+                                     {"symbol": "local 0", "range": [2, 24, 28]}],
                      "symbols": [{"symbol": "pkg user/User#", "display_name": "User", "kind": "struct"},
-                                 {"symbol": "pkg user/Role#", "display_name": "Role", "kind": "struct"}]},
+                                 {"symbol": "pkg user/Role#", "display_name": "Role", "kind": "struct"},
+                                 {"symbol": "local 0", "display_name": "user", "kind": "variable"}]},
                     {"relative_path": "src/order.rs",
                      "occurrences": [{"symbol": "pkg user/User#", "range": [0, 24, 28]},
                                      {"symbol": "pkg user/Role#", "range": [0, 18, 22]}]}
@@ -1327,7 +1338,7 @@ fn path_relations_include_scip_rows_whether_stored_or_rebuilt() -> FriggResult<(
     )?
     .0
     .path_relations;
-    // Two symbols link the files, and still they share one row.
+    // Two symbols link two of the files, and still they share one row. `local 0` links none.
     let scip_rows = stored
         .iter()
         .filter(|row| row.evidence_source == "scip")

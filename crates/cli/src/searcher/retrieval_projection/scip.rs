@@ -135,8 +135,13 @@ fn push_scip_path_relations(
         witness_by_path,
         definitions_by_symbol,
     } = prepared;
+    // Local symbols are numbered per file, so `local 3` in two files is two symbols.
+    let is_local = |symbol: &str| symbol.starts_with("local ");
     let mut relations = Vec::new();
     for (symbol_id, (_, definition, src_family_bits)) in definitions_by_symbol {
+        if is_local(symbol_id) {
+            continue;
+        }
         for reference in graph.precise_references_for_symbol(repository_id, symbol_id) {
             let Some(dst_projection) = witness_by_path.get(&reference.path) else {
                 continue;
@@ -164,7 +169,7 @@ fn push_scip_path_relations(
             else {
                 continue;
             };
-            if target_definition.path == definition.path {
+            if target_definition.path == definition.path || is_local(&relation.to_symbol) {
                 continue;
             }
             relations.push(PathRelationProjection {
