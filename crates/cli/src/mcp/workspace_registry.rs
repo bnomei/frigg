@@ -2,8 +2,9 @@
 //!
 //! Separates the public path-derived `repository_id` from the `runtime_repository_id` that owns
 //! durable SQLite rows. Existing indexes, including loaded portable caches, supply the runtime
-//! partition so search, indexing, watch leases, and cache invalidation never split one workspace
-//! across two identities. Per-session adoption refcounts let those resources outlive a session.
+//! partition, so several workspaces can have the same one. It only addresses rows inside a
+//! workspace's own database; leases, tasks, caches and results use the public id. Per-session
+//! adoption refcounts let those resources outlive a session.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -13,8 +14,8 @@ use crate::storage::{Storage, resolve_provenance_db_path};
 
 /// Workspace identity and storage routing shared by MCP sessions and background tasks.
 ///
-/// `repository_id` is the public path-derived alias; `runtime_repository_id` is the durable
-/// partition key used for SQLite, indexing, watch leases, and process caches.
+/// `repository_id` is path-derived and unique in this process. `runtime_repository_id` names the
+/// rows inside `db_path` and can be the same for several workspaces.
 #[derive(Debug, Clone)]
 pub(crate) struct AttachedWorkspace {
     pub repository_id: String,
@@ -82,12 +83,8 @@ impl WorkspaceRegistry {
 
     /// True when `repository_id` (stable or runtime) is a startup-configured root.
     pub(crate) fn is_startup_repository_id(&self, repository_id: &str) -> bool {
-        self.workspaces
-            .iter()
-            .find(|workspace| {
-                workspace.repository_id == repository_id
-                    || workspace.runtime_repository_id == repository_id
-            })
+        self.workspace_index(repository_id)
+            .map(|index| &self.workspaces[index])
             .is_some_and(|workspace| {
                 self.startup_repository_ids
                     .contains(&workspace.repository_id)
@@ -107,13 +104,26 @@ impl WorkspaceRegistry {
         &self,
         repository_id: &str,
     ) -> Option<AttachedWorkspace> {
-        self.workspaces
+        self.workspace_index(repository_id)
+            .map(|index| self.workspaces[index].clone())
+    }
+
+    /// Finds a workspace by its public id, or by a stored id that only one workspace has.
+    fn workspace_index(&self, repository_id: &str) -> Option<usize> {
+        if let Some(index) = self
+            .workspaces
             .iter()
-            .find(|workspace| {
-                workspace.repository_id == repository_id
-                    || workspace.runtime_repository_id == repository_id
-            })
-            .cloned()
+            .position(|workspace| workspace.repository_id == repository_id)
+        {
+            return Some(index);
+        }
+        let mut stored = self
+            .workspaces
+            .iter()
+            .enumerate()
+            .filter(|(_, workspace)| workspace.runtime_repository_id == repository_id);
+        let (index, _) = stored.next()?;
+        stored.next().is_none().then_some(index)
     }
 
     /// Inserts a workspace under a canonical root, or returns the existing entry for that root.
@@ -218,10 +228,7 @@ impl WorkspaceRegistry {
         &mut self,
         repository_id: &str,
     ) -> Option<AttachedWorkspace> {
-        let index = self.workspaces.iter().position(|workspace| {
-            workspace.repository_id == repository_id
-                || workspace.runtime_repository_id == repository_id
-        })?;
+        let index = self.workspace_index(repository_id)?;
         let canonical_repository_id = self.workspaces[index].repository_id.clone();
         if self.active_session_count(&canonical_repository_id) > 0
             || self.pending_workspace_count(&canonical_repository_id) > 0
@@ -338,5 +345,39 @@ mod portable_cache_tests {
         assert_eq!(workspace.runtime_repository_id, "loaded-partition");
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_stored_id_finds_a_workspace_only_when_no_other_has_it() {
+        let mut registry = WorkspaceRegistry::default();
+        let mut insert = |name: &str, stored: &str| {
+            registry.insert_with_repository_id(
+                PathBuf::from(format!("/nonexistent/{name}")),
+                name.to_owned(),
+                stored.to_owned(),
+                name.to_owned(),
+            );
+        };
+        // `copy` is a copied checkout: its rows still carry the public id of `original`.
+        insert("copy", "original");
+        insert("original", "original");
+        insert("first", "repo-001");
+        let find = |registry: &WorkspaceRegistry, id: &str| {
+            registry
+                .workspace_by_repository_id(id)
+                .map(|workspace| workspace.repository_id)
+        };
+
+        assert_eq!(find(&registry, "original").as_deref(), Some("original"));
+        assert_eq!(find(&registry, "repo-001").as_deref(), Some("first"));
+
+        registry.insert_with_repository_id(
+            PathBuf::from("/nonexistent/second"),
+            "second".to_owned(),
+            "repo-001".to_owned(),
+            "second".to_owned(),
+        );
+        assert_eq!(find(&registry, "repo-001"), None);
+        assert_eq!(find(&registry, "second").as_deref(), Some("second"));
     }
 }
