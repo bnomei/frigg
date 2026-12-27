@@ -1,6 +1,5 @@
 This package vendors a small set of tree-sitter grammar sources so the published `frigg` crate
-does not depend on unpublished path crates. It also vendors the `sqlite-vec` C extension sources
-so release builds do not depend on an external crate build that currently breaks on musl targets.
+does not depend on unpublished path crates.
 
 Included third-party sources:
 
@@ -22,9 +21,6 @@ Included third-party sources:
   - Upstream: <https://github.com/alaviss/tree-sitter-nim>
   - License: MPL-2.0 for the vendored Nim grammar artifacts included in this package
   - Source: `grammar.js` and `src/scanner.c` are the editable source; `src/parser.c` is generated from `grammar.js`
-- `vendor-sqlite-vec/*`
-  - Upstream: <https://github.com/asg017/sqlite-vec>
-  - License: MIT OR Apache-2.0 upstream; the vendored copy in this package is redistributed under the MIT option
 
 License texts shipped with this crate:
 

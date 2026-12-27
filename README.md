@@ -547,7 +547,7 @@ Related contracts and operator guidance:
 | `frigg` | Start the MCP server over stdio when no subcommand and no HTTP port are provided. |
 | `frigg serve` | Start the shared MCP service over loopback HTTP by default. |
 | `frigg adopt` | Add or remove managed Frigg entries in agent docs and MCP configs. |
-| `frigg init` | Create or repair `.frigg/storage.sqlite3` without scanning source files. |
+| `frigg init` | Create `.frigg/storage.sqlite3` without scanning source files. |
 | `frigg index` | Scan files, refresh the local search index, and refresh semantic rows when semantic runtime is enabled. |
 | `frigg index --changed` | Recheck files changed since the last index. |
 | `frigg hash` | Print the stable CI cache fingerprint as `frigg-hash=<hex>`. |
@@ -675,7 +675,7 @@ Defaults: `local` -> `all-MiniLM-L6-v2`, `openai` / `openai_compat` -> `text-emb
 | `openai_compat` | `text-embedding-3-small` (override for your backend) | `FRIGG_OPENAI_COMPAT_API_KEY` (or `OPENAI_API_KEY`) | **required** full POST URL |
 | `google` | `gemini-embedding-001` (credential peer, not preferred-quality default) | `GEMINI_API_KEY` | Google Generative Language API |
 
-Machine-readable catalog: MCP resource `frigg://policy/semantic-models.json`. Each model lists **real** `native_dimensions` (pre-pad model width — e.g. MiniLM **384**, not 1536). Store schema width is separate: `projection_dimensions` (1536); short vectors are zero-padded only to fit sqlite-vec (`pad_to_projection`), which is **not** a quality upgrade. Catalog quality is **curated** (defaults and contract facts; no retained public embedding leaderboard). Soft intent presets (`offline-small`, `cloud-openai`, `cloud-google`, `openai-compat-selfhost`) expand to provider+model env keys; they are **not** CLI flags and never replace storage partition identity. Semantic remains optional acceleration (see `frigg://policy/support-matrix.json`). Operator detail: [docs/operator-runbook.md](docs/operator-runbook.md) (Why the DB pads).
+Machine-readable catalog: MCP resource `frigg://policy/semantic-models.json`. Each model lists **real** `native_dimensions` (the model's own width — e.g. MiniLM **384**, not 1536). The largest supported width is separate: `projection_dimensions` (1536); shorter vectors compare as zero-padded (`pad_to_projection`), which is **not** a quality upgrade. Catalog quality is **curated** (defaults and contract facts; no retained public embedding leaderboard). Soft intent presets (`offline-small`, `cloud-openai`, `cloud-google`, `openai-compat-selfhost`) expand to provider+model env keys; they are **not** CLI flags and never replace storage partition identity. Semantic remains optional acceleration (see `frigg://policy/support-matrix.json`). Operator detail: [docs/operator-runbook.md](docs/operator-runbook.md) (What “dimensions” and “padding” mean).
 
 After enabling semantic search for an existing repository, or after changing the semantic provider or model, run one semantic index pass with `frigg index`.
 

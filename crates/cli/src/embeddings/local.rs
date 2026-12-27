@@ -18,6 +18,7 @@ use super::local_model::{
     LocalModelError, require_prepared_local_model, resolve_model_alias,
 };
 use super::*;
+use crate::storage::DEFAULT_VECTOR_DIMENSIONS;
 
 const FASTEMBED_BATCH_SIZE: usize = 256;
 const HF_HOME_ENV: &str = "HF_HOME";

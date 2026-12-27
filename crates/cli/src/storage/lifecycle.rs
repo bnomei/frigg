@@ -1,19 +1,13 @@
-//! Storage initialization, verification, and vector-store lifecycle entry points.
+//! Storage initialization and verification entry points.
 //!
-//! Coordinates schema init, vector extension readiness, verification, and auto-repair for
-//! `.frigg/storage.sqlite3`; callers treat failures here as bootstrap blockers rather than
-//! per-query errors. Portable cache admission uses the strongest verification path because staged
-//! external state must prove relational, SQLite, and semantic-vector integrity before install.
+//! Coordinates schema init and verification for `.frigg/storage.sqlite3`; callers treat failures
+//! here as bootstrap blockers rather than per-query errors. Portable cache admission uses the
+//! strongest verification path because staged external state must prove relational, SQLite, and
+//! embedding integrity before install.
 
 use std::time::Duration;
 
 use super::*;
-
-fn vector_store_error_is_repairable(message: &str) -> bool {
-    message.contains("missing vector table")
-        || message.contains("vector table schema mismatch")
-        || message.contains("legacy non-sqlite-vec schema")
-}
 
 impl Storage {
     /// Creates a storage handle for the SQLite database at `db_path` without opening it yet.
@@ -28,32 +22,21 @@ impl Storage {
         &self.db_path
     }
 
-    /// Opens storage, creates the current schema when empty, and initializes the vector extension.
+    /// Opens storage and creates the current schema when it is empty.
     pub fn initialize(&self) -> FriggResult<()> {
-        self.initialize_with_vector_store(true)
-    }
+        let mut conn = open_connection(&self.db_path)?;
 
-    /// Initializes storage and repairs a missing or incompatible vector table when possible.
-    ///
-    /// This deliberately does not compare every semantic embedding with the sqlite-vec
-    /// projection. That audit is explicit-only; see [`Self::validate_embeddings`].
-    pub fn initialize_with_auto_repair(&self) -> FriggResult<Vec<String>> {
-        match self.initialize() {
-            Ok(()) => Ok(Vec::new()),
-            Err(original_err) if vector_store_error_is_repairable(&original_err.to_string()) => {
-                self.repair_semantic_vector_store()?;
-                self.initialize()?;
-                Ok(vec![
-                    INVARIANT_SEMANTIC_VECTOR_PARTITION_IN_SYNC.to_string(),
-                ])
-            }
-            Err(original_err) => Err(original_err),
-        }
-    }
+        conn.execute_batch(
+            r#"
+            PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            "#,
+        )
+        .map_err(|err| {
+            FriggError::Internal(format!("failed to configure sqlite pragmas: {err}"))
+        })?;
 
-    /// Initializes schema without registering sqlite-vec (manifest-only or pre-vector index paths).
-    pub(crate) fn initialize_without_vector_store(&self) -> FriggResult<()> {
-        self.initialize_with_vector_store(false)
+        self.ensure_current_schema(&mut conn)
     }
 
     fn incompatible_schema_error(&self, found_version: i64) -> FriggError {
@@ -153,28 +136,6 @@ impl Storage {
         Ok(())
     }
 
-    fn initialize_with_vector_store(&self, initialize_vector_store: bool) -> FriggResult<()> {
-        let mut conn = open_connection(&self.db_path)?;
-
-        conn.execute_batch(
-            r#"
-            PRAGMA journal_mode = WAL;
-            PRAGMA synchronous = NORMAL;
-            "#,
-        )
-        .map_err(|err| {
-            FriggError::Internal(format!("failed to configure sqlite pragmas: {err}"))
-        })?;
-
-        self.ensure_current_schema(&mut conn)?;
-
-        if initialize_vector_store {
-            initialize_vector_store_on_connection(&conn, DEFAULT_VECTOR_DIMENSIONS)?;
-        }
-
-        Ok(())
-    }
-
     /// Reads the persisted schema version, or `0` when the schema_version table is absent.
     pub fn schema_version(&self) -> FriggResult<i64> {
         let conn = open_existing_connection(&self.db_path)?;
@@ -210,9 +171,9 @@ impl Storage {
         })
     }
 
-    /// Verifies cheap schema and sqlite-vec readiness required by normal runtime paths.
+    /// Verifies the schema and relational readiness that normal runtime paths require.
     ///
-    /// This never scans semantic row membership. Use [`Self::validate_embeddings`] only for
+    /// This never scans semantic rows. Use [`Self::validate_embeddings`] only for
     /// the explicit `frigg index --validate-embeddings` audit.
     pub fn verify_runtime_readiness(&self) -> FriggResult<()> {
         let mut conn = open_existing_connection(&self.db_path)?;
@@ -220,26 +181,25 @@ impl Storage {
         self.verify_required_tables_on_connection(&conn)?;
 
         run_repository_roundtrip_probe(&mut conn)?;
-        verify_vector_store_on_connection(&conn, DEFAULT_VECTOR_DIMENSIONS)?;
         self.verify_relational_invariants_with_connection(&conn)?;
         Ok(())
     }
 
-    /// Audits every semantic embedding/vector membership pair.
+    /// Audits that every semantic chunk has an embedding the vector scan can compare.
     ///
-    /// This may scan a large sqlite-vec table and is intentionally reserved for
-    /// `frigg index --validate-embeddings`.
+    /// This reads every stored embedding and is intentionally reserved for
+    /// `frigg index --validate-embeddings` and portable cache admission.
     pub fn validate_embeddings(&self) -> FriggResult<()> {
         self.verify_runtime_readiness()?;
         let conn = self.open_current_schema_connection()?;
-        self.verify_embedding_membership_with_connection(&conn)
+        self.verify_embeddings_with_connection(&conn)
     }
 
     /// Applies the full admission gate for a staged portable cache database.
     ///
     /// Requires the current schema and tables, SQLite integrity and foreign-key checks, writable
-    /// repository behavior, sqlite-vec readiness, relational invariants, and complete semantic
-    /// embedding membership. Callers may install the database only after this succeeds.
+    /// repository behavior, relational invariants, and a valid embedding for every semantic chunk.
+    /// Callers may install the database only after this succeeds.
     pub fn verify_portable_cache(&self) -> FriggResult<()> {
         let mut conn = open_existing_connection(&self.db_path)?;
         self.require_current_schema_on_connection(&conn)?;
@@ -277,7 +237,6 @@ impl Storage {
         }
 
         run_repository_roundtrip_probe(&mut conn)?;
-        verify_vector_store_on_connection(&conn, DEFAULT_VECTOR_DIMENSIONS)?;
         self.verify_relational_invariants_with_connection(&conn)?;
         drop(conn);
         self.validate_embeddings()
@@ -323,16 +282,6 @@ impl Storage {
         }
     }
 
-    /// Verifies cheap relational schema readiness for workspace/status responses.
-    pub fn verify_relational_schema(&self) -> FriggResult<()> {
-        let mut conn = open_existing_connection(&self.db_path)?;
-        self.require_current_schema_on_connection(&conn)?;
-        self.verify_required_tables_on_connection(&conn)?;
-        run_repository_roundtrip_probe(&mut conn)?;
-        self.verify_relational_invariants_with_connection(&conn)?;
-        Ok(())
-    }
-
     fn verify_required_tables_on_connection(&self, conn: &Connection) -> FriggResult<()> {
         for table in REQUIRED_TABLES {
             if !table_exists(conn, table)? {
@@ -353,36 +302,10 @@ impl Storage {
         Ok(())
     }
 
-    /// Lifecycle heal for repairable vector-table damage; returns which invariant categories fixed.
-    ///
-    /// Rebuilds the sqlite-vec partition when schema/table mismatches are detected. Non-repairable
-    /// failures propagate so callers can delete and reindex.
-    pub fn repair_storage_invariants(&self) -> FriggResult<StorageInvariantRepairSummary> {
-        let conn = self.open_current_schema_connection()?;
-        let mut repaired_categories = Vec::new();
-
-        match verify_vector_store_on_connection(&conn, DEFAULT_VECTOR_DIMENSIONS) {
-            Ok(_) => {}
-            Err(err) if vector_store_error_is_repairable(&err.to_string()) => {
-                drop(conn);
-                self.repair_semantic_vector_store()?;
-                repaired_categories.push(INVARIANT_SEMANTIC_VECTOR_PARTITION_IN_SYNC.to_string());
-                return Ok(StorageInvariantRepairSummary {
-                    repaired_categories,
-                });
-            }
-            Err(err) => return Err(err),
-        }
-
-        Ok(StorageInvariantRepairSummary {
-            repaired_categories,
-        })
-    }
-
     /// Validates relational invariants with indexed count queries only.
     ///
-    /// Keep this separate from embedding membership validation: normal runtime readiness needs
-    /// these integrity checks, but must not enumerate sqlite-vec row membership.
+    /// Keep this separate from embedding validation: normal runtime readiness needs these integrity
+    /// checks, but must not read every embedding.
     fn verify_relational_invariants_with_connection(&self, conn: &Connection) -> FriggResult<()> {
         let invalid_manifest_rows: i64 = conn
             .query_row(
@@ -437,26 +360,14 @@ impl Storage {
         Ok(())
     }
 
-    /// Performs the potentially expensive exact sqlite-vec membership audit.
-    ///
-    /// This is reached only by [`Self::validate_embeddings`], which is wired exclusively to
-    /// `frigg index --validate-embeddings`.
-    fn verify_embedding_membership_with_connection(&self, conn: &Connection) -> FriggResult<()> {
-        let inconsistent_partitions = self.semantic_vector_partition_violations(conn)?;
-        if !inconsistent_partitions.is_empty() {
-            return Err(FriggError::Internal(format!(
-                "storage verification failed: invariant={} count={} partitions={}",
-                INVARIANT_SEMANTIC_VECTOR_PARTITION_IN_SYNC,
-                inconsistent_partitions.len(),
-                inconsistent_partitions.join(",")
-            )));
-        }
-
-        Ok(())
-    }
-
-    fn semantic_vector_partition_violations(&self, conn: &Connection) -> FriggResult<Vec<String>> {
-        let mut stmt = conn
+    /// Performs the potentially expensive check of every stored embedding.
+    fn verify_embeddings_with_connection(&self, conn: &Connection) -> FriggResult<()> {
+        let audit_error = |step: &str, err: rusqlite::Error| {
+            FriggError::Internal(format!(
+                "storage verification failed: invariant={INVARIANT_SEMANTIC_CHUNKS_HAVE_VALID_EMBEDDINGS} error=failed to {step} semantic partitions: {err}"
+            ))
+        };
+        let partitions = conn
             .prepare(
                 r#"
                 SELECT repository_id, provider, model
@@ -464,13 +375,7 @@ impl Storage {
                 ORDER BY repository_id, provider, model
                 "#,
             )
-            .map_err(|err| {
-                FriggError::Internal(format!(
-                    "storage verification failed: invariant={} error=failed to prepare semantic partition scan: {err}",
-                    INVARIANT_SEMANTIC_VECTOR_PARTITION_IN_SYNC
-                ))
-            })?;
-        let rows = stmt
+            .map_err(|err| audit_error("prepare", err))?
             .query_map([], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -478,47 +383,27 @@ impl Storage {
                     row.get::<_, String>(2)?,
                 ))
             })
-            .map_err(|err| {
-                FriggError::Internal(format!(
-                    "storage verification failed: invariant={} error=failed to iterate semantic partitions: {err}",
-                    INVARIANT_SEMANTIC_VECTOR_PARTITION_IN_SYNC
-                ))
-            })?;
+            .map_err(|err| audit_error("query", err))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| audit_error("decode", err))?;
 
-        let mut partitions = Vec::new();
-        for row in rows {
-            let (repository_id, provider, model) = row.map_err(|err| {
-                FriggError::Internal(format!(
-                    "storage verification failed: invariant={} error=failed to decode semantic partition row: {err}",
-                    INVARIANT_SEMANTIC_VECTOR_PARTITION_IN_SYNC
-                ))
-            })?;
+        let mut invalid_partitions = Vec::new();
+        for (repository_id, provider, model) in partitions {
             let health =
                 self.audit_semantic_embedding_partition(&repository_id, &provider, &model)?;
-            if !health.vector_consistent {
-                partitions.push(format!("{repository_id}:{provider}:{model}"));
+            if !health.embeddings_valid {
+                invalid_partitions.push(format!("{repository_id}:{provider}:{model}"));
             }
         }
+        if !invalid_partitions.is_empty() {
+            return Err(FriggError::Internal(format!(
+                "storage verification failed: invariant={INVARIANT_SEMANTIC_CHUNKS_HAVE_VALID_EMBEDDINGS} count={} partitions={}",
+                invalid_partitions.len(),
+                invalid_partitions.join(",")
+            )));
+        }
 
-        Ok(partitions)
-    }
-
-    /// Ensures the sqlite-vec virtual table exists at `expected_dimensions`.
-    pub fn initialize_vector_store(
-        &self,
-        expected_dimensions: usize,
-    ) -> FriggResult<VectorStoreStatus> {
-        let conn = open_connection(&self.db_path)?;
-        initialize_vector_store_on_connection(&conn, expected_dimensions)
-    }
-
-    /// Verifies extension readiness and vector-table schema without rewriting rows.
-    pub fn verify_vector_store(
-        &self,
-        expected_dimensions: usize,
-    ) -> FriggResult<VectorStoreStatus> {
-        let conn = open_existing_connection(&self.db_path)?;
-        verify_vector_store_on_connection(&conn, expected_dimensions)
+        Ok(())
     }
 }
 

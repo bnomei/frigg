@@ -10,8 +10,8 @@ use super::human_block::{
     format_human_card, format_human_component, format_human_continuation,
     format_human_progress_component, human_event_title, human_field_value, human_file_counts,
     human_init_complete_rows, human_precise_counts, human_prune_complete_rows,
-    human_repair_complete_rows, human_rows_from_fields, human_title_token, human_uses_detail_rail,
-    push_field_row, push_human_row, push_human_separator,
+    human_rows_from_fields, human_title_token, human_uses_detail_rail, push_field_row,
+    push_human_row, push_human_separator,
 };
 use super::{OutputField, OutputLevel};
 
@@ -33,7 +33,6 @@ pub(crate) enum HumanEventKind {
     Path,
     Watch,
     PreciseGenerator,
-    StorageRepair,
     ToolCall,
     Activity,
 }
@@ -68,7 +67,6 @@ impl HumanEventKind {
             ("index", "path" | "semantic_path") => Self::Path,
             ("watch", _) => Self::Watch,
             ("precise", "generator") => Self::PreciseGenerator,
-            ("storage", "auto_repair") => Self::StorageRepair,
             _ => Self::Activity,
         }
     }
@@ -144,9 +142,6 @@ pub(crate) fn format_human_event_with_width(
             super::precise::format_human_precise_generator_component(
                 level, fields, path, color, width,
             )
-        }
-        HumanEventKind::StorageRepair => {
-            format_human_storage_repair_card(level, fields, path, color, width)
         }
         HumanEventKind::ToolCall => format_human_tool_call_row(level, fields, color, width),
         HumanEventKind::Activity => {
@@ -235,7 +230,6 @@ fn format_human_complete_card(
     let mut rows = match area {
         "index" => super::index::human_index_complete_rows(fields),
         "init" => human_init_complete_rows(fields),
-        "repair-storage" => human_repair_complete_rows(fields),
         "prune-storage" => human_prune_complete_rows(fields),
         _ => human_rows_from_fields(fields, &["status"]),
     };
@@ -273,26 +267,6 @@ fn format_human_error_card(
     )
 }
 
-fn format_human_storage_repair_card(
-    level: OutputLevel,
-    fields: &[OutputField],
-    path: Option<&str>,
-    color: bool,
-    width: usize,
-) -> String {
-    let rows = human_rows_from_fields(fields, &["status"]);
-    format_human_component(
-        level,
-        fields,
-        "Storage auto-repair",
-        rows,
-        Vec::new(),
-        path,
-        color,
-        width,
-    )
-}
-
 fn format_human_startup_component(
     level: OutputLevel,
     event: &str,
@@ -312,8 +286,6 @@ fn format_human_startup_component(
     push_field_row(&mut rows, fields, "provider", "provider");
     push_field_row(&mut rows, fields, "model", "model");
     push_field_row(&mut rows, fields, "strict", "strict");
-    push_field_row(&mut rows, fields, "backend", "backend");
-    push_field_row(&mut rows, fields, "extension_version", "extension");
     push_field_row(&mut rows, fields, "cache_key", "cache");
     push_field_row(&mut rows, fields, "repository", "source");
     push_field_row(&mut rows, fields, "reason", "reason");
@@ -333,7 +305,6 @@ fn format_human_repository_component(
     let title = match area {
         "init" => "Init repository",
         "index" => "Index repository",
-        "repair-storage" => "Repair repository",
         "prune-storage" => "Prune repository",
         _ => "Repository",
     };

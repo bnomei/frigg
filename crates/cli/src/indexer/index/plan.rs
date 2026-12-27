@@ -518,7 +518,7 @@ pub(crate) fn build_index_plan_for_tests(
 ) -> FriggResult<IndexPlan> {
     let db_preexisted = db_path.exists();
     let manifest_store = ManifestStore::new(db_path);
-    manifest_store.initialize_for_index(semantic_runtime.enabled)?;
+    manifest_store.initialize()?;
     let previous_manifest = if mode == IndexMode::Full && !db_preexisted {
         None
     } else {

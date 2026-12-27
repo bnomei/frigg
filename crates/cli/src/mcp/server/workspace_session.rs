@@ -677,7 +677,7 @@ impl FriggMcpServer {
         let db_path =
             ensure_provenance_db_parent_dir(&workspace.root).map_err(|err| err.to_string())?;
         Storage::new(&db_path)
-            .initialize_with_auto_repair()
+            .initialize()
             .map_err(|err| err.to_string())?;
         let credentials = SemanticRuntimeCredentials::from_process_env();
 

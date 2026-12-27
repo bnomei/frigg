@@ -1,279 +1,90 @@
-//! Regression tests for sqlite-vec table initialization, dimension verification, and nearest-neighbor query behavior.
+//! Tests for the embeddings that storage accepts and for the explicit embedding audit.
 
 use super::support::*;
 
-#[test]
-fn vector_store_initialize_and_verify_roundtrip() -> FriggResult<()> {
-    let db_path = temp_db_path("vector-store-roundtrip");
-    let storage = Storage::new(&db_path);
-    storage.initialize()?;
+const PROVIDER: &str = "openai";
+const MODEL: &str = "text-embedding-3-small";
 
-    let status = storage.verify_vector_store(DEFAULT_VECTOR_DIMENSIONS)?;
-    assert_eq!(status.expected_dimensions, DEFAULT_VECTOR_DIMENSIONS);
-    assert_eq!(status.table_name, VECTOR_TABLE_NAME);
-    assert!(
-        !status.extension_version.trim().is_empty(),
-        "vector extension version should not be empty"
-    );
-
-    let conn = open_test_connection(&db_path)?;
-    assert!(
-        table_exists(&conn, VECTOR_TABLE_NAME)?,
-        "expected vector table '{VECTOR_TABLE_NAME}' to exist"
-    );
-
-    cleanup_db(&db_path);
-    Ok(())
-}
-
-#[test]
-fn vector_store_verify_fails_on_dimension_mismatch() -> FriggResult<()> {
-    let db_path = temp_db_path("vector-store-dimension-mismatch");
-    let storage = Storage::new(&db_path);
-    storage.initialize()?;
-
-    let err = storage
-        .verify_vector_store(DEFAULT_VECTOR_DIMENSIONS + 1)
-        .expect_err("verify_vector_store should fail when expected dimensions mismatch");
-    let err_message = err.to_string();
-    assert!(
-        err_message.contains("vector table schema mismatch"),
-        "unexpected vector-store mismatch error: {err_message}"
-    );
-    assert!(
-        err_message.contains(&format!("float[{}]", DEFAULT_VECTOR_DIMENSIONS + 1)),
-        "dimension mismatch error should mention the expected vector width: {err_message}"
-    );
-
-    let init_err = storage
-        .initialize_vector_store(DEFAULT_VECTOR_DIMENSIONS + 1)
-        .expect_err("initialize_vector_store should not silently rebuild mismatched vector tables");
-    let init_err_message = init_err.to_string();
-    assert!(
-        init_err_message.contains("rerun `frigg init` or `frigg index`"),
-        "unexpected vector-store initialize mismatch error: {init_err_message}"
-    );
-    storage.verify_vector_store(DEFAULT_VECTOR_DIMENSIONS)?;
-
-    cleanup_db(&db_path);
-    Ok(())
-}
-
-#[test]
-fn vector_store_verify_rejects_zero_dimensions_as_invalid_input() -> FriggResult<()> {
-    let db_path = temp_db_path("vector-store-zero-dimensions");
-    let storage = Storage::new(&db_path);
-    storage.initialize()?;
-
-    let err = storage
-        .verify_vector_store(0)
-        .expect_err("verify_vector_store should reject zero dimensions");
-    assert!(
-        matches!(
-            err,
-            FriggError::InvalidInput(ref message)
-                if message == "expected_dimensions must be greater than zero"
-        ),
-        "expected invalid_input for zero dimensions, got {err}"
-    );
-
-    cleanup_db(&db_path);
-    Ok(())
-}
-
-#[test]
-fn vector_store_initialize_rejects_zero_dimensions_as_invalid_input() {
-    let db_path = temp_db_path("vector-store-init-zero-dimensions");
-    let storage = Storage::new(&db_path);
-
-    let err = storage
-        .initialize_vector_store(0)
-        .expect_err("initialize_vector_store should reject zero dimensions");
-    assert!(
-        matches!(
-            err,
-            FriggError::InvalidInput(ref message)
-                if message == "expected_dimensions must be greater than zero"
-        ),
-        "expected invalid_input for zero dimensions, got {err}"
-    );
-
-    cleanup_db(&db_path);
-}
-
-#[test]
-fn vector_store_detected_capability_rejects_unavailable_sqlite_vec() -> FriggResult<()> {
-    let db_path = temp_db_path("vector-transition-sqlite-vec-missing");
-    let conn = open_test_connection(&db_path)?;
-    create_sqlite_vec_like_table(&conn, DEFAULT_VECTOR_DIMENSIONS)?;
-
-    let err = verify_vector_store_on_connection_with_detected_capability(
-        &conn,
-        DEFAULT_VECTOR_DIMENSIONS,
+fn record(chunk_id: &str, embedding: &[f32]) -> SemanticChunkEmbeddingRecord {
+    semantic_record(
+        chunk_id,
+        "repo-1",
+        "snapshot-001",
+        &format!("src/{chunk_id}.rs"),
+        "rust",
+        0,
+        1,
+        10,
+        PROVIDER,
+        MODEL,
         None,
+        "hash",
+        "fn a() {}",
+        embedding,
     )
-    .expect_err("sqlite-vec readiness should fail when extension is unavailable");
-    let err_message = err.to_string();
-    assert!(
-        err_message.contains("sqlite-vec extension is unavailable"),
-        "unexpected unavailable-extension error: {err_message}"
-    );
-
-    cleanup_db(&db_path);
-    Ok(())
 }
 
-#[test]
-fn vector_store_rejects_legacy_non_sqlite_vec_schema() -> FriggResult<()> {
-    let db_path = temp_db_path("vector-transition-vec-blocked");
-    let conn = open_test_connection(&db_path)?;
-    conn.execute_batch(&format!(
-        r#"
-                CREATE TABLE {VECTOR_TABLE_NAME} (
-                  embedding_id TEXT PRIMARY KEY,
-                  embedding BLOB NOT NULL,
-                  dimensions INTEGER NOT NULL,
-                  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-                );
-                "#
-    ))
-    .map_err(|err| {
-        FriggError::Internal(format!(
-            "failed to seed legacy fallback-style table for transition tests: {err}"
-        ))
-    })?;
-
-    let err = verify_vector_store_on_connection_with_detected_capability(
-        &conn,
-        DEFAULT_VECTOR_DIMENSIONS,
-        Some(format!("v{SQLITE_VEC_REQUIRED_VERSION}")),
-    )
-    .expect_err("legacy fallback-style schema should be rejected");
-    let err_message = err.to_string();
-    assert!(
-        err_message.contains("legacy non-sqlite-vec schema detected"),
-        "unexpected legacy schema error: {err_message}"
-    );
-
-    let init_err = initialize_vector_store_on_connection_with_detected_capability(
-        &conn,
-        DEFAULT_VECTOR_DIMENSIONS,
-        Some(format!("v{SQLITE_VEC_REQUIRED_VERSION}")),
-    )
-    .expect_err("initialize should reject legacy fallback-style schema");
-    let init_err_message = init_err.to_string();
-    assert!(
-        init_err_message.contains("legacy non-sqlite-vec schema detected"),
-        "unexpected legacy schema error during initialize: {init_err_message}"
-    );
-
-    cleanup_db(&db_path);
-    Ok(())
-}
-
-#[test]
-fn sqlite_vec_version_pin_accepts_prefixed_and_unprefixed_versions() -> FriggResult<()> {
-    ensure_sqlite_vec_pinned_version(SQLITE_VEC_REQUIRED_VERSION)?;
-    ensure_sqlite_vec_pinned_version(&format!("v{SQLITE_VEC_REQUIRED_VERSION}"))?;
-    ensure_sqlite_vec_pinned_version(&format!("V{SQLITE_VEC_REQUIRED_VERSION}"))?;
-    Ok(())
-}
-
-#[test]
-fn sqlite_vec_version_pin_rejects_mismatch_deterministically() {
-    let err = ensure_sqlite_vec_pinned_version("v0.0.0")
-        .expect_err("mismatched sqlite-vec runtime version should be rejected");
-    let message = err.to_string();
-    assert!(
-        message.contains("sqlite-vec extension version mismatch"),
-        "unexpected version mismatch message: {message}"
-    );
-    assert!(
-        message.contains("v0.0.0"),
-        "mismatch message should include found runtime version: {message}"
-    );
-    assert!(
-        message.contains(SQLITE_VEC_REQUIRED_VERSION),
-        "mismatch message should include required pinned version: {message}"
-    );
-}
-
-#[test]
-fn vector_store_detected_capability_rejects_mismatched_sqlite_vec_version() -> FriggResult<()> {
-    let db_path = temp_db_path("vector-transition-version-mismatch");
-    let conn = open_test_connection(&db_path)?;
-    create_sqlite_vec_like_table(&conn, DEFAULT_VECTOR_DIMENSIONS)?;
-
-    let err = verify_vector_store_on_connection_with_detected_capability(
-        &conn,
-        DEFAULT_VECTOR_DIMENSIONS,
-        Some("v0.0.0".to_string()),
-    )
-    .expect_err("mismatched sqlite-vec version should fail readiness");
-    let err_message = err.to_string();
-    assert!(
-        err_message.contains("sqlite-vec extension version mismatch"),
-        "unexpected mismatch error: {err_message}"
-    );
-    assert!(
-        err_message.contains(SQLITE_VEC_REQUIRED_VERSION),
-        "mismatch error should include pinned version: {err_message}"
-    );
-
-    cleanup_db(&db_path);
-    Ok(())
-}
-
-#[test]
-fn repair_storage_rebuilds_mismatched_vector_table_schema() -> FriggResult<()> {
-    let db_path = temp_db_path("vector-schema-repair");
+fn storage_with_two_chunks(test_name: &str) -> FriggResult<(PathBuf, Storage)> {
+    let db_path = temp_db_path(test_name);
     let storage = Storage::new(&db_path);
     storage.initialize()?;
-
-    {
-        let conn = open_test_connection(&db_path)?;
-        conn.execute_batch(&format!("DROP TABLE IF EXISTS {VECTOR_TABLE_NAME}"))
-            .map_err(|err| {
-                FriggError::Internal(format!(
-                    "failed to drop vector table for repair fixture: {err}"
-                ))
-            })?;
-        create_sqlite_vec_like_table(&conn, DEFAULT_VECTOR_DIMENSIONS + 1)?;
-    }
-
-    let repair_summary = storage.repair_storage_invariants()?;
-    assert_eq!(
-        repair_summary.repaired_categories,
-        vec!["semantic_vector_partition_in_sync".to_owned()]
-    );
-    storage.verify_vector_store(DEFAULT_VECTOR_DIMENSIONS)?;
-
-    cleanup_db(&db_path);
-    Ok(())
+    storage.upsert_manifest(
+        "repo-1",
+        "snapshot-001",
+        &[manifest_entry("src/a.rs", "hash-a", 10, Some(100))],
+    )?;
+    replace_semantic_records(
+        &storage,
+        "repo-1",
+        "snapshot-001",
+        &[
+            record("chunk-a", &[1.0, 0.0]),
+            record("chunk-b", &[1.0; DEFAULT_VECTOR_DIMENSIONS]),
+        ],
+    )?;
+    Ok((db_path, storage))
 }
 
 #[test]
-fn initialize_with_auto_repair_rebuilds_mismatched_vector_table_schema() -> FriggResult<()> {
-    let db_path = temp_db_path("vector-schema-initialize-auto-repair");
-    let storage = Storage::new(&db_path);
-    storage.initialize()?;
+fn refuses_embeddings_that_cannot_be_compared_and_keeps_the_stored_ones() -> FriggResult<()> {
+    let (db_path, storage) = storage_with_two_chunks("embedding-refused")?;
 
-    {
-        let conn = open_test_connection(&db_path)?;
-        conn.execute_batch(&format!("DROP TABLE IF EXISTS {VECTOR_TABLE_NAME}"))
-            .map_err(|err| {
-                FriggError::Internal(format!(
-                    "failed to drop vector table for auto-repair fixture: {err}"
-                ))
-            })?;
-        create_sqlite_vec_like_table(&conn, DEFAULT_VECTOR_DIMENSIONS + 1)?;
+    for (embedding, reason) in [
+        (vec![], "must not be empty"),
+        (vec![1.0; DEFAULT_VECTOR_DIMENSIONS + 1], "1537 dimensions"),
+        (vec![1.0, f32::NAN], "finite"),
+        (vec![0.0; 384], "no usable length"),
+        // The squared length of both is out of range for f32.
+        (vec![1.0e-30, 0.0], "no usable length"),
+        (vec![1.0e30, 0.0], "no usable length"),
+    ] {
+        let records = [
+            record("chunk-a", &[1.0, 0.0]),
+            record("chunk-c", &embedding),
+        ];
+        for error in [
+            replace_semantic_records(&storage, "repo-1", "snapshot-001", &records),
+            storage.advance_semantic_embeddings_for_repository(
+                "repo-1",
+                Some("snapshot-001"),
+                "snapshot-001",
+                PROVIDER,
+                MODEL,
+                &["src/chunk-c.rs".to_owned()],
+                &[],
+                &records,
+            ),
+        ] {
+            let message = error.expect_err("embedding is refused").to_string();
+            assert!(
+                message.contains("'chunk-c'") && message.contains(reason),
+                "{message}"
+            );
+        }
     }
 
-    let repaired_categories = storage.initialize_with_auto_repair()?;
-    assert_eq!(
-        repaired_categories,
-        vec!["semantic_vector_partition_in_sync".to_owned()]
-    );
+    let health = storage.audit_semantic_embedding_partition("repo-1", PROVIDER, MODEL)?;
+    assert_eq!((health.live_chunk_rows, health.live_embedding_rows), (2, 2));
     storage.validate_embeddings()?;
 
     cleanup_db(&db_path);
@@ -281,125 +92,47 @@ fn initialize_with_auto_repair_rebuilds_mismatched_vector_table_schema() -> Frig
 }
 
 #[test]
-fn semantic_vector_repair_restores_partition_consistency() -> FriggResult<()> {
-    let db_path = temp_db_path("semantic-vector-repair");
-    let storage = Storage::new(&db_path);
-    storage.initialize()?;
-    storage.upsert_manifest(
-        "repo-1",
-        "snapshot-001",
-        &[
-            manifest_entry("src/a.rs", "hash-a", 10, Some(100)),
-            manifest_entry("src/b.rs", "hash-b", 10, Some(100)),
-        ],
-    )?;
-
-    replace_semantic_records(
-        &storage,
-        "repo-1",
-        "snapshot-001",
-        &[
-            semantic_record(
-                "chunk-a",
-                "repo-1",
-                "snapshot-001",
-                "src/a.rs",
-                "rust",
-                0,
-                1,
-                10,
-                "openai",
-                "text-embedding-3-small",
-                Some("trace-001"),
-                "hash-a",
-                "fn a() {}",
-                &[1.0, 0.0],
-            ),
-            semantic_record(
-                "chunk-b",
-                "repo-1",
-                "snapshot-001",
-                "src/b.rs",
-                "rust",
-                1,
-                11,
-                20,
-                "openai",
-                "text-embedding-3-small",
-                Some("trace-001"),
-                "hash-b",
-                "fn b() {}",
-                &[0.0, 1.0],
-            ),
-        ],
-    )?;
-
-    let conn = open_connection(&db_path)?;
-    conn.execute(
-        &format!(
-            r#"
-            INSERT INTO {VECTOR_TABLE_NAME} (
-                embedding,
-                repository_id,
-                provider,
-                model,
-                language,
-                chunk_id
-            )
-            SELECT
-                embedding,
-                repository_id,
-                provider,
-                model,
-                language,
-                chunk_id
-            FROM {VECTOR_TABLE_NAME}
-            WHERE repository_id = ?1
-              AND provider = ?2
-              AND model = ?3
-              AND chunk_id = ?4
-            "#
+fn embedding_audit_rejects_missing_orphaned_and_damaged_embeddings() -> FriggResult<()> {
+    for (case, damage) in [
+        (
+            "missing",
+            "DELETE FROM semantic_chunk_embedding WHERE chunk_id = 'chunk-b'",
         ),
-        ("repo-1", "openai", "text-embedding-3-small", "chunk-a"),
-    )
-    .map_err(|err| {
-        FriggError::Internal(format!(
-            "failed to duplicate semantic vector row for repair test: {err}"
-        ))
-    })?;
-    drop(conn);
+        (
+            "orphaned",
+            "DELETE FROM semantic_chunk WHERE chunk_id = 'chunk-b'",
+        ),
+        (
+            "zero",
+            "UPDATE semantic_chunk_embedding SET embedding_blob = zeroblob(8) WHERE chunk_id = 'chunk-a'",
+        ),
+        (
+            "truncated",
+            "UPDATE semantic_chunk_embedding SET embedding_blob = substr(embedding_blob, 1, 4) WHERE chunk_id = 'chunk-a'",
+        ),
+        (
+            "partial value",
+            "UPDATE semantic_chunk_embedding SET embedding_blob = substr(embedding_blob, 1, 7) WHERE chunk_id = 'chunk-a'",
+        ),
+    ] {
+        let (db_path, storage) = storage_with_two_chunks("embedding-audit")?;
+        storage.validate_embeddings()?;
+        open_connection(&db_path)?
+            .execute(damage, [])
+            .map_err(|err| FriggError::Internal(format!("failed to damage embeddings: {err}")))?;
 
-    let broken =
-        storage.audit_semantic_embedding_partition("repo-1", "openai", "text-embedding-3-small")?;
-    assert!(!broken.vector_consistent);
-    assert_eq!(broken.live_embedding_rows, 2);
-    assert_eq!(broken.live_vector_rows, 3);
-
-    let err = storage
-        .validate_embeddings()
-        .expect_err("verify should fail when semantic vector partitions drift out of sync");
-    let err_message = err.to_string();
-    assert!(
-        err_message.contains("invariant=semantic_vector_partition_in_sync"),
-        "unexpected semantic partition invariant error: {err_message}"
-    );
-    assert!(
-        err_message.contains("count=1"),
-        "unexpected semantic partition invariant count: {err_message}"
-    );
-    assert!(
-        err_message.contains("repo-1:openai:text-embedding-3-small"),
-        "unexpected semantic partition details: {err_message}"
-    );
-
-    storage.repair_semantic_vector_store()?;
-
-    let repaired =
-        storage.audit_semantic_embedding_partition("repo-1", "openai", "text-embedding-3-small")?;
-    assert!(repaired.vector_consistent);
-    assert_eq!(repaired.live_embedding_rows, 2);
-    assert_eq!(repaired.live_vector_rows, 2);
-
-    cleanup_db(&db_path);
+        storage.verify_runtime_readiness()?;
+        let message = storage
+            .validate_embeddings()
+            .expect_err("audit rejects the damage")
+            .to_string();
+        assert!(
+            message.contains(
+                "invariant=semantic_chunks_have_valid_embeddings count=1 partitions=repo-1:openai:text-embedding-3-small"
+            ),
+            "{case}: {message}"
+        );
+        cleanup_db(&db_path);
+    }
     Ok(())
 }

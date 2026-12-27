@@ -113,14 +113,14 @@ fn semantic_models_json() -> String {
             "note": "Semantic runtime is off by default. When enabled without a cloud provider, Frigg resolves to local MiniLM."
         },
         "projection_dimensions": DEFAULT_VECTOR_DIMENSIONS,
-        "projection_note": "sqlite-vec table width (embedding float[N]). Fixed so one vector index can hold multiple providers. Short model vectors are zero-padded on write/query to fit N; oversize is rejected. Padding is storage interoperability only — it does not add semantic signal or make MiniLM '1536-quality'.",
+        "projection_note": "Largest stored vector width, and the width of query vectors. Vectors are stored at the model's own width; shorter ones compare as if padded with zeros up to N, and longer ones are rejected. Padding adds no semantic signal and does not make MiniLM '1536-quality'.",
         "dimensions_contract": {
             "model_field": "native_dimensions",
             "model_field_meaning": "REAL model output width before any storage pad (never the padded store length)",
             "store_field": "projection_dimensions",
             "pad_flag": "pad_to_projection",
-            "pad_flag_meaning": "true only when native_dimensions < projection_dimensions; zeros fill the gap at the DB boundary",
-            "why_pad": "vec0 requires every row to have exactly projection_dimensions floats; local MiniLM is 384-d so it is padded to fit. Partitions (repository_id, provider, model) keep different models from sharing one cosine space.",
+            "pad_flag_meaning": "true only when native_dimensions < projection_dimensions; the missing dimensions count as zeros when vectors are compared",
+            "why_pad": "One query path serves every provider: queries have projection_dimensions floats, and shorter stored vectors such as MiniLM's 384 compare as zero-padded, which does not change their cosine. Partitions (repository_id, provider, model) keep different models from sharing one cosine space.",
             "reindex": "Changing provider or model requires a semantic reindex (frigg index); partitions do not auto-heal the active head"
         },
         "reindex_on_change": true,
@@ -128,7 +128,7 @@ fn semantic_models_json() -> String {
             "defaults": "crates/cli/src/settings/semantic_runtime.rs DEFAULT_*_EMBEDDING_MODEL",
             "projection": "crates/cli/src/storage/mod.rs DEFAULT_VECTOR_DIMENSIONS",
             "local_dims": "crates/cli/src/embeddings/local_model.rs DEFAULT_LOCAL_MODEL_ALIAS.dimensions",
-            "normalize": "crates/cli/src/storage/semantic_store_support.rs::normalize_embedding_for_vector_projection"
+            "normalize": "crates/cli/src/storage/vector_store.rs::validate_embedding"
         },
         "models": [
             {

@@ -3,12 +3,13 @@
 //! Unit tests for embedding provider transports, retry policy, OpenAI/Google request shaping, and vector-dimension validation.
 
 use super::*;
+#[cfg(feature = "local-embeddings")]
+use crate::storage::DEFAULT_VECTOR_DIMENSIONS;
 use axum::{Json, Router, body::Bytes, extract::State, http::HeaderMap, routing::post};
 use serde_json::json;
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::{env, fs};
 
 struct DummyProvider;
 
@@ -140,19 +141,6 @@ fn sample_request(purpose: EmbeddingPurpose) -> EmbeddingRequest {
     }
 }
 
-fn temp_vector_db_path(test_name: &str) -> PathBuf {
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-
-    env::temp_dir().join(format!("frigg-embeddings-{test_name}-{nonce}.sqlite3"))
-}
-
-fn cleanup_db(path: &Path) {
-    let _ = fs::remove_file(path);
-}
-
 #[test]
 fn provider_trait_exposes_kind_and_default_limits() {
     let provider = DummyProvider;
@@ -173,7 +161,6 @@ fn provider_trait_helpers_expose_stable_defaults_and_strings() {
     );
     assert_eq!(EmbeddingProviderKind::Google.as_str(), "google");
     assert_eq!(EmbeddingProviderKind::Local.as_str(), "local");
-    assert_eq!(EmbeddingProviderKind::VectorStore.as_str(), "vector_store");
     assert_eq!(EmbeddingPurpose::default(), EmbeddingPurpose::Document);
     assert_eq!(
         EmbeddingProviderLimits::default(),
@@ -321,9 +308,9 @@ async fn provider_trait_display_helpers_include_expected_context() {
         Some("trace-provider-display".to_string()),
     );
     let transport = TransportFailure::retryable(
-        EmbeddingProviderKind::VectorStore,
-        "vector_store_verify",
-        "backend unavailable",
+        EmbeddingProviderKind::OpenAi,
+        "embeddings",
+        "connection reset",
         Some("trace-transport-display".to_string()),
     );
     let request = sample_request(EmbeddingPurpose::Document);
@@ -349,7 +336,7 @@ async fn provider_trait_display_helpers_include_expected_context() {
     );
     assert_eq!(
         transport.to_string(),
-        "vector_store transport failure during vector_store_verify: backend unavailable"
+        "openai transport failure during embeddings: connection reset"
     );
     assert_eq!(
         EmbeddingError::Provider(provider.clone()).to_string(),
@@ -982,73 +969,6 @@ async fn provider_adapters_google_builds_request_and_retries_retryable_provider_
         json!("models/text-embedding-004")
     );
     assert_eq!(payload_requests[0]["outputDimensionality"], json!(3));
-}
-
-#[test]
-fn provider_trait_vector_store_readiness_maps_storage_failure_as_non_retryable_transport() {
-    let db_path = temp_vector_db_path("readiness-failure");
-    let trace_id = Some("trace-vector-readiness".to_string());
-
-    let error = verify_vector_store_readiness(&db_path, None, trace_id.clone())
-        .expect_err("uninitialized db should fail vector readiness check");
-
-    assert!(
-        matches!(&error, EmbeddingError::Transport(_)),
-        "expected transport error, got {error:?}"
-    );
-    if let EmbeddingError::Transport(failure) = error {
-        assert_eq!(failure.provider, EmbeddingProviderKind::VectorStore);
-        assert_eq!(failure.operation, "vector_store_verify");
-        assert_eq!(failure.retryability, Retryability::NonRetryable);
-        assert_eq!(failure.trace_id, trace_id);
-    }
-
-    cleanup_db(&db_path);
-}
-
-#[test]
-fn provider_trait_vector_store_strict_helper_requires_sqlite_vec_backend() {
-    let db_path = temp_vector_db_path("readiness-strict");
-    let storage = Storage::new(&db_path);
-    storage
-        .initialize()
-        .expect("storage init should prepare vector backend");
-
-    let readiness = verify_vector_store_readiness(&db_path, None, Some("trace-compat".to_string()))
-        .expect("compatible readiness should succeed");
-    assert_eq!(readiness.backend, "sqlite_vec");
-    assert_eq!(readiness.table_name, "embedding_vectors");
-    assert_eq!(readiness.expected_dimensions, DEFAULT_VECTOR_DIMENSIONS);
-    assert!(
-        !readiness.extension_version.is_empty(),
-        "sqlite-vec extension version should be reported"
-    );
-    verify_sqlite_vec_readiness(&db_path, None, Some("trace-strict".to_string()))
-        .expect("strict readiness should pass when sqlite-vec backend is required");
-
-    cleanup_db(&db_path);
-}
-
-#[test]
-fn provider_trait_sqlite_vec_readiness_propagates_storage_failures() {
-    let db_path = temp_vector_db_path("readiness-strict-failure");
-    let trace_id = Some("trace-strict-failure".to_string());
-
-    let error = verify_sqlite_vec_readiness(&db_path, None, trace_id.clone())
-        .expect_err("uninitialized db should fail strict sqlite-vec readiness check");
-
-    assert!(
-        matches!(&error, EmbeddingError::Transport(_)),
-        "expected transport error, got {error:?}"
-    );
-    if let EmbeddingError::Transport(failure) = error {
-        assert_eq!(failure.provider, EmbeddingProviderKind::VectorStore);
-        assert_eq!(failure.operation, "vector_store_verify");
-        assert_eq!(failure.retryability, Retryability::NonRetryable);
-        assert_eq!(failure.trace_id, trace_id);
-    }
-
-    cleanup_db(&db_path);
 }
 
 #[tokio::test]

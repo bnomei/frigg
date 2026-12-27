@@ -16,12 +16,12 @@ use cli_dispatch::async_main;
 use cli_runtime::{CliOutput, error_was_reported, field};
 #[cfg(test)]
 use cli_runtime::{
-    StorageMaintenanceCommand, ensure_storage_db_path_for_write, find_enclosing_git_root,
-    resolve_command_config, resolve_semantic_runtime_config, resolve_startup_config,
-    resolve_storage_db_path, resolve_watch_config, resolve_watch_runtime_config, run_index_command,
-    run_index_command_with_embedding_validation,
+    ensure_storage_db_path_for_write, find_enclosing_git_root, resolve_command_config,
+    resolve_semantic_runtime_config, resolve_startup_config, resolve_storage_db_path,
+    resolve_watch_config, resolve_watch_runtime_config, run_index_command,
+    run_index_command_with_embedding_validation, run_prune_storage_command,
     run_semantic_runtime_startup_gate_with_credentials, run_storage_init_command,
-    run_storage_maintenance_command, run_strict_startup_vector_readiness_gate,
+    run_strict_startup_storage_readiness_gate,
 };
 #[cfg(test)]
 use frigg::settings::{
@@ -134,10 +134,7 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
-    use frigg::storage::{
-        DEFAULT_VECTOR_DIMENSIONS, PROVENANCE_STORAGE_DB_FILE, PROVENANCE_STORAGE_DIR,
-        VECTOR_TABLE_NAME,
-    };
+    use frigg::storage::{PROVENANCE_STORAGE_DB_FILE, PROVENANCE_STORAGE_DIR};
     use rusqlite::Connection;
 
     fn base_cli() -> Cli {
@@ -992,11 +989,7 @@ mod tests {
     }
 
     #[test]
-    fn hidden_storage_maintenance_commands_parse_but_do_not_render_in_help() {
-        let repair_cli = <Cli as clap::Parser>::try_parse_from(["frigg", "repair-storage"])
-            .expect("hidden repair-storage command should remain callable");
-        assert!(matches!(repair_cli.command, Some(Command::RepairStorage)));
-
+    fn hidden_prune_storage_command_parses_but_does_not_render_in_help() {
         let prune_cli = <Cli as clap::Parser>::try_parse_from(["frigg", "prune-storage"])
             .expect("hidden prune-storage command should remain callable");
         assert!(matches!(
@@ -1010,7 +1003,6 @@ mod tests {
         let help = command.render_help().to_string();
         assert!(help.contains("init"));
         assert!(help.contains("index"));
-        assert!(!help.contains("repair-storage"));
         assert!(!help.contains("prune-storage"));
     }
 
@@ -1043,18 +1035,6 @@ mod tests {
 
         let config = resolve_command_config(&cli, Command::Init)
             .expect("init command should resolve base config");
-        assert!(!config.semantic_runtime.enabled);
-        assert!(config.semantic_runtime.provider.is_none());
-    }
-
-    #[test]
-    fn repair_storage_command_resolution_keeps_semantic_runtime_unset() {
-        let mut cli = base_cli();
-        cli.semantic_runtime_enabled = Some(true);
-        cli.semantic_runtime_provider = Some(SemanticRuntimeProvider::Google);
-
-        let config = resolve_command_config(&cli, Command::RepairStorage)
-            .expect("repair-storage command should resolve base config");
         assert!(!config.semantic_runtime.enabled);
         assert!(config.semantic_runtime.provider.is_none());
     }
@@ -1346,7 +1326,7 @@ mod tests {
     }
 
     #[test]
-    fn startup_gate_rejects_uninitialized_vector_store() {
+    fn startup_gate_rejects_uninitialized_storage() {
         let workspace_root = temp_workspace_root("startup-uninitialized");
         fs::create_dir_all(&workspace_root).expect("workspace root should be creatable");
         fs::create_dir_all(workspace_root.join(".git"))
@@ -1354,12 +1334,12 @@ mod tests {
 
         let config = FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
             .expect("config should load from temp workspace root");
-        let error = run_strict_startup_vector_readiness_gate(&config)
-            .expect_err("startup gate must fail when vector store is uninitialized");
+        let error = run_strict_startup_storage_readiness_gate(&config)
+            .expect_err("startup gate must fail when storage is uninitialized");
         assert!(
             error
                 .to_string()
-                .contains("startup strict vector readiness failed"),
+                .contains("startup strict storage readiness failed"),
             "unexpected startup gate error: {error}"
         );
 
@@ -1367,7 +1347,7 @@ mod tests {
     }
 
     #[test]
-    fn startup_gate_rejects_legacy_non_sqlite_vec_schema() {
+    fn startup_gate_rejects_database_without_schema_version() {
         let workspace_root = temp_workspace_root("startup-fallback");
         fs::create_dir_all(&workspace_root).expect("workspace root should be creatable");
         fs::create_dir_all(workspace_root.join(".git"))
@@ -1380,20 +1360,17 @@ mod tests {
             .expect("fallback fixture sqlite db should open successfully");
         conn.execute_batch(
             r#"
-            CREATE TABLE embedding_vectors (
-              embedding_id TEXT PRIMARY KEY,
-              embedding BLOB NOT NULL,
-              dimensions INTEGER NOT NULL,
-              created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            CREATE TABLE unrelated (
+              id TEXT PRIMARY KEY
             );
             "#,
         )
-        .expect("legacy vector table should be creatable");
+        .expect("unrelated table should be creatable");
 
         let config = FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
             .expect("config should load from temp workspace root");
-        let error = run_strict_startup_vector_readiness_gate(&config)
-            .expect_err("startup gate must fail when non-sqlite-vec schema is active");
+        let error = run_strict_startup_storage_readiness_gate(&config)
+            .expect_err("startup gate must fail when the database is not Frigg's");
         assert!(
             error.to_string().contains("storage schema is incompatible"),
             "unexpected startup gate incompatible-schema error: {error}"
@@ -1403,8 +1380,8 @@ mod tests {
     }
 
     #[test]
-    fn startup_gate_leaves_semantic_vector_partition_drift_for_explicit_validation() {
-        let workspace_root = temp_workspace_root("startup-vector-no-audit");
+    fn startup_gate_leaves_missing_embeddings_for_explicit_validation() {
+        let workspace_root = temp_workspace_root("startup-embedding-no-audit");
         create_simple_workspace(&workspace_root);
 
         let config = FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
@@ -1413,16 +1390,16 @@ mod tests {
             .expect("init should create storage before startup readiness check");
         let db_path = resolve_storage_db_path(&workspace_root, "startup")
             .expect("storage db path should resolve after init");
-        seed_semantic_vector_drift(&db_path);
+        seed_chunk_without_embedding(&db_path);
 
-        run_strict_startup_vector_readiness_gate(&config)
-            .expect("startup gate should not audit semantic vector membership");
+        run_strict_startup_storage_readiness_gate(&config)
+            .expect("startup gate should not audit embeddings");
 
         let storage = Storage::new(&db_path);
         let broken = storage
             .audit_semantic_embedding_partition("repo-001", "openai", "text-embedding-3-small")
             .expect("semantic audit should be readable after startup readiness check");
-        assert!(!broken.vector_consistent);
+        assert!(!broken.embeddings_valid);
 
         cleanup_workspace(&workspace_root);
     }
@@ -1478,26 +1455,11 @@ mod tests {
 
         let config = FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
             .expect("config should load from temp workspace root");
-        let prune_error = run_storage_maintenance_command(
-            &config,
-            StorageMaintenanceCommand::Prune {
-                keep_manifest_snapshots: 1,
-            },
-        )
-        .expect_err("prune-storage should reject incompatible storage before pruning");
+        let prune_error = run_prune_storage_command(&config, 1)
+            .expect_err("prune-storage should reject incompatible storage before pruning");
         assert!(
             prune_error.to_string().contains("schema is incompatible"),
             "unexpected prune incompatible-schema error: {prune_error}"
-        );
-
-        let repair_error = run_storage_maintenance_command(
-            &config,
-            StorageMaintenanceCommand::RepairSemanticVectorStore,
-        )
-        .expect_err("repair-storage should reject incompatible storage before repair");
-        assert!(
-            repair_error.to_string().contains("schema is incompatible"),
-            "unexpected repair incompatible-schema error: {repair_error}"
         );
 
         cleanup_workspace(&workspace_root);
@@ -1555,28 +1517,25 @@ mod tests {
         fs::create_dir_all(&workspace_root).expect("workspace root should be creatable");
         fs::create_dir_all(workspace_root.join(".git"))
             .expect("workspace git marker should be creatable");
-        let db_path = resolve_storage_db_path(&workspace_root, "repair-storage")
+        let db_path = resolve_storage_db_path(&workspace_root, "prune-storage")
             .expect("storage db path should resolve for an existing workspace root");
 
         let config = FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
             .expect("config should load from temp workspace root");
-        let error = run_storage_maintenance_command(
-            &config,
-            StorageMaintenanceCommand::RepairSemanticVectorStore,
-        )
-        .expect_err("repair-storage should fail when the storage db file is missing");
+        let error = run_prune_storage_command(&config, 1)
+            .expect_err("prune-storage should fail when the storage db file is missing");
         let message = error.to_string();
         assert!(
-            message.contains("repair-storage failed for repository_id=repo-001"),
-            "unexpected repair-storage error: {message}"
+            message.contains("prune-storage failed for repository_id=repo-001"),
+            "unexpected prune-storage error: {message}"
         );
         assert!(
             message.contains("storage db file is missing"),
-            "unexpected repair-storage error: {message}"
+            "unexpected prune-storage error: {message}"
         );
         assert!(
             !db_path.exists(),
-            "repair-storage should not create a missing storage db while reporting the error"
+            "prune-storage should not create a missing storage db while reporting the error"
         );
 
         cleanup_workspace(&workspace_root);
@@ -1600,54 +1559,6 @@ mod tests {
     }
 
     #[test]
-    fn storage_init_repairs_mismatched_vector_table() {
-        let workspace_root = temp_workspace_root("storage-init-vector-repair");
-        create_simple_workspace(&workspace_root);
-
-        let config = FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
-            .expect("config should load from temp workspace root");
-        let db_path = ensure_storage_db_path_for_write(&workspace_root, "init")
-            .expect("storage db path should be creatable");
-        let storage = Storage::new(&db_path);
-        storage
-            .initialize()
-            .expect("storage should initialize before vector corruption");
-        corrupt_vector_table_schema(&db_path);
-
-        let error = storage
-            .verify_vector_store(DEFAULT_VECTOR_DIMENSIONS)
-            .expect_err("mismatched vector table should fail before init repair");
-        assert!(
-            error.to_string().contains("vector table schema mismatch"),
-            "unexpected vector mismatch error: {error}"
-        );
-
-        run_storage_init_command(&config).expect("init should repair mismatched vector table");
-        storage
-            .verify_runtime_readiness()
-            .expect("storage should be runtime-ready after init vector repair");
-
-        let conn = Connection::open(&db_path).expect("storage db should open for missing fixture");
-        conn.execute_batch(&format!("DROP TABLE IF EXISTS {VECTOR_TABLE_NAME};"))
-            .expect("vector table should drop for missing fixture");
-        drop(conn);
-        let error = storage
-            .verify_vector_store(DEFAULT_VECTOR_DIMENSIONS)
-            .expect_err("missing vector table should fail before init repair");
-        assert!(
-            error.to_string().contains("missing vector table"),
-            "unexpected missing vector table error: {error}"
-        );
-
-        run_storage_init_command(&config).expect("init should repair missing vector table");
-        storage
-            .verify_runtime_readiness()
-            .expect("storage should be runtime-ready after missing vector repair");
-
-        cleanup_workspace(&workspace_root);
-    }
-
-    #[test]
     fn index_command_succeeds_for_simple_workspace() {
         let workspace_root = temp_workspace_root("index-success");
         create_simple_workspace(&workspace_root);
@@ -1663,8 +1574,8 @@ mod tests {
     }
 
     #[test]
-    fn index_command_validates_semantic_vectors_only_when_requested() {
-        let workspace_root = temp_workspace_root("index-vector-validation");
+    fn index_command_validates_embeddings_only_when_requested() {
+        let workspace_root = temp_workspace_root("index-embedding-validation");
         create_simple_workspace(&workspace_root);
 
         let config = FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
@@ -1673,22 +1584,22 @@ mod tests {
             .expect("init should create storage before index validation");
         let db_path = resolve_storage_db_path(&workspace_root, "index")
             .expect("storage db path should resolve after init");
-        seed_semantic_vector_drift(&db_path);
+        seed_chunk_without_embedding(&db_path);
 
-        run_index_command(&config, false).expect("ordinary index should not audit vector drift");
+        run_index_command(&config, false).expect("ordinary index should not audit embeddings");
 
         let storage = Storage::new(&db_path);
         let broken = storage
             .audit_semantic_embedding_partition("repo-001", "openai", "text-embedding-3-small")
             .expect("semantic audit should be readable after ordinary index");
-        assert!(!broken.vector_consistent);
+        assert!(!broken.embeddings_valid);
 
         let error = run_index_command_with_embedding_validation(&config, false)
-            .expect_err("explicit embedding validation should reject vector drift");
+            .expect_err("explicit validation should reject a chunk without an embedding");
         assert!(
             error
                 .to_string()
-                .contains("semantic_vector_partition_in_sync"),
+                .contains("semantic_chunks_have_valid_embeddings"),
             "unexpected embedding validation error: {error}"
         );
 
@@ -1720,13 +1631,7 @@ mod tests {
                 )
                 .expect("manifest snapshots should seed before prune");
         }
-        run_storage_maintenance_command(
-            &config,
-            StorageMaintenanceCommand::Prune {
-                keep_manifest_snapshots: 1,
-            },
-        )
-        .expect("prune-storage command should succeed");
+        run_prune_storage_command(&config, 1).expect("prune-storage command should succeed");
 
         assert!(
             storage
@@ -1741,70 +1646,6 @@ mod tests {
                 .expect("oldest manifest snapshot lookup should succeed")
                 .is_empty()
         );
-
-        cleanup_workspace(&workspace_root);
-    }
-
-    #[test]
-    fn repair_storage_command_rebuilds_semantic_vectors() {
-        let workspace_root = temp_workspace_root("repair-storage-success");
-        create_simple_workspace(&workspace_root);
-
-        let config = FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
-            .expect("config should load from temp workspace root");
-        run_storage_init_command(&config).expect("init should succeed before storage repair");
-        let db_path = resolve_storage_db_path(&workspace_root, "repair-storage")
-            .expect("storage db path should resolve after init");
-        let storage = Storage::new(&db_path);
-        storage
-            .upsert_manifest(
-                "repo-001",
-                "snapshot-001",
-                &[frigg::storage::ManifestEntry {
-                    path: "src/main.rs".to_owned(),
-                    sha256: "hash-main".to_owned(),
-                    size_bytes: 42,
-                    mtime_ns: Some(100),
-                }],
-            )
-            .expect("manifest snapshot should seed before repair");
-        storage
-            .replace_semantic_embeddings_for_repository(
-                "repo-001",
-                "snapshot-001",
-                "openai",
-                "text-embedding-3-small",
-                &[semantic_record("snapshot-001")],
-            )
-            .expect("semantic rows should seed before repair");
-
-        let conn = Connection::open(&db_path).expect("storage db should open for repair fixture");
-        conn.execute(
-            "DELETE FROM embedding_vectors WHERE repository_id = ?1 AND provider = ?2 AND model = ?3 AND chunk_id = ?4",
-            (
-                "repo-001",
-                "openai",
-                "text-embedding-3-small",
-                "chunk-main",
-            ),
-        )
-        .expect("vector row corruption fixture should succeed");
-
-        let broken = storage
-            .audit_semantic_embedding_partition("repo-001", "openai", "text-embedding-3-small")
-            .expect("broken semantic health should be readable");
-        assert!(!broken.vector_consistent);
-
-        run_storage_maintenance_command(
-            &config,
-            StorageMaintenanceCommand::RepairSemanticVectorStore,
-        )
-        .expect("repair-storage command should succeed");
-
-        let repaired = storage
-            .audit_semantic_embedding_partition("repo-001", "openai", "text-embedding-3-small")
-            .expect("repaired semantic health should be readable");
-        assert!(repaired.vector_consistent);
 
         cleanup_workspace(&workspace_root);
     }
@@ -1878,18 +1719,7 @@ mod tests {
         }
     }
 
-    fn corrupt_vector_table_schema(db_path: &Path) {
-        let conn = Connection::open(db_path).expect("storage db should open for vector corruption");
-        conn.execute_batch(&format!("DROP TABLE IF EXISTS {VECTOR_TABLE_NAME};"))
-            .expect("vector table should drop for corruption fixture");
-        conn.execute_batch(&format!(
-            "CREATE TABLE {VECTOR_TABLE_NAME} (embedding float[{}] NOT NULL);",
-            DEFAULT_VECTOR_DIMENSIONS + 1
-        ))
-        .expect("mismatched vector table should be creatable");
-    }
-
-    fn seed_semantic_vector_drift(db_path: &Path) {
+    fn seed_chunk_without_embedding(db_path: &Path) {
         let storage = Storage::new(db_path);
         storage
             .upsert_manifest(
@@ -1902,7 +1732,7 @@ mod tests {
                     mtime_ns: Some(100),
                 }],
             )
-            .expect("manifest snapshot should seed before vector drift");
+            .expect("manifest snapshot should seed before the embedding is deleted");
         storage
             .replace_semantic_embeddings_for_repository(
                 "repo-001",
@@ -1911,26 +1741,17 @@ mod tests {
                 "text-embedding-3-small",
                 &[semantic_record("snapshot-001")],
             )
-            .expect("semantic rows should seed before vector drift");
+            .expect("semantic rows should seed before the embedding is deleted");
 
-        let conn = Connection::open(db_path).expect("storage db should open for drift fixture");
-        conn.execute(
-            &format!(
-                "DELETE FROM {VECTOR_TABLE_NAME} WHERE repository_id = ?1 AND provider = ?2 AND model = ?3 AND chunk_id = ?4"
-            ),
-            (
-                "repo-001",
-                "openai",
-                "text-embedding-3-small",
-                "chunk-main",
-            ),
-        )
-        .expect("vector row drift fixture should succeed");
+        let conn = Connection::open(db_path)
+            .expect("storage db should open for the missing-embedding fixture");
+        conn.execute("DELETE FROM semantic_chunk_embedding", [])
+            .expect("embedding deletion fixture should succeed");
 
         let broken = storage
             .audit_semantic_embedding_partition("repo-001", "openai", "text-embedding-3-small")
             .expect("broken semantic health should be readable");
-        assert!(!broken.vector_consistent);
+        assert!(!broken.embeddings_valid);
     }
 
     fn cleanup_workspace(path: &Path) {

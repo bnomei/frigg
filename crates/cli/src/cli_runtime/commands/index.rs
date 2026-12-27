@@ -16,7 +16,6 @@ use frigg::mcp::FriggMcpServer;
 use frigg::settings::{FriggConfig, SemanticRuntimeCredentials};
 use frigg::storage::Storage;
 
-use super::super::storage_auto_heal::initialize_storage_with_auto_repair;
 use super::{CliPreciseGenerationCounters, precise_counter_fields, run_cli_precise_generation};
 use crate::cli_runtime::storage_paths::ensure_storage_db_path_for_write;
 use crate::cli_runtime::{
@@ -94,42 +93,22 @@ pub(crate) fn run_index_command_with_output(
         let db_path = ensure_storage_db_path_for_write(root, "index")?;
         let storage = Storage::new(&db_path);
 
-        match initialize_storage_with_auto_repair(&storage) {
-            Ok(repaired_categories) => {
-                if !repaired_categories.is_empty() {
-                    output.progress_event(
-                        OutputLevel::Warn,
-                        "storage",
-                        "auto_repair",
-                        &[
-                            field("status", "ok"),
-                            field("command", "index"),
-                            field("mode", mode_name),
-                            field("repo", &repo.repository_id.0),
-                            field("repaired", repaired_categories.join(",")),
-                            field("db", db_path.display()),
-                        ],
-                        Some(&root.display().to_string()),
-                    )?;
-                }
-            }
-            Err(err) => {
-                report_storage_failure(
-                    output,
-                    "index",
-                    repositories.len(),
-                    &repo.repository_id.0,
-                    root,
-                    &db_path,
-                    &err,
-                )?;
-                return Err(reported_error(format!(
-                    "index failed mode={mode_name} repository_id={} root={} db={}: {err}",
-                    repo.repository_id.0,
-                    root.display(),
-                    db_path.display()
-                )));
-            }
+        if let Err(err) = storage.initialize() {
+            report_storage_failure(
+                output,
+                "index",
+                repositories.len(),
+                &repo.repository_id.0,
+                root,
+                &db_path,
+                &err,
+            )?;
+            return Err(reported_error(format!(
+                "index failed mode={mode_name} repository_id={} root={} db={}: {err}",
+                repo.repository_id.0,
+                root.display(),
+                db_path.display()
+            )));
         }
         // Durable rows define the runtime partition after cache load; falling back to config is
         // valid only for a newly initialized database with no repository row yet.

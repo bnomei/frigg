@@ -1,8 +1,5 @@
-//! Startup gates that block serve and semantic index until vector storage and embedding
-//! credentials satisfy the resolved runtime contract.
-//!
-//! Fails fast before serve or semantic index when vector storage, sqlite-vec, or embedding
-//! credentials violate the resolved contract.
+//! Startup gates that block serve and semantic index until storage and embedding credentials
+//! satisfy the resolved runtime contract.
 
 use std::io;
 
@@ -13,7 +10,7 @@ use frigg::embeddings::local_model::{
 use frigg::settings::{
     FriggConfig, SemanticRuntimeCredentials, SemanticRuntimeProvider, SemanticRuntimeStartupError,
 };
-use frigg::storage::{DEFAULT_VECTOR_DIMENSIONS, Storage, VectorStoreBackend};
+use frigg::storage::Storage;
 use tracing::info;
 
 use crate::cli_runtime::storage_paths::resolve_storage_db_path;
@@ -48,12 +45,12 @@ impl std::fmt::Display for SemanticStartupGateError {
 }
 
 #[cfg(test)]
-pub(crate) fn run_strict_startup_vector_readiness_gate(config: &FriggConfig) -> io::Result<()> {
-    run_strict_startup_vector_readiness_gate_with_output(config, &CliOutput::normal())
+pub(crate) fn run_strict_startup_storage_readiness_gate(config: &FriggConfig) -> io::Result<()> {
+    run_strict_startup_storage_readiness_gate_with_output(config, &CliOutput::normal())
 }
 
-/// Blocks serve and strict index paths until sqlite-vec storage is initialized and schema-compatible.
-pub(crate) fn run_strict_startup_vector_readiness_gate_with_output(
+/// Blocks serve until storage is initialized and schema-compatible.
+pub(crate) fn run_strict_startup_storage_readiness_gate_with_output(
     config: &FriggConfig,
     output: &CliOutput,
 ) -> io::Result<()> {
@@ -90,7 +87,7 @@ pub(crate) fn run_strict_startup_vector_readiness_gate_with_output(
         let db_path = resolve_storage_db_path(root, "startup")?;
         if !db_path.is_file() {
             let err_message = format!(
-                "startup strict vector readiness failed repository_id={} root={} db={}: storage db file is missing; run `frigg init` from {} or `frigg init --workspace-root {}` first",
+                "startup strict storage readiness failed repository_id={} root={} db={}: storage db file is missing; run `frigg init` from {} or `frigg init --workspace-root {}` first",
                 repo.repository_id.0,
                 root.display(),
                 db_path.display(),
@@ -115,7 +112,7 @@ pub(crate) fn run_strict_startup_vector_readiness_gate_with_output(
         let storage = Storage::new(&db_path);
         if let Err(err) = storage.verify_runtime_readiness() {
             let err_message = format!(
-                "startup strict vector readiness failed repository_id={} root={} db={}: {err}",
+                "startup strict storage readiness failed repository_id={} root={} db={}: {err}",
                 repo.repository_id.0,
                 root.display(),
                 db_path.display()
@@ -134,61 +131,6 @@ pub(crate) fn run_strict_startup_vector_readiness_gate_with_output(
             )?;
             return Err(reported_io_error(err_message));
         }
-        let status = storage
-            .verify_vector_store(DEFAULT_VECTOR_DIMENSIONS)
-            .map_err(|err| {
-                io::Error::other(format!(
-                    "startup strict vector readiness failed repository_id={} root={} db={}: {err}",
-                    repo.repository_id.0,
-                    root.display(),
-                    db_path.display()
-                ))
-            });
-
-        let status = match status {
-            Ok(status) => status,
-            Err(err) => {
-                output.error_event(
-                    "startup",
-                    "failed",
-                    &[
-                        field("status", "failed"),
-                        field("repos", repositories.len()),
-                        field("repo", &repo.repository_id.0),
-                        field("db", db_path.display()),
-                        field("error", &err),
-                    ],
-                    Some(&root.display().to_string()),
-                )?;
-                return Err(reported_io_error(err.to_string()));
-            }
-        };
-
-        if status.backend != VectorStoreBackend::SqliteVec {
-            let err_message = format!(
-                "vector subsystem not ready: sqlite-vec backend unavailable (active backend: {})",
-                status.backend.as_str()
-            );
-            output.error_event(
-                "startup",
-                "failed",
-                &[
-                    field("status", "failed"),
-                    field("repos", repositories.len()),
-                    field("repo", &repo.repository_id.0),
-                    field("db", db_path.display()),
-                    field("error", &err_message),
-                ],
-                Some(&root.display().to_string()),
-            )?;
-            return Err(reported_io_error(format!(
-                "startup strict vector readiness failed repository_id={} root={} db={}: {err_message}",
-                repo.repository_id.0,
-                root.display(),
-                db_path.display()
-            )));
-        }
-
         output.progress_event(
             OutputLevel::Ok,
             "startup",
@@ -197,8 +139,6 @@ pub(crate) fn run_strict_startup_vector_readiness_gate_with_output(
                 field("status", "ok"),
                 field("repo", &repo.repository_id.0),
                 field("db", db_path.display()),
-                field("backend", status.backend.as_str()),
-                field("extension_version", &status.extension_version),
             ],
             Some(&root.display().to_string()),
         )?;
@@ -206,8 +146,7 @@ pub(crate) fn run_strict_startup_vector_readiness_gate_with_output(
             repository_id = %repo.repository_id.0,
             root = %root.display(),
             db = %db_path.display(),
-            extension_version = %status.extension_version,
-            "startup strict vector readiness passed"
+            "startup strict storage readiness passed"
         );
     }
 

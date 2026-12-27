@@ -281,7 +281,7 @@ fn index_repository_with_semantic_executor_and_dirty_paths(
         IndexProgressStatus::Starting,
     ));
     let manifest_store = ManifestStore::new(db_path);
-    manifest_store.initialize_for_index(semantic_runtime.enabled)?;
+    manifest_store.initialize()?;
     let storage = Storage::new(db_path);
     let mut storage_session = storage.open_session()?;
     on_progress(

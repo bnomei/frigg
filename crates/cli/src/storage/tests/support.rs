@@ -7,12 +7,9 @@ pub(super) use super::super::{
     CURRENT_SCHEMA_VERSION, DEFAULT_SQLITE_BUSY_TIMEOUT_MS, DEFAULT_VECTOR_DIMENSIONS,
     EntrypointSurfaceProjection, ManifestEntry, PathAnchorSketchProjection, PathRelationProjection,
     PathSurfaceTermProjection, PathWitnessProjection, REQUIRED_TABLES, RetrievalProjectionBundle,
-    RetrievalProjectionHeadRecord, SQLITE_VEC_REQUIRED_VERSION, SemanticChunkEmbeddingRecord,
-    Storage, SubtreeCoverageProjection, TestSubjectProjection, VECTOR_TABLE_NAME,
-    ensure_sqlite_vec_pinned_version,
-    initialize_vector_store_on_connection_with_detected_capability, open_connection,
-    reset_semantic_read_trace, snapshot_semantic_read_trace, sqlite_busy_timeout_ms_from_raw,
-    table_exists, verify_vector_store_on_connection_with_detected_capability,
+    RetrievalProjectionHeadRecord, SemanticChunkEmbeddingRecord, Storage,
+    SubtreeCoverageProjection, TestSubjectProjection, open_connection, reset_semantic_read_trace,
+    snapshot_semantic_read_trace, sqlite_busy_timeout_ms_from_raw, table_exists,
 };
 pub(super) use crate::domain::{FriggError, FriggResult, PathClass, SourceClass};
 pub(super) use rusqlite::Connection;
@@ -65,22 +62,6 @@ pub(super) fn explain_query_plan(conn: &Connection, query: &str) -> FriggResult<
 
 pub(super) fn cleanup_db(path: &Path) {
     let _ = fs::remove_file(path);
-}
-
-pub(super) fn create_sqlite_vec_like_table(
-    conn: &Connection,
-    dimensions: usize,
-) -> FriggResult<()> {
-    conn.execute_batch(&format!(
-        "CREATE TABLE {VECTOR_TABLE_NAME} (embedding float[{dimensions}] NOT NULL);"
-    ))
-    .map_err(|err| {
-        FriggError::Internal(format!(
-            "failed to seed sqlite-vec-like table for transition tests: {err}"
-        ))
-    })?;
-
-    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

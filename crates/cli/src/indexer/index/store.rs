@@ -42,15 +42,6 @@ impl ManifestStore {
             .upsert_repository(repository_id, root_path, display_name)
     }
 
-    /// Initializes storage for an index pass, skipping sqlite-vec when semantic work is disabled.
-    pub(crate) fn initialize_for_index(&self, semantic_enabled: bool) -> FriggResult<()> {
-        if semantic_enabled {
-            self.storage.initialize()
-        } else {
-            self.storage.initialize_without_vector_store()
-        }
-    }
-
     /// Persists one manifest snapshot for a repository.
     pub fn persist_snapshot_manifest(
         &self,

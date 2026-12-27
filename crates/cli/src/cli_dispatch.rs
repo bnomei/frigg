@@ -19,16 +19,15 @@ use crate::cli_args::{
     CacheAction, HiddenHookCli, HiddenHookCommand, HookEvent, expand_adopt_clients,
 };
 use crate::cli_runtime::{
-    CliOutput, OutputField, OutputLevel, StorageMaintenanceCommand, emit_index_plan_events,
-    emit_index_progress_event, field, resolve_command_config, resolve_startup_config,
-    resolve_watch_runtime_config, run_adopt_command_with_output, run_cache_load_command,
-    run_cache_make_command, run_context_summary_command, run_hash_command,
-    run_index_command_with_output, run_pretooluse_hook_command,
+    CliOutput, OutputField, OutputLevel, emit_index_plan_events, emit_index_progress_event, field,
+    resolve_command_config, resolve_startup_config, resolve_watch_runtime_config,
+    run_adopt_command_with_output, run_cache_load_command, run_cache_make_command,
+    run_context_summary_command, run_hash_command, run_index_command_with_output,
+    run_pretooluse_hook_command, run_prune_storage_command_with_output,
     run_semantic_runtime_startup_gate_with_output,
     run_semantic_runtime_startup_gate_with_stderr_prepare_output, run_stats_command,
     run_status_command, run_storage_init_command_with_output,
-    run_storage_maintenance_command_with_output,
-    run_strict_startup_vector_readiness_gate_with_output,
+    run_strict_startup_storage_readiness_gate_with_output,
 };
 use crate::http_runtime::{
     HttpRuntimeConfig, mcp_http_endpoint_url, resolve_http_runtime_config,
@@ -126,14 +125,6 @@ pub(super) async fn async_main(startup_trace_enabled: bool) -> Result<(), Box<dy
                 run_semantic_runtime_startup_gate_with_output(&config, &cli_output)?;
                 run_index_command_with_output(&config, changed, validate_embeddings, &cli_output)?
             }
-            Command::RepairStorage => {
-                let config = resolve_command_config(&cli, command.clone())?;
-                run_storage_maintenance_command_with_output(
-                    &config,
-                    StorageMaintenanceCommand::RepairSemanticVectorStore,
-                    &cli_output,
-                )?
-            }
             Command::Hash => run_hash_command()?,
             Command::Cache { action } => {
                 let config = resolve_command_config(&cli, command.clone())?;
@@ -150,11 +141,9 @@ pub(super) async fn async_main(startup_trace_enabled: bool) -> Result<(), Box<dy
                 keep_manifest_snapshots,
             } => {
                 let config = resolve_command_config(&cli, command.clone())?;
-                run_storage_maintenance_command_with_output(
+                run_prune_storage_command_with_output(
                     &config,
-                    StorageMaintenanceCommand::Prune {
-                        keep_manifest_snapshots,
-                    },
+                    keep_manifest_snapshots,
                     &cli_output,
                 )?
             }
@@ -195,7 +184,7 @@ pub(super) async fn async_main(startup_trace_enabled: bool) -> Result<(), Box<dy
         ],
         None,
     )?;
-    run_strict_startup_vector_readiness_gate_with_output(&config, &cli_output)?;
+    run_strict_startup_storage_readiness_gate_with_output(&config, &cli_output)?;
     startup_trace(startup_trace_enabled, "async_main: vector readiness passed");
     if transport_kind == RuntimeTransportKind::Stdio {
         run_semantic_runtime_startup_gate_with_stderr_prepare_output(&config, &cli_output)?;

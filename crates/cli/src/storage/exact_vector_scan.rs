@@ -19,8 +19,8 @@ use crate::domain::{FriggError, FriggResult};
 const LANES: usize = 8;
 
 /// Rows per block in the tie rule: at the cut-off, equal distances are kept from the earliest block
-/// first and, inside a block, from the latest row first. This reproduces what sqlite-vec returns
-/// for a freshly built index.
+/// first and, inside a block, from the latest row first. Frigg 0.11 and earlier returned ties in
+/// this order for a freshly built index.
 const TIE_BLOCK_ROWS: usize = 1_024;
 
 #[derive(Debug, Clone, Copy)]
@@ -222,7 +222,7 @@ pub(super) fn nearest_chunks(
 mod tests {
     use std::path::PathBuf;
 
-    use super::super::{Storage, VECTOR_TABLE_NAME, open_connection};
+    use super::super::{Storage, open_connection};
     use super::*;
 
     struct TestDb {
@@ -356,78 +356,5 @@ mod tests {
         db.insert("repo", "zero", &[0.0, 0.0]);
         let error = db.nearest(&[1.0, 0.0], 1).expect_err("zero vector fails");
         assert!(error.to_string().contains("'zero'"), "{error}");
-    }
-
-    /// Goes away together with sqlite-vec.
-    #[test]
-    fn returns_the_rows_and_distance_bits_of_the_vec0_table() {
-        let db = TestDb::new();
-        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
-        let mut random = move || {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            state
-        };
-        let mut vector = |dimensions: usize, scale: f32| {
-            (0..dimensions)
-                .map(|_| ((random() >> 40) as f32 / (1_u64 << 23) as f32 - 1.0) * scale)
-                .collect::<Vec<_>>()
-        };
-        let duplicated = vector(384, 1.0);
-        for index in 0..2_600_usize {
-            let embedding = match index % 5 {
-                0 | 1 => duplicated.clone(),
-                2 => vector(1_536, 40.0),
-                _ => vector(384, 0.01),
-            };
-            let chunk_id = format!("chunk-{:04}", (index * 1_709) % 2_600);
-            db.insert("repo", &chunk_id, &embedding);
-            let mut padded = embedding;
-            padded.resize(DEFAULT_VECTOR_DIMENSIONS, 0.0);
-            db.conn
-                .execute(
-                    &format!("INSERT INTO {VECTOR_TABLE_NAME} (embedding, repository_id, provider, model, language, chunk_id) VALUES (?1, 'repo', 'p', 'm', 'rust', ?2)"),
-                    (super::super::vector_store::encode_f32_vector(&padded), chunk_id),
-                )
-                .expect("vec0 row inserts");
-        }
-
-        for (query, limit) in [
-            (vector(384, 1.0), 96),
-            (vector(1_536, 1.0), 2_304),
-            (vector(384, 9.0), 4_096),
-            (duplicated.clone(), 7),
-            (duplicated.clone(), 700),
-        ] {
-            let mut padded = query.clone();
-            padded.resize(DEFAULT_VECTOR_DIMENSIONS, 0.0);
-            let mut expected = db
-                .conn
-                .prepare(&format!("SELECT chunk_id, distance FROM {VECTOR_TABLE_NAME} WHERE k = ?1 AND repository_id = 'repo' AND provider = 'p' AND model = 'm' AND embedding MATCH ?2"))
-                .expect("vec0 query prepares")
-                .query_map(
-                    (limit as i64, super::super::vector_store::encode_f32_vector(&padded)),
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, f32>(1)?)),
-                )
-                .expect("vec0 query runs")
-                .collect::<Result<Vec<_>, _>>()
-                .expect("vec0 rows decode");
-            expected.sort_by(|left, right| {
-                left.1
-                    .total_cmp(&right.1)
-                    .then_with(|| left.0.cmp(&right.0))
-            });
-            let bits = |rows: Vec<(String, f32)>| {
-                rows.into_iter()
-                    .map(|(id, distance)| (id, distance.to_bits()))
-                    .collect::<Vec<_>>()
-            };
-            assert_eq!(
-                bits(db.nearest(&query, limit).expect("scan succeeds")),
-                bits(expected),
-                "limit {limit}"
-            );
-        }
     }
 }

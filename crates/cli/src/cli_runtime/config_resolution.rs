@@ -52,7 +52,6 @@ pub(crate) fn resolve_command_config(
         | Command::Cache { .. }
         | Command::Context { .. }
         | Command::Init
-        | Command::RepairStorage
         | Command::PruneStorage { .. }
         | Command::Stats { .. }
         | Command::Status { .. } => resolve_base_config(cli, true, None),

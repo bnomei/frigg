@@ -583,9 +583,6 @@ fn archive_destination(root: &Path, archive_path: &str) -> io::Result<PathBuf> {
 }
 
 /// Rewrites every repository-scoped relational key for the destination checkout.
-///
-/// sqlite-vec partition keys cannot be updated in place, so the relational transaction commits
-/// first and the vector projection is then rebuilt from the validated semantic embedding rows.
 fn rebase_repository_partition(
     db_path: &Path,
     source_repository_id: &str,
@@ -634,7 +631,6 @@ fn rebase_repository_partition(
         return Err(io::Error::other("cache repository partition disappeared during load").into());
     }
     transaction.commit()?;
-    Storage::new(db_path).repair_semantic_vector_store()?;
     Ok(())
 }
 

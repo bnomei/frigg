@@ -4,7 +4,6 @@
 //! reporting.
 
 use super::*;
-use crate::storage::DEFAULT_VECTOR_DIMENSIONS;
 
 impl FriggMcpServer {
     fn response_freshness_cache_eligible(&self, workspaces: &[AttachedWorkspace]) -> bool {
@@ -694,17 +693,6 @@ impl FriggMcpServer {
                 let snapshot_id = freshness
                     .snapshot_id
                     .expect("ready semantic freshness should carry a snapshot id");
-                if let Err(err) = storage_reader.verify_vector_store(DEFAULT_VECTOR_DIMENSIONS) {
-                    return WorkspaceIndexComponentSummary {
-                        state: WorkspaceIndexComponentState::Error,
-                        reason: Some(err.to_string()),
-                        snapshot_id: Some(snapshot_id),
-                        compatible_snapshot_id: None,
-                        provider,
-                        model,
-                        artifact_count: None,
-                    };
-                }
                 WorkspaceIndexComponentSummary {
                     state: WorkspaceIndexComponentState::Ready,
                     reason: None,

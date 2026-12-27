@@ -171,7 +171,7 @@ fn semantic_indexing_local_provider_persists_local_model_rows_and_projects_short
 
     let health =
         storage.audit_semantic_embedding_partition("repo-001", "local", "all-MiniLM-L6-v2")?;
-    assert!(health.vector_consistent);
+    assert!(health.embeddings_valid);
     assert_eq!(
         health.covered_snapshot_id.as_deref(),
         Some(summary.snapshot_id.as_str())
@@ -969,7 +969,7 @@ fn semantic_indexing_repeated_changed_only_cycles_keep_live_corpus_bounded() -> 
         "openai",
         "text-embedding-3-small",
     )?;
-    assert!(baseline_health.vector_consistent);
+    assert!(baseline_health.embeddings_valid);
     assert_eq!(
         baseline_health.covered_snapshot_id.as_deref(),
         Some(first.snapshot_id.as_str())
@@ -1030,7 +1030,7 @@ fn semantic_indexing_repeated_changed_only_cycles_keep_live_corpus_bounded() -> 
             "openai",
             "text-embedding-3-small",
         )?;
-        assert!(health.vector_consistent);
+        assert!(health.embeddings_valid);
         assert_eq!(
             health.covered_snapshot_id.as_deref(),
             Some(summary.snapshot_id.as_str())

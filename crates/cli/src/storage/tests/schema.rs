@@ -1,4 +1,4 @@
-//! Regression tests for current storage schema initialization and sqlite-vec capability detection.
+//! Regression tests for current storage schema initialization and verification.
 
 use super::support::*;
 

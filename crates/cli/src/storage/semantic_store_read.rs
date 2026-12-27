@@ -18,7 +18,7 @@ use super::{
 use crate::storage::exact_vector_scan::nearest_chunks;
 use crate::storage::vector_store::decode_f32_vector;
 use crate::storage::{
-    SNAPSHOT_KIND_MANIFEST, SQLITE_VEC_MAX_KNN_LIMIT, SemanticChunkEmbeddingProjection,
+    MAX_SEMANTIC_VECTOR_MATCHES, SNAPSHOT_KIND_MANIFEST, SemanticChunkEmbeddingProjection,
     SemanticChunkEmbeddingRecord, SemanticChunkPayload, SemanticChunkPreview,
     SemanticChunkVectorMatch, SemanticHeadRecord, Storage, StorageSession, i64_to_u64,
 };
@@ -803,8 +803,10 @@ fn load_semantic_vector_topk_for_repository_snapshot_model_on_connection(
         return Ok(Vec::new());
     }
 
-    let capped_limit = limit.min(SQLITE_VEC_MAX_KNN_LIMIT);
-    let scan_limit = capped_limit.saturating_mul(4).min(SQLITE_VEC_MAX_KNN_LIMIT);
+    let capped_limit = limit.min(MAX_SEMANTIC_VECTOR_MATCHES);
+    let scan_limit = capped_limit
+        .saturating_mul(4)
+        .min(MAX_SEMANTIC_VECTOR_MATCHES);
     let mut matches = nearest_chunks(
         conn,
         repository_id,

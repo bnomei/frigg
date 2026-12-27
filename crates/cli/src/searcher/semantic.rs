@@ -20,7 +20,9 @@ use crate::embeddings::{
 };
 use crate::manifest_validation::latest_validated_manifest_snapshot;
 use crate::settings::{SemanticRuntimeCredentials, SemanticRuntimeProvider};
-use crate::storage::{DEFAULT_VECTOR_DIMENSIONS, Storage, resolve_provenance_db_path};
+use crate::storage::{
+    DEFAULT_VECTOR_DIMENSIONS, MAX_SEMANTIC_VECTOR_MATCHES, Storage, resolve_provenance_db_path,
+};
 use crate::workspace_ignores::{build_root_ignore_matcher, should_ignore_runtime_path};
 
 use super::candidates::normalize_repository_relative_path;
@@ -43,8 +45,6 @@ pub(super) trait SemanticRuntimeQueryEmbeddingExecutor: Sync {
         query: String,
     ) -> Pin<Box<dyn Future<Output = FriggResult<Vec<f32>>> + Send + 'a>>;
 }
-
-const SQLITE_VEC_KNN_MAX_K: usize = 4_096;
 
 #[derive(Debug, Default)]
 pub(super) struct RuntimeSemanticQueryEmbeddingExecutor {
@@ -299,7 +299,7 @@ pub(super) fn search_semantic_channel_hits(
         .max(HYBRID_SEMANTIC_CANDIDATE_POOL_MIN);
     let semantic_vector_query_limit = semantic_candidate_limit
         .saturating_mul(4)
-        .min(SQLITE_VEC_KNN_MAX_K);
+        .min(MAX_SEMANTIC_VECTOR_MATCHES);
     let mut repositories = searcher
         .repositories()
         .into_iter()

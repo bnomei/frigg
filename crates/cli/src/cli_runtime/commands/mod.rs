@@ -27,11 +27,11 @@ pub(crate) use precise::{
 pub(crate) use stats::run_stats_command;
 pub(crate) use status::run_status_command;
 pub(crate) use storage::{
-    StorageMaintenanceCommand, report_storage_failure, run_storage_init_command_with_output,
-    run_storage_maintenance_command_with_output,
+    report_storage_failure, run_prune_storage_command_with_output,
+    run_storage_init_command_with_output,
 };
 
 #[cfg(test)]
 pub(crate) use index::{run_index_command, run_index_command_with_embedding_validation};
 #[cfg(test)]
-pub(crate) use storage::{run_storage_init_command, run_storage_maintenance_command};
+pub(crate) use storage::{run_prune_storage_command, run_storage_init_command};

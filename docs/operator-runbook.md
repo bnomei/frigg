@@ -65,7 +65,7 @@ Curated embedding-model defaults and storage contract facts live on the MCP poli
 
 - URI: `frigg://policy/semantic-models.json` (`schema_id: frigg.policy.semantic_models.v1`)
 - Peer to language tiers at `frigg://policy/support-matrix.json` (do not confuse the two axes)
-- **models[]**: provider defaults, native dims, pad-to-projection (store width 1536), offline?, credential env, `reindex_on_change`, known limits
+- **models[]**: provider defaults, native dims, pad-to-projection (largest width 1536), offline?, credential env, `reindex_on_change`, known limits
 - **presets[]** (soft intent aliases only — EXP-code-presets C):
 
 | Preset id | Expands to | Notes |
@@ -128,22 +128,24 @@ Endpoint is **not** part of the storage key: two different URLs with the same mo
 
 After changing provider or model, run `frigg index` for a semantic pass.
 
-### Why the DB pads (and what “dimensions” mean)
+### What “dimensions” and “padding” mean
 
-Semantic vectors live in one sqlite-vec table with a **fixed** column width
-(`DEFAULT_VECTOR_DIMENSIONS` = **1536**): every row is `embedding float[1536]`.
+Semantic vectors are stored at the model's own width, in the ordinary table
+`semantic_chunk_embedding`. A search compares the query with every stored vector of the active
+model, so there is no separate vector index to repair. `frigg index --validate-embeddings` checks
+that every chunk has an embedding that can be compared.
 
 | Concept | Meaning |
 | --- | --- |
-| **Real / native dimensions** | What the model actually outputs (or Frigg requests from the API) **before** any store pad. Catalog field: `native_dimensions` on each model. **Never** the padded length. |
-| **Projection dimensions** | Store schema width (1536). Catalog field: top-level `projection_dimensions`. |
-| **Pad** | If native &lt; projection, Frigg zero-fills on write/query so the vector fits the table. `pad_to_projection: true` only then. Pad is **storage interoperability**, not a quality upgrade. |
+| **Real / native dimensions** | What the model actually outputs (or Frigg requests from the API). Catalog field: `native_dimensions` on each model. **Never** the padded length. |
+| **Projection dimensions** | Largest width Frigg stores, and the width of query vectors: `DEFAULT_VECTOR_DIMENSIONS` = **1536**. Catalog field: top-level `projection_dimensions`. Longer vectors are rejected. |
+| **Pad** | If native &lt; projection, the missing dimensions count as zeros when vectors are compared. `pad_to_projection: true` only then. This does not change the cosine and is **not** a quality upgrade. |
 
-**Why pad at all?** One vector index can hold multiple providers without a separate table per native width. Local MiniLM is 384-d; OpenAI-small is 1536-d. Without pad, short models could not share the fixed-width schema. Oversize vectors are rejected.
+**Vectors without a direction:** An embedding that contains only zeros cannot be compared with a query. Frigg refuses to store it, and the semantic pass fails with the name of the chunk.
 
-**Cosine / partitions:** Similarity is only meaningful **within** a `(repository_id, provider, model)` partition under matched pad policy. MiniLM-padded rows are not mixed with OpenAI rows in one head. Switching provider/model requires a semantic reindex (`frigg index`); partitions do not auto-heal.
+**Cosine / partitions:** Similarity is only meaningful **within** a `(repository_id, provider, model)` partition. MiniLM rows are not mixed with OpenAI rows in one head. Switching provider/model requires a semantic reindex (`frigg index`); partitions do not auto-heal.
 
-**Agent-facing JSON** (`frigg://policy/semantic-models.json`): model rows expose **real** `native_dimensions` only (e.g. MiniLM **384**). They do **not** report 1536 as the model size when the model is padded. Store width is only `projection_dimensions` + `pad_to_projection`.
+**Agent-facing JSON** (`frigg://policy/semantic-models.json`): model rows expose **real** `native_dimensions` only (e.g. MiniLM **384**). They do **not** report 1536 as the model size.
 
 ## Hybrid graph channel vs navigation graph
 

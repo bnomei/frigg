@@ -341,7 +341,7 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = false)]
         force: bool,
     },
-    /// Create or repair `.frigg/storage.sqlite3`.
+    /// Create `.frigg/storage.sqlite3`.
     ///
     /// Prepares Frigg's local database without scanning source files.
     Init,
@@ -354,15 +354,12 @@ pub(crate) enum Command {
         /// Recheck only files that changed since the last index.
         #[arg(long, default_value_t = false)]
         changed: bool,
-        /// Audit every semantic embedding against its sqlite-vec row after indexing.
+        /// Check after indexing that every semantic chunk has a usable embedding.
         ///
         /// This can be expensive for large repositories and is disabled by default.
         #[arg(long, default_value_t = false)]
         validate_embeddings: bool,
     },
-    /// Rebuild the derived sqlite-vec semantic projection from live semantic rows.
-    #[command(hide = true)]
-    RepairStorage,
     /// Print the CI cache fingerprint.
     ///
     /// Useful for CI cache keys; most local workflows do not need it.

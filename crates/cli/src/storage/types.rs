@@ -222,7 +222,7 @@ pub struct SemanticHeadRecord {
     pub last_refresh_reason: Option<String>,
 }
 
-/// Consistency summary for semantic rows, vectors, and retained manifest snapshots.
+/// Audit summary for semantic rows and retained manifest snapshots.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SemanticStorageHealth {
     pub repository_id: String,
@@ -231,13 +231,7 @@ pub struct SemanticStorageHealth {
     pub covered_snapshot_id: Option<String>,
     pub live_chunk_rows: usize,
     pub live_embedding_rows: usize,
-    pub live_vector_rows: usize,
     pub retained_manifest_snapshots: usize,
-    pub vector_consistent: bool,
-}
-
-/// Summary of storage invariant categories repaired during verification.
-#[derive(Debug, Default, Clone)]
-pub struct StorageInvariantRepairSummary {
-    pub repaired_categories: Vec<String>,
+    /// Whether every chunk has an embedding that the vector scan can compare.
+    pub embeddings_valid: bool,
 }

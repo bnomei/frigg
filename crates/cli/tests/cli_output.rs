@@ -275,8 +275,8 @@ fn storage_maintenance_commands_are_hidden_from_normal_help() {
     assert!(stdout.contains("index"));
     assert!(stdout.contains("serve"));
     assert!(
-        !stdout.contains("repair-storage"),
-        "repair-storage should stay hidden from normal help:\n{stdout}"
+        !stdout.contains("prune-storage"),
+        "prune-storage should stay hidden from normal help:\n{stdout}"
     );
     assert!(
         !stdout.contains("prune-storage"),

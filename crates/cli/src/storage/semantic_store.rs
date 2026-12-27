@@ -7,13 +7,12 @@ use crate::domain::{FriggError, FriggResult};
 
 use super::manifest_store::delete_snapshot_rows_in_transaction;
 use super::vector_store::{
-    initialize_vector_store_on_connection, semantic_chunk_embedding_record_order,
-    validate_semantic_chunk_embedding_record,
+    semantic_chunk_embedding_record_order, validate_semantic_chunk_embedding_record,
 };
 use super::{
-    DEFAULT_VECTOR_DIMENSIONS, SNAPSHOT_KIND_MANIFEST, SemanticChunkEmbeddingRecord,
-    SemanticStorageHealth, Storage, StorageSession, VECTOR_TABLE_NAME,
-    load_semantic_head_snapshot_ids_for_repository, load_snapshot_ids_for_repository_and_kind,
+    SNAPSHOT_KIND_MANIFEST, SemanticChunkEmbeddingRecord, SemanticStorageHealth, Storage,
+    StorageSession, load_semantic_head_snapshot_ids_for_repository,
+    load_snapshot_ids_for_repository_and_kind,
 };
 
 #[path = "semantic_store_read.rs"]
@@ -23,14 +22,11 @@ mod semantic_store_support;
 use semantic_store_support::{
     clear_live_semantic_corpus_for_repository_model, count_manifest_snapshots_for_repository,
     count_semantic_chunk_rows_for_repository_model,
-    count_semantic_embedding_rows_for_repository_model,
-    count_semantic_vector_rows_for_repository_model, delete_live_semantic_rows_for_paths,
-    delete_vector_rows_for_chunk_ids, insert_semantic_embeddings_for_records,
-    load_live_semantic_chunk_ids_for_paths,
+    count_semantic_embedding_rows_for_repository_model, delete_live_semantic_rows_for_paths,
+    every_semantic_chunk_has_a_valid_embedding, insert_semantic_embeddings_for_records,
     load_ready_semantic_head_for_repository_snapshot_model_on_connection,
-    load_semantic_head_for_repository_model_on_connection, rebuild_semantic_vector_rows,
-    semantic_vector_chunk_ids_match_embeddings_for_repository_model, sync_vector_partition_replace,
-    sync_vector_rows_insert, upsert_semantic_head, validate_semantic_target,
+    load_semantic_head_for_repository_model_on_connection, upsert_semantic_head,
+    validate_semantic_target,
 };
 
 impl Storage {
@@ -81,7 +77,7 @@ impl Storage {
         )
     }
 
-    /// Performs the explicit, potentially expensive membership audit for one semantic partition.
+    /// Performs the explicit, potentially expensive embedding audit for one semantic partition.
     ///
     /// Normal serving and workspace status paths must not call this; use it only from
     /// [`Storage::validate_embeddings`].
@@ -125,15 +121,9 @@ impl Storage {
             provider,
             model,
         )?;
-        let live_vector_rows =
-            count_semantic_vector_rows_for_repository_model(&conn, repository_id, provider, model)?;
-        let vector_consistent = live_embedding_rows == live_vector_rows
-            && semantic_vector_chunk_ids_match_embeddings_for_repository_model(
-                &conn,
-                repository_id,
-                provider,
-                model,
-            )?;
+        // Equal counts rule out embeddings whose chunk is gone.
+        let embeddings_valid = live_chunk_rows == live_embedding_rows
+            && every_semantic_chunk_has_a_valid_embedding(&conn, repository_id, provider, model)?;
         let retained_manifest_snapshots =
             count_manifest_snapshots_for_repository(&conn, repository_id)?;
 
@@ -146,35 +136,9 @@ impl Storage {
                 .map(|record| record.covered_snapshot_id.clone()),
             live_chunk_rows,
             live_embedding_rows,
-            live_vector_rows,
             retained_manifest_snapshots,
-            vector_consistent,
+            embeddings_valid,
         })
-    }
-
-    /// Lifecycle heal: drops and rebuilds the sqlite-vec table from live embedding rows.
-    pub fn repair_semantic_vector_store(&self) -> FriggResult<()> {
-        let mut conn = self.open_current_schema_connection()?;
-        let tx = conn.transaction().map_err(|err| {
-            FriggError::Internal(format!(
-                "failed to start semantic vector repair transaction: {err}"
-            ))
-        })?;
-        tx.execute_batch(&format!("DROP TABLE IF EXISTS {VECTOR_TABLE_NAME}"))
-            .map_err(|err| {
-                FriggError::Internal(format!(
-                    "failed to drop semantic vector table during repair: {err}"
-                ))
-            })?;
-        let _ = initialize_vector_store_on_connection(&tx, DEFAULT_VECTOR_DIMENSIONS)?;
-        rebuild_semantic_vector_rows(&tx)?;
-        tx.commit().map_err(|err| {
-            FriggError::Internal(format!(
-                "failed to commit semantic vector repair transaction: {err}"
-            ))
-        })?;
-
-        Ok(())
     }
 
     /// Prunes older manifest snapshots for a repository, keeping the newest `keep_latest` epochs.
@@ -284,7 +248,6 @@ fn replace_semantic_embeddings_for_repository_on_connection(
         validate_semantic_target(record, provider, model)?;
     }
 
-    let _ = initialize_vector_store_on_connection(conn, DEFAULT_VECTOR_DIMENSIONS)?;
     let tx = conn.transaction().map_err(|err| {
         FriggError::Internal(format!(
             "failed to start semantic embedding replace transaction for repository '{repository_id}' provider '{provider}' model '{model}': {err}"
@@ -312,7 +275,6 @@ fn replace_semantic_embeddings_for_repository_on_connection(
         live_chunk_count,
         Some("replace_full"),
     )?;
-    sync_vector_partition_replace(&tx, repository_id, provider, model, &ordered_records)?;
 
     tx.commit().map_err(|err| {
         FriggError::Internal(format!(
@@ -367,7 +329,6 @@ fn advance_semantic_embeddings_for_repository_on_connection(
         validate_semantic_target(record, provider, model)?;
     }
 
-    let _ = initialize_vector_store_on_connection(conn, DEFAULT_VECTOR_DIMENSIONS)?;
     let tx = conn.transaction().map_err(|err| {
         FriggError::Internal(format!(
             "failed to start semantic embedding advance transaction for repository '{repository_id}' provider '{provider}' model '{model}': {err}"
@@ -396,14 +357,6 @@ fn advance_semantic_embeddings_for_repository_on_connection(
         .collect::<Vec<_>>();
     removed_paths.sort();
     removed_paths.dedup();
-    let removed_chunk_ids = load_live_semantic_chunk_ids_for_paths(
-        &tx,
-        repository_id,
-        provider,
-        model,
-        &removed_paths,
-    )?;
-    delete_vector_rows_for_chunk_ids(&tx, repository_id, provider, model, &removed_chunk_ids)?;
     delete_live_semantic_rows_for_paths(&tx, repository_id, provider, model, &removed_paths)?;
 
     let mut ordered_records = records.to_vec();
@@ -416,7 +369,6 @@ fn advance_semantic_embeddings_for_repository_on_connection(
         model,
         &ordered_records,
     )?;
-    sync_vector_rows_insert(&tx, repository_id, provider, model, &ordered_records)?;
     let live_chunk_count =
         count_semantic_chunk_rows_for_repository_model(&tx, repository_id, provider, model)?;
     upsert_semantic_head(

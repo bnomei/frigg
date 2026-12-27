@@ -1547,7 +1547,7 @@ impl FriggMcpServer {
             move || -> FriggResult<WorkspaceStorageSummary> {
                 let db_path = ensure_provenance_db_parent_dir(&workspace.root)?;
                 let storage = Storage::new(&db_path);
-                storage.initialize_with_auto_repair()?;
+                storage.initialize()?;
                 Ok(FriggMcpServer::workspace_storage_summary(&workspace))
             }
         })

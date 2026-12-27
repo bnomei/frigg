@@ -386,13 +386,6 @@ pub(crate) fn human_init_complete_rows(fields: &[OutputField]) -> Vec<HumanRow> 
     rows
 }
 
-pub(crate) fn human_repair_complete_rows(fields: &[OutputField]) -> Vec<HumanRow> {
-    let mut rows = Vec::new();
-    push_field_row(&mut rows, fields, "repos", "repos");
-    push_field_row(&mut rows, fields, "repaired", "repaired");
-    rows
-}
-
 pub(crate) fn human_prune_complete_rows(fields: &[OutputField]) -> Vec<HumanRow> {
     let mut rows = Vec::new();
     push_field_row(&mut rows, fields, "repos", "repos");

@@ -1,11 +1,9 @@
-//! Embedding provider abstractions and readiness checks used by both indexing and runtime startup.
+//! Embedding provider abstractions used by both indexing and search.
 //! Keeping semantic transport concerns here lets the rest of the crate treat embeddings as a
 //! capability boundary instead of vendor-specific HTTP code.
 
-use crate::storage::{DEFAULT_VECTOR_DIMENSIONS, Storage};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 use std::time::Duration;
 use thiserror::Error;
 
@@ -24,8 +22,6 @@ pub enum EmbeddingProviderKind {
     Google,
     /// On-host fastembed provider backed by prepared local model artifacts.
     Local,
-    /// Vector-store readiness path (not a remote embedding wire format).
-    VectorStore,
 }
 
 impl EmbeddingProviderKind {
@@ -36,7 +32,6 @@ impl EmbeddingProviderKind {
             Self::OpenAiCompat => "openai_compat",
             Self::Google => "google",
             Self::Local => "local",
-            Self::VectorStore => "vector_store",
         }
     }
 }
@@ -188,66 +183,6 @@ pub struct EmbeddingResponse {
     pub vectors: Vec<EmbeddingVector>,
     pub trace_id: Option<String>,
     pub usage: Option<EmbeddingUsage>,
-}
-
-/// Vector backend health summary used to decide whether semantic storage can participate in the
-/// broader retrieval pipeline.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VectorStoreReadiness {
-    pub backend: String,
-    pub extension_version: String,
-    pub table_name: String,
-    pub expected_dimensions: usize,
-}
-
-/// Verifies that the configured SQLite/vector backend can support semantic storage before indexing
-/// or search depend on it.
-pub fn verify_vector_store_readiness(
-    db_path: impl AsRef<Path>,
-    expected_dimensions: Option<usize>,
-    trace_id: Option<String>,
-) -> EmbeddingResult<VectorStoreReadiness> {
-    let storage = Storage::new(db_path.as_ref());
-    let status = storage
-        .verify_vector_store(expected_dimensions.unwrap_or(DEFAULT_VECTOR_DIMENSIONS))
-        .map_err(|error| {
-            EmbeddingError::Transport(TransportFailure::non_retryable(
-                EmbeddingProviderKind::VectorStore,
-                "vector_store_verify",
-                error.to_string(),
-                trace_id,
-            ))
-        })?;
-
-    Ok(VectorStoreReadiness {
-        backend: status.backend.as_str().to_string(),
-        extension_version: status.extension_version,
-        table_name: status.table_name,
-        expected_dimensions: status.expected_dimensions,
-    })
-}
-
-/// Verifies sqlite-vec is the active vector backend before semantic indexing proceeds.
-pub fn verify_sqlite_vec_readiness(
-    db_path: impl AsRef<Path>,
-    expected_dimensions: Option<usize>,
-    trace_id: Option<String>,
-) -> EmbeddingResult<VectorStoreReadiness> {
-    let readiness = verify_vector_store_readiness(db_path, expected_dimensions, trace_id.clone())?;
-
-    if readiness.backend != "sqlite_vec" {
-        return Err(EmbeddingError::Transport(TransportFailure::non_retryable(
-            EmbeddingProviderKind::VectorStore,
-            "vector_store_verify_sqlite_vec",
-            format!(
-                "vector subsystem not ready: sqlite-vec backend unavailable (active backend: {})",
-                readiness.backend
-            ),
-            trace_id,
-        )));
-    }
-
-    Ok(readiness)
 }
 
 /// Whether an embedding failure should be retried by transport helpers.

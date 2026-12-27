@@ -17,9 +17,7 @@ use crate::indexer::{
 };
 use crate::languages::semantic_chunk_language_for_path;
 use crate::settings::SemanticRuntimeConfig;
-use crate::storage::{
-    DEFAULT_VECTOR_DIMENSIONS, ManifestEntry, RepositoryManifestSnapshot, Storage,
-};
+use crate::storage::{ManifestEntry, RepositoryManifestSnapshot, Storage};
 
 #[cfg(test)]
 pub(crate) fn system_time_to_unix_nanos(system_time: SystemTime) -> Option<u64> {
@@ -622,10 +620,6 @@ where
         model,
     };
 
-    // This is deliberately a schema/availability probe, not the exact embedding-to-vector
-    // membership audit. The latter is reserved for `frigg index --validate-embeddings`.
-    storage.verify_vector_store(DEFAULT_VECTOR_DIMENSIONS)?;
-
     let has_semantic_eligible_entries = snapshot.entries.iter().any(|entry| {
         let path = Path::new(&entry.path);
         !should_ignore_path(path) && semantic_chunk_language_for_path(path).is_some()
@@ -668,7 +662,7 @@ mod tests {
     use super::*;
     use crate::indexer::ManifestDiagnosticKind;
     use crate::settings::{SemanticRuntimeConfig, SemanticRuntimeProvider};
-    use crate::storage::{SemanticChunkEmbeddingRecord, VECTOR_TABLE_NAME};
+    use crate::storage::SemanticChunkEmbeddingRecord;
     use std::fs;
 
     fn temp_workspace_root(test_name: &str) -> PathBuf {
@@ -1210,8 +1204,8 @@ mod tests {
     }
 
     #[test]
-    fn repository_freshness_status_does_not_audit_vector_membership() -> FriggResult<()> {
-        let workspace_root = temp_workspace_root("repository-freshness-vector-drift");
+    fn repository_freshness_status_does_not_audit_embeddings() -> FriggResult<()> {
+        let workspace_root = temp_workspace_root("repository-freshness-missing-embedding");
         fs::create_dir_all(&workspace_root)
             .expect("manifest-validation workspace root should be creatable");
         let file_path = workspace_root.join("src.rs");
@@ -1243,76 +1237,26 @@ mod tests {
 
         let conn = rusqlite::Connection::open(&db_path).map_err(|err| {
             FriggError::Internal(format!(
-                "failed to open semantic vector corruption fixture db: {err}"
+                "failed to open missing-embedding fixture db: {err}"
             ))
         })?;
         conn.execute(
-            &format!(
-                "DELETE FROM {VECTOR_TABLE_NAME} WHERE repository_id = ?1 AND provider = ?2 AND model = ?3 AND chunk_id = ?4"
-            ),
-            (repository_id, "openai", "text-embedding-3-small", "chunk-b"),
+            "DELETE FROM semantic_chunk_embedding WHERE chunk_id = 'chunk-b'",
+            [],
         )
         .map_err(|err| {
             FriggError::Internal(format!(
-                "failed to corrupt semantic vector partition for freshness test: {err}"
-            ))
-        })?;
-        conn.execute(
-            &format!(
-                r#"
-                INSERT INTO {VECTOR_TABLE_NAME} (
-                    embedding,
-                    repository_id,
-                    provider,
-                    model,
-                    language,
-                    chunk_id
-                )
-                SELECT
-                    embedding,
-                    repository_id,
-                    provider,
-                    model,
-                    language,
-                    ?5
-                FROM {VECTOR_TABLE_NAME}
-                WHERE repository_id = ?1
-                  AND provider = ?2
-                  AND model = ?3
-                  AND chunk_id = ?4
-                "#
-            ),
-            (
-                repository_id,
-                "openai",
-                "text-embedding-3-small",
-                "chunk-a",
-                "chunk-orphan",
-            ),
-        )
-        .map_err(|err| {
-            FriggError::Internal(format!(
-                "failed to seed equal-count orphan semantic vector for freshness test: {err}"
+                "failed to delete an embedding for freshness test: {err}"
             ))
         })?;
         drop(conn);
 
-        assert!(
-            storage.has_semantic_embeddings_for_repository_snapshot_model(
-                repository_id,
-                snapshot_id,
-                "openai",
-                "text-embedding-3-small",
-            )?,
-            "fixture should retain embedding rows while vector partition drifts"
-        );
         let health = storage.audit_semantic_embedding_partition(
             repository_id,
             "openai",
             "text-embedding-3-small",
         )?;
-        assert_eq!(health.live_embedding_rows, health.live_vector_rows);
-        assert!(!health.vector_consistent);
+        assert!(!health.embeddings_valid);
 
         let status = repository_freshness_status(
             &storage,
@@ -1331,7 +1275,7 @@ mod tests {
         assert_eq!(
             status.semantic,
             RepositorySemanticFreshness::Ready,
-            "runtime freshness must not run the explicit embedding membership audit"
+            "runtime freshness must not run the explicit embedding audit"
         );
         assert!(!status.should_refresh_watch());
 

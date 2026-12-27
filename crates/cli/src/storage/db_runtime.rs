@@ -1,7 +1,6 @@
 //! SQLite connection helpers, manifest loaders, and schema compatibility checks.
 //!
-//! Opens connections with sqlite-vec registration and busy-timeout policy; rejects stale schema
-//! versions so callers rebuild regenerable index state instead of migrating in place.
+//! Opens connections with a shared busy-timeout policy; rejects stale schema versions so callers rebuild regenerable index state instead of migrating in place.
 
 #[cfg(test)]
 use std::cell::RefCell;
@@ -11,9 +10,6 @@ use std::time::Duration;
 use crate::domain::{FriggError, FriggResult};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction};
 
-use super::vector_store::{
-    ensure_sqlite_vec_auto_extension_registered, ensure_sqlite_vec_registration_readiness,
-};
 use super::{
     ManifestEntry, ManifestMetadataEntry, RepositoryManifestMetadataSnapshot,
     RepositoryManifestSnapshot, SNAPSHOT_KIND_MANIFEST,
@@ -226,7 +222,6 @@ fn validate_existing_db_file(path: &Path) -> FriggResult<()> {
 fn open_connection_with_flags(path: &Path, flags: OpenFlags) -> FriggResult<Connection> {
     #[cfg(test)]
     record_semantic_open_connection();
-    ensure_sqlite_vec_auto_extension_registered()?;
     let conn = Connection::open_with_flags(path, flags).map_err(|err| {
         FriggError::Internal(format!(
             "failed to open sqlite db '{}': {err}",
@@ -249,7 +244,6 @@ fn open_connection_with_flags(path: &Path, flags: OpenFlags) -> FriggResult<Conn
             "failed to configure sqlite connection pragmas: {err}"
         ))
     })?;
-    ensure_sqlite_vec_registration_readiness(&conn)?;
     Ok(conn)
 }
 

@@ -103,12 +103,6 @@ pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
       PRIMARY KEY (repository_id, provider, model, chunk_id)
     );
 
-    CREATE INDEX IF NOT EXISTS idx_semantic_chunk_embedding_repo_model_snapshot_chunk
-    ON semantic_chunk_embedding (repository_id, provider, model, snapshot_id, chunk_id);
-
-    CREATE INDEX IF NOT EXISTS idx_semantic_chunk_embedding_repo_snapshot_model_chunk
-    ON semantic_chunk_embedding (repository_id, snapshot_id, provider, model, chunk_id);
-
     CREATE TABLE IF NOT EXISTS path_witness_projection (
       repository_id TEXT NOT NULL REFERENCES repository(repository_id) ON DELETE CASCADE,
       snapshot_id TEXT NOT NULL REFERENCES snapshot(snapshot_id) ON DELETE CASCADE,

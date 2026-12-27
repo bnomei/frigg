@@ -1,4 +1,4 @@
-//! CLI storage bootstrap and maintenance commands for init, repair, and prune.
+//! CLI storage commands for init and prune.
 //!
 //! `init` may also run synchronous precise-artifact generation when configured SCIP generators
 //! are needed but their workspace artifacts are still missing.
@@ -12,19 +12,11 @@ use frigg::storage::Storage;
 
 use frigg::mcp::FriggMcpServer;
 
-use super::super::storage_auto_heal::initialize_storage_with_auto_repair;
 use super::{CliPreciseGenerationCounters, precise_counter_fields, run_cli_precise_generation};
 use crate::cli_runtime::storage_paths::{
     ensure_storage_db_path_for_write, resolve_storage_db_path,
 };
 use crate::cli_runtime::{CliOutput, OutputLevel, field, format_output_event_line, reported_error};
-
-/// Hidden storage maintenance operations invoked by repair and prune subcommands.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum StorageMaintenanceCommand {
-    RepairSemanticVectorStore,
-    Prune { keep_manifest_snapshots: usize },
-}
 
 fn storage_failure_next_step(command_name: &str, error: &str, db_path: &Path) -> String {
     if error.contains("storage db file is missing") {
@@ -48,22 +40,6 @@ fn storage_failure_next_step(command_name: &str, error: &str, db_path: &Path) ->
         );
     }
 
-    if error.contains("legacy non-sqlite-vec schema")
-        || error.contains("vector table schema mismatch")
-        || error.contains("missing vector table")
-    {
-        if command_name == "repair-storage" {
-            return format!(
-                "`frigg repair-storage` could not rebuild vector storage; delete {} and run `frigg index`",
-                db_path.display()
-            );
-        }
-        return format!(
-            "rerun `frigg init` or `frigg index`; if repair fails, delete {} and run `frigg index`",
-            db_path.display()
-        );
-    }
-
     if error.contains("storage schema is incompatible")
         || error.contains("schema version mismatch")
         || error.contains("missing required table")
@@ -74,15 +50,11 @@ fn storage_failure_next_step(command_name: &str, error: &str, db_path: &Path) ->
         );
     }
 
-    if error.contains("semantic_vector_partition_in_sync") {
-        if command_name == "repair-storage" {
-            return format!(
-                "`frigg repair-storage` could not restore invariants; delete {} and run `frigg index`",
-                db_path.display()
-            );
-        }
-        return "rerun `frigg init` or `frigg index`; if it still fails, delete the storage DB and run `frigg index`"
-            .to_owned();
+    if error.contains("semantic_chunks_have_valid_embeddings") {
+        return format!(
+            "delete {} and run `frigg index` to embed every chunk again",
+            db_path.display()
+        );
     }
 
     if error.contains("readonly")
@@ -188,40 +160,22 @@ pub(crate) fn run_storage_init_command_with_output(
         let db_path = ensure_storage_db_path_for_write(root, command_name)?;
         let storage = Storage::new(&db_path);
 
-        let repaired_categories = match initialize_storage_with_auto_repair(&storage) {
-            Ok(categories) => categories,
-            Err(err) => {
-                report_storage_failure(
-                    output,
-                    command_name,
-                    repositories.len(),
-                    &repo.repository_id.0,
-                    root,
-                    &db_path,
-                    &err,
-                )?;
-                return Err(reported_error(format!(
-                    "{command_name} failed for repository_id={} root={} db={}: {err}",
-                    repo.repository_id.0,
-                    root.display(),
-                    db_path.display()
-                )));
-            }
-        };
-        if !repaired_categories.is_empty() {
-            output.progress_event(
-                OutputLevel::Warn,
-                "storage",
-                "auto_repair",
-                &[
-                    field("status", "ok"),
-                    field("command", command_name),
-                    field("repo", &repo.repository_id.0),
-                    field("repaired", repaired_categories.join(",")),
-                    field("db", db_path.display()),
-                ],
-                Some(&root.display().to_string()),
+        if let Err(err) = storage.initialize() {
+            report_storage_failure(
+                output,
+                command_name,
+                repositories.len(),
+                &repo.repository_id.0,
+                root,
+                &db_path,
+                &err,
             )?;
+            return Err(reported_error(format!(
+                "{command_name} failed for repository_id={} root={} db={}: {err}",
+                repo.repository_id.0,
+                root.display(),
+                db_path.display()
+            )));
         }
 
         let precise_counters = run_cli_precise_generation(
@@ -263,41 +217,31 @@ pub(crate) fn run_storage_init_command_with_output(
 }
 
 #[cfg(test)]
-pub(crate) fn run_storage_maintenance_command(
+pub(crate) fn run_prune_storage_command(
     config: &FriggConfig,
-    command: StorageMaintenanceCommand,
+    keep_manifest_snapshots: usize,
 ) -> Result<(), Box<dyn Error>> {
-    run_storage_maintenance_command_with_output(config, command, &CliOutput::normal())
+    run_prune_storage_command_with_output(config, keep_manifest_snapshots, &CliOutput::normal())
 }
 
-/// Runs hidden repair or prune maintenance across configured workspace roots.
-pub(crate) fn run_storage_maintenance_command_with_output(
+/// Prunes retained manifest snapshots across configured workspace roots.
+pub(crate) fn run_prune_storage_command_with_output(
     config: &FriggConfig,
-    command: StorageMaintenanceCommand,
+    keep_manifest_snapshots: usize,
     output: &CliOutput,
 ) -> Result<(), Box<dyn Error>> {
     let repositories = config.repositories();
-    let command_name = match command {
-        StorageMaintenanceCommand::RepairSemanticVectorStore => "repair-storage",
-        StorageMaintenanceCommand::Prune { .. } => "prune-storage",
-    };
-    let mut total_repaired = 0usize;
+    let command_name = "prune-storage";
     let mut total_manifest_snapshots_deleted = 0usize;
-    let mut start_fields = vec![
-        field("status", "starting"),
-        field("repos", repositories.len()),
-    ];
-    if let StorageMaintenanceCommand::Prune {
-        keep_manifest_snapshots,
-    } = command
-    {
-        start_fields.push(field("keep_manifest_snapshots", keep_manifest_snapshots));
-    }
     output.progress_event(
         OutputLevel::Info,
         command_name,
         "start",
-        &start_fields,
+        &[
+            field("status", "starting"),
+            field("repos", repositories.len()),
+            field("keep_manifest_snapshots", keep_manifest_snapshots),
+        ],
         None,
     )?;
 
@@ -349,154 +293,78 @@ pub(crate) fn run_storage_maintenance_command_with_output(
             )));
         }
 
-        match command {
-            StorageMaintenanceCommand::RepairSemanticVectorStore => {
-                if let Err(err) = storage.repair_semantic_vector_store() {
-                    report_storage_failure(
-                        output,
-                        command_name,
-                        repositories.len(),
-                        &repo.repository_id.0,
-                        root,
-                        &db_path,
-                        &err,
-                    )?;
-                    return Err(reported_error(format!(
-                        "{command_name} failed for repository_id={} root={} db={}: {err}",
-                        repo.repository_id.0,
-                        root.display(),
-                        db_path.display()
-                    )));
-                }
-
-                if let Err(err) = storage.verify_runtime_readiness() {
-                    report_storage_failure(
-                        output,
-                        command_name,
-                        repositories.len(),
-                        &repo.repository_id.0,
-                        root,
-                        &db_path,
-                        &err,
-                    )?;
-                    return Err(reported_error(format!(
-                        "{command_name} failed for repository_id={} root={} db={}: {err}",
-                        repo.repository_id.0,
-                        root.display(),
-                        db_path.display()
-                    )));
-                }
-
-                total_repaired += 1;
-                output.progress_event(
-                    OutputLevel::Ok,
+        let deleted_manifest_snapshots = match storage
+            .prune_repository_snapshots(&repo.repository_id.0, keep_manifest_snapshots)
+        {
+            Ok(deleted) => deleted,
+            Err(err) => {
+                report_storage_failure(
+                    output,
                     command_name,
-                    "repo",
-                    &[
-                        field("status", "ok"),
-                        field("repo", &repo.repository_id.0),
-                        field("repaired", "semantic_vector_store"),
-                        field("db", db_path.display()),
-                    ],
-                    Some(&root.display().to_string()),
+                    repositories.len(),
+                    &repo.repository_id.0,
+                    root,
+                    &db_path,
+                    &err,
                 )?;
+                return Err(reported_error(format!(
+                    "{command_name} failed for repository_id={} root={} db={}: {err}",
+                    repo.repository_id.0,
+                    root.display(),
+                    db_path.display()
+                )));
             }
-            StorageMaintenanceCommand::Prune {
-                keep_manifest_snapshots,
-            } => {
-                let deleted_manifest_snapshots = match storage
-                    .prune_repository_snapshots(&repo.repository_id.0, keep_manifest_snapshots)
-                {
-                    Ok(deleted) => deleted,
-                    Err(err) => {
-                        report_storage_failure(
-                            output,
-                            command_name,
-                            repositories.len(),
-                            &repo.repository_id.0,
-                            root,
-                            &db_path,
-                            &err,
-                        )?;
-                        return Err(reported_error(format!(
-                            "{command_name} failed for repository_id={} root={} db={}: {err}",
-                            repo.repository_id.0,
-                            root.display(),
-                            db_path.display()
-                        )));
-                    }
-                };
+        };
 
-                if let Err(err) = storage.verify_relational_schema() {
-                    report_storage_failure(
-                        output,
-                        command_name,
-                        repositories.len(),
-                        &repo.repository_id.0,
-                        root,
-                        &db_path,
-                        &err,
-                    )?;
-                    return Err(reported_error(format!(
-                        "{command_name} failed for repository_id={} root={} db={}: {err}",
-                        repo.repository_id.0,
-                        root.display(),
-                        db_path.display()
-                    )));
-                }
-
-                total_manifest_snapshots_deleted += deleted_manifest_snapshots;
-                output.progress_event(
-                    OutputLevel::Ok,
-                    command_name,
-                    "repo",
-                    &[
-                        field("status", "ok"),
-                        field("repo", &repo.repository_id.0),
-                        field("keep_manifest_snapshots", keep_manifest_snapshots),
-                        field("manifest_snapshots_deleted", deleted_manifest_snapshots),
-                        field("db", db_path.display()),
-                    ],
-                    Some(&root.display().to_string()),
-                )?;
-            }
+        if let Err(err) = storage.verify_runtime_readiness() {
+            report_storage_failure(
+                output,
+                command_name,
+                repositories.len(),
+                &repo.repository_id.0,
+                root,
+                &db_path,
+                &err,
+            )?;
+            return Err(reported_error(format!(
+                "{command_name} failed for repository_id={} root={} db={}: {err}",
+                repo.repository_id.0,
+                root.display(),
+                db_path.display()
+            )));
         }
+
+        total_manifest_snapshots_deleted += deleted_manifest_snapshots;
+        output.progress_event(
+            OutputLevel::Ok,
+            command_name,
+            "repo",
+            &[
+                field("status", "ok"),
+                field("repo", &repo.repository_id.0),
+                field("keep_manifest_snapshots", keep_manifest_snapshots),
+                field("manifest_snapshots_deleted", deleted_manifest_snapshots),
+                field("db", db_path.display()),
+            ],
+            Some(&root.display().to_string()),
+        )?;
     }
 
-    match command {
-        StorageMaintenanceCommand::RepairSemanticVectorStore => {
-            output.summary_event(
-                OutputLevel::Ok,
-                command_name,
-                "complete",
-                &[
-                    field("status", "ok"),
-                    field("repos", repositories.len()),
-                    field("repaired", total_repaired),
-                ],
-                None,
-            )?;
-        }
-        StorageMaintenanceCommand::Prune {
-            keep_manifest_snapshots,
-        } => {
-            output.summary_event(
-                OutputLevel::Ok,
-                command_name,
-                "complete",
-                &[
-                    field("status", "ok"),
-                    field("repos", repositories.len()),
-                    field("keep_manifest_snapshots", keep_manifest_snapshots),
-                    field(
-                        "manifest_snapshots_deleted",
-                        total_manifest_snapshots_deleted,
-                    ),
-                ],
-                None,
-            )?;
-        }
-    }
+    output.summary_event(
+        OutputLevel::Ok,
+        command_name,
+        "complete",
+        &[
+            field("status", "ok"),
+            field("repos", repositories.len()),
+            field("keep_manifest_snapshots", keep_manifest_snapshots),
+            field(
+                "manifest_snapshots_deleted",
+                total_manifest_snapshots_deleted,
+            ),
+        ],
+        None,
+    )?;
 
     Ok(())
 }
