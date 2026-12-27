@@ -1,8 +1,9 @@
-//! Tree-sitter structural queries, syntax-tree inspection, and generated follow-up suggestions.
+//! Structural queries, syntax-tree inspection, and generated follow-up suggestions.
 //!
 //! Runs capture-based structural searches and emits low-noise follow-up query hints that MCP
 //! structural tools and indexer diagnostics can replay without re-parsing sources.
 
+use super::syntax::{SyntaxNode, SyntaxQuery, SyntaxTree};
 use super::*;
 use crate::domain::model::{
     GeneratedStructuralFollowUp, GeneratedStructuralFollowUpBasis,
@@ -49,11 +50,11 @@ struct StructuralFollowUpContext<'a> {
 
 struct StructuralQueryCaptureNode<'tree> {
     name: String,
-    node: Node<'tree>,
+    node: SyntaxNode<'tree>,
     item: StructuralQueryCapture,
 }
 
-/// Runs a tree-sitter structural query and returns capture-oriented matches.
+/// Runs a structural query and returns capture-oriented matches.
 pub fn search_structural_in_source(
     language: SymbolLanguage,
     path: &Path,
@@ -256,8 +257,8 @@ pub fn generated_follow_up_structural_at_location_in_source(
     column: usize,
     repository_id: &str,
 ) -> FriggResult<Vec<GeneratedStructuralFollowUp>> {
-    let tree = parse_tree_for_source(language, path, source, "structural follow-up synthesis")?;
-    let root = tree.root_node();
+    let tree = SyntaxTree::parse(language, path, source, "structural follow-up synthesis")?;
+    let root = tree.root();
     let offset = byte_offset_for_line_column(source, line, column).ok_or_else(|| {
         FriggError::InvalidInput(format!(
             "location {line}:{column} is outside file {}",
@@ -289,21 +290,12 @@ fn search_structural_matches_in_source(
         ));
     }
 
-    let compiled_query = compile_structural_query(language, path, query)?;
-    let tree = parse_tree_for_source(language, path, source, "structural search")?;
-    let mut cursor = QueryCursor::new();
+    let compiled_query = SyntaxQuery::compile(language, path, query)?;
+    let tree = SyntaxTree::parse(language, path, source, "structural search")?;
     let mut matches = Vec::new();
     match result_mode {
         StructuralQueryResultMode::Captures => {
-            let capture_names = compiled_query.capture_names();
-            let mut captures =
-                cursor.captures(&compiled_query, tree.root_node(), source.as_bytes());
-            while let Some((query_match, capture_index)) = captures.next() {
-                let capture = query_match.captures[*capture_index];
-                let capture_name = capture_names
-                    .get(capture.index as usize)
-                    .cloned()
-                    .unwrap_or(GENERATED_STRUCTURAL_CAPTURE_NAME);
+            for (capture_name, node) in compiled_query.captures(&tree, source)? {
                 let follow_up_structural = follow_up_context
                     .as_ref()
                     .map(|context| {
@@ -311,7 +303,7 @@ fn search_structural_matches_in_source(
                             language,
                             context.display_path,
                             context.repository_id,
-                            capture.node,
+                            node,
                         )
                     })
                     .unwrap_or_default();
@@ -319,7 +311,7 @@ fn search_structural_matches_in_source(
                     source,
                     path,
                     capture_name,
-                    capture.node,
+                    node,
                     follow_up_structural,
                 ) else {
                     continue;
@@ -328,19 +320,11 @@ fn search_structural_matches_in_source(
             }
         }
         StructuralQueryResultMode::Matches => {
-            let capture_names = compiled_query.capture_names();
-            let mut query_matches =
-                cursor.matches(&compiled_query, tree.root_node(), source.as_bytes());
-            while let Some(query_match) = query_matches.next() {
+            for query_match in compiled_query.matches(&tree, source)? {
                 let mut capture_nodes = query_match
-                    .captures
-                    .iter()
-                    .filter_map(|capture| {
-                        let capture_name = capture_names
-                            .get(capture.index as usize)
-                            .cloned()
-                            .unwrap_or(GENERATED_STRUCTURAL_CAPTURE_NAME);
-                        structural_query_capture_node(source, capture_name, capture.node)
+                    .into_iter()
+                    .filter_map(|(capture_name, node)| {
+                        structural_query_capture_node(source, capture_name, node)
                     })
                     .collect::<SmallVec<[StructuralQueryCaptureNode<'_>; 8]>>();
                 if capture_nodes.is_empty() {
@@ -392,8 +376,8 @@ fn inspect_syntax_tree_internal(
 ) -> FriggResult<(SyntaxTreeInspection, Vec<GeneratedStructuralFollowUp>)> {
     validate_syntax_tree_inspection_request(line, column)?;
 
-    let tree = parse_tree_for_source(language, path, source, "syntax inspection")?;
-    let root = tree.root_node();
+    let tree = SyntaxTree::parse(language, path, source, "syntax inspection")?;
+    let root = tree.root();
     let (raw_focus_node, focus_node) = match (line, column) {
         (Some(line), Some(column)) => {
             let offset = byte_offset_for_line_column(source, line, column).ok_or_else(|| {
@@ -452,40 +436,11 @@ fn validate_syntax_tree_inspection_request(
     Ok(())
 }
 
-fn compile_structural_query(
-    language: SymbolLanguage,
-    path: &Path,
-    query: &str,
-) -> FriggResult<Query> {
-    let ts_language = tree_sitter_language_for_path(language, path);
-    Query::new(&ts_language, query).map_err(|error| {
-        FriggError::InvalidInput(format!(
-            "invalid structural query for {}: {error}",
-            language.as_str()
-        ))
-    })
-}
-
-fn parse_tree_for_source(
-    language: SymbolLanguage,
-    path: &Path,
-    source: &str,
-    operation: &str,
-) -> FriggResult<Tree> {
-    let mut parser = parser_for_path(language, path)?;
-    parser.parse(source, None).ok_or_else(|| {
-        FriggError::Internal(format!(
-            "failed to parse source for {operation}: {}",
-            path.display()
-        ))
-    })
-}
-
 fn build_syntax_tree_inspection(
     language: SymbolLanguage,
     source: &str,
-    focus_node: Node<'_>,
-    raw_focus_node: Option<Node<'_>>,
+    focus_node: SyntaxNode<'_>,
+    raw_focus_node: Option<SyntaxNode<'_>>,
     max_ancestors: usize,
     max_children: usize,
 ) -> SyntaxTreeInspection {
@@ -500,8 +455,7 @@ fn build_syntax_tree_inspection(
     }
 
     let mut children = SmallVec::<[SyntaxTreeInspectionNode; 8]>::new();
-    let mut child_cursor = focus_node.walk();
-    for child in focus_node.children(&mut child_cursor) {
+    for child in focus_node.children() {
         children.push(syntax_tree_inspection_node(source, child));
         if children.len() >= max_children {
             break;
@@ -520,11 +474,10 @@ fn build_syntax_tree_inspection(
 fn structural_query_capture_node<'tree>(
     source: &str,
     capture_name: &str,
-    node: Node<'tree>,
+    node: SyntaxNode<'tree>,
 ) -> Option<StructuralQueryCaptureNode<'tree>> {
-    let span = source_span(node);
-    let start_byte = node.start_byte();
-    let end_byte = node.end_byte();
+    let span = node.span();
+    let (start_byte, end_byte) = (span.start_byte, span.end_byte);
     let excerpt = if start_byte <= end_byte && end_byte <= source.len() {
         String::from_utf8_lossy(&source.as_bytes()[start_byte..end_byte])
             .trim()
@@ -550,7 +503,7 @@ fn structural_query_capture_row(
     source: &str,
     path: &Path,
     capture_name: &str,
-    node: Node<'_>,
+    node: SyntaxNode<'_>,
     follow_up_structural: Vec<GeneratedStructuralFollowUp>,
 ) -> Option<StructuralQueryMatch> {
     let capture = structural_query_capture_node(source, capture_name, node)?;
@@ -636,7 +589,7 @@ fn structural_follow_up_queries_for_node(
     language: SymbolLanguage,
     display_path: &str,
     repository_id: &str,
-    raw_focus_node: Node<'_>,
+    raw_focus_node: SyntaxNode<'_>,
 ) -> Vec<GeneratedStructuralFollowUp> {
     let Some(focus_node) = first_useful_named_node(raw_focus_node) else {
         return Vec::new();
@@ -732,7 +685,7 @@ fn push_structural_follow_up(
     });
 }
 
-fn first_useful_named_node(start: Node<'_>) -> Option<Node<'_>> {
+fn first_useful_named_node(start: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     let mut cursor = Some(start);
     while let Some(node) = cursor {
         if is_useful_named_node(node) {
@@ -743,7 +696,7 @@ fn first_useful_named_node(start: Node<'_>) -> Option<Node<'_>> {
     None
 }
 
-fn next_useful_named_ancestor(start: Node<'_>) -> Option<Node<'_>> {
+fn next_useful_named_ancestor(start: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     let mut cursor = start.parent();
     while let Some(node) = cursor {
         if is_useful_named_node(node) && node.kind() != start.kind() {
@@ -754,7 +707,7 @@ fn next_useful_named_ancestor(start: Node<'_>) -> Option<Node<'_>> {
     None
 }
 
-fn is_useful_named_node(node: Node<'_>) -> bool {
+fn is_useful_named_node(node: SyntaxNode<'_>) -> bool {
     node.is_named() && is_useful_named_kind(node.kind())
 }
 
@@ -777,14 +730,14 @@ fn structural_follow_up_path_regex(display_path: &str) -> String {
     format!("^{}$", regex::escape(display_path))
 }
 
-fn focus_node_for_offset(root: Node<'_>, offset: usize) -> Node<'_> {
+fn focus_node_for_offset(root: SyntaxNode<'_>, offset: usize) -> SyntaxNode<'_> {
     let mut current = root;
     loop {
         let mut next_named = None;
         let mut next_any = None;
-        let mut cursor = current.walk();
-        for child in current.children(&mut cursor) {
-            if child.start_byte() > offset || child.end_byte() < offset {
+        for child in current.children() {
+            let range = child.byte_range();
+            if range.start > offset || range.end < offset {
                 continue;
             }
             if next_any.is_none() {
@@ -798,20 +751,18 @@ fn focus_node_for_offset(root: Node<'_>, offset: usize) -> Node<'_> {
         let Some(next) = next_named.or(next_any) else {
             break;
         };
-        if next == current {
-            break;
-        }
         current = next;
     }
     current
 }
 
-fn syntax_tree_inspection_node(source: &str, node: Node<'_>) -> SyntaxTreeInspectionNode {
+fn syntax_tree_inspection_node(source: &str, node: SyntaxNode<'_>) -> SyntaxTreeInspectionNode {
+    let span = node.span();
     SyntaxTreeInspectionNode {
         kind: node.kind().to_owned(),
         named: node.is_named(),
-        span: source_span(node),
-        excerpt: trim_syntax_excerpt(source, node.start_byte(), node.end_byte()),
+        excerpt: trim_syntax_excerpt(source, span.start_byte, span.end_byte),
+        span,
     }
 }
 

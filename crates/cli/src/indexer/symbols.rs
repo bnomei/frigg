@@ -12,7 +12,6 @@ use crate::graph::{HeuristicConfidence, SymbolGraph, SymbolNode};
 use crate::languages::{
     SymbolLanguage, blood_declarations, blood_mention_can_mean, blood_namespace_at,
     collect_blade_symbols_from_source, is_blood_path, parser_for_path, symbol_from_node,
-    tree_sitter_language_for_path,
 };
 use blake3::Hasher;
 use serde::{Deserialize, Serialize};
@@ -23,6 +22,7 @@ mod heuristics;
 mod inspection;
 mod model;
 mod spans;
+mod syntax;
 
 pub use extraction::{
     STABLE_SYMBOL_ID_ALGORITHM_VERSION, extract_symbols_for_paths,

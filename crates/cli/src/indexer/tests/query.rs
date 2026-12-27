@@ -543,3 +543,86 @@ fn heuristic_references_preserve_multiple_same_line_lexical_hits() -> FriggResul
 
     Ok(())
 }
+
+#[test]
+fn structural_search_blade_reports_lines_and_byte_columns() -> FriggResult<()> {
+    let source = "<p>é {{ $a }}</p>\n@if (count($b) > 0)\n    <x-card :c=\"$d\"/>\n@endif\n";
+    let rows = search_structural_grouped_in_source(
+        SymbolLanguage::Blade,
+        Path::new("resources/views/home.blade.php"),
+        source,
+        r#"(conditional (parameter) @condition (element (self_closing_tag (tag_name) @tag)))
+           (php_statement) @echo"#,
+        Some("tag"),
+    )?;
+
+    assert_eq!(
+        rows.iter()
+            .map(|row| (
+                row.excerpt.as_str(),
+                (row.span.start_line, row.span.start_column),
+                (row.span.end_line, row.span.end_column),
+                row.captures.len(),
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("{{ $a }}", (1, 7), (1, 15), 1),
+            ("x-card", (3, 6), (3, 12), 2),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn structural_search_blade_names_the_unsupported_part_of_a_query() {
+    let error = search_structural_in_source(
+        SymbolLanguage::Blade,
+        Path::new("resources/views/home.blade.php"),
+        "<p>x</p>",
+        "(element name: (tag_name) @name)",
+    )
+    .expect_err("fields are not supported");
+
+    let FriggError::InvalidInput(message) = error else {
+        panic!("expected invalid input, got {error:?}");
+    };
+    assert!(message.starts_with("invalid structural query"), "{message}");
+    assert!(message.contains("the field `name:`"), "{message}");
+}
+
+/// Every suggestion made anywhere in a template must find the node it was made for.
+#[test]
+fn generated_follow_up_structural_runs_on_blade_templates() -> FriggResult<()> {
+    let source = "<!doctype html>\n<p class=\"a {{ $b }}\">c &amp; d</p>\n@foreach($e as $f)\n<br>\n@endforeach\n@section('g', 'h')\n@csrf @lang('i')\n@php $j = 1; @endphp\n<script>k()</script>\n";
+    let path = Path::new("resources/views/home.blade.php");
+    let mut suggestions = 0;
+    for (line, text) in source.lines().enumerate() {
+        for column in 1..=text.len() {
+            let (inspection, follow_ups) = inspect_syntax_tree_with_follow_up_in_source(
+                SymbolLanguage::Blade,
+                path,
+                "resources/views/home.blade.php",
+                source,
+                Some(line + 1),
+                Some(column),
+                8,
+                4,
+                "repo-001",
+            )?;
+            for follow_up in follow_ups {
+                let query = &follow_up.params.query;
+                let rows = search_structural_in_source(SymbolLanguage::Blade, path, source, query)?;
+                let nodes = std::iter::once(&inspection.focus).chain(&inspection.ancestors);
+                let mut spans = nodes.map(|node| &node.span);
+                assert!(
+                    spans.any(|span| rows.iter().any(|row| row.span == *span)),
+                    "{query} at {}:{column}",
+                    line + 1
+                );
+                suggestions += 1;
+            }
+        }
+    }
+    assert!(suggestions > 100, "{suggestions}");
+    Ok(())
+}

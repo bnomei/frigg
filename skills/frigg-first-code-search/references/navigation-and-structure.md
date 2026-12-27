@@ -217,6 +217,7 @@ Practical rules:
 - use `primary_capture` when your query includes helper captures but you want one specific capture to anchor the visible row
 - read `anchor_capture_name`, `anchor_selection`, and `captures` before assuming the visible row tells the whole structural story
 - the query must be a valid Tree-sitter query for the target language grammar
+- Blade queries use the same syntax without fields (`name:`), `MISSING`, and predicates other than `#eq?`, `#match?`, `#any-of?` and their negations; the error names an unsupported part
 - if Frigg reports an impossible pattern or invalid query, inspect the AST first
 - use `path_regex` to keep structural scans bounded
 - for complex proof queries, `search_structural` is often more reliable than call-graph inference
