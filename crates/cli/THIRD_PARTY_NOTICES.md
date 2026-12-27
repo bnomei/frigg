@@ -14,8 +14,9 @@ Included third-party sources:
   - Upstream: <https://github.com/faldor20/tree-sitter-roc>
   - License: MIT
 - `vendor-grammars/tree-sitter-nim/*`
-  - Upstream: <https://github.com/tree-sitter/tree-sitter-nim>
+  - Upstream: <https://github.com/alaviss/tree-sitter-nim>
   - License: MPL-2.0 for the vendored Nim grammar artifacts included in this package
+  - Source: `grammar.js` and `src/scanner.c` are the editable source; `src/parser.c` is generated from `grammar.js`
 - `vendor-sqlite-vec/*`
   - Upstream: <https://github.com/asg017/sqlite-vec>
   - License: MIT OR Apache-2.0 upstream; the vendored copy in this package is redistributed under the MIT option

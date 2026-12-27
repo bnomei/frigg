@@ -2,9 +2,6 @@
 members = [
   "crates/cli",
 ]
-exclude = [
-  "vendor/*",
-]
 default-members = [
   "crates/cli",
 ]
