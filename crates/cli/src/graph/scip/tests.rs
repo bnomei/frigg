@@ -170,6 +170,31 @@ fn reader_accepts_every_encoding_the_wire_format_allows() {
 }
 
 #[test]
+fn typed_ranges_replace_the_deprecated_list() {
+    let occurrence = |fields: &[u8]| {
+        let document = [&[0x12, fields.len() as u8][..], fields].concat();
+        let index = [&[0x12, document.len() as u8][..], &document].concat();
+        let mut documents = decode(&index).expect("occurrence should decode");
+        documents.remove(0).1.remove(0).1
+    };
+
+    // SingleLineRange { line: 4, end_character: 9 }, where the start is zero and so left out.
+    assert_eq!(occurrence(&[0x42, 4, 0x08, 4, 0x18, 9]), vec![4, 0, 9]);
+    // MultiLineRange { 4, 1, 6, 2 } with a different list form on either side.
+    assert_eq!(
+        occurrence(&[
+            0x0a, 3, 7, 7, 7, 0x4a, 8, 0x08, 4, 0x10, 1, 0x18, 6, 0x20, 2, 0x0a, 1, 7
+        ]),
+        vec![4, 1, 6, 2]
+    );
+    // A field that a later schema adds to the message does not shift the numbers.
+    assert_eq!(
+        occurrence(&[0x42, 8, 0x08, 4, 0x10, 1, 0x18, 9, 0x20, 5]),
+        vec![4, 1, 9]
+    );
+}
+
+#[test]
 fn reader_reports_where_malformed_input_breaks() {
     let cases: [(&[u8], usize, WireErrorReason); 8] = [
         // A document that claims far more bytes than the payload has.

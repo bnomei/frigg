@@ -100,6 +100,7 @@ impl<'a> ScipOccurrenceRecord<'a> {
     fn decode(mut message: Message<'a>) -> Result<Self, WireError> {
         let mut symbol = "";
         let mut range = ScipRangeRecord::default();
+        let mut typed_range = None;
         let mut symbol_roles = 0;
         while let Some((number, value)) = message.next_field()? {
             match (number, value) {
@@ -110,6 +111,12 @@ impl<'a> ScipOccurrenceRecord<'a> {
                 }
                 // Parsers must also accept the unpacked form of a repeated number.
                 (field::occurrence::RANGE, Value::Varint(value)) => range.push(int32(value)),
+                (field::occurrence::SINGLE_LINE_RANGE, Value::Message(range)) => {
+                    typed_range = Some(ScipRangeRecord::decode_typed(range, 3)?);
+                }
+                (field::occurrence::MULTI_LINE_RANGE, Value::Message(range)) => {
+                    typed_range = Some(ScipRangeRecord::decode_typed(range, 4)?);
+                }
                 (field::occurrence::SYMBOL, Value::Message(text)) => symbol = text.text()?,
                 (field::occurrence::SYMBOL_ROLES, Value::Varint(value)) => {
                     symbol_roles = int32(value);
@@ -119,7 +126,8 @@ impl<'a> ScipOccurrenceRecord<'a> {
         }
         Ok(Self {
             symbol: Cow::Borrowed(symbol),
-            range,
+            // Indexers that write both forms expect readers to prefer the typed one.
+            range: typed_range.unwrap_or(range),
             symbol_roles,
         })
     }
@@ -134,6 +142,20 @@ pub(crate) struct ScipRangeRecord {
 }
 
 impl ScipRangeRecord {
+    /// Decodes a `SingleLineRange` (three numbers) or `MultiLineRange` (four numbers), whose
+    /// fields count up from 1 in the same order as the list form. A missing field is zero.
+    fn decode_typed(mut message: Message<'_>, length: usize) -> Result<Self, WireError> {
+        let mut values = [0; 4];
+        while let Some((number, value)) = message.next_field()? {
+            if let (Some(slot), Value::Varint(value)) =
+                (values[..length].get_mut(number as usize - 1), value)
+            {
+                *slot = int32(value);
+            }
+        }
+        Ok(Self { values, length })
+    }
+
     fn push(&mut self, value: i64) {
         if let Some(slot) = self.values.get_mut(self.length) {
             *slot = value;

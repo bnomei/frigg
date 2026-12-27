@@ -157,6 +157,8 @@ mod field {
         pub const RANGE: u32 = 1;
         pub const SYMBOL: u32 = 2;
         pub const SYMBOL_ROLES: u32 = 3;
+        pub const SINGLE_LINE_RANGE: u32 = 8;
+        pub const MULTI_LINE_RANGE: u32 = 9;
     }
     pub(super) mod symbol_information {
         pub const SYMBOL: u32 = 1;
