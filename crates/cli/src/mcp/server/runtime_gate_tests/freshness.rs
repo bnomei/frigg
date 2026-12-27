@@ -255,9 +255,9 @@ fn semantic_attach_refresh_is_not_admitted_during_active_index_work() {
         .expect("runtime task registry should not be poisoned")
         .start_task(
             RuntimeTaskKind::WorkspaceIndex,
-            workspace.runtime_repository_id.clone(),
+            workspace.repository_id.clone(),
             "workspace_index",
-            Some("active alias index".to_owned()),
+            Some("active index".to_owned()),
         );
 
     server.maybe_spawn_workspace_runtime_prewarm(&workspace);
@@ -271,7 +271,7 @@ fn semantic_attach_refresh_is_not_admitted_during_active_index_work() {
         });
     assert!(
         !spawned_semantic_refresh,
-        "semantic attach refresh must not be admitted while alias index work is active"
+        "semantic attach refresh must not be admitted while index work is active"
     );
 
     server

@@ -1498,11 +1498,9 @@ impl FriggMcpServer {
             &workspace.db_path,
         ) {
             Ok(true) => {
-                for repository_id in Self::runtime_task_repository_aliases(workspace) {
-                    self.runtime_state
-                        .searcher_projection_store_service
-                        .invalidate_repository(repository_id);
-                }
+                self.runtime_state
+                    .searcher_projection_store_service
+                    .invalidate_repository(&workspace.repository_id);
             }
             Ok(false) => {}
             Err(err) => warn!(
@@ -1689,7 +1687,7 @@ impl FriggMcpServer {
             match RuntimeTaskGuard::try_start_if_no_active_for_any_repository(
                 Arc::clone(&self.runtime_state.runtime_task_registry),
                 &[crate::mcp::types::RuntimeTaskKind::PreciseGenerate],
-                &Self::runtime_task_repository_aliases(&workspace),
+                &[workspace.repository_id.as_str()],
                 crate::mcp::types::RuntimeTaskKind::PreciseGenerate,
                 workspace.repository_id.clone(),
                 "precise_generation",

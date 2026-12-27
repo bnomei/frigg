@@ -1619,7 +1619,7 @@ fn repository_active_runtime_work_blocks_precise_generation_and_index() {
 }
 
 #[test]
-fn repository_runtime_task_atomic_start_rejects_alias_conflict() {
+fn repository_runtime_task_atomic_start_rejects_active_work() {
     let workspace_root = temp_workspace_root("atomic-runtime-task-alias-conflict");
     fs::create_dir_all(workspace_root.join("src"))
         .expect("failed to create workspace root fixture");
@@ -1642,9 +1642,9 @@ fn repository_runtime_task_atomic_start_rejects_alias_conflict() {
         .expect("runtime task registry should not be poisoned")
         .start_task(
             RuntimeTaskKind::WorkspaceIndex,
-            workspace.runtime_repository_id.clone(),
+            workspace.repository_id.clone(),
             "workspace_index",
-            Some("active alias index".to_owned()),
+            Some("active index".to_owned()),
         );
 
     let rejected = match server.try_start_repository_runtime_task(
@@ -1653,7 +1653,7 @@ fn repository_runtime_task_atomic_start_rejects_alias_conflict() {
         "workspace_prepare",
         Some("prepare during active index".to_owned()),
     ) {
-        Ok(_) => panic!("atomic start should reject active alias work"),
+        Ok(_) => panic!("atomic start should reject active work"),
         Err(active_tasks) => active_tasks,
     };
 
@@ -1684,7 +1684,7 @@ fn repository_runtime_task_atomic_start_rejects_alias_conflict() {
             "workspace_prepare",
             Some("prepare after active index".to_owned()),
         )
-        .expect("atomic start should succeed after alias conflict finishes");
+        .expect("atomic start should succeed after the active work finishes");
     guard.finish(RuntimeTaskStatus::Succeeded, None);
 
     let _ = fs::remove_dir_all(workspace_root);

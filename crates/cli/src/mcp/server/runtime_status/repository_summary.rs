@@ -102,7 +102,7 @@ impl FriggMcpServer {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .as_ref()
-            .map(|runtime| runtime.lease_status(&workspace.runtime_repository_id))
+            .map(|runtime| runtime.lease_status(&workspace.repository_id))
             .unwrap_or_default();
         RepositorySummary {
             repository_id: workspace.repository_id.clone(),

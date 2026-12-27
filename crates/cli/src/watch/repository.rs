@@ -17,7 +17,10 @@ use crate::workspace_ignores::{
 
 #[derive(Debug, Clone)]
 pub(super) struct WatchedRepository {
+    /// Names the root inside this process. Every lease, queue and task is keyed by it.
     pub repository_id: String,
+    /// Names the rows inside `db_path`. Other repositories can have the same one.
+    pub storage_repository_id: String,
     pub root: PathBuf,
     pub canonical_root: Option<PathBuf>,
     pub root_ignore_matcher: WorkspaceIgnoreMatcher,
@@ -26,11 +29,13 @@ pub(super) struct WatchedRepository {
 
 pub(super) fn watched_repository_for_root(
     repository_id: String,
+    storage_repository_id: String,
     root: PathBuf,
     db_path: PathBuf,
 ) -> FriggResult<WatchedRepository> {
     Ok(WatchedRepository {
         repository_id,
+        storage_repository_id,
         canonical_root: root.canonicalize().ok(),
         root_ignore_matcher: build_root_ignore_matcher(&root),
         root,
@@ -42,6 +47,7 @@ pub(super) fn watched_repository_for_workspace(
     workspace: &AttachedWorkspace,
 ) -> FriggResult<WatchedRepository> {
     watched_repository_for_root(
+        workspace.repository_id.clone(),
         workspace.runtime_repository_id.clone(),
         workspace.root.clone(),
         workspace.db_path.clone(),
@@ -58,7 +64,8 @@ pub(super) fn build_watched_repositories(
         .map(|repository| {
             let root = PathBuf::from(&repository.root_path);
             let db_path = resolve_provenance_db_path(&root)?;
-            watched_repository_for_root(repository.repository_id.0, root, db_path)
+            let repository_id = repository.repository_id.0;
+            watched_repository_for_root(repository_id.clone(), repository_id, root, db_path)
         })
         .collect()
 }
@@ -66,7 +73,7 @@ pub(super) fn build_watched_repositories(
 #[cfg(test)]
 pub(super) fn latest_manifest_is_valid(repository: &WatchedRepository) -> FriggResult<bool> {
     let storage = Storage::new(&repository.db_path);
-    let latest = storage.load_latest_manifest_for_repository(&repository.repository_id)?;
+    let latest = storage.load_latest_manifest_for_repository(&repository.storage_repository_id)?;
     let Some(snapshot) = latest else {
         return Ok(false);
     };
@@ -98,7 +105,7 @@ pub(super) fn startup_refresh_status(
     let storage = Storage::new(&repository.db_path);
     let freshness = crate::manifest_validation::repository_freshness_status(
         &storage,
-        &repository.repository_id,
+        &repository.storage_repository_id,
         &repository.root,
         semantic_runtime,
         |path| should_ignore_watch_path(repository, path),
@@ -112,7 +119,7 @@ pub(super) fn startup_refresh_status(
             .as_deref()
             .map(|snapshot_id| {
                 storage.stale_or_missing_retrieval_projection_families_for_repository_snapshot(
-                    &repository.repository_id,
+                    &repository.storage_repository_id,
                     snapshot_id,
                     &crate::searcher::required_retrieval_projection_versions(),
                     &crate::searcher::current_scip_key(&repository.root),

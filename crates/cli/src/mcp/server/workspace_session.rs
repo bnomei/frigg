@@ -39,65 +39,29 @@ impl FriggMcpServer {
 
     /// Builds the watch-runtime callback that invalidates repository-scoped MCP cache families.
     ///
-    /// Accepts stable or runtime repository ids and normalizes to the canonical id. Handle drop is
-    /// path-scoped: `None` drops whole-repo session handles; `Some([])` is a known-empty noop;
-    /// `Some(paths)` drops only dirty-path anchors.
+    /// Handle drop is path-scoped: `None` drops whole-repo session handles; `Some([])` is a
+    /// known-empty noop; `Some(paths)` drops only dirty-path anchors.
     pub fn repository_cache_invalidation_callback(
         &self,
     ) -> crate::watch::RepositoryCacheInvalidationCallback {
         let server = self.clone();
         Arc::new(move |repository_id: &str, dirty_paths: Option<&[String]>| {
-            let original_repository_id = repository_id.to_owned();
-            let workspace = server
-                .runtime_state
-                .workspace_registry
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .workspace_by_any_repository_id(repository_id);
-            let repository_id = workspace
-                .as_ref()
-                .map(|workspace| workspace.repository_id.as_str())
-                .unwrap_or(repository_id);
             server.invalidate_repository_symbol_corpus_cache(repository_id);
             server.invalidate_repository_response_freshness_cache(repository_id);
             server
                 .runtime_state
                 .searcher_projection_store_service
                 .invalidate_repository(repository_id);
-            if original_repository_id != repository_id {
-                server
-                    .runtime_state
-                    .searcher_projection_store_service
-                    .invalidate_repository(&original_repository_id);
-            }
             server.invalidate_repository_precise_generator_probe_cache(repository_id);
             server.scip_invalidate_repository_precise_generation_cache(repository_id);
             server.invalidate_repository_precise_graph_caches(repository_id);
             server.invalidate_repository_navigation_caches(repository_id);
-            let aliases: Vec<String> = workspace
-                .as_ref()
-                .map(|ws| {
-                    Self::runtime_task_repository_aliases(ws)
-                        .into_iter()
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_else(|| {
-                    let mut ids = vec![repository_id.to_owned()];
-                    if original_repository_id != repository_id {
-                        ids.push(original_repository_id.clone());
-                    }
-                    ids
-                });
-            let alias_refs: Vec<&str> = aliases.iter().map(String::as_str).collect();
             match dirty_paths {
                 None => {
-                    server.invalidate_session_result_handles_for_repository_ids(
-                        alias_refs.iter().copied(),
-                    );
+                    server.invalidate_session_result_handles_for_repository_ids([repository_id]);
                 }
                 Some(paths) => {
-                    server.invalidate_session_result_handles_for_paths(&alias_refs, paths);
+                    server.invalidate_session_result_handles_for_paths(&[repository_id], paths);
                 }
             }
         })
@@ -448,17 +412,12 @@ impl FriggMcpServer {
         self.runtime_state
             .searcher_projection_store_service
             .invalidate_repository(&workspace.repository_id);
-        if workspace.runtime_repository_id != workspace.repository_id {
-            self.runtime_state
-                .searcher_projection_store_service
-                .invalidate_repository(&workspace.runtime_repository_id);
-        }
         self.invalidate_repository_symbol_corpus_cache(&workspace.repository_id);
         self.invalidate_repository_response_freshness_cache(&workspace.repository_id);
         self.invalidate_repository_precise_generator_probe_cache(&workspace.repository_id);
-        self.invalidate_session_result_handles_for_repository_ids(
-            Self::runtime_task_repository_aliases(workspace),
-        );
+        self.invalidate_session_result_handles_for_repository_ids([workspace
+            .repository_id
+            .as_str()]);
         if invalidate_precise_generation {
             self.scip_invalidate_repository_precise_generation_cache(&workspace.repository_id);
         }
@@ -470,12 +429,6 @@ impl FriggMcpServer {
         &self,
         repository_id: &str,
     ) -> Vec<RuntimeTaskSummary> {
-        let workspace = self
-            .runtime_state
-            .workspace_registry
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .workspace_by_repository_id(repository_id);
         self.runtime_state
             .runtime_task_registry
             .read()
@@ -489,26 +442,9 @@ impl FriggMcpServer {
                         | RuntimeTaskKind::SemanticRefresh
                         | RuntimeTaskKind::WorkspacePrepare
                         | RuntimeTaskKind::WorkspaceIndex
-                ) && (task.repository_id == repository_id
-                    || workspace.as_ref().is_some_and(|workspace| {
-                        workspace.runtime_repository_id != repository_id
-                            && task.repository_id == workspace.runtime_repository_id
-                    }))
+                ) && task.repository_id == repository_id
             })
             .collect()
-    }
-
-    pub(in crate::mcp::server) fn runtime_task_repository_aliases(
-        workspace: &AttachedWorkspace,
-    ) -> Vec<&str> {
-        if workspace.runtime_repository_id == workspace.repository_id {
-            vec![workspace.repository_id.as_str()]
-        } else {
-            vec![
-                workspace.repository_id.as_str(),
-                workspace.runtime_repository_id.as_str(),
-            ]
-        }
     }
 
     pub(in crate::mcp::server) fn runtime_index_task_kinds() -> &'static [RuntimeTaskKind] {
@@ -532,7 +468,7 @@ impl FriggMcpServer {
         RuntimeTaskGuard::try_start_if_no_active_for_any_repository(
             Arc::clone(&self.runtime_state.runtime_task_registry),
             Self::runtime_index_task_kinds(),
-            &Self::runtime_task_repository_aliases(workspace),
+            &[workspace.repository_id.as_str()],
             kind,
             workspace.repository_id.clone(),
             phase,
@@ -1142,25 +1078,14 @@ impl FriggMcpServer {
     }
 
     pub(super) fn repository_has_active_runtime_work(&self, repository_id: &str) -> bool {
-        let workspace = self
-            .runtime_state
-            .workspace_registry
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .workspace_by_repository_id(repository_id);
         let registry = self
             .runtime_state
             .runtime_task_registry
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        Self::runtime_index_task_kinds().iter().any(|kind| {
-            registry.has_active_task_for_repository(*kind, repository_id)
-                || workspace.as_ref().is_some_and(|workspace| {
-                    workspace.runtime_repository_id != repository_id
-                        && registry
-                            .has_active_task_for_repository(*kind, &workspace.runtime_repository_id)
-                })
-        })
+        Self::runtime_index_task_kinds()
+            .iter()
+            .any(|kind| registry.has_active_task_for_repository(*kind, repository_id))
     }
 
     pub(super) fn repository_has_active_watch_lease(&self, repository_id: &str) -> bool {
@@ -1178,11 +1103,7 @@ impl FriggMcpServer {
                     .read()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .as_ref()
-                    .map(|runtime| {
-                        runtime
-                            .lease_status(&workspace.runtime_repository_id)
-                            .active
-                    })
+                    .map(|runtime| runtime.lease_status(&workspace.repository_id).active)
             })
             .unwrap_or(false)
     }

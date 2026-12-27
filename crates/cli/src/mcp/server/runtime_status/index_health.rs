@@ -360,9 +360,7 @@ impl FriggMcpServer {
                             | RuntimeTaskKind::SemanticRefresh
                             | RuntimeTaskKind::WorkspaceIndex
                             | RuntimeTaskKind::WorkspacePrepare
-                    ) && (task.repository_id == workspace.repository_id
-                        || (workspace.runtime_repository_id != workspace.repository_id
-                            && task.repository_id == workspace.runtime_repository_id))
+                    ) && task.repository_id == workspace.repository_id
                 })
                 .collect::<Vec<_>>();
             let refresh_in_progress = !active_index_tasks.is_empty();

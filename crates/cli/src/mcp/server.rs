@@ -804,8 +804,7 @@ impl FriggMcpServer {
         let preparation_active = current_workspace.is_some_and(|workspace| {
             runtime.active_tasks.iter().any(|task| {
                 task.kind == RuntimeTaskKind::WorkspaceIndex
-                    && (task.repository_id == workspace.repository_id
-                        || task.repository_id == workspace.runtime_repository_id)
+                    && task.repository_id == workspace.repository_id
             })
         });
         if preparation_active {

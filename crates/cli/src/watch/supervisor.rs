@@ -745,20 +745,10 @@ async fn run_supervisor(
             let Some(repository) = repository else {
                 continue;
             };
-            let stable_repository_id =
-                crate::domain::model::stable_repository_id_for_root(&repository.root).0;
-            let repository_ids = watch_runtime_task_repository_aliases(
-                &repository.repository_id,
-                &stable_repository_id,
-            );
-            let repository_id_refs = repository_ids
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>();
             let task_guard = RuntimeTaskGuard::try_start_if_no_active_for_any_repository(
                 Arc::clone(&task_registry),
                 conflicting_task_kinds_for_class(class),
-                &repository_id_refs,
+                &[repository.repository_id.as_str()],
                 watch_task_kind_for_class(class),
                 repository.repository_id.clone(),
                 watch_task_phase_for_class(class),
@@ -836,7 +826,7 @@ async fn run_supervisor(
                         let plan_epochs = Arc::clone(&worker_epochs);
                         let commit_epochs = Arc::clone(&worker_epochs);
                         index_repository_with_runtime_config_and_dirty_paths_and_progress_and_commit_callback(
-                            &repository.repository_id,
+                            &repository.storage_repository_id,
                             &repository.root,
                             &repository.db_path,
                             IndexMode::ChangedOnly,
@@ -897,7 +887,7 @@ async fn run_supervisor(
                         let commit_repository_id = repository.repository_id.clone();
                         let commit_epochs = Arc::clone(&worker_epochs);
                         index_repository_with_runtime_config_and_dirty_paths_and_progress_and_commit_callback(
-                            &repository.repository_id,
+                            &repository.storage_repository_id,
                             &repository.root,
                             &repository.db_path,
                             index_mode,
@@ -1044,30 +1034,13 @@ fn active_refresh_task_running_for_repository(
     registry: &RuntimeTaskRegistry,
     class: WatchRefreshClass,
     repository_id: &str,
-    stable_repository_id: &str,
 ) -> bool {
-    let repository_ids = watch_runtime_task_repository_aliases(repository_id, stable_repository_id);
-    let repository_ids = repository_ids
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>();
     !registry
         .active_tasks_for_kinds_and_any_repository(
             conflicting_task_kinds_for_class(class),
-            &repository_ids,
+            &[repository_id],
         )
         .is_empty()
-}
-
-fn watch_runtime_task_repository_aliases(
-    repository_id: &str,
-    stable_repository_id: &str,
-) -> Vec<String> {
-    if repository_id == stable_repository_id {
-        vec![repository_id.to_owned()]
-    } else {
-        vec![repository_id.to_owned(), stable_repository_id.to_owned()]
-    }
 }
 
 fn watch_task_phase_for_class(class: WatchRefreshClass) -> &'static str {
@@ -1688,7 +1661,6 @@ mod tests {
             &registry,
             ready.class,
             &ready.repository_id,
-            "stable-repo-001",
         ));
 
         assert_eq!(
@@ -1706,7 +1678,6 @@ mod tests {
             &registry,
             ready.class,
             &ready.repository_id,
-            "stable-repo-001",
         ));
         assert!(
             scheduler.next_ready_refresh(now + retry).is_some(),
@@ -1715,11 +1686,11 @@ mod tests {
     }
 
     #[test]
-    fn refresh_task_dedup_uses_stable_and_runtime_aliases() {
+    fn refresh_task_dedup_is_per_repository_and_class() {
         let mut registry = RuntimeTaskRegistry::new();
         let _task_id = registry.start_task(
             RuntimeTaskKind::SemanticRefresh,
-            "stable-repo".to_owned(),
+            "repo-001".to_owned(),
             "semantic_attach_refresh",
             None,
         );
@@ -1728,17 +1699,20 @@ mod tests {
             &registry,
             WatchRefreshClass::SemanticFollowup,
             "repo-001",
-            "stable-repo",
         ));
         assert!(
             !active_refresh_task_running_for_repository(
                 &registry,
                 WatchRefreshClass::ManifestFast,
                 "repo-001",
-                "stable-repo",
             ),
             "semantic refresh should not block manifest-fast changed index"
         );
+        assert!(!active_refresh_task_running_for_repository(
+            &registry,
+            WatchRefreshClass::SemanticFollowup,
+            "repo-002",
+        ));
     }
 
     #[test]
@@ -1746,7 +1720,7 @@ mod tests {
         let mut registry = RuntimeTaskRegistry::new();
         let _task_id = registry.start_task(
             RuntimeTaskKind::WorkspaceIndex,
-            "stable-repo".to_owned(),
+            "repo-001".to_owned(),
             "workspace_index",
             None,
         );
@@ -1756,7 +1730,6 @@ mod tests {
                 &registry,
                 WatchRefreshClass::ManifestFast,
                 "repo-001",
-                "stable-repo",
             ),
             "manifest-fast must defer to an active MCP workspace_index on the same db"
         );
@@ -1765,7 +1738,6 @@ mod tests {
                 &registry,
                 WatchRefreshClass::SemanticFollowup,
                 "repo-001",
-                "stable-repo",
             ),
             "semantic followup must also defer to an active MCP workspace_index"
         );
@@ -1778,6 +1750,7 @@ mod tests {
 
         let now = Instant::now();
         let repository = watched_repository_for_root(
+            "repo-001".to_owned(),
             "repo-001".to_owned(),
             std::path::PathBuf::from("/nonexistent/frigg-watch-startup-eval"),
             std::path::PathBuf::from("/nonexistent/frigg-watch-startup-eval/frigg.db"),
@@ -1844,9 +1817,13 @@ mod tests {
         let failure = WatchRefreshFailure::from_error(storage_error);
 
         let root = std::env::temp_dir().join("frigg-watch-supervisor-incompatible-root");
-        let repository =
-            watched_repository_for_root("repo-001".to_owned(), root.clone(), db_path.clone())
-                .expect("watched repository should build for test root");
+        let repository = watched_repository_for_root(
+            "repo-001".to_owned(),
+            "repo-001".to_owned(),
+            root.clone(),
+            db_path.clone(),
+        )
+        .expect("watched repository should build for test root");
         let repositories = Arc::new(RwLock::new(BTreeMap::from([(
             repository.repository_id.clone(),
             repository,
@@ -1931,9 +1908,13 @@ mod tests {
 
         let root = std::env::temp_dir().join("frigg-watch-supervisor-panic-orphan-root");
         let db_path = temp_supervisor_db_path("panic-orphan-completion");
-        let repository =
-            watched_repository_for_root("repo-001".to_owned(), root.clone(), db_path.clone())
-                .expect("watched repository should build for test root");
+        let repository = watched_repository_for_root(
+            "repo-001".to_owned(),
+            "repo-001".to_owned(),
+            root.clone(),
+            db_path.clone(),
+        )
+        .expect("watched repository should build for test root");
         let repositories = Arc::new(RwLock::new(BTreeMap::from([(
             repository.repository_id.clone(),
             repository,
@@ -2268,7 +2249,6 @@ mod tests {
             active_refresh_task_running_for_repository(
                 &registry,
                 WatchRefreshClass::ManifestFast,
-                "repo-001",
                 "repo-001",
             ),
             "manifest-fast must defer to an active MCP workspace_prepare on the same db"

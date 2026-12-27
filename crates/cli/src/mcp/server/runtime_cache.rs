@@ -272,9 +272,6 @@ impl FriggMcpServer {
     ///
     /// Does not dump raw `WatchEvent` history. Queue depth / dirty counts (EXP-hotpath-queue D)
     /// help choose `wait_watch` vs path-scoped live-disk; dual-class only (no third queue).
-    ///
-    /// Lease lookups use `runtime_repository_id` (watch supervisor key). The public
-    /// `repository_id` field on the summary remains the stable agent-facing id.
     pub(super) fn watch_status_summary(
         &self,
         workspace: Option<&crate::mcp::workspace_registry::AttachedWorkspace>,
@@ -285,7 +282,6 @@ impl FriggMcpServer {
         };
 
         let public_repo_id = workspace.map(|ws| ws.repository_id.as_str());
-        let runtime_repo_id = workspace.map(|ws| ws.runtime_repository_id.as_str());
 
         let (
             lease_count,
@@ -301,7 +297,7 @@ impl FriggMcpServer {
                 .watch_runtime
                 .read()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            match (guard.as_ref(), runtime_repo_id) {
+            match (guard.as_ref(), public_repo_id) {
                 (Some(runtime), Some(repo_id)) => {
                     let lease = runtime.lease_status(repo_id);
                     if let Some(snap) = runtime.queue_status(repo_id) {
@@ -359,19 +355,13 @@ impl FriggMcpServer {
             );
         }
 
-        let task_matches_session = |task_repo: &str| -> bool {
-            public_repo_id.is_some_and(|id| id == task_repo)
-                || runtime_repo_id.is_some_and(|id| id == task_repo)
-        };
-
         let refresh_running = active_tasks.iter().any(|task| {
             task.status == RuntimeTaskStatus::Running
                 && matches!(
                     task.kind,
                     RuntimeTaskKind::ChangedIndex | RuntimeTaskKind::SemanticRefresh
                 )
-                && (public_repo_id.is_none() && runtime_repo_id.is_none()
-                    || task_matches_session(&task.repository_id))
+                && public_repo_id.is_none_or(|id| id == task.repository_id)
         });
 
         if refresh_running || queue_in_flight {

@@ -515,19 +515,13 @@ async fn watch_leases_follow_session_adoption_counts() {
         .next()
         .expect("startup roots should register globally known workspaces");
 
-    assert!(
-        !runtime
-            .lease_status(&workspace.runtime_repository_id)
-            .active
-    );
+    assert!(!runtime.lease_status(&workspace.repository_id).active);
 
     server
         .adopt_workspace(&workspace, true)
         .expect("first session should adopt workspace");
     assert_eq!(
-        runtime
-            .lease_status(&workspace.runtime_repository_id)
-            .lease_count,
+        runtime.lease_status(&workspace.repository_id).lease_count,
         1
     );
 
@@ -535,9 +529,7 @@ async fn watch_leases_follow_session_adoption_counts() {
         .adopt_workspace(&workspace, true)
         .expect("second session should share the same watch lease");
     assert_eq!(
-        runtime
-            .lease_status(&workspace.runtime_repository_id)
-            .lease_count,
+        runtime.lease_status(&workspace.repository_id).lease_count,
         2
     );
 
@@ -545,9 +537,7 @@ async fn watch_leases_follow_session_adoption_counts() {
         .detach_workspace(&workspace.repository_id)
         .expect("first session should detach workspace");
     assert_eq!(
-        runtime
-            .lease_status(&workspace.runtime_repository_id)
-            .lease_count,
+        runtime.lease_status(&workspace.repository_id).lease_count,
         1
     );
 
@@ -555,16 +545,10 @@ async fn watch_leases_follow_session_adoption_counts() {
         .detach_workspace(&workspace.repository_id)
         .expect("second session should detach workspace");
     assert_eq!(
-        runtime
-            .lease_status(&workspace.runtime_repository_id)
-            .lease_count,
+        runtime.lease_status(&workspace.repository_id).lease_count,
         0
     );
-    assert!(
-        !runtime
-            .lease_status(&workspace.runtime_repository_id)
-            .active
-    );
+    assert!(!runtime.lease_status(&workspace.repository_id).active);
 
     let _ = fs::remove_dir_all(workspace_root);
 }

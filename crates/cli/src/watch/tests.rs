@@ -1085,6 +1085,7 @@ fn watch_path_filter_ignores_internal_roots_only() {
     let root = PathBuf::from("/tmp/frigg-root");
     let repository = WatchedRepository {
         repository_id: "repo-001".to_owned(),
+        storage_repository_id: "repo-001".to_owned(),
         canonical_root: Some(root.clone()),
         root_ignore_matcher: build_root_ignore_matcher(&root),
         root: root.clone(),
@@ -1157,6 +1158,7 @@ fn watch_path_filter_respects_root_gitignore_rules() {
 
     let repository = WatchedRepository {
         repository_id: "repo-001".to_owned(),
+        storage_repository_id: "repo-001".to_owned(),
         canonical_root: root.canonicalize().ok(),
         root_ignore_matcher: build_root_ignore_matcher(&root),
         root: root.clone(),
@@ -1187,6 +1189,7 @@ fn watch_path_filter_respects_nested_gitignore_rules_and_accepts_rule_edits() {
 
     let repository = WatchedRepository {
         repository_id: "repo-001".to_owned(),
+        storage_repository_id: "repo-001".to_owned(),
         canonical_root: root.canonicalize().ok(),
         root_ignore_matcher: build_root_ignore_matcher(&root),
         root: root.clone(),
@@ -1213,6 +1216,7 @@ fn watch_path_filter_respects_nested_gitignore_rules_and_accepts_rule_edits() {
 fn repository_relative_watch_path_accepts_canonical_root_prefix() {
     let repository = WatchedRepository {
         repository_id: "repo-001".to_owned(),
+        storage_repository_id: "repo-001".to_owned(),
         root: PathBuf::from("/var/folders/example/frigg-root"),
         canonical_root: Some(PathBuf::from("/private/var/folders/example/frigg-root")),
         root_ignore_matcher: build_root_ignore_matcher(Path::new(
@@ -1261,6 +1265,7 @@ fn latest_manifest_validation_requires_present_fresh_snapshot() {
 
     let repository = WatchedRepository {
         repository_id: "repo-001".to_owned(),
+        storage_repository_id: "repo-001".to_owned(),
         canonical_root: workspace_root.canonicalize().ok(),
         root_ignore_matcher: build_root_ignore_matcher(&workspace_root),
         root: workspace_root.clone(),
@@ -1296,6 +1301,7 @@ fn startup_refresh_status_requests_semantic_bootstrap_for_valid_manifest_without
 
     let repository = WatchedRepository {
         repository_id: "repo-001".to_owned(),
+        storage_repository_id: "repo-001".to_owned(),
         canonical_root: workspace_root.canonicalize().ok(),
         root_ignore_matcher: build_root_ignore_matcher(&workspace_root),
         root: workspace_root.clone(),
@@ -1346,6 +1352,7 @@ fn startup_refresh_status_skips_semantic_bootstrap_when_no_eligible_entries_exis
 
     let repository = WatchedRepository {
         repository_id: "repo-001".to_owned(),
+        storage_repository_id: "repo-001".to_owned(),
         canonical_root: workspace_root.canonicalize().ok(),
         root_ignore_matcher: build_root_ignore_matcher(&workspace_root),
         root: workspace_root.clone(),
@@ -1407,6 +1414,7 @@ fn startup_refresh_status_requests_manifest_refresh_for_missing_retrieval_projec
 
     let repository = WatchedRepository {
         repository_id: "repo-001".to_owned(),
+        storage_repository_id: "repo-001".to_owned(),
         canonical_root: workspace_root.canonicalize().ok(),
         root_ignore_matcher: build_root_ignore_matcher(&workspace_root),
         root: workspace_root.clone(),
@@ -1437,6 +1445,7 @@ fn watch_semantic_followup_validation_error_skips_doomed_followup_after_manifest
     let root = std::path::PathBuf::from("/nonexistent/frigg-watch-semantic-followup-eval");
     let repository = WatchedRepository {
         repository_id: "repo-001".to_owned(),
+        storage_repository_id: "repo-001".to_owned(),
         canonical_root: None,
         root_ignore_matcher: build_root_ignore_matcher(&root),
         root: root.clone(),
@@ -1762,6 +1771,65 @@ async fn watch_runtime_notify_backend_indexes_after_real_file_change() {
     drop(runtime);
     tokio::time::sleep(Duration::from_millis(25)).await;
     cleanup_workspace(&workspace_root);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn watch_runtime_indexes_every_repository_with_the_same_stored_id() {
+    let roots = ["first", "second"].map(|name| {
+        let root = temp_workspace_root(&format!("same-stored-id-{name}"));
+        fs::create_dir_all(&root).expect("workspace root should be creatable");
+        fs::write(root.join("src.rs"), "fn alpha() {}\n").expect("source should be writable");
+        root
+    });
+    let db_paths = roots.each_ref().map(|root| init_storage(root));
+    let mut config =
+        FriggConfig::from_workspace_roots(roots.to_vec()).expect("config should load from roots");
+    config.watch = WatchConfig {
+        mode: WatchMode::On,
+        debounce_ms: 25,
+        retry_ms: 100,
+        ..WatchConfig::default()
+    };
+    let runtime = maybe_start_watch_runtime(
+        &config,
+        RuntimeTransportKind::Stdio,
+        test_runtime_task_registry(),
+        test_validated_manifest_candidate_cache(),
+        None,
+    )
+    .expect("watch runtime should start")
+    .expect("watch runtime should be enabled");
+    let workspaces = [0, 1].map(|index| crate::mcp::workspace_registry::AttachedWorkspace {
+        repository_id: format!("public-{index}"),
+        ..test_attached_workspace(&roots[index], &db_paths[index])
+    });
+    for workspace in &workspaces {
+        let leases = runtime
+            .acquire_lease(workspace)
+            .expect("watch lease should acquire");
+        assert_eq!(leases, 1);
+    }
+
+    for (workspace, db_path) in workspaces.iter().zip(&db_paths) {
+        let initial = wait_for_snapshot_id(db_path, "repo-001", Duration::from_secs(10))
+            .await
+            .expect("initial sync should create a manifest snapshot");
+        let added = workspace.root.join("added.rs");
+        fs::write(&added, "pub fn added() {}\n").expect("source should be writable");
+        runtime.inject_test_event(Event::new(EventKind::Any).add_path(added));
+        wait_for_snapshot_id_change(db_path, "repo-001", &initial, Duration::from_secs(10))
+            .await
+            .expect("an edit should be indexed in every watched repository");
+    }
+
+    assert_eq!(runtime.release_lease("public-0"), 0);
+    assert!(runtime.lease_status("public-1").active);
+
+    drop(runtime);
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    for root in &roots {
+        cleanup_workspace(root);
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

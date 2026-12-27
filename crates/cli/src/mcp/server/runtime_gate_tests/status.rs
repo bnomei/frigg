@@ -43,8 +43,8 @@ fn runtime_status_watch_status_mode_off_when_watch_disabled() {
 }
 
 #[test]
-fn watch_status_refreshing_matches_runtime_repository_id_alias() {
-    use crate::mcp::types::{RuntimeTaskKind, RuntimeTaskStatus, WatchStatusReason};
+fn watch_status_refreshing_ignores_repositories_with_the_same_stored_id() {
+    use crate::mcp::types::{RuntimeTaskKind, WatchStatusReason};
     use crate::mcp::workspace_registry::AttachedWorkspace;
     use std::path::PathBuf;
 
@@ -65,30 +65,25 @@ fn watch_status_refreshing_matches_runtime_repository_id_alias() {
         db_path: PathBuf::from("/tmp/frigg-watch-status-dual-id/.frigg/frigg.db"),
     };
 
-    runtime_task_registry
-        .write()
-        .expect("task registry lock")
-        .start_task(RuntimeTaskKind::ChangedIndex, "repo-001", "refresh", None);
+    let start = |repository_id: &str| {
+        let mut tasks = runtime_task_registry.write().expect("task registry lock");
+        tasks.start_task(
+            RuntimeTaskKind::ChangedIndex,
+            repository_id,
+            "refresh",
+            None,
+        );
+        tasks.active_tasks()
+    };
 
-    let active = server
-        .runtime_state
-        .runtime_task_registry
-        .read()
-        .expect("read tasks")
-        .active_tasks();
-    assert!(
-        active
-            .iter()
-            .any(|task| task.status == RuntimeTaskStatus::Running
-                && task.repository_id == "repo-001")
-    );
-
+    // The other repository is stored as `repo-001` too.
+    let active = start("otherrepo-cafebabe");
     let status = server.watch_status_summary(Some(&workspace), &active);
-    assert_eq!(
-        status.reason,
-        WatchStatusReason::Refreshing,
-        "refresh tasks keyed by runtime_repository_id must count for the session workspace"
-    );
+    assert_ne!(status.reason, WatchStatusReason::Refreshing);
+
+    let active = start("myrepo-deadbeef");
+    let status = server.watch_status_summary(Some(&workspace), &active);
+    assert_eq!(status.reason, WatchStatusReason::Refreshing);
     assert_eq!(status.repository_id.as_deref(), Some("myrepo-deadbeef"));
 }
 
@@ -160,9 +155,9 @@ async fn watch_status_debouncing_when_lease_and_dual_class_pending() {
         .as_ref()
         .expect("runtime")
         .clone();
-    runtime.test_set_lease_count("repo-deb", 1);
+    runtime.test_set_lease_count("stable-deb", 1);
     runtime.test_set_queue_snapshot(
-        "repo-deb",
+        "stable-deb",
         WatchRepositoryQueueSnapshot {
             manifest_fast_pending: true,
             semantic_followup_pending: false,
