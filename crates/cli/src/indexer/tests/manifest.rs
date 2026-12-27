@@ -698,6 +698,60 @@ fn index_keeps_six_strongest_test_subject_links_with_ties_in_path_order() -> Fri
 }
 
 #[test]
+fn index_keeps_eight_strongest_companion_relations_with_ties_in_path_order() -> FriggResult<()> {
+    let db_path = temp_db_path("index-companion-relation-caps");
+    let workspace_root = temp_workspace_root("index-companion-relation-caps");
+    prepare_workspace(
+        &workspace_root,
+        &[
+            "web/src/server.rs",
+            "web/tests/server.rs",
+            "web/tests/server_a_helpers.rs",
+            "web/tests/server_b_helpers.rs",
+            "web/tests/server_c_helpers.rs",
+            "web/tests/server_d_helpers.rs",
+            "web/tests/server_e_helpers.rs",
+            "web/tests/server_f_helpers.rs",
+            "web/tests/server_g_helpers.rs",
+            "web/tests/server_h_helpers.rs",
+            "web/tests/server_i_helpers.rs",
+        ]
+        .map(|path| (path, "fn fixture() {}\n")),
+    )?;
+    let summary = index_repository_with_runtime_config(
+        "repo-001",
+        &workspace_root,
+        &db_path,
+        IndexMode::Full,
+        &SemanticRuntimeConfig::default(),
+        &SemanticRuntimeCredentials::default(),
+    )?;
+
+    let companions = Storage::new(&db_path)
+        .load_path_relation_projections_for_repository_snapshot("repo-001", &summary.snapshot_id)?
+        .into_iter()
+        .filter(|relation| relation.relation_kind == "companion_surface")
+        .map(|relation| (relation.src_path, relation.dst_path, relation.score_hint))
+        .collect::<Vec<_>>();
+    let expected = [
+        ("web/tests/server.rs", 100),
+        ("web/tests/server_a_helpers.rs", 80),
+        ("web/tests/server_b_helpers.rs", 80),
+        ("web/tests/server_c_helpers.rs", 80),
+        ("web/tests/server_d_helpers.rs", 80),
+        ("web/tests/server_e_helpers.rs", 80),
+        ("web/tests/server_f_helpers.rs", 80),
+        ("web/tests/server_g_helpers.rs", 80),
+    ]
+    .map(|(path, score)| ("web/src/server.rs".to_owned(), path.to_owned(), score));
+    assert_eq!(companions, expected);
+
+    cleanup_workspace(&workspace_root);
+    cleanup_db(&db_path);
+    Ok(())
+}
+
+#[test]
 fn index_changed_only_repairs_missing_retrieval_projection_family_on_reused_snapshot()
 -> FriggResult<()> {
     let db_path = temp_db_path("index-repairs-missing-retrieval-projection-family");

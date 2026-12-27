@@ -3,7 +3,8 @@
 //! Derives test-subject links, entrypoint surfaces, path relations, subtree coverage, surface
 //! terms, and anchor sketches from stored path-witness projections and overlay records.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
 
@@ -21,9 +22,10 @@ use super::super::path_witness_projection::{
     GenericWitnessSurfaceFamily, StoredPathWitnessProjection, family_bits_for_projection,
     generic_surface_families_for_projection,
 };
-use super::RETRIEVAL_PROJECTION_INPUT_MODE_PATH;
+use super::{RETRIEVAL_PROJECTION_INPUT_MODE_PATH, insert_bounded};
 
 const MAX_RELATIONS_PER_SOURCE: usize = 8;
+const MAX_SHARED_TERMS: usize = 8;
 const MAX_ANCHOR_SKETCHES_PER_PATH: usize = 3;
 const MAX_SURFACE_TERMS_PER_PATH: usize = 24;
 
@@ -34,8 +36,8 @@ pub(crate) fn build_path_relation_projection_records(
 ) -> Vec<PathRelationProjection> {
     let witness_by_path = path_witness
         .iter()
-        .map(|projection| (projection.path.clone(), projection))
-        .collect::<BTreeMap<_, _>>();
+        .map(|projection| (projection.path.as_str(), projection))
+        .collect::<HashMap<_, _>>();
     let mut rows = Vec::new();
 
     for record in test_subject {
@@ -47,11 +49,11 @@ pub(crate) fn build_path_relation_projection_records(
             src_symbol_id: None,
             dst_symbol_id: None,
             src_family_bits: witness_by_path
-                .get(&record.test_path)
+                .get(record.test_path.as_str())
                 .map(|projection| family_bits_for_projection(projection))
                 .unwrap_or_default(),
             dst_family_bits: witness_by_path
-                .get(&record.subject_path)
+                .get(record.subject_path.as_str())
                 .map(|projection| family_bits_for_projection(projection))
                 .unwrap_or_default(),
             shared_terms: record.shared_terms.clone(),
@@ -59,122 +61,128 @@ pub(crate) fn build_path_relation_projection_records(
         });
     }
 
-    for projection in entrypoint_surface
+    // Pairs stay integers until the per-source cap is applied: whole subtrees relate to each other,
+    // so building a row per pair would hold sources x candidates rows in memory.
+    let terms = relation_terms(path_witness);
+    let mut subtrees = HashMap::<&str, SubtreeRelationTargets>::new();
+    let mut by_path = (0..path_witness.len()).collect::<Vec<_>>();
+    by_path.sort_by(|left, right| path_witness[*left].path.cmp(&path_witness[*right].path));
+    for index in by_path {
+        let candidate = &path_witness[index];
+        let Some(subtree_root) = candidate.subtree_root.as_deref() else {
+            continue;
+        };
+        let targets = subtrees.entry(subtree_root).or_default();
+        if let Some(relation_kind) = relation_kind_for_entrypoint_pair(candidate) {
+            targets.of_entrypoints.push((index, relation_kind));
+        }
+        if candidate.flags.is_test_support
+            || candidate.flags.is_test_harness
+            || candidate.flags.is_package_surface
+            || candidate.flags.is_build_config_surface
+            || candidate.flags.is_workspace_config_surface
+            || candidate.flags.is_entrypoint_build_workflow
+            || candidate.flags.is_runtime_config_artifact
+        {
+            targets.of_companions.push(index);
+        }
+    }
+    let targets_of = |projection: &StoredPathWitnessProjection| {
+        subtrees.get(projection.subtree_root.as_deref()?)
+    };
+    let relation = |src: usize, dst: usize, relation_kind: &str, score_hint: usize| {
+        let (src, dst) = (&path_witness[src], &path_witness[dst]);
+        PathRelationProjection {
+            src_path: src.path.clone(),
+            dst_path: dst.path.clone(),
+            relation_kind: relation_kind.to_owned(),
+            evidence_source: RETRIEVAL_PROJECTION_INPUT_MODE_PATH.to_owned(),
+            src_symbol_id: None,
+            dst_symbol_id: None,
+            src_family_bits: family_bits_for_projection(src),
+            dst_family_bits: family_bits_for_projection(dst),
+            shared_terms: shared_terms_between(
+                &src.path_terms,
+                &dst.path_terms,
+                &src.file_stem,
+                &dst.file_stem,
+            ),
+            score_hint,
+        }
+    };
+
+    let runtime_entrypoints = entrypoint_surface
         .iter()
         .filter(|projection| projection.flags.is_runtime_entrypoint)
-    {
-        let Some(src_witness) = witness_by_path.get(&projection.path) else {
-            continue;
-        };
-        let Some(subtree_root) = src_witness.subtree_root.as_deref() else {
-            continue;
-        };
-
-        let mut per_source = path_witness
-            .iter()
-            .filter(|candidate| candidate.path != src_witness.path)
-            .filter(|candidate| candidate.subtree_root.as_deref() == Some(subtree_root))
-            .filter_map(|candidate| {
-                let relation_kind = relation_kind_for_entrypoint_pair(candidate)?;
-                let shared_terms = shared_terms_between(
-                    &src_witness.path_terms,
-                    &candidate.path_terms,
-                    &src_witness.file_stem,
-                    &candidate.file_stem,
-                );
-                let same_stem = src_witness.file_stem == candidate.file_stem
-                    && !src_witness.file_stem.is_empty();
-                if shared_terms.is_empty() && !same_stem {
-                    return None;
+        .map(|projection| projection.path.as_str())
+        .collect::<BTreeSet<_>>();
+    rows.par_extend(
+        path_witness
+            .par_iter()
+            .enumerate()
+            .filter(|(_, projection)| runtime_entrypoints.contains(projection.path.as_str()))
+            .filter_map(|(src, projection)| Some((src, projection, targets_of(projection)?)))
+            .flat_map_iter(|(src, projection, targets)| {
+                // Targets are in path order, so their position breaks ties between equal scores.
+                let mut strongest = Vec::new();
+                for (position, &(dst, _)) in targets.of_entrypoints.iter().enumerate() {
+                    let shared_terms = terms[src].shared_with(&terms[dst]);
+                    if dst == src || shared_terms == 0 {
+                        continue;
+                    }
+                    let score_hint = 100
+                        + shared_terms * 12
+                        + usize::from(terms[src].same_stem(&terms[dst])) * 18
+                        + usize::from(path_witness[dst].source_class == projection.source_class)
+                            * 6;
+                    insert_bounded(
+                        &mut strongest,
+                        (Reverse(score_hint), position),
+                        MAX_RELATIONS_PER_SOURCE,
+                    );
                 }
-                let score_hint = 100
-                    + shared_terms.len() * 12
-                    + usize::from(same_stem) * 18
-                    + usize::from(candidate.source_class == src_witness.source_class) * 6;
-                Some(PathRelationProjection {
-                    src_path: src_witness.path.clone(),
-                    dst_path: candidate.path.clone(),
-                    relation_kind: relation_kind.to_owned(),
-                    evidence_source: RETRIEVAL_PROJECTION_INPUT_MODE_PATH.to_owned(),
-                    src_symbol_id: None,
-                    dst_symbol_id: None,
-                    src_family_bits: family_bits_for_projection(src_witness),
-                    dst_family_bits: family_bits_for_projection(candidate),
-                    shared_terms,
-                    score_hint,
-                })
-            })
-            .collect::<Vec<_>>();
-        per_source.sort_by(|left, right| {
-            right
-                .score_hint
-                .cmp(&left.score_hint)
-                .then(left.dst_path.cmp(&right.dst_path))
-                .then(left.relation_kind.cmp(&right.relation_kind))
-        });
-        per_source.truncate(MAX_RELATIONS_PER_SOURCE);
-        rows.extend(per_source);
-    }
+                strongest
+                    .into_iter()
+                    .map(move |(Reverse(score_hint), position)| {
+                        let (dst, relation_kind) = targets.of_entrypoints[position];
+                        relation(src, dst, relation_kind, score_hint)
+                    })
+            }),
+    );
 
-    let mut grouped_by_source = BTreeMap::<String, Vec<PathRelationProjection>>::new();
-    for projection in path_witness {
-        let Some(subtree_root) = projection.subtree_root.as_deref() else {
-            continue;
-        };
-        if !projection.flags.is_runtime_companion_surface && !projection.flags.is_entrypoint_runtime
-        {
-            continue;
-        }
-
-        let mut relations = path_witness
-            .iter()
-            .filter(|candidate| candidate.path != projection.path)
-            .filter(|candidate| candidate.subtree_root.as_deref() == Some(subtree_root))
-            .filter(|candidate| {
-                candidate.flags.is_test_support
-                    || candidate.flags.is_test_harness
-                    || candidate.flags.is_package_surface
-                    || candidate.flags.is_build_config_surface
-                    || candidate.flags.is_workspace_config_surface
-                    || candidate.flags.is_entrypoint_build_workflow
-                    || candidate.flags.is_runtime_config_artifact
+    rows.par_extend(
+        path_witness
+            .par_iter()
+            .enumerate()
+            .filter(|(_, projection)| {
+                projection.flags.is_runtime_companion_surface
+                    || projection.flags.is_entrypoint_runtime
             })
-            .filter_map(|candidate| {
-                let shared_terms = shared_terms_between(
-                    &projection.path_terms,
-                    &candidate.path_terms,
-                    &projection.file_stem,
-                    &candidate.file_stem,
-                );
-                let same_stem =
-                    projection.file_stem == candidate.file_stem && !projection.file_stem.is_empty();
-                if shared_terms.is_empty() && !same_stem {
-                    return None;
+            .filter_map(|(src, projection)| Some((src, targets_of(projection)?)))
+            .flat_map_iter(|(src, targets)| {
+                let mut same_stem = Vec::new();
+                let mut sharing_terms = Vec::new();
+                for &dst in targets.of_companions.iter().filter(|dst| **dst != src) {
+                    if terms[src].same_stem(&terms[dst]) {
+                        same_stem.push((dst, 100));
+                        if same_stem.len() == MAX_RELATIONS_PER_SOURCE {
+                            break;
+                        }
+                    } else if sharing_terms.len() < MAX_RELATIONS_PER_SOURCE
+                        && terms[src].shared_with(&terms[dst]) > 0
+                    {
+                        sharing_terms.push((dst, 80));
+                    }
                 }
-                Some(PathRelationProjection {
-                    src_path: projection.path.clone(),
-                    dst_path: candidate.path.clone(),
-                    relation_kind: "companion_surface".to_owned(),
-                    evidence_source: RETRIEVAL_PROJECTION_INPUT_MODE_PATH.to_owned(),
-                    src_symbol_id: None,
-                    dst_symbol_id: None,
-                    src_family_bits: family_bits_for_projection(projection),
-                    dst_family_bits: family_bits_for_projection(candidate),
-                    shared_terms,
-                    score_hint: 80 + usize::from(same_stem) * 20,
-                })
-            })
-            .collect::<Vec<_>>();
-        relations.sort_by(|left, right| {
-            right
-                .score_hint
-                .cmp(&left.score_hint)
-                .then(left.dst_path.cmp(&right.dst_path))
-        });
-        relations.truncate(MAX_RELATIONS_PER_SOURCE);
-        grouped_by_source.insert(projection.path.clone(), relations);
-    }
-    rows.extend(grouped_by_source.into_values().flatten());
+                same_stem
+                    .into_iter()
+                    .chain(sharing_terms)
+                    .take(MAX_RELATIONS_PER_SOURCE)
+                    .map(move |(dst, score_hint)| {
+                        relation(src, dst, "companion_surface", score_hint)
+                    })
+            }),
+    );
 
     rows.sort_by(|left, right| {
         left.src_path
@@ -410,6 +418,64 @@ fn relation_kind_for_entrypoint_pair(
     None
 }
 
+/// Relation targets of one subtree, in path order.
+#[derive(Default)]
+struct SubtreeRelationTargets {
+    of_entrypoints: Vec<(usize, &'static str)>,
+    of_companions: Vec<usize>,
+}
+
+/// Interned path terms and file stem of one witness row.
+struct RelationTerms {
+    terms: Vec<u32>,
+    stem: Option<u32>,
+}
+
+impl RelationTerms {
+    fn same_stem(&self, other: &Self) -> bool {
+        self.stem.is_some() && self.stem == other.stem
+    }
+
+    /// Counts what [`shared_terms_between`] returns for the same two rows.
+    fn shared_with(&self, other: &Self) -> usize {
+        let shared = self
+            .terms
+            .iter()
+            .filter(|term| other.terms.contains(term))
+            .count();
+        let stem_is_extra = self.same_stem(other)
+            && !self
+                .stem
+                .is_some_and(|stem| self.terms.contains(&stem) && other.terms.contains(&stem));
+        (shared + usize::from(stem_is_extra)).min(MAX_SHARED_TERMS)
+    }
+}
+
+fn relation_terms(path_witness: &[StoredPathWitnessProjection]) -> Vec<RelationTerms> {
+    let mut ids = HashMap::<&str, u32>::new();
+    let mut intern = |term| {
+        let next = ids.len() as u32;
+        *ids.entry(term).or_insert(next)
+    };
+    path_witness
+        .iter()
+        .map(|projection| {
+            let mut terms = projection
+                .path_terms
+                .iter()
+                .map(|term| intern(term.as_str()))
+                .collect::<Vec<_>>();
+            terms.sort_unstable();
+            terms.dedup();
+            RelationTerms {
+                terms,
+                stem: (!projection.file_stem.is_empty())
+                    .then(|| intern(projection.file_stem.as_str())),
+            }
+        })
+        .collect()
+}
+
 fn shared_terms_between(
     left_terms: &[String],
     right_terms: &[String],
@@ -424,7 +490,7 @@ fn shared_terms_between(
     if !left_file_stem.is_empty() && left_file_stem == right_file_stem {
         shared.insert(left_file_stem.to_owned());
     }
-    shared.into_iter().take(8).collect()
+    shared.into_iter().take(MAX_SHARED_TERMS).collect()
 }
 
 pub(crate) fn push_weighted_term(
