@@ -6,7 +6,10 @@
 use std::path::Path;
 
 use crate::domain::PathClass;
-use crate::languages::{LanguageCapability, supported_language_for_path};
+use crate::languages::{
+    LanguageCapability, is_blood_manifest_path, is_blood_path, is_blood_test_path,
+    supported_language_for_path,
+};
 
 /// Classify a repository-relative path into runtime / project / support for ranking and witnesses.
 ///
@@ -28,8 +31,11 @@ pub(crate) fn classify_repository_path(relative_path: &str) -> PathClass {
     if support_component_index
         .is_some_and(|support_index| src_index.is_none_or(|src_index| support_index < src_index))
         || has_non_first_party_boundary
+        || is_blood_test_path(Path::new(normalized))
     {
         PathClass::Support
+    } else if is_blood_manifest_path(Path::new(normalized)) {
+        PathClass::Project
     } else if is_roc_platform_source_path(normalized)
         || normalized == "bootstrap/app.php"
         || normalized.starts_with("app/")
@@ -42,7 +48,11 @@ pub(crate) fn classify_repository_path(relative_path: &str) -> PathClass {
         PathClass::Runtime
     } else if normalized.starts_with("resources/views/") {
         PathClass::Support
-    } else if src_index.is_some() || is_repo_root_supported_source_file(normalized) {
+    } else if src_index.is_some()
+        || is_repo_root_supported_source_file(normalized)
+        // Blood packages keep source in any folder, so there is no `src/` to look for.
+        || is_blood_path(Path::new(normalized))
+    {
         PathClass::Runtime
     } else {
         PathClass::Project
@@ -112,6 +122,22 @@ mod tests {
             repository_path_class("database/factories/UserFactory.php"),
             "runtime"
         );
+    }
+
+    #[test]
+    fn classify_repository_path_knows_blood_file_names() {
+        for (path, class) in [
+            ("pkg/app/cart.blood", PathClass::Runtime),
+            ("spec.blood", PathClass::Runtime),
+            ("src/cart_tests.blood", PathClass::Support),
+            ("src/cart_spec.blood", PathClass::Support),
+            ("src/tests.blood", PathClass::Support),
+            ("src/package.blood", PathClass::Project),
+            ("workspace.blood", PathClass::Project),
+            ("examples/shop/main.blood", PathClass::Support),
+        ] {
+            assert_eq!(classify_repository_path(path), class, "{path}");
+        }
     }
 
     #[test]

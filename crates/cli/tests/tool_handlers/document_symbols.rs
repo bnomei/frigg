@@ -857,7 +857,8 @@ async fn document_symbols_rejects_unsupported_extension_with_typed_error() {
             ".lua",
             ".roc",
             ".nim",
-            ".nims"
+            ".nims",
+            ".blood"
         ])
     );
 }

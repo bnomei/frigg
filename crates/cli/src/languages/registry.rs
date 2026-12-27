@@ -15,10 +15,10 @@ use tree_sitter::{Node, Parser};
 use crate::domain::{FriggError, FriggResult};
 use crate::indexer::SymbolKind;
 use crate::vendor_grammars::{
-    tree_sitter_blade, tree_sitter_kotlin, tree_sitter_nim, tree_sitter_roc,
+    tree_sitter_blade, tree_sitter_blood, tree_sitter_kotlin, tree_sitter_nim, tree_sitter_roc,
 };
 
-use super::{blade, go, java, kotlin, lua, nim, php, python, roc, rust, typescript};
+use super::{blade, blood, go, java, kotlin, lua, nim, php, python, roc, rust, typescript};
 
 #[allow(dead_code)]
 const _: &str = tree_sitter_nim::NODE_TYPES;
@@ -39,6 +39,7 @@ const DOCUMENT_SYMBOLS_LANGUAGES: &[SymbolLanguage] = &[
     SymbolLanguage::Lua,
     SymbolLanguage::Roc,
     SymbolLanguage::Nim,
+    SymbolLanguage::Blood,
 ];
 const DOCUMENT_SYMBOLS_EXTENSIONS: &[&str] = &[
     ".rs",
@@ -55,6 +56,7 @@ const DOCUMENT_SYMBOLS_EXTENSIONS: &[&str] = &[
     ".roc",
     ".nim",
     ".nims",
+    ".blood",
 ];
 const STRUCTURAL_SEARCH_LANGUAGES: &[SymbolLanguage] = &[
     SymbolLanguage::Rust,
@@ -68,6 +70,7 @@ const STRUCTURAL_SEARCH_LANGUAGES: &[SymbolLanguage] = &[
     SymbolLanguage::Lua,
     SymbolLanguage::Roc,
     SymbolLanguage::Nim,
+    SymbolLanguage::Blood,
 ];
 const STRUCTURAL_SEARCH_EXTENSIONS: &[&str] = &[
     ".rs",
@@ -84,6 +87,7 @@ const STRUCTURAL_SEARCH_EXTENSIONS: &[&str] = &[
     ".roc",
     ".nim",
     ".nims",
+    ".blood",
 ];
 const SYMBOL_CORPUS_LANGUAGES: &[SymbolLanguage] = &[
     SymbolLanguage::Rust,
@@ -97,6 +101,7 @@ const SYMBOL_CORPUS_LANGUAGES: &[SymbolLanguage] = &[
     SymbolLanguage::Lua,
     SymbolLanguage::Roc,
     SymbolLanguage::Nim,
+    SymbolLanguage::Blood,
 ];
 const SYMBOL_CORPUS_EXTENSIONS: &[&str] = &[
     ".rs",
@@ -113,6 +118,7 @@ const SYMBOL_CORPUS_EXTENSIONS: &[&str] = &[
     ".roc",
     ".nim",
     ".nims",
+    ".blood",
 ];
 const SOURCE_FILTER_VALUES: &[&str] = &[
     "rust",
@@ -134,6 +140,7 @@ const SOURCE_FILTER_VALUES: &[&str] = &[
     "roc",
     "nim",
     "nims",
+    "blood",
 ];
 const CANONICAL_LANGUAGE_NAMES: &[&str] = &[
     "rust",
@@ -147,6 +154,7 @@ const CANONICAL_LANGUAGE_NAMES: &[&str] = &[
     "lua",
     "roc",
     "nim",
+    "blood",
 ];
 
 thread_local! {
@@ -169,6 +177,7 @@ enum ParserPoolKey {
     Lua,
     Roc,
     Nim,
+    Blood,
 }
 
 impl ParserPoolKey {
@@ -185,6 +194,7 @@ impl ParserPoolKey {
             SymbolLanguage::Lua => Self::Lua,
             SymbolLanguage::Roc => Self::Roc,
             SymbolLanguage::Nim => Self::Nim,
+            SymbolLanguage::Blood => Self::Blood,
         }
     }
 
@@ -209,6 +219,7 @@ impl ParserPoolKey {
             Self::Lua => tree_sitter_lua::LANGUAGE.into(),
             Self::Roc => tree_sitter_roc::LANGUAGE.into(),
             Self::Nim => tree_sitter_nim::LANGUAGE.into(),
+            Self::Blood => tree_sitter_blood::LANGUAGE.into(),
         }
     }
 }
@@ -368,10 +379,11 @@ pub enum SymbolLanguage {
     Lua,
     Roc,
     Nim,
+    Blood,
 }
 
 impl SymbolLanguage {
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::Rust,
         Self::Php,
         Self::Blade,
@@ -383,6 +395,7 @@ impl SymbolLanguage {
         Self::Lua,
         Self::Roc,
         Self::Nim,
+        Self::Blood,
     ];
 
     /// Resolves the language adapter key from a repository-relative file path.
@@ -414,6 +427,9 @@ impl SymbolLanguage {
         if nim::is_nim_path(path) {
             return Some(Self::Nim);
         }
+        if blood::is_blood_path(path) {
+            return Some(Self::Blood);
+        }
         match path.extension().and_then(|extension| extension.to_str()) {
             Some("rs") => Some(Self::Rust),
             Some("php") => Some(Self::Php),
@@ -435,6 +451,7 @@ impl SymbolLanguage {
             "lua" => Some(Self::Lua),
             "roc" => Some(Self::Roc),
             "nim" | "nims" => Some(Self::Nim),
+            "blood" => Some(Self::Blood),
             _ => None,
         }
     }
@@ -453,6 +470,7 @@ impl SymbolLanguage {
             Self::Lua => "lua",
             Self::Roc => "roc",
             Self::Nim => "nim",
+            Self::Blood => "blood",
         }
     }
 
@@ -469,6 +487,7 @@ impl SymbolLanguage {
             Self::Lua => "Lua",
             Self::Roc => "Roc",
             Self::Nim => "Nim",
+            Self::Blood => "Blood",
         }
     }
 
@@ -491,7 +510,7 @@ impl SymbolLanguage {
     }
 
     pub(crate) const fn supports_semantic_chunking(self) -> bool {
-        matches!(self, Self::Rust | Self::Php | Self::Blade)
+        matches!(self, Self::Rust | Self::Php | Self::Blade | Self::Blood)
     }
 
     pub(crate) fn capability_tier(
@@ -596,6 +615,9 @@ pub(crate) fn semantic_chunk_language_for_path(path: &Path) -> Option<&'static s
     if extension.eq_ignore_ascii_case("php") {
         return Some(SymbolLanguage::Php.as_str());
     }
+    if blood::is_blood_path(path) {
+        return Some(SymbolLanguage::Blood.as_str());
+    }
     if extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown") {
         return Some("markdown");
     }
@@ -629,6 +651,7 @@ pub(crate) fn heuristic_implementation_strategy(
         SymbolLanguage::Rust => Some(HeuristicImplementationStrategy::RustImplBlocks),
         SymbolLanguage::Php => Some(HeuristicImplementationStrategy::PhpDeclarationRelations),
         SymbolLanguage::Blade
+        | SymbolLanguage::Blood
         | SymbolLanguage::TypeScript
         | SymbolLanguage::Python
         | SymbolLanguage::Go
@@ -709,7 +732,8 @@ pub(crate) fn symbol_from_node(
         SymbolLanguage::Lua => lua::symbol_from_node(source, node),
         SymbolLanguage::Roc => roc::symbol_from_node(source, node),
         SymbolLanguage::Nim => nim::symbol_from_node(source, node),
-        SymbolLanguage::Blade => None,
+        // Both collect whole files, because one node is not enough to name a declaration.
+        SymbolLanguage::Blade | SymbolLanguage::Blood => None,
     }
 }
 

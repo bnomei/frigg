@@ -477,7 +477,8 @@ async fn search_structural_rejects_unsupported_language_with_typed_error() {
             "java",
             "lua",
             "roc",
-            "nim"
+            "nim",
+            "blood"
         ])
     );
 }

@@ -5,6 +5,7 @@
 //! internals, so unsupported extensions stay a typed capability miss instead of ad-hoc parsing.
 
 mod blade;
+mod blood;
 mod go;
 mod java;
 mod kotlin;
@@ -25,6 +26,7 @@ pub(crate) use blade::{
     mark_local_flux_overlays,
     resolve_relation_evidence_edges as resolve_blade_relation_evidence_edges,
 };
+pub(crate) use blood::{is_blood_manifest_path, is_blood_path, is_blood_test_path};
 #[allow(unused_imports)]
 pub(crate) use php::{
     PhpDeclarationRelation, PhpGraphSourceAnalysis, PhpLiteralEvidence, PhpSourceEvidence,
@@ -214,6 +216,17 @@ mod tests {
             ),
             Some(SymbolLanguage::Nim)
         );
+        for capability in [
+            LanguageCapability::DocumentSymbols,
+            LanguageCapability::StructuralSearch,
+            LanguageCapability::SymbolCorpus,
+            LanguageCapability::SourceFilter,
+        ] {
+            assert_eq!(
+                supported_language_for_path(Path::new("cart/line.blood"), capability),
+                Some(SymbolLanguage::Blood)
+            );
+        }
     }
 
     #[test]
@@ -277,6 +290,10 @@ mod tests {
         assert_eq!(
             semantic_chunk_language_for_path(Path::new("tools/config.nims")),
             None
+        );
+        assert_eq!(
+            semantic_chunk_language_for_path(Path::new("cart/line.blood")),
+            Some("blood")
         );
         assert_eq!(
             semantic_chunk_language_for_path(Path::new("guides/overview.md")),
