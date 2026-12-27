@@ -204,7 +204,7 @@ impl FriggMcpServer {
             .is_dirty_root(root);
         let can_trust_validated_manifest_cache = !dirty_root
             && self.repository_has_active_watch_lease(repository_id)
-            && !self.repository_has_active_runtime_work(repository_id);
+            && self.active_repository_index_tasks(repository_id).is_empty();
         let trusted_snapshot = if can_trust_validated_manifest_cache {
             Self::load_latest_cached_validated_manifest_snapshot_shared(
                 root,

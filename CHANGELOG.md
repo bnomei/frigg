@@ -55,6 +55,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - Navigation tools and `search_batch` no longer block other requests while a symbol corpus builds,
   and HTTP answers no longer wait for the client's delayed acknowledgement.
 - Attaching a workspace no longer waits for a precise generation that never started.
+- Requests stay fast while a precise generator runs after an edit. Each one checked every file of the
+  repository again until the generator was done.
 - Added `scripts/proving_ground`, which compares the answers of two Frigg builds row by row on
   pinned repositories and times them.
 

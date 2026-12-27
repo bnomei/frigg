@@ -831,6 +831,39 @@ async fn semantic_aware_response_freshness_recomputes_after_refresh_invalidation
         )
         .expect("semantic refresh should persist embeddings");
 
+    // A precise generator reads the sources and can run for minutes. What was validated before it
+    // started stays valid, so requests must not read every file again.
+    let collect_symbols = || {
+        server
+            .collect_repository_symbol_corpus(
+                workspace.repository_id.clone(),
+                workspace.runtime_repository_id.clone(),
+                workspace.root.clone(),
+            )
+            .expect("symbols should be collected");
+        let cache = validated_manifest_candidate_cache
+            .read()
+            .expect("validated manifest candidate cache should not be poisoned");
+        cache.stats().hits
+    };
+    let hits_before_generation = collect_symbols();
+    let mut generation = RuntimeTaskGuard::start(
+        Arc::clone(&runtime_task_registry),
+        RuntimeTaskKind::PreciseGenerate,
+        workspace.repository_id.clone(),
+        "precise_generation",
+        None,
+    );
+    assert_eq!(collect_symbols(), hits_before_generation + 1);
+    let during_generation = server
+        .repository_response_cache_freshness(
+            std::slice::from_ref(&workspace),
+            RepositoryResponseCacheFreshnessMode::SemanticAware,
+        )
+        .expect("freshness should be available during precise generation");
+    assert_eq!(during_generation.basis, missing.basis);
+    generation.finish(RuntimeTaskStatus::Succeeded, None);
+
     let mut task_guard = RuntimeTaskGuard::start(
         Arc::clone(&runtime_task_registry),
         RuntimeTaskKind::SemanticRefresh,

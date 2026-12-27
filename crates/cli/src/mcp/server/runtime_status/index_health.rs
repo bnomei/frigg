@@ -301,9 +301,11 @@ impl FriggMcpServer {
             .map(|workspace| workspace.repository_id.clone())
             .collect::<Vec<_>>();
         scoped_repository_ids.sort();
-        let has_active_runtime_work = workspaces
-            .iter()
-            .any(|workspace| self.repository_has_active_runtime_work(&workspace.repository_id));
+        let has_active_runtime_work = workspaces.iter().any(|workspace| {
+            !self
+                .active_repository_index_tasks(&workspace.repository_id)
+                .is_empty()
+        });
         let has_dirty_root = workspaces
             .iter()
             .any(|workspace| self.workspace_has_dirty_root(workspace));
