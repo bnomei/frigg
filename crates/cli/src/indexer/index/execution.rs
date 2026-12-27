@@ -20,7 +20,7 @@ use super::super::manifest::{
     file_digest_to_manifest_entry, manifest_entry_to_file_digest, manifest_files_unchanged,
     normalize_repository_relative_path,
 };
-use super::super::{FileDigest, source_facts_key};
+use super::super::{FileDigest, ManifestBuildDiagnostic, source_facts_key};
 use super::plan::{
     IndexMode, IndexPlan, IndexProgressEvent, IndexProgressPhase, IndexProgressStatus,
     ManifestSnapshotPlan, SemanticRefreshMode,
@@ -61,6 +61,7 @@ pub(super) fn index_lock(db_path: &Path) -> Arc<Mutex<()>> {
     Arc::clone(locks.entry(key).or_default())
 }
 
+/// Returns the files that semantic indexing left out because they are not valid UTF-8.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn execute_index_plan(
     storage_session: &mut StorageSession,
@@ -73,7 +74,7 @@ pub(super) fn execute_index_plan(
     executor: &dyn crate::indexer::semantic::SemanticRuntimeEmbeddingExecutor,
     on_before_commit: impl FnOnce() -> FriggResult<()>,
     on_progress: &mut impl FnMut(IndexProgressEvent),
-) -> FriggResult<()> {
+) -> FriggResult<Vec<ManifestBuildDiagnostic>> {
     emit_index_execution_progress(
         on_progress,
         plan,
@@ -119,10 +120,11 @@ pub(super) fn execute_index_plan(
     );
 
     let semantic_started_at = Instant::now();
-    if matches!(
+    let semantics_written = !matches!(
         plan.semantic_refresh.mode,
         SemanticRefreshMode::Disabled | SemanticRefreshMode::ReuseExisting
-    ) {
+    );
+    if !semantics_written {
         on_progress(
             index_execution_progress_event(
                 plan,
@@ -139,7 +141,7 @@ pub(super) fn execute_index_plan(
             IndexProgressStatus::Starting,
         );
     }
-    let semantics_written = execute_semantic_refresh_phase(
+    let skipped = execute_semantic_refresh_phase(
         storage_session,
         repository_id,
         workspace_root,
@@ -225,7 +227,7 @@ pub(super) fn execute_index_plan(
             }
         }
     }
-    Ok(())
+    Ok(skipped)
 }
 
 fn emit_index_execution_progress(
@@ -456,12 +458,12 @@ fn execute_semantic_refresh_phase(
     credentials: &SemanticRuntimeCredentials,
     executor: &dyn crate::indexer::semantic::SemanticRuntimeEmbeddingExecutor,
     on_file_progress: &mut impl FnMut(usize, usize),
-) -> FriggResult<bool> {
+) -> FriggResult<Vec<ManifestBuildDiagnostic>> {
     if plan.semantic_refresh.mode == SemanticRefreshMode::Disabled {
-        return Ok(false);
+        return Ok(Vec::new());
     }
 
-    let semantic_result = execute_semantic_refresh_plan(
+    execute_semantic_refresh_plan(
         repository_id,
         workspace_root,
         plan.semantic_refresh.advance_from_snapshot_id.as_deref(),
@@ -472,26 +474,20 @@ fn execute_semantic_refresh_phase(
         executor,
         storage_session,
         on_file_progress,
-    );
-
-    if let Err(err) = semantic_result {
+    )
+    .map_err(|err| {
         let semantic_error = wrap_index_phase_error(IndexExecutionPhase::SemanticRefresh, err);
         if plan.snapshot_plan.rollback_on_semantic_failure()
             && let Err(rollback_err) =
                 execute_snapshot_rollback_phase(storage_session, plan.snapshot_plan.snapshot_id())
         {
-            return Err(FriggError::Internal(format!(
+            return FriggError::Internal(format!(
                 "{semantic_error}; {}",
                 wrap_index_phase_error(IndexExecutionPhase::RollbackManifestSnapshot, rollback_err,)
-            )));
+            ));
         }
-        return Err(semantic_error);
-    }
-
-    Ok(!matches!(
-        plan.semantic_refresh.mode,
-        SemanticRefreshMode::Disabled | SemanticRefreshMode::ReuseExisting
-    ))
+        semantic_error
+    })
 }
 
 fn execute_snapshot_rollback_phase(

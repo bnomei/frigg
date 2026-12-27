@@ -398,6 +398,14 @@ pub(super) fn search_semantic_channel_hits(
                 ));
             }
             ready_snapshot_id
+        } else if storage.semantic_index_covers_snapshot(
+            &repository_id,
+            &latest_snapshot_id,
+            provider.as_str(),
+            model,
+        )? {
+            // Indexed, but no file had anything to embed.
+            continue;
         } else {
             unavailable_reasons.push(format!(
                 "repository '{repository_id}' latest manifest snapshot '{}' has no live semantic embeddings for provider '{}' model '{}'",

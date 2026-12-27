@@ -249,6 +249,18 @@ impl Storage {
         load_semantic_head_for_repository_model_on_connection(&conn, repository_id, provider, model)
     }
 
+    /// Whether semantic indexing finished for `snapshot_id`, even if it found nothing to embed.
+    pub(crate) fn semantic_index_covers_snapshot(
+        &self,
+        repository_id: &str,
+        snapshot_id: &str,
+        provider: &str,
+        model: &str,
+    ) -> FriggResult<bool> {
+        let head = self.load_semantic_head_for_repository_model(repository_id, provider, model)?;
+        Ok(head.is_some_and(|head| head.covered_snapshot_id == snapshot_id))
+    }
+
     /// Loads full semantic chunk records for every head covering `snapshot_id`.
     pub fn load_semantic_embeddings_for_repository_snapshot(
         &self,

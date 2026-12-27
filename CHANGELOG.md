@@ -14,6 +14,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   out of the watch queue, and on Linux with glibc freed memory goes back to the system.
 - `frigg index --changed` and the watcher parse only the files whose content changed. Per-file
   parse results are stored in SQLite, and the first symbol request reads them too.
+- A file that is not valid UTF-8 no longer stops semantic indexing of the whole repository.
+  `frigg index` leaves it out, counts it in `diagnostics_read` and names it with `--verbose`.
 - SCIP relations now count in `search_hybrid`, which changes the order of some answers in
   repositories with a SCIP file of up to 2 MB. Stored relations never matched their row count
   before, so Frigg ignored them and rebuilt all relations on many queries. Files are no longer

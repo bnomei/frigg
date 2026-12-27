@@ -936,6 +936,109 @@ fn semantic_changed_only_deletes_rows_for_changed_file_that_fails_semantic_read(
 }
 
 #[test]
+fn semantic_indexing_leaves_out_files_that_are_not_utf8() -> FriggResult<()> {
+    use crate::manifest_validation::{RepositorySemanticFreshness, repository_freshness_status};
+
+    let db_path = temp_db_path("semantic-not-utf8");
+    let workspace_root = temp_workspace_root("semantic-not-utf8");
+    prepare_workspace(
+        &workspace_root,
+        &[("src/main.rs", "pub fn main_api() {}\n")],
+    )?;
+    let notes = workspace_root.join("notes.txt");
+    let utf16 = b"\xff\xfeh\0i\0\n\0";
+    fs::write(&notes, utf16).map_err(FriggError::Io)?;
+
+    let semantic_runtime = semantic_runtime_enabled_openai();
+    let credentials = SemanticRuntimeCredentials {
+        openai_api_key: Some("test-openai-key".to_owned()),
+        gemini_api_key: None,
+        openai_compat_api_key: None,
+    };
+    let executor = CountingSemanticEmbeddingExecutor::default();
+    let storage = Storage::new(&db_path);
+    // Indexes, then returns the files left out, the files with chunks, the number of texts embedded
+    // so far, and the freshness the server sees.
+    let index = |mode| -> FriggResult<_> {
+        let summary = index_repository_with_semantic_executor(
+            "repo-001",
+            &workspace_root,
+            &db_path,
+            mode,
+            &semantic_runtime,
+            &credentials,
+            &executor,
+        )?;
+        let left_out = summary
+            .diagnostics
+            .entries
+            .into_iter()
+            .filter_map(|diagnostic| diagnostic.path)
+            .collect::<Vec<_>>();
+        let embedded = storage
+            .load_semantic_embeddings_for_repository_snapshot("repo-001", &summary.snapshot_id)?
+            .into_iter()
+            .map(|record| record.path)
+            .collect::<Vec<_>>();
+        let freshness = repository_freshness_status(
+            &storage,
+            "repo-001",
+            &workspace_root,
+            &semantic_runtime,
+            |_| false,
+        )?;
+        Ok((
+            left_out,
+            embedded,
+            executor.observed_inputs().len(),
+            freshness.semantic,
+        ))
+    };
+    let ready = RepositorySemanticFreshness::Ready;
+    let only_main = vec!["src/main.rs".to_owned()];
+    let both = vec!["notes.txt".to_owned(), "src/main.rs".to_owned()];
+
+    assert_eq!(
+        index(IndexMode::Full)?,
+        (vec![notes.clone()], only_main.clone(), 1, ready.clone())
+    );
+    assert_eq!(
+        index(IndexMode::ChangedOnly)?,
+        (Vec::new(), only_main.clone(), 1, ready.clone()),
+        "an unchanged file that was left out must not cause more work"
+    );
+
+    fs::write(&notes, "hello\n").map_err(FriggError::Io)?;
+    assert_eq!(
+        index(IndexMode::ChangedOnly)?,
+        (Vec::new(), both, 2, ready.clone())
+    );
+
+    fs::write(&notes, utf16).map_err(FriggError::Io)?;
+    assert_eq!(
+        index(IndexMode::ChangedOnly)?,
+        (vec![notes.clone()], only_main, 2, ready),
+        "the chunks of the readable version must go"
+    );
+
+    fs::remove_file(workspace_root.join("src/main.rs")).map_err(FriggError::Io)?;
+    assert_eq!(
+        index(IndexMode::ChangedOnly)?,
+        (
+            Vec::new(),
+            Vec::new(),
+            2,
+            RepositorySemanticFreshness::NoEligibleEntries
+        ),
+        "a repository with nothing to embed is complete"
+    );
+
+    cleanup_workspace(&workspace_root);
+    cleanup_db(&db_path);
+    Ok(())
+}
+
+#[test]
 fn semantic_indexing_repeated_changed_only_cycles_keep_live_corpus_bounded() -> FriggResult<()> {
     let db_path = temp_db_path("semantic-changed-only-bounded");
     let workspace_root = temp_workspace_root("semantic-changed-only-bounded");

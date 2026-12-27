@@ -3,9 +3,8 @@
 //! Turns manifest entries into bounded text chunks, assigns deterministic chunk ids, and batches
 //! embedding requests through the configured semantic runtime.
 
-use std::fs::File;
+use std::fs;
 use std::future::Future;
-use std::io::Read;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -315,7 +314,10 @@ pub(super) fn build_semantic_embedding_records(
         FriggError::InvalidInput(format!("semantic runtime model validation failed: {err}"))
     })?;
     let model = model.as_str();
-    let SemanticChunkBuild { candidates: chunks } = build_semantic_chunk_candidates(
+    let SemanticChunkBuild {
+        candidates: chunks,
+        skipped,
+    } = build_semantic_chunk_candidates(
         repository_id,
         workspace_root,
         snapshot_id,
@@ -325,6 +327,7 @@ pub(super) fn build_semantic_embedding_records(
     if chunks.is_empty() {
         return Ok(SemanticEmbeddingBuild {
             records: Vec::new(),
+            skipped,
         });
     }
 
@@ -351,7 +354,7 @@ pub(super) fn build_semantic_embedding_records(
         )?);
     }
     sort_semantic_embedding_records(&mut records);
-    Ok(SemanticEmbeddingBuild { records })
+    Ok(SemanticEmbeddingBuild { records, skipped })
 }
 
 fn semantic_chunk_file_count(chunks: &[SemanticChunkCandidate]) -> usize {
@@ -631,16 +634,21 @@ fn build_semantic_embedding_records_with_runtime(
 /// Embedding-stage output: durable chunk embedding records ready for vector store write.
 pub(crate) struct SemanticEmbeddingBuild {
     pub(crate) records: Vec<SemanticChunkEmbeddingRecord>,
+    pub(crate) skipped: Vec<ManifestBuildDiagnostic>,
 }
 
 /// Chunking-stage output: candidates before provider embed and storage persistence.
+#[derive(Default)]
 pub(crate) struct SemanticChunkBuild {
     pub(crate) candidates: Vec<SemanticChunkCandidate>,
+    /// Names each file that has no candidates because it is not valid UTF-8.
+    pub(crate) skipped: Vec<ManifestBuildDiagnostic>,
 }
 
 /// Build semantic chunk candidates for every language-supported path in the current manifest.
 ///
-/// Reads each file once, skips unsupported languages, and sorts candidates by path then chunk index.
+/// Reads each file once, skips unsupported languages and files that are not valid UTF-8, and sorts
+/// candidates by path then chunk index. A file that cannot be read is an error.
 pub(crate) fn build_semantic_chunk_candidates(
     repository_id: &str,
     workspace_root: &Path,
@@ -655,47 +663,55 @@ pub(crate) fn build_semantic_chunk_candidates(
         .par_iter()
         .map(|entry| {
             let Some(language) = semantic_chunk_language_for_path(&entry.path) else {
-                return Ok::<Vec<SemanticChunkCandidate>, FriggError>(Vec::new());
+                return Ok(SemanticChunkBuild::default());
             };
             let repository_relative_path =
                 normalize_repository_relative_path(workspace_root, &entry.path)?;
-            let mut source = String::new();
-            let mut file = match File::open(&entry.path) {
-                Ok(file) => file,
-                Err(err) => {
-                    return Err(FriggError::Io(err));
-                }
+            let bytes = fs::read(&entry.path).map_err(FriggError::Io)?;
+            let Ok(source) = String::from_utf8(bytes) else {
+                return Ok(SemanticChunkBuild {
+                    candidates: Vec::new(),
+                    skipped: vec![ManifestBuildDiagnostic {
+                        path: Some(entry.path.clone()),
+                        kind: ManifestDiagnosticKind::Read,
+                        message: "not valid UTF-8, left out of semantic search".to_owned(),
+                    }],
+                });
             };
-            if let Err(err) = file.read_to_string(&mut source) {
-                return Err(FriggError::Io(err));
-            }
 
-            let mut chunks = Vec::new();
+            let mut candidates = Vec::new();
             append_file_semantic_chunks(
-                &mut chunks,
+                &mut candidates,
                 Arc::clone(&repository_id),
                 Arc::clone(&snapshot_id),
                 Arc::<str>::from(repository_relative_path.as_str()),
                 language,
                 source.as_str(),
             );
-            Ok(chunks)
+            Ok(SemanticChunkBuild {
+                candidates,
+                skipped: Vec::new(),
+            })
         })
         .try_reduce(
-            || Vec::with_capacity(estimated_capacity),
+            || SemanticChunkBuild {
+                candidates: Vec::with_capacity(estimated_capacity),
+                skipped: Vec::new(),
+            },
             |mut left, mut right| {
-                left.append(&mut right);
-                Ok::<Vec<SemanticChunkCandidate>, FriggError>(left)
+                left.candidates.append(&mut right.candidates);
+                left.skipped.append(&mut right.skipped);
+                Ok::<_, FriggError>(left)
             },
         )?;
 
-    output.sort_by(|left, right| {
+    output.candidates.sort_by(|left, right| {
         left.path
             .cmp(&right.path)
             .then(left.chunk_index.cmp(&right.chunk_index))
             .then(left.chunk_id.as_bytes().cmp(right.chunk_id.as_bytes()))
     });
-    Ok(SemanticChunkBuild { candidates: output })
+    Ok(output)
 }
 
 /// Chunk a single source buffer into semantic candidates with path/language embed envelope fields.

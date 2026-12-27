@@ -643,6 +643,14 @@ where
     )?;
     let semantic = if has_rows {
         RepositorySemanticFreshness::Ready
+    } else if storage.semantic_index_covers_snapshot(
+        repository_id,
+        &snapshot.snapshot_id,
+        &semantic_target.provider,
+        &semantic_target.model,
+    )? {
+        // Every eligible file is empty or not valid UTF-8, so another index run would add nothing.
+        RepositorySemanticFreshness::NoEligibleEntries
     } else {
         RepositorySemanticFreshness::MissingForActiveModel
     };

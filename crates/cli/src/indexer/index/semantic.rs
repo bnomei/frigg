@@ -3,8 +3,7 @@
 //! Wires plan building, dirty-path diffing, semantic executor selection, and progress callbacks
 //! into the public `index_repository` entry points used by CLI utilities and watch refresh.
 
-use std::fs::File;
-use std::io::Read;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::PoisonError;
 use std::time::Instant;
@@ -24,8 +23,8 @@ use super::super::semantic::{
     build_semantic_embedding_records, resolve_semantic_runtime_config_from_env,
 };
 use super::super::{
-    FileDigest, IndexDiagnostics, ManifestBuilder, ManifestDiff, SemanticRefreshMode,
-    SemanticRefreshPlan,
+    FileDigest, IndexDiagnostics, ManifestBuildDiagnostic, ManifestBuilder, ManifestDiff,
+    SemanticRefreshMode, SemanticRefreshPlan,
 };
 use super::execution::{execute_index_plan, index_lock};
 use super::plan::{
@@ -417,7 +416,7 @@ fn index_repository_with_semantic_executor_and_dirty_paths(
 
     on_plan(&plan)?;
 
-    execute_index_plan(
+    let skipped = execute_index_plan(
         &mut storage_session,
         repository_id,
         workspace_root,
@@ -429,6 +428,8 @@ fn index_repository_with_semantic_executor_and_dirty_paths(
         || on_before_commit(&plan),
         &mut on_progress,
     )?;
+    let mut diagnostics = plan.diagnostics;
+    diagnostics.entries.extend(skipped);
 
     Ok(IndexSummary {
         repository_id: repository_id.to_owned(),
@@ -444,7 +445,7 @@ fn index_repository_with_semantic_executor_and_dirty_paths(
         semantic_provider: plan.semantic_refresh.provider.clone(),
         semantic_model: plan.semantic_refresh.model.clone(),
         semantic_records: plan.semantic_refresh.records_manifest.len(),
-        diagnostics: plan.diagnostics,
+        diagnostics,
         duration_ms: started_at.elapsed().as_millis(),
     })
 }
@@ -647,6 +648,8 @@ fn dedup_semantic_paths(paths: Vec<String>) -> Vec<String> {
 }
 
 /// Executes embedding replace/advance for a planned semantic refresh against the open session.
+///
+/// Returns the files that were left out because they are not valid UTF-8.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn execute_semantic_refresh_plan(
     repository_id: &str,
@@ -659,7 +662,7 @@ pub(crate) fn execute_semantic_refresh_plan(
     executor: &dyn SemanticRuntimeEmbeddingExecutor,
     storage: &mut StorageSession,
     on_file_progress: &mut impl FnMut(usize, usize),
-) -> FriggResult<()> {
+) -> FriggResult<Vec<ManifestBuildDiagnostic>> {
     let provider = semantic_refresh
         .provider
         .as_deref()
@@ -670,7 +673,7 @@ pub(crate) fn execute_semantic_refresh_plan(
         .ok_or_else(|| FriggError::Internal("semantic refresh plan missing model".to_owned()))?;
 
     match semantic_refresh.mode {
-        SemanticRefreshMode::Disabled | SemanticRefreshMode::ReuseExisting => Ok(()),
+        SemanticRefreshMode::Disabled | SemanticRefreshMode::ReuseExisting => Ok(Vec::new()),
         SemanticRefreshMode::FullRebuild | SemanticRefreshMode::FullRebuildFromChangedOnly => {
             let semantic_build = build_semantic_embedding_records(
                 repository_id,
@@ -689,7 +692,8 @@ pub(crate) fn execute_semantic_refresh_plan(
                 provider,
                 model,
                 &semantic_build.records,
-            )
+            )?;
+            Ok(semantic_build.skipped)
         }
         SemanticRefreshMode::IncrementalAdvance => {
             let records_manifest = readable_semantic_records_for_incremental(
@@ -716,7 +720,8 @@ pub(crate) fn execute_semantic_refresh_plan(
                 &semantic_refresh.changed_paths,
                 &semantic_refresh.deleted_paths,
                 &semantic_build.records,
-            )
+            )?;
+            Ok(semantic_build.skipped)
         }
     }
 }
@@ -740,8 +745,5 @@ fn semantic_record_readable_for_incremental(workspace_root: &Path, entry: &FileD
         return true;
     }
 
-    let mut source = String::new();
-    File::open(&entry.path)
-        .and_then(|mut file| file.read_to_string(&mut source))
-        .is_ok()
+    fs::read(&entry.path).is_ok()
 }
