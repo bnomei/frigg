@@ -7,8 +7,8 @@
 use std::time::{Duration, Instant};
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(5);
-/// Trimming walks every free block, so it waits until this much memory came back since the last one.
-const TRIM_AFTER_GROWTH_BYTES: usize = 64 * 1024 * 1024;
+/// RSS does not show how much was freed, but only work frees memory. An idle server is left alone.
+const TRIM_AFTER_CPU_TIME: Duration = Duration::from_millis(100);
 
 /// Starts the thread that trims the heap of a long-running server.
 pub(crate) fn start() -> std::io::Result<()> {
@@ -16,23 +16,22 @@ pub(crate) fn start() -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("frigg-heap-trim".to_owned())
         .spawn(|| {
-            let mut floor = resident_bytes();
+            let mut trimmed_at = cpu_time();
             loop {
                 std::thread::sleep(CHECK_INTERVAL);
-                let before = resident_bytes();
-                if before > floor + TRIM_AFTER_GROWTH_BYTES {
-                    let started = Instant::now();
-                    trim();
-                    floor = resident_bytes();
-                    tracing::debug!(
-                        before_mb = before >> 20,
-                        after_mb = floor >> 20,
-                        duration_ms = started.elapsed().as_millis() as u64,
-                        "trimmed heap"
-                    );
-                } else {
-                    floor = floor.min(before);
+                if cpu_time() < trimmed_at + TRIM_AFTER_CPU_TIME {
+                    continue;
                 }
+                let before = resident_bytes();
+                let started = Instant::now();
+                trim();
+                tracing::debug!(
+                    before_mb = before >> 20,
+                    after_mb = resident_bytes() >> 20,
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "trimmed heap"
+                );
+                trimmed_at = cpu_time();
             }
         })?;
     Ok(())
@@ -50,6 +49,18 @@ fn release_arena_ends() {
 fn trim() {
     // SAFETY: malloc_trim takes no pointers and locks each arena while it works on it.
     unsafe { libc::malloc_trim(0) };
+}
+
+/// CPU time that all threads of this process have used.
+#[allow(unsafe_code)]
+fn cpu_time() -> Duration {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the pointer is valid for the call, which only writes the timespec.
+    unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut time) };
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
 }
 
 fn resident_bytes() -> usize {
