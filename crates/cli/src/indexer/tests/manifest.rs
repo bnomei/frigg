@@ -632,6 +632,101 @@ fn index_materializes_retrieval_projection_heads_with_scip_inputs() -> FriggResu
 }
 
 #[test]
+fn changed_only_index_stores_the_same_projections_as_a_fresh_full_index() -> FriggResult<()> {
+    let db_path = temp_db_path("index-source-facts-reuse");
+    let workspace_root = temp_workspace_root("index-source-facts-reuse");
+    let original_mailer = "<?php\nnamespace App;\nclass Mailer { public function send() {} }\n";
+    prepare_workspace(
+        &workspace_root,
+        &[
+            ("app/Mailer.php", original_mailer),
+            (
+                "app/Invoice.php",
+                "<?php\nnamespace App;\nclass Invoice {\n    public function mail() { return [new Mailer(), [Mailer::class, 'send'], Queue::class]; }\n}\n",
+            ),
+            (
+                "resources/views/layout.blade.php",
+                "@yield('body')\n<x-slot:footer></x-slot:footer>\n",
+            ),
+            (
+                "resources/views/invoice.blade.php",
+                "@extends('layout')\n@section('body')\n@include('layout')\n@endsection\n",
+            ),
+            ("src/lib.rs", "pub struct Ledger;\npub fn main() {}\n"),
+        ],
+    )?;
+
+    let assert_same_as_fresh_index = |step: &str| -> FriggResult<()> {
+        let fresh_db_path = temp_db_path("index-source-facts-fresh");
+        let index = |db_path: &Path, mode| {
+            index_repository_with_runtime_config(
+                "repo-001",
+                &workspace_root,
+                db_path,
+                mode,
+                &SemanticRuntimeConfig::default(),
+                &SemanticRuntimeCredentials::default(),
+            )
+        };
+        let changed = index(&db_path, IndexMode::ChangedOnly)?;
+        let fresh = index(&fresh_db_path, IndexMode::Full)?;
+        assert_eq!(
+            stored_projection_rows(&db_path, &changed.snapshot_id)?,
+            stored_projection_rows(&fresh_db_path, &fresh.snapshot_id)?,
+            "{step}"
+        );
+        cleanup_db(&fresh_db_path);
+        Ok(())
+    };
+    let mailer = workspace_root.join("app/Mailer.php");
+    let queue = workspace_root.join("app/Queue.php");
+
+    assert_same_as_fresh_index("first index")?;
+    let edited_mailer = original_mailer.replace("send()", "deliver() {} public function send()");
+    fs::write(&mailer, edited_mailer).map_err(FriggError::Io)?;
+    assert_same_as_fresh_index("edit")?;
+    fs::write(&mailer, original_mailer).map_err(FriggError::Io)?;
+    assert_same_as_fresh_index("undo")?;
+    fs::write(&mailer, original_mailer.replace("Mailer", "Queue")).map_err(FriggError::Io)?;
+    fs::rename(&mailer, &queue).map_err(FriggError::Io)?;
+    assert_same_as_fresh_index("rename a class that an unchanged file refers to")?;
+    fs::remove_file(&queue).map_err(FriggError::Io)?;
+    assert_same_as_fresh_index("delete")?;
+
+    // Rows of unchanged files that another extractor version wrote must not be read.
+    let conn = rusqlite::Connection::open(&db_path).expect("open index database");
+    conn.execute(
+        "UPDATE source_facts SET content_key = '0.0.0/' || content_key,
+                                 facts = CAST('{\"symbols\":[],\"evidence\":null}' AS BLOB)",
+        [],
+    )
+    .expect("age stored facts");
+    drop(conn);
+    fs::write(&mailer, original_mailer).map_err(FriggError::Io)?;
+    assert_same_as_fresh_index("facts of another extractor version")?;
+
+    cleanup_workspace(&workspace_root);
+    cleanup_db(&db_path);
+    Ok(())
+}
+
+fn stored_projection_rows(db_path: &Path, snapshot_id: &str) -> FriggResult<Vec<String>> {
+    let storage = Storage::new(db_path);
+    let relations =
+        storage.load_path_relation_projections_for_repository_snapshot("repo-001", snapshot_id)?;
+    let terms = storage
+        .load_path_surface_term_projections_for_repository_snapshot("repo-001", snapshot_id)?;
+    let anchors = storage
+        .load_path_anchor_sketch_projections_for_repository_snapshot("repo-001", snapshot_id)?;
+    Ok(relations
+        .iter()
+        .map(|row| format!("{row:?}"))
+        .chain(terms.iter().map(|row| format!("{row:?}")))
+        .chain(anchors.iter().map(|row| format!("{row:?}")))
+        .collect())
+}
+
+#[test]
 fn index_keeps_six_strongest_test_subject_links_with_ties_in_path_order() -> FriggResult<()> {
     let db_path = temp_db_path("index-test-subject-link-caps");
     let workspace_root = temp_workspace_root("index-test-subject-link-caps");

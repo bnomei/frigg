@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 mod index;
 mod manifest;
 mod semantic;
+mod source_facts;
 mod symbols;
 #[cfg(test)]
 pub(crate) use index::build_index_plan_for_tests;
@@ -54,6 +55,7 @@ use manifest::file_digest_order;
 #[cfg(test)]
 use semantic::{RuntimeSemanticEmbeddingExecutor, SemanticRuntimeEmbeddingExecutor};
 use semantic::{build_file_semantic_chunks, build_semantic_chunk_candidates};
+pub(crate) use source_facts::{SourceEvidence, SourceFacts, source_facts_key};
 pub use symbols::{
     HeuristicReference, HeuristicReferenceConfidence, HeuristicReferenceEvidence,
     HeuristicReferenceResolver, STABLE_SYMBOL_ID_ALGORITHM_VERSION, SourceSpan,

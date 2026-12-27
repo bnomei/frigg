@@ -5,7 +5,7 @@
 //! user can delete and rebuild them instead of running migrations.
 
 /// Latest durable storage schema version written to empty SQLite databases.
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 12;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 13;
 
 /// Full SQLite DDL for the current durable storage schema.
 pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
@@ -40,6 +40,14 @@ pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
       size_bytes INTEGER NOT NULL,
       mtime_ns INTEGER,
       PRIMARY KEY (snapshot_id, path)
+    );
+
+    CREATE TABLE IF NOT EXISTS source_facts (
+      repository_id TEXT NOT NULL REFERENCES repository(repository_id) ON DELETE CASCADE,
+      path TEXT NOT NULL,
+      content_key TEXT NOT NULL,
+      facts BLOB NOT NULL,
+      PRIMARY KEY (repository_id, path)
     );
 
     CREATE TABLE IF NOT EXISTS semantic_head (
@@ -245,6 +253,7 @@ pub(crate) const REQUIRED_TABLES: &[&str] = &[
     "repository",
     "snapshot",
     "file_manifest",
+    "source_facts",
     "semantic_head",
     "semantic_chunk",
     "semantic_chunk_embedding",

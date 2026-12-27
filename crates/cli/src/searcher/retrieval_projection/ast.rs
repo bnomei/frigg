@@ -12,18 +12,15 @@ use std::path::{Path, PathBuf};
 use rayon::prelude::*;
 
 use crate::graph::RelationKind;
-use crate::indexer::{
-    SymbolDefinition, SymbolKind, extract_php_source_evidence_from_source,
-    extract_symbols_from_source_with_identity_path,
-};
+use crate::indexer::{SourceEvidence, SourceFacts, SymbolDefinition, SymbolKind, source_facts_key};
 use crate::languages::{
-    BladeSourceEvidence, PhpSourceEvidence, SymbolLanguage,
-    extract_blade_source_evidence_from_source, php_symbol_indices_by_lower_name,
+    BladeSourceEvidence, PhpSourceEvidence, SymbolLanguage, php_symbol_indices_by_lower_name,
     php_symbol_indices_by_name, resolve_blade_relation_evidence_edges,
     resolve_php_target_evidence_edges,
 };
 use crate::storage::{
     PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection,
+    SourceFactsRecord,
 };
 
 use super::super::candidates::normalize_repository_relative_path;
@@ -31,15 +28,11 @@ use super::super::path_witness_projection::StoredPathWitnessProjection;
 use super::super::path_witness_projection::family_bits_for_projection;
 use super::RETRIEVAL_PROJECTION_INPUT_MODE_AST;
 
-enum AstSourceEvidence {
-    Php { evidence: PhpSourceEvidence },
-    Blade { evidence: BladeSourceEvidence },
-}
-
 struct AstProjectionSource<'a> {
     witness: &'a StoredPathWitnessProjection,
-    symbols: Vec<SymbolDefinition>,
-    evidence: Option<AstSourceEvidence>,
+    facts: SourceFacts,
+    /// Set when the file was parsed, so its facts can be stored.
+    parsed: Option<SourceFactsRecord>,
 }
 
 /// One parsed file and the range its symbols occupy in the shared symbol list.
@@ -59,13 +52,15 @@ struct PreparedAstProjectionContext<'a> {
     symbol_indices_by_lower_canonical_name: BTreeMap<String, Vec<usize>>,
     php_evidence: Vec<PhpSourceEvidence>,
     blade_evidence: Vec<BladeSourceEvidence>,
+    parsed_facts: Vec<SourceFactsRecord>,
 }
 
 fn prepare_ast_projection_context<'a>(
     workspace_root: &Path,
     absolute_manifest_paths: &[PathBuf],
+    unchanged_facts: &HashMap<String, Vec<u8>>,
     path_witness: &'a [StoredPathWitnessProjection],
-) -> Option<PreparedAstProjectionContext<'a>> {
+) -> PreparedAstProjectionContext<'a> {
     let witness_by_path = path_witness
         .iter()
         .map(|projection| (projection.path.as_str(), projection))
@@ -77,7 +72,12 @@ fn prepare_ast_projection_context<'a>(
         .par_iter()
         .with_max_len(8)
         .filter_map(|absolute_path| {
-            prepare_ast_projection_source(workspace_root, absolute_path, &witness_by_path)
+            prepare_ast_projection_source(
+                workspace_root,
+                absolute_path,
+                unchanged_facts,
+                &witness_by_path,
+            )
         })
         .collect::<Vec<_>>();
     ast_sources.sort_by(|left, right| left.witness.path.cmp(&right.witness.path));
@@ -88,26 +88,25 @@ fn prepare_ast_projection_context<'a>(
     let mut php_canonical_names_by_stable_id = BTreeMap::<String, String>::new();
     let mut php_evidence = Vec::new();
     let mut blade_evidence = Vec::new();
+    let mut parsed_facts = Vec::new();
     for source in ast_sources {
+        parsed_facts.extend(source.parsed);
         let first_symbol = symbols.len();
-        symbols.extend(source.symbols);
+        symbols.extend(source.facts.symbols);
         source_by_symbol.resize(symbols.len(), sources.len());
         sources.push(AstSourceSymbols {
             witness: source.witness,
             symbols: first_symbol..symbols.len(),
         });
-        match source.evidence {
-            Some(AstSourceEvidence::Php { mut evidence }) => {
+        match source.facts.evidence {
+            Some(SourceEvidence::Php(mut evidence)) => {
                 php_canonical_names_by_stable_id
                     .extend(std::mem::take(&mut evidence.canonical_names_by_stable_id));
                 php_evidence.push(evidence);
             }
-            Some(AstSourceEvidence::Blade { evidence }) => blade_evidence.push(evidence),
+            Some(SourceEvidence::Blade(evidence)) => blade_evidence.push(evidence),
             None => {}
         }
-    }
-    if symbols.is_empty() {
-        return None;
     }
     // Only PHP and Blade evidence is resolved by symbol id.
     let symbol_index_by_stable_id = if php_evidence.is_empty() && blade_evidence.is_empty() {
@@ -136,7 +135,7 @@ fn prepare_ast_projection_context<'a>(
             .push(symbol_index);
     }
 
-    Some(PreparedAstProjectionContext {
+    PreparedAstProjectionContext {
         sources,
         symbols,
         source_by_symbol,
@@ -145,44 +144,44 @@ fn prepare_ast_projection_context<'a>(
         symbol_indices_by_lower_canonical_name,
         php_evidence,
         blade_evidence,
-    })
+        parsed_facts,
+    }
 }
 
 fn prepare_ast_projection_source<'a>(
     workspace_root: &Path,
     absolute_path: &Path,
+    unchanged_facts: &HashMap<String, Vec<u8>>,
     witness_by_path: &HashMap<&str, &'a StoredPathWitnessProjection>,
 ) -> Option<AstProjectionSource<'a>> {
     let relative_path = normalize_repository_relative_path(workspace_root, absolute_path);
     let witness = *witness_by_path.get(relative_path.as_str())?;
 
     let language = SymbolLanguage::from_path(absolute_path)?;
-    let Ok(source) = fs::read_to_string(absolute_path) else {
-        return None;
-    };
-    let symbols = extract_symbols_from_source_with_identity_path(
-        language,
-        absolute_path,
-        Path::new(&relative_path),
-        &source,
-    )
-    .unwrap_or_default();
-    let evidence = match language {
-        SymbolLanguage::Php => {
-            extract_php_source_evidence_from_source(absolute_path, &source, &symbols)
-                .ok()
-                .map(|evidence| AstSourceEvidence::Php { evidence })
-        }
-        SymbolLanguage::Blade => Some(AstSourceEvidence::Blade {
-            evidence: extract_blade_source_evidence_from_source(&source, &symbols),
-        }),
-        _ => None,
-    };
+    let identity_path = Path::new(&relative_path);
+    if let Some(facts) = unchanged_facts
+        .get(&relative_path)
+        .and_then(|facts| SourceFacts::decode(facts, language, absolute_path, identity_path))
+    {
+        return Some(AstProjectionSource {
+            witness,
+            facts,
+            parsed: None,
+        });
+    }
 
+    let source = fs::read_to_string(absolute_path).ok()?;
+    let facts = SourceFacts::extract(language, absolute_path, identity_path, &source).ok()?;
+    let parsed = facts.encode().ok().map(|encoded| SourceFactsRecord {
+        // The file may have changed since the manifest was built, so the key names what was parsed.
+        content_key: source_facts_key(&blake3::hash(source.as_bytes()).to_hex()),
+        facts: encoded,
+        path: relative_path,
+    });
     Some(AstProjectionSource {
         witness,
-        symbols,
-        evidence,
+        facts,
+        parsed,
     })
 }
 
@@ -242,31 +241,36 @@ pub(crate) fn augment_path_relation_projection_records_with_ast_relation_evidenc
     path_witness: &[StoredPathWitnessProjection],
     path_relations: &mut Vec<PathRelationProjection>,
 ) {
-    let Some(prepared) =
-        prepare_ast_projection_context(workspace_root, absolute_manifest_paths, path_witness)
-    else {
-        return;
-    };
+    let prepared = prepare_ast_projection_context(
+        workspace_root,
+        absolute_manifest_paths,
+        &HashMap::new(),
+        path_witness,
+    );
     augment_path_relation_projection_records_with_ast_relation_evidence_prepared(
         &prepared,
         path_relations,
     );
 }
 
+/// Adds symbol relations, terms and anchors, and returns the facts of the files it parsed.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn apply_ast_bundle_contributions(
     workspace_root: &Path,
     absolute_manifest_paths: &[PathBuf],
+    unchanged_facts: &HashMap<String, Vec<u8>>,
     path_witness: &[StoredPathWitnessProjection],
     path_relations: &mut Vec<PathRelationProjection>,
-    path_surface_terms: &mut Vec<PathSurfaceTermProjection>,
+    path_surface_terms: &mut [PathSurfaceTermProjection],
     path_anchor_sketches: &mut Vec<PathAnchorSketchProjection>,
     input_modes: &mut super::bundle::RetrievalProjectionInputModes,
-) {
-    let Some(prepared) =
-        prepare_ast_projection_context(workspace_root, absolute_manifest_paths, path_witness)
-    else {
-        return;
-    };
+) -> Vec<SourceFactsRecord> {
+    let prepared = prepare_ast_projection_context(
+        workspace_root,
+        absolute_manifest_paths,
+        unchanged_facts,
+        path_witness,
+    );
     augment_path_relation_projection_records_with_ast_relation_evidence_prepared(
         &prepared,
         path_relations,
@@ -277,6 +281,7 @@ pub(super) fn apply_ast_bundle_contributions(
         path_anchor_sketches,
         input_modes,
     );
+    prepared.parsed_facts
 }
 
 fn apply_ast_projection_contributions_prepared(

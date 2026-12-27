@@ -190,6 +190,14 @@ pub struct PathAnchorSketchProjection {
     pub score_hint: usize,
 }
 
+/// Encoded extraction results of one source file and the content they were made from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SourceFactsRecord {
+    pub path: String,
+    pub content_key: String,
+    pub facts: Vec<u8>,
+}
+
 /// Atomic bundle of retrieval projection families written per manifest snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RetrievalProjectionBundle {

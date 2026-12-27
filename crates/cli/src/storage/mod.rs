@@ -19,6 +19,7 @@ mod projection_store;
 mod provenance_path;
 mod schema;
 mod semantic_store;
+mod source_facts;
 mod types;
 mod vector_store;
 #[cfg(test)]

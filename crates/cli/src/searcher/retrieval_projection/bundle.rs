@@ -3,10 +3,11 @@
 //! Orchestrates path-, AST-, and SCIP-backed builders into one `RetrievalProjectionBundle` with
 //! versioned heuristic metadata for each projection family.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use crate::domain::FriggResult;
-use crate::storage::RetrievalProjectionBundle;
+use crate::storage::{RetrievalProjectionBundle, SourceFactsRecord};
 
 use super::{
     ENTRYPOINT_SURFACE_PROJECTION_HEURISTIC_VERSION,
@@ -30,11 +31,16 @@ pub(super) struct RetrievalProjectionInputModes {
     pub(super) path_anchor_sketch: std::collections::BTreeSet<String>,
 }
 
+/// Builds every projection family of a snapshot.
+///
+/// Files listed in `unchanged_facts` are not parsed. The facts of the files that were parsed are
+/// returned so the next run can reuse them.
 pub(crate) fn build_retrieval_projection_bundle(
     repository_id: &str,
     workspace_root: &Path,
     manifest_paths: &[String],
-) -> FriggResult<RetrievalProjectionBundle> {
+    unchanged_facts: &HashMap<String, Vec<u8>>,
+) -> FriggResult<(RetrievalProjectionBundle, Vec<SourceFactsRecord>)> {
     let path_witness =
         super::super::path_witness_projection::build_path_witness_projection_records_from_paths(
             manifest_paths,
@@ -91,9 +97,10 @@ pub(crate) fn build_retrieval_projection_bundle(
     let mut path_anchor_sketches = path_anchor_sketches;
 
     let ast_relation_count_before = path_relations.len();
-    super::ast::apply_ast_bundle_contributions(
+    let parsed_facts = super::ast::apply_ast_bundle_contributions(
         workspace_root,
         &absolute_manifest_paths,
+        unchanged_facts,
         &stored_path_witness,
         &mut path_relations,
         &mut path_surface_terms,
@@ -124,7 +131,7 @@ pub(crate) fn build_retrieval_projection_bundle(
     normalize_path_surface_term_projection_records(&mut path_surface_terms);
     normalize_path_anchor_sketch_projection_records(&mut path_anchor_sketches);
 
-    Ok(RetrievalProjectionBundle {
+    let bundle = RetrievalProjectionBundle {
         heads: vec![
             head(
                 RETRIEVAL_PROJECTION_FAMILY_PATH_WITNESS,
@@ -188,7 +195,8 @@ pub(crate) fn build_retrieval_projection_bundle(
         subtree_coverage,
         path_surface_terms,
         path_anchor_sketches,
-    })
+    };
+    Ok((bundle, parsed_facts))
 }
 
 fn head(

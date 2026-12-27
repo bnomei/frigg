@@ -3,6 +3,7 @@
 //! Runs manifest snapshot writes, projection bundle rebuilds, and semantic refresh in a fixed
 //! phase order with rollback hooks so partial failures leave stored snapshots consistent.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Instant;
 
@@ -13,9 +14,10 @@ use crate::storage::StorageSession;
 use tracing::warn;
 
 use super::super::manifest::{file_digest_to_manifest_entry, normalize_repository_relative_path};
+use super::super::source_facts_key;
 use super::plan::{
-    IndexPlan, IndexProgressEvent, IndexProgressPhase, IndexProgressStatus, ManifestSnapshotPlan,
-    SemanticRefreshMode,
+    IndexMode, IndexPlan, IndexProgressEvent, IndexProgressPhase, IndexProgressStatus,
+    ManifestSnapshotPlan, SemanticRefreshMode,
 };
 use super::semantic::execute_semantic_refresh_plan;
 
@@ -303,27 +305,16 @@ fn execute_retrieval_projection_phase(
         .map(|entry| normalize_repository_relative_path(workspace_root, &entry.path))
         .collect::<FriggResult<Vec<_>>>()?;
 
-    let projection_bundle =
-        build_retrieval_projection_bundle(repository_id, workspace_root, &manifest_paths)
-            .map_err(|err| {
-                wrap_index_phase_error(IndexExecutionPhase::RefreshRetrievalProjections, err)
-            })
-            .and_then(|bundle| {
-                storage_session
-                    .replace_retrieval_projection_bundle_for_repository_snapshot(
-                        repository_id,
-                        snapshot_id,
-                        bundle,
-                    )
-                    .map_err(|err| {
-                        wrap_index_phase_error(
-                            IndexExecutionPhase::RefreshRetrievalProjections,
-                            err,
-                        )
-                    })
-            });
+    let refreshed = refresh_retrieval_projections(
+        repository_id,
+        workspace_root,
+        plan,
+        &manifest_paths,
+        storage_session,
+    )
+    .map_err(|err| wrap_index_phase_error(IndexExecutionPhase::RefreshRetrievalProjections, err));
 
-    if let Err(err) = projection_bundle {
+    if let Err(err) = refreshed {
         if matches!(plan.snapshot_plan, ManifestSnapshotPlan::PersistNew { .. })
             && let Err(rollback_err) = execute_snapshot_rollback_phase(storage_session, snapshot_id)
         {
@@ -336,6 +327,48 @@ fn execute_retrieval_projection_phase(
     }
 
     Ok(true)
+}
+
+/// Builds and stores the projections of a snapshot.
+///
+/// A changed-only run parses the files without current facts. A full run parses everything, which
+/// also replaces facts that should not be trusted.
+fn refresh_retrieval_projections(
+    repository_id: &str,
+    workspace_root: &Path,
+    plan: &IndexPlan,
+    manifest_paths: &[String],
+    storage_session: &mut StorageSession,
+) -> FriggResult<()> {
+    let content_keys = manifest_paths
+        .iter()
+        .zip(&plan.current_manifest)
+        .map(|(path, file)| (path.as_str(), source_facts_key(&file.hash_blake3_hex)))
+        .collect::<HashMap<_, _>>();
+    let mut unchanged_facts = HashMap::new();
+    let mut outdated_paths = Vec::new();
+    for record in storage_session.load_source_facts(repository_id)? {
+        if plan.mode == IndexMode::ChangedOnly
+            && content_keys.get(record.path.as_str()) == Some(&record.content_key)
+        {
+            unchanged_facts.insert(record.path, record.facts);
+        } else {
+            outdated_paths.push(record.path);
+        }
+    }
+
+    let (bundle, parsed_facts) = build_retrieval_projection_bundle(
+        repository_id,
+        workspace_root,
+        manifest_paths,
+        &unchanged_facts,
+    )?;
+    storage_session.update_source_facts(repository_id, &outdated_paths, &parsed_facts)?;
+    storage_session.replace_retrieval_projection_bundle_for_repository_snapshot(
+        repository_id,
+        plan.snapshot_plan.snapshot_id(),
+        bundle,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

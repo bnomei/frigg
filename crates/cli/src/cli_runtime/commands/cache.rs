@@ -597,6 +597,7 @@ fn rebase_repository_partition(
     transaction.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
     for table in [
         "snapshot",
+        "source_facts",
         "semantic_head",
         "semantic_chunk",
         "semantic_chunk_embedding",
