@@ -15,7 +15,7 @@ use tree_sitter::{Node, Parser};
 use crate::domain::{FriggError, FriggResult};
 use crate::indexer::SymbolKind;
 use crate::vendor_grammars::{
-    tree_sitter_blade, tree_sitter_blood, tree_sitter_kotlin, tree_sitter_nim, tree_sitter_roc,
+    tree_sitter_blood, tree_sitter_kotlin, tree_sitter_nim, tree_sitter_roc,
 };
 
 use super::{blade, blood, go, java, kotlin, lua, nim, php, python, roc, rust, typescript};
@@ -167,7 +167,6 @@ const PARSER_POOL_MAX_IDLE_PER_KEY: usize = 8;
 enum ParserPoolKey {
     Rust,
     Php,
-    Blade,
     TypeScript,
     Tsx,
     Python,
@@ -181,11 +180,11 @@ enum ParserPoolKey {
 }
 
 impl ParserPoolKey {
-    fn for_language(language: SymbolLanguage) -> Self {
-        match language {
+    /// Fails for Blade, which Frigg parses without Tree-sitter.
+    fn for_language(language: SymbolLanguage) -> FriggResult<Self> {
+        Ok(match language {
             SymbolLanguage::Rust => Self::Rust,
             SymbolLanguage::Php => Self::Php,
-            SymbolLanguage::Blade => Self::Blade,
             SymbolLanguage::TypeScript => Self::TypeScript,
             SymbolLanguage::Python => Self::Python,
             SymbolLanguage::Go => Self::Go,
@@ -195,12 +194,17 @@ impl ParserPoolKey {
             SymbolLanguage::Roc => Self::Roc,
             SymbolLanguage::Nim => Self::Nim,
             SymbolLanguage::Blood => Self::Blood,
-        }
+            SymbolLanguage::Blade => {
+                return Err(FriggError::Internal(
+                    "blade has no tree-sitter grammar".to_owned(),
+                ));
+            }
+        })
     }
 
-    fn for_path(language: SymbolLanguage, path: &Path) -> Self {
+    fn for_path(language: SymbolLanguage, path: &Path) -> FriggResult<Self> {
         match language {
-            SymbolLanguage::TypeScript if typescript::is_tsx_path(path) => Self::Tsx,
+            SymbolLanguage::TypeScript if typescript::is_tsx_path(path) => Ok(Self::Tsx),
             _ => Self::for_language(language),
         }
     }
@@ -209,7 +213,6 @@ impl ParserPoolKey {
         match self {
             Self::Rust => tree_sitter_rust::LANGUAGE.into(),
             Self::Php => tree_sitter_php::LANGUAGE_PHP.into(),
-            Self::Blade => tree_sitter_blade::LANGUAGE.into(),
             Self::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
             Self::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
             Self::Python => tree_sitter_python::LANGUAGE.into(),
@@ -664,25 +667,20 @@ pub(crate) fn heuristic_implementation_strategy(
     }
 }
 
-#[allow(dead_code)]
-pub(crate) fn tree_sitter_language(language: SymbolLanguage) -> tree_sitter::Language {
-    ParserPoolKey::for_language(language).tree_sitter_language()
-}
-
 pub(crate) fn tree_sitter_language_for_path(
     language: SymbolLanguage,
     path: &Path,
-) -> tree_sitter::Language {
-    ParserPoolKey::for_path(language, path).tree_sitter_language()
+) -> FriggResult<tree_sitter::Language> {
+    ParserPoolKey::for_path(language, path).map(ParserPoolKey::tree_sitter_language)
 }
 
 pub(crate) fn parser_for_language(language: SymbolLanguage) -> FriggResult<PooledParser> {
-    parser_for_tree_sitter_language(ParserPoolKey::for_language(language), language)
+    parser_for_tree_sitter_language(ParserPoolKey::for_language(language)?, language)
 }
 
 /// Borrows a pooled Tree-sitter parser configured for the language and path-specific grammar variant.
 pub(crate) fn parser_for_path(language: SymbolLanguage, path: &Path) -> FriggResult<PooledParser> {
-    parser_for_tree_sitter_language(ParserPoolKey::for_path(language, path), language)
+    parser_for_tree_sitter_language(ParserPoolKey::for_path(language, path)?, language)
 }
 
 fn parser_for_tree_sitter_language(

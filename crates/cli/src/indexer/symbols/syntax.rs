@@ -148,7 +148,7 @@ impl SyntaxQuery {
                 .map(Self::Blade)
                 .map_err(|error| invalid_query(language, error));
         }
-        Query::new(&tree_sitter_language_for_path(language, path), query)
+        Query::new(&tree_sitter_language_for_path(language, path)?, query)
             .map(Self::TreeSitter)
             .map_err(|error| invalid_query(language, error))
     }

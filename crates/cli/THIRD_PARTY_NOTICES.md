@@ -3,9 +3,6 @@ does not depend on unpublished path crates.
 
 Included third-party sources:
 
-- `vendor-grammars/tree-sitter-blade/*`
-  - Upstream: <https://github.com/EmranMR/tree-sitter-blade>
-  - License: MIT
 - `vendor-grammars/tree-sitter-blood/*`
   - Upstream: <https://github.com/anomalyco/blood>, `editors/tree-sitter`, at the commit in `vendor-grammars/tree-sitter-blood/UPSTREAM`
   - Copyright (c) 2026 Anomaly

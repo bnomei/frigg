@@ -3,30 +3,10 @@
 use std::path::{Path, PathBuf};
 
 fn main() {
-    compile_tree_sitter_blade();
     compile_tree_sitter_blood();
     compile_tree_sitter_kotlin();
     compile_tree_sitter_nim();
     compile_tree_sitter_roc();
-}
-
-fn compile_tree_sitter_blade() {
-    let src_dir = Path::new("vendor-grammars/tree-sitter-blade/src");
-    let mut build = cc::Build::new();
-    build.std("c11").include(src_dir);
-    add_common_flags(&mut build);
-    build.file(src_dir.join("parser.c"));
-    build.file(src_dir.join("scanner.c"));
-    build.compile("frigg-tree-sitter-blade");
-
-    rerun_paths(&[
-        src_dir.join("parser.c"),
-        src_dir.join("scanner.c"),
-        src_dir.join("tag.h"),
-        src_dir.join("tree_sitter/alloc.h"),
-        src_dir.join("tree_sitter/array.h"),
-        src_dir.join("tree_sitter/parser.h"),
-    ]);
 }
 
 fn compile_tree_sitter_blood() {
