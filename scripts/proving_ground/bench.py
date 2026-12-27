@@ -13,7 +13,10 @@ import golden
 RUNS = 10
 MIN_RUNS = 3
 QUERIES_PER_TOOL = 6
-LARGE_QUERIES_PER_TOOL = 2
+LARGE_QUERIES_PER_TOOL = 1
+# A cold start on a large repository takes up to minutes. Every navigation tool builds the same symbol
+# corpus first, so one of them stands for all.
+LARGE_COLD_TOOLS = ("search_text", "search_symbol", "search_hybrid", "go_to_definition")
 
 
 def quantile(samples: list[float], share: float) -> float:
@@ -68,11 +71,14 @@ def measure(binary, root, queries, home, budget: float, large: bool) -> dict:
 
             changed = lambda: client.run_cli(binary, root, env, "index", "--changed")
             result["index_unchanged"] = index_summary(repeat(changed, budget))
-            target = next(
-                root / query["args"]["path"]
+            outlined = [
+                query
                 for query in queries
-                if query["tool"] == "document_symbols" and query["id"].endswith(":median")
-            )
+                if query["tool"] == "document_symbols" and not query["id"].endswith("/missing")
+            ]
+            # The thinned plan of a large repository may lack the file of median size.
+            outlined.sort(key=lambda query: not query["id"].endswith(":median"))
+            target = root / outlined[0]["args"]["path"]
             original = target.read_bytes()
 
             def edit_and_index(counter=iter(range(1, 1000))):
@@ -84,7 +90,7 @@ def measure(binary, root, queries, home, budget: float, large: bool) -> dict:
             golden.full_index(binary, root, env)
 
             by_tool: dict[str, list[dict]] = {}
-            for query in queries:
+            for query in sorted(queries, key=lambda q: "/pinned:" not in q["id"]):
                 absent = query["id"].endswith(("/zero", "/missing"))
                 if not absent and "target_from" not in query and "match_from" not in query:
                     asked = by_tool.setdefault(query["tool"], [])
@@ -109,22 +115,31 @@ def measure(binary, root, queries, home, budget: float, large: bool) -> dict:
             result["cold_s"] = {
                 tool: summary(repeat(lambda: first_call(asked[0]), budget / 4))
                 for tool, asked in by_tool.items()
+                if not large or tool in LARGE_COLD_TOOLS
             }
             result["start_s"] = summary(starts)
 
             warm: dict[str, list[list[float]]] = {}
-            with client.StdioServer(binary, root, env) as server:
-                result["rss_start_kb"] = server.memory()["rss_kb"]
-                for asked in by_tool.values():
-                    for query in asked:
-                        ask(server, query)
-                result["rss_after_plan_kb"] = server.memory()["rss_kb"]
-                for tool, asked in by_tool.items():
-                    # Rows are rounds and columns are queries, so two binaries can be paired.
-                    warm[tool] = repeat(lambda: [ask(server, query) for query in asked], budget)
-                memory = server.memory()
-                result["rss_end_kb"] = memory["rss_kb"]
-                result["rss_peak_kb"] = memory["peak_kb"]
+            memory = {"rss_start_kb": 0, "rss_after_plan_kb": 0, "rss_end_kb": 0, "rss_peak_kb": 0}
+
+            def note(**measured):
+                memory.update({key: max(memory[key], value) for key, value in measured.items()})
+
+            # On 0.11.0 one server that answered every tool on Symfony grew past 14 GB and was killed.
+            for tools in [[tool] for tool in by_tool] if large else [list(by_tool)]:
+                with client.StdioServer(binary, root, env) as server:
+                    note(rss_start_kb=server.memory()["rss_kb"])
+                    for tool in tools:
+                        for query in by_tool[tool]:
+                            ask(server, query)
+                    note(rss_after_plan_kb=server.memory()["rss_kb"])
+                    for tool in tools:
+                        # Rows are rounds and columns are queries, so two binaries can be paired.
+                        asked = by_tool[tool]
+                        warm[tool] = repeat(lambda: [ask(server, q) for q in asked], budget)
+                    end = server.memory()
+                    note(rss_end_kb=end["rss_kb"], rss_peak_kb=end["peak_kb"])
+            result.update(memory)
             result["warm_s"] = {
                 tool: {
                     **summary([value for row in rounds for value in row]),

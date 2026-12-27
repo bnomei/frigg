@@ -120,7 +120,8 @@ def record_all(binary: pathlib.Path, corpora, out: pathlib.Path, jobs: int, phas
         queries = plan.cached(root, corpus, showcase(corpus), HOME / "plans")
         wanted = [p for p in phases if corpus["tier"] != "large" or p in LARGE_PHASES]
         recording = golden.record(
-            binary, root, corpus["slug"], corpus["commit"], queries, HOME, wanted, fallback
+            binary, root, corpus["slug"], corpus["commit"], queries, HOME, wanted, fallback,
+            corpus["tier"] == "large",
         )
         golden.save(recording, out / f"{directory(corpus['slug'])}.json.gz")
         return corpus["slug"], recording, started

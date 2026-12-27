@@ -104,6 +104,10 @@ Run nothing else meanwhile, and compare only files made on the same machine. Eac
 ten times, three times once it exceeds `--budget` seconds, and once if it exceeds four budgets. The
 report shows the number of index runs, so check it before you quote a gain.
 
+Large repositories are timed with one question per tool, a new server for each tool, and cold starts
+for four tools only. Their recordings start a new server every ten questions. One 0.11.0 server that
+answered every tool on Symfony grew past 14 GB and was killed on a 15 GB machine.
+
 ## Corpora
 
 `corpora.json` pins each repository to a commit. Clones, plans, recordings and timings live in

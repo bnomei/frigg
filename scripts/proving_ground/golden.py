@@ -52,6 +52,7 @@ ROW_IDENTITY = (
     "anchor_capture_name",
 )
 CONCURRENT_SESSIONS = 6
+LARGE_QUESTIONS_PER_SERVER = 10
 # Frigg scans this many nearest chunks, then filters them and sorts by distance and chunk id. Only
 # this first cut depends on the order in which chunks were stored, which edits change.
 SEMANTIC_SCAN_LIMIT = 4096
@@ -218,7 +219,7 @@ def timed_out(pages: list) -> bool:
     return bool(error) and "search deadline" in error.get("message", "")
 
 
-def record(binary, root, slug, commit, queries, home, phases, fallback=None) -> dict:
+def record(binary, root, slug, commit, queries, home, phases, fallback=None, large=False) -> dict:
     """Record every phase for one corpus.
 
     `fallback` is a build of the same commit with a longer search deadline. It answers only the
@@ -276,16 +277,19 @@ def record(binary, root, slug, commit, queries, home, phases, fallback=None) -> 
             index = full_index(binary, root, env)
             stats["index"] = index
             store("fresh", {"id": "index/full", "tool": "index", "args": {}}, index_answer(index))
-            with client.StdioServer(binary, root, env) as server:
-                replacements = repository_replacements(server, root)
-                for query in queries:
-                    pages, seconds = ask(server, query, replacements)
-                    store("fresh", query, pages)
-                    stats["tools"].setdefault(query["tool"], []).append(seconds)
-                if "warm" in phases:
-                    for query in queries:
-                        compare_with_cold("warm", query, ask(server, query, replacements)[0])
-                stats["server"] = server.memory()
+            # One process answering everything on Symfony grew past 14 GB on 0.11.0 and was killed.
+            size = LARGE_QUESTIONS_PER_SERVER if large else len(queries)
+            for start in range(0, len(queries), size):
+                with client.StdioServer(binary, root, env) as server:
+                    replacements = repository_replacements(server, root)
+                    for query in queries[start : start + size]:
+                        pages, seconds = ask(server, query, replacements)
+                        store("fresh", query, pages)
+                        stats["tools"].setdefault(query["tool"], []).append(seconds)
+                    if "warm" in phases:
+                        for query in queries:
+                            compare_with_cold("warm", query, ask(server, query, replacements)[0])
+                    stats.setdefault("server", []).append(server.memory())
             answer_late()
 
             if "concurrent" in phases:
