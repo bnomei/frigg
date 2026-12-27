@@ -864,19 +864,7 @@ impl FriggMcpServer {
             if resolved_repository_id != repository_id {
                 continue;
             }
-            let Ok(workspaces) = self.attached_workspaces_for_repository(Some(&repository_id))
-            else {
-                continue;
-            };
-            let Some(workspace) = workspaces
-                .into_iter()
-                .find(|workspace| workspace.repository_id == repository_id)
-            else {
-                continue;
-            };
-            let Ok(snapshot) =
-                self.file_content_snapshot_for_workspace(&workspace, &canonical_path)
-            else {
+            let Ok(snapshot) = self.file_content_snapshot(&canonical_path) else {
                 continue;
             };
             snapshots.insert(
@@ -1214,16 +1202,6 @@ impl FriggMcpServer {
         found: &mut TextMatch,
         context_lines: usize,
     ) -> Result<(), ErrorData> {
-        let workspace = self
-            .attached_workspaces_for_repository(Some(found.repository_id.as_str()))?
-            .into_iter()
-            .find(|workspace| workspace.repository_id == found.repository_id)
-            .ok_or_else(|| {
-                Self::resource_not_found(
-                    "repository_id not found",
-                    Some(json!({ "repository_id": found.repository_id })),
-                )
-            })?;
         let read_params = ReadFileParams {
             path: found.path.clone(),
             repository_id: Some(found.repository_id.clone()),
@@ -1235,7 +1213,7 @@ impl FriggMcpServer {
             include_context_efficiency: None,
         };
         let (_, canonical_path, _) = self.resolve_file_path(&read_params)?;
-        let snapshot = self.file_content_snapshot_for_workspace(&workspace, &canonical_path)?;
+        let snapshot = self.file_content_snapshot(&canonical_path)?;
         let line_start = found.line.saturating_sub(context_lines).max(1);
         let line_end = found.line.saturating_add(context_lines);
         let slice = snapshot

@@ -231,7 +231,7 @@ impl FriggMcpServer {
                     let snapshot = if proof_expectation_for_blocking.is_some() {
                         server.file_content_snapshot_for_bound_proof(&workspace, &path)?
                     } else {
-                        server.file_content_snapshot_for_workspace(&workspace, &path)?
+                        server.file_content_snapshot(&path)?
                     };
                     if proof_expectation_for_blocking
                         .as_ref()
@@ -599,10 +599,6 @@ impl FriggMcpServer {
         workspace: &AttachedWorkspace,
         canonical_path: &Path,
     ) -> Result<Arc<FileContentSnapshot>, ErrorData> {
-        let _freshness = self.repository_response_cache_freshness(
-            std::slice::from_ref(workspace),
-            RepositoryResponseCacheFreshnessMode::ManifestOnly,
-        )?;
         let max_file_bytes = self.config.max_file_bytes;
         let proof_path = self.bound_proof_path_within_workspace(workspace, canonical_path)?;
         let bytes =
@@ -1113,7 +1109,7 @@ impl FriggMcpServer {
                                 Some(json!({ "repository_id": repository_id })),
                             )
                         })?;
-                    let snapshot = server.file_content_snapshot_for_workspace(&workspace, &path)?;
+                    let snapshot = server.file_content_snapshot(&path)?;
                     let snapshot_revision = snapshot.source_revision();
                     let snapshot_fingerprints = vec![format!(
                         "{}:{}:{}:{}",

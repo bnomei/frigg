@@ -122,15 +122,10 @@ impl FriggMcpServer {
         })
     }
 
-    pub(super) fn file_content_snapshot_for_workspace(
+    pub(super) fn file_content_snapshot(
         &self,
-        workspace: &AttachedWorkspace,
         canonical_path: &Path,
     ) -> Result<Arc<FileContentSnapshot>, ErrorData> {
-        let _freshness = self.repository_response_cache_freshness(
-            std::slice::from_ref(workspace),
-            RepositoryResponseCacheFreshnessMode::ManifestOnly,
-        )?;
         let bytes = self.read_file_content_bytes_bounded(canonical_path)?;
         Ok(Arc::new(FileContentSnapshot::from_bytes(bytes)))
     }
