@@ -5460,7 +5460,17 @@ async fn blood_navigation_follows_dotted_names_without_imports() {
          pub fn Basket.new() -> Basket { Basket {} }\n\
          pub fn open() -> Basket { Basket.new() }\n\
          namespace shop.cart\n\
-         pub fn Line.discount(l: Line) -> u64 { l.qty }\n",
+         pub fn Line.discount(l: Line) -> u64 { l.qty }\n\
+         namespace shop.stores\n\
+         pub fn Basket.discount(b: Basket) -> u64 { b.size }\n\
+         pub fn both(l: shop.cart.Line, baskets: Vec<Basket>) -> u64 {\n\
+             let mut b = Basket.new()\n\
+             let own = l.discount()\n\
+             for l in baskets { b.size += l.discount() }\n\
+             own + b.discount()\n\
+         }\n\
+         pub fn Basket.double(b: Self) -> u64 { b.discount() * 2 }\n\
+         pub fn single() -> u64 { shop.cart.Line { sku: \"a\" }.discount() }\n",
     )
     .expect("failed to seed temporary fixture source");
     let server = server_for_workspace_root(&workspace_root).await;
@@ -5502,10 +5512,13 @@ async fn blood_navigation_follows_dotted_names_without_imports() {
         )]
     );
 
-    // Both calls end in `new`. The path in front of it decides which one is meant.
+    // `Line` and `Basket` both have `new` and `discount`. The path in front of the call or the type
+    // written for the value decides which one is meant.
     for (line, column, expected) in [
         (3, 55, ("shop/cart.blood", 6)),
         (7, 34, ("shop/stores.blood", 6)),
+        (14, 13, ("shop/stores.blood", 9)),
+        (16, 9, ("shop/stores.blood", 11)),
     ] {
         let definition = server
             .go_to_definition(Parameters(GoToDefinitionParams {
@@ -5525,7 +5538,27 @@ async fn blood_navigation_follows_dotted_names_without_imports() {
 
     for (symbol, expected) in [
         ("Line.new", vec![("shop/stores.blood", 3)]),
-        ("Basket.new", vec![("shop/stores.blood", 7)]),
+        (
+            "Basket.new",
+            vec![("shop/stores.blood", 7), ("shop/stores.blood", 13)],
+        ),
+        // In line 15 `l` is a loop variable without a written type, so both stay possible.
+        (
+            "Line.discount",
+            vec![
+                ("shop/stores.blood", 14),
+                ("shop/stores.blood", 15),
+                ("shop/stores.blood", 19),
+            ],
+        ),
+        (
+            "Basket.discount",
+            vec![
+                ("shop/stores.blood", 15),
+                ("shop/stores.blood", 16),
+                ("shop/stores.blood", 18),
+            ],
+        ),
     ] {
         let references = server
             .find_references(Parameters(FindReferencesParams {

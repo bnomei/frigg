@@ -19,6 +19,9 @@ pub struct HeuristicReferenceResolver<'a> {
 struct BloodReferenceTarget<'a> {
     full_name: String,
     namespaces: HashSet<&'a str>,
+    /// Type aliases, which may name the target's owner. `None` stands for every type, because any
+    /// type can implement a trait or service.
+    stand_ins: Option<HashSet<&'a str>>,
 }
 
 impl<'a> HeuristicReferenceResolver<'a> {
@@ -90,18 +93,26 @@ impl<'a> HeuristicReferenceResolver<'a> {
 
     /// Keeps only mentions in Blood files whose written path can resolve to `full_name`.
     pub(crate) fn for_blood_name(mut self, full_name: String) -> Self {
-        let namespaces = self
-            .symbols_by_path
-            .values()
-            .flatten()
-            .filter(|symbol| {
-                symbol.language == SymbolLanguage::Blood && symbol.kind == SymbolKind::Module
-            })
-            .map(|symbol| symbol.name.as_str())
-            .collect();
+        let names_of = |is_wanted: &dyn Fn(&SymbolDefinition) -> bool| {
+            self.symbols_by_path
+                .values()
+                .flatten()
+                .filter(|symbol| symbol.language == SymbolLanguage::Blood && is_wanted(symbol))
+                .map(|symbol| symbol.name.as_str())
+                .collect::<HashSet<_>>()
+        };
+        let namespaces = names_of(&|symbol| symbol.kind == SymbolKind::Module);
+        let abstract_owners =
+            names_of(&|symbol| matches!(symbol.kind, SymbolKind::Trait | SymbolKind::Interface));
+        let stand_ins = full_name
+            .rsplit('.')
+            .nth(1)
+            .is_some_and(|owner| !abstract_owners.contains(owner))
+            .then(|| names_of(&|symbol| symbol.kind == SymbolKind::TypeAlias));
         self.blood_target = Some(BloodReferenceTarget {
             full_name,
             namespaces,
+            stand_ins,
         });
         self
     }
@@ -138,13 +149,20 @@ impl<'a> HeuristicReferenceResolver<'a> {
                 if let Some(target) = &self.blood_target {
                     let namespace =
                         blood_namespace_at(symbols_for_path.iter().copied(), line_number);
+                    let line_start = line.as_ptr() as usize - source.as_ptr() as usize;
                     if !blood_mention_can_mean(
-                        line,
-                        column,
+                        source,
+                        line_start + column - 1,
                         namespace,
                         self.target_symbol,
                         &target.full_name,
                         |path| target.namespaces.contains(path),
+                        |name| {
+                            target
+                                .stand_ins
+                                .as_ref()
+                                .is_none_or(|stand_ins| stand_ins.contains(name))
+                        },
                     ) {
                         continue;
                     }

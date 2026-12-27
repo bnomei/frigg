@@ -4,7 +4,10 @@
 //! multiple candidates compete.
 
 use super::*;
-use crate::languages::{BloodNameMatch, blood_namespace_at, blood_path_at, blood_symbols_named};
+use crate::languages::{
+    BloodNameMatch, blood_namespace_at, blood_path_at, blood_path_prefix, blood_receiver_type,
+    blood_symbols_named,
+};
 use crate::mcp::server::presentation::SessionResultHandleLookup;
 use crate::mcp::types::TargetRef;
 use std::fs::File;
@@ -1258,8 +1261,10 @@ impl FriggMcpServer {
                 });
             }
             if language == Some(SymbolLanguage::Blood)
+                && let Ok(source) = fs::read_to_string(&absolute_path)
+                && let Some(offset) = byte_offset_for_line_column(&source, line, column)
                 && let Some(name) =
-                    Self::blood_name_at(corpus, &requested_path, line, &line_source, offset)
+                    Self::blood_name_at(corpus, &requested_path, line, &source, offset)
             {
                 return Some(NavigationLocationTokenHint {
                     symbol_query: name,
@@ -1290,31 +1295,44 @@ impl FriggMcpServer {
         corpus: &RepositorySymbolCorpus,
         relative_path: &str,
         line: usize,
-        line_source: &str,
+        source: &str,
         offset: usize,
     ) -> Option<String> {
-        let written = blood_path_at(line_source, offset)?;
+        let line_start = source[..offset]
+            .rfind('\n')
+            .map_or(0, |newline| newline + 1);
+        let line_source = source[line_start..].lines().next()?;
+        let written = blood_path_at(line_source, offset - line_start)?;
         let file_symbols = corpus.symbols_by_relative_path.get(relative_path)?;
         let namespace = blood_namespace_at(
             file_symbols.iter().map(|index| &corpus.symbols[*index]),
             line,
         );
         // The order in which the compiler looks: here, as written, then the `std` prelude.
-        [
-            format!("{namespace}.{written}"),
-            written.to_owned(),
-            format!("std.{written}"),
-        ]
-        .into_iter()
-        .find(|name| {
-            blood_symbols_named(
-                name,
-                &corpus.symbols,
-                &corpus.symbol_indices_by_lower_name,
-                &corpus.canonical_symbol_name_by_stable_id,
-            )
-            .iter()
-            .any(|(_, name_match)| *name_match == BloodNameMatch::Whole)
+        let declared_name = |written: &str| {
+            [
+                format!("{namespace}.{written}"),
+                written.to_owned(),
+                format!("std.{written}"),
+            ]
+            .into_iter()
+            .find(|name| {
+                blood_symbols_named(
+                    name,
+                    &corpus.symbols,
+                    &corpus.symbol_indices_by_lower_name,
+                    &corpus.canonical_symbol_name_by_stable_id,
+                )
+                .iter()
+                .any(|(_, name_match)| *name_match == BloodNameMatch::Whole)
+            })
+        };
+        declared_name(written).or_else(|| {
+            // `cart.total` is a method of the type that the source writes for `cart`.
+            let (_, method) = written.rsplit_once('.')?;
+            let method_start = line_start + line_source[..offset - line_start].rfind('.')? + 1;
+            let owner = blood_path_prefix(blood_receiver_type(&source[..method_start])?);
+            declared_name(&format!("{owner}.{method}"))
         })
     }
 

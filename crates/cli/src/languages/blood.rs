@@ -362,20 +362,187 @@ pub(crate) fn blood_path_finds(namespace: &str, written: &str, full_name: &str) 
         })
 }
 
-/// Whether the identifier at the one-based `column` can refer to `target`, judged by what is
-/// written around it.
+/// The type that the source writes for the value in front of a method call. `before` ends at the
+/// method's name.
+///
+/// The value is a literal, as in `Line { .. }.total()`, or a local. The type of a local follows the
+/// colon of its parameter or `let`, or it builds the value, as in `Line { .. }` and `Line.new(..)`.
+/// `None` means that no type is written, as for `let x = load()` or `load().total()`.
+pub(crate) fn blood_receiver_type(before: &str) -> Option<&str> {
+    let receiver = before.trim_end().strip_suffix('.')?.trim_end();
+    let written = if receiver.ends_with('}') {
+        literal_type(receiver)
+    } else {
+        let start = receiver.trim_end_matches(is_path_char).len();
+        local_type(&receiver[..start], &receiver[start..])
+    }?;
+    if written == "Self" {
+        enclosing_type(before)
+    } else {
+        Some(written)
+    }
+}
+
+/// `Line` for source that ends with the literal `Line { .. }`.
+fn literal_type(source: &str) -> Option<&str> {
+    let mut depth = 0i32;
+    let (open, _) = source.char_indices().rev().find(|(_, ch)| {
+        depth += i32::from(*ch == '}') - i32::from(*ch == '{');
+        depth == 0
+    })?;
+    let head = source[..open].trim_end();
+    let written = &head[head.trim_end_matches(is_path_char).len()..];
+    starts_uppercase(last_segment(written)).then_some(written)
+}
+
+/// What `Self` means at the end of `before`: the type of the `impl` or `fn Type.name` around it.
+fn enclosing_type(before: &str) -> Option<&str> {
+    for line in before.lines().rev() {
+        if line.starts_with("impl") {
+            return line
+                .split_once(" for ")
+                .map(|(_, implementing_type)| path_prefix(implementing_type));
+        }
+        if !line.starts_with(' ')
+            && let Some((_, declaration)) = line.split_once("fn ")
+        {
+            return path_prefix(declaration)
+                .rsplit_once('.')
+                .map(|(owner, _)| owner);
+        }
+        if line.starts_with('}') {
+            return None;
+        }
+    }
+    None
+}
+
+/// The type written for the local `name`, which is used right after `before`.
+fn local_type<'a>(before: &'a str, name: &str) -> Option<&'a str> {
+    if name.is_empty() || name.contains('.') {
+        return None;
+    }
+    for line in before.lines().rev() {
+        if line.trim_start().starts_with("//") {
+            continue;
+        }
+        for (start, _) in line.rmatch_indices(name) {
+            let (left, right) = (&line[..start], &line[start + name.len()..]);
+            if left.ends_with(is_path_char) || right.starts_with(is_path_char) {
+                continue;
+            }
+            let right = right.trim_start();
+            let bound_by_let = opened_by(left, "let ", "=").map(|between| between.trim());
+            if let Some(annotation) = right.strip_prefix(':') {
+                // `Row { cell: cell }` has a colon too. Only a type starts with a capital letter.
+                if let Some(written) = annotated_type(annotation) {
+                    return Some(written);
+                }
+                if bound_by_let.is_some() {
+                    return None;
+                }
+            } else if matches!(bound_by_let, Some("" | "mut")) {
+                return right.strip_prefix('=').and_then(built_type);
+            } else if bound_by_let.is_some()
+                || opened_by(left, "for ", " in ").is_some()
+                || opened_by(left, " is ", "&&").is_some_and(|between| !between.contains('{'))
+                || right
+                    .trim_start_matches(|ch| is_path_char(ch) || matches!(ch, ' ' | ',' | ')'))
+                    .starts_with("=>")
+            {
+                return None;
+            }
+        }
+        let starts_item = line.starts_with('}')
+            || line.trim_start().starts_with("test ")
+            || line
+                .split_once("fn ")
+                .is_some_and(|(left, _)| !left.ends_with(is_path_char));
+        if starts_item {
+            return None;
+        }
+    }
+    None
+}
+
+/// The text after the last `opening` in `left`, unless `closing` comes after it.
+fn opened_by<'a>(left: &'a str, opening: &str, closing: &str) -> Option<&'a str> {
+    let (_, between) = left.rsplit_once(opening)?;
+    (!between.contains(closing)).then_some(between)
+}
+
+fn annotated_type(annotation: &str) -> Option<&str> {
+    let mut annotation = annotation.trim_start();
+    while let Some(rest) = ["mut ", "move ", "view ", "linear "]
+        .iter()
+        .find_map(|modifier| annotation.strip_prefix(modifier))
+    {
+        annotation = rest.trim_start();
+    }
+    let mut depth = 0i32;
+    let mut previous = ' ';
+    let end = annotation
+        .find(|ch| {
+            let is_end = depth == 0 && matches!(ch, ',' | ')' | '=' | '{' | '}');
+            depth += i32::from(matches!(ch, '<' | '(' | '['));
+            depth -= i32::from(matches!(ch, ')' | ']') || (ch == '>' && previous != '-'));
+            previous = ch;
+            is_end
+        })
+        .unwrap_or(annotation.len());
+    let (written, rest) = annotation.split_at(end);
+    let first = path_prefix(written.trim_start_matches(['[', '(']));
+    let is_value = rest.starts_with('{') || written[path_prefix(written).len()..].starts_with('(');
+    (starts_uppercase(last_segment(first)) && !is_value).then_some(written)
+}
+
+fn built_type(value: &str) -> Option<&str> {
+    let value = value.trim_start();
+    let value = value.strip_prefix("move ").unwrap_or(value);
+    let built = path_prefix(value);
+    let arguments = value[built.len()..].trim_start_matches(|ch| !matches!(ch, '{' | '('));
+    let written = match arguments.chars().next()? {
+        '{' => built,
+        // The language guide names constructors `new`, `open` and `from_*`.
+        _ => {
+            let (owner, function) = built.rsplit_once('.')?;
+            ["new", "open", "from_"]
+                .iter()
+                .any(|prefix| function.starts_with(prefix))
+                .then_some(owner)?
+        }
+    };
+    let mut depth = 0i32;
+    let after = arguments.find(|ch| {
+        depth += i32::from(matches!(ch, '{' | '(')) - i32::from(matches!(ch, '}' | ')'));
+        depth == 0
+    });
+    // `Line.new(..).total()` is not a line.
+    let is_receiver = after.is_some_and(|end| arguments[end + 1..].trim_start().starts_with('.'));
+    (starts_uppercase(last_segment(written)) && !is_receiver).then_some(written)
+}
+
+/// Whether the identifier at `offset` can refer to `target`, judged by what is written around it.
+///
+/// `stands_for_owner` tells whether a value of the type with this name can have the methods of the
+/// target's owner, although the names differ.
 pub(crate) fn blood_mention_can_mean(
-    line: &str,
-    column: usize,
+    source: &str,
+    offset: usize,
     namespace: &str,
     target: &SymbolDefinition,
     target_full_name: &str,
     is_namespace: impl Fn(&str) -> bool,
+    stands_for_owner: impl Fn(&str) -> bool,
 ) -> bool {
+    let line_start = source[..offset]
+        .rfind('\n')
+        .map_or(0, |newline| newline + 1);
+    let line = source[line_start..].lines().next().unwrap_or_default();
     if line.trim_start().starts_with("//") {
         return false;
     }
-    let start = column - 1;
+    let start = offset - line_start;
     let Some(written) = blood_path_at(line, start) else {
         return false;
     };
@@ -384,6 +551,15 @@ pub(crate) fn blood_mention_can_mean(
         return written == target.name && after.starts_with('.');
     }
     let has_owner = matches!(target.kind, SymbolKind::Method | SymbolKind::EnumCase);
+    let receiver_can_have_it = || {
+        blood_receiver_type(&source[..offset]).is_none_or(|written_type| {
+            let owner = target_full_name.rsplit('.').nth(1);
+            written_type
+                .split(|ch| !is_path_char(ch))
+                .map(last_segment)
+                .any(|name| Some(name) == owner || name == "Self" || stands_for_owner(name))
+        })
+    };
     match written.rsplit_once('.') {
         // A name before a colon is a parameter, a field or a label.
         None => {
@@ -393,12 +569,16 @@ pub(crate) fn blood_mention_can_mean(
                 && blood_path_finds(namespace, written, target_full_name)
         }
         // `.Paid`, or a call on the value before the dot.
-        Some(("", _)) => has_owner,
+        Some(("", _)) => {
+            target.kind == SymbolKind::EnumCase
+                || (target.kind == SymbolKind::Method && receiver_can_have_it())
+        }
         Some((qualifier, _)) => {
             blood_path_finds(namespace, written, target_full_name)
                 || (target.kind == SymbolKind::Method
-                    && !starts_uppercase(qualifier.rsplit('.').next().unwrap_or(qualifier))
-                    && !is_namespace(qualifier))
+                    && !starts_uppercase(last_segment(qualifier))
+                    && !is_namespace(qualifier)
+                    && receiver_can_have_it())
         }
     }
 }
@@ -519,7 +699,7 @@ fn written_name(declaration: &str, name: &str) -> Option<String> {
     declaration
         .split(|ch: char| !is_path_char(ch))
         .find(|word| {
-            let last = word.rsplit('.').next().unwrap_or(word);
+            let last = last_segment(word);
             last.strip_prefix("r#").unwrap_or(last) == name
         })
         .map(|word| word.replace("r#", ""))
@@ -535,7 +715,8 @@ fn impl_paths(symbol_name: &str) -> Option<(&str, &str)> {
     ))
 }
 
-fn path_prefix(text: &str) -> &str {
+/// The dotted path that `text` starts with.
+pub(crate) fn path_prefix(text: &str) -> &str {
     text.split(|ch| !is_path_char(ch)).next().unwrap_or(text)
 }
 
@@ -564,6 +745,10 @@ fn is_owner_kind(kind: SymbolKind) -> bool {
             | SymbolKind::Interface
             | SymbolKind::Class
     )
+}
+
+fn last_segment(path: &str) -> &str {
+    path.rsplit('.').next().unwrap_or(path)
 }
 
 fn starts_uppercase(text: &str) -> bool {
