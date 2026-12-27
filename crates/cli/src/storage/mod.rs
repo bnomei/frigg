@@ -12,10 +12,6 @@ use crate::domain::{FriggError, FriggResult, PathClass, SourceClass};
 use rusqlite::Connection;
 
 mod db_runtime;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "semantic top-k still reads the vec0 table")
-)]
 mod exact_vector_scan;
 mod lifecycle;
 mod manifest_store;

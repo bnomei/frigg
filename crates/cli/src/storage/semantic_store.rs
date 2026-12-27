@@ -28,8 +28,7 @@ use semantic_store_support::{
     delete_vector_rows_for_chunk_ids, insert_semantic_embeddings_for_records,
     load_live_semantic_chunk_ids_for_paths,
     load_ready_semantic_head_for_repository_snapshot_model_on_connection,
-    load_semantic_head_for_repository_model_on_connection,
-    normalize_embedding_for_vector_projection, rebuild_semantic_vector_rows,
+    load_semantic_head_for_repository_model_on_connection, rebuild_semantic_vector_rows,
     semantic_vector_chunk_ids_match_embeddings_for_repository_model, sync_vector_partition_replace,
     sync_vector_rows_insert, upsert_semantic_head, validate_semantic_target,
 };

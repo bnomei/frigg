@@ -577,28 +577,46 @@ fn semantic_vector_topk_readiness_uses_head_metadata_instead_of_row_count_parity
         &storage,
         "repo-1",
         "snapshot-001",
-        &[semantic_record(
-            "chunk-a",
-            "repo-1",
-            "snapshot-001",
-            "src/a.rs",
-            "rust",
-            0,
-            1,
-            10,
-            "openai",
-            "text-embedding-3-small",
-            Some("trace-001"),
-            "hash-a",
-            "fn a() {}",
-            &[1.0, 0.0],
-        )],
+        &[
+            semantic_record(
+                "chunk-a",
+                "repo-1",
+                "snapshot-001",
+                "src/a.rs",
+                "rust",
+                0,
+                1,
+                10,
+                "openai",
+                "text-embedding-3-small",
+                Some("trace-001"),
+                "hash-a",
+                "fn a() {}",
+                &[1.0, 0.0],
+            ),
+            semantic_record(
+                "chunk-b",
+                "repo-1",
+                "snapshot-001",
+                "src/b.rs",
+                "rust",
+                0,
+                1,
+                10,
+                "openai",
+                "text-embedding-3-small",
+                Some("trace-001"),
+                "hash-b",
+                "fn b() {}",
+                &[0.0, 1.0],
+            ),
+        ],
     )?;
 
     let conn = open_test_connection(&db_path)?;
     conn.execute(
         "DELETE FROM semantic_chunk_embedding WHERE repository_id = ?1 AND snapshot_id = ?2 AND provider = ?3 AND model = ?4 AND chunk_id = ?5",
-        ("repo-1", "snapshot-001", "openai", "text-embedding-3-small", "chunk-a"),
+        ("repo-1", "snapshot-001", "openai", "text-embedding-3-small", "chunk-b"),
     )
     .map_err(|err| {
         FriggError::Internal(format!(
@@ -615,7 +633,7 @@ fn semantic_vector_topk_readiness_uses_head_metadata_instead_of_row_count_parity
         "openai",
         "text-embedding-3-small",
         &query_embedding,
-        1,
+        2,
         None,
     )?;
     assert!(

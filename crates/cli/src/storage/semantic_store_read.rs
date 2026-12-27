@@ -14,14 +14,13 @@ use super::super::db_runtime::{record_semantic_payload_load, record_semantic_rea
 use super::{
     load_ready_semantic_head_for_repository_snapshot_model_on_connection,
     load_semantic_head_for_repository_model_on_connection,
-    normalize_embedding_for_vector_projection,
 };
-use crate::storage::vector_store::{decode_f32_vector, encode_f32_vector};
+use crate::storage::exact_vector_scan::nearest_chunks;
+use crate::storage::vector_store::decode_f32_vector;
 use crate::storage::{
     SNAPSHOT_KIND_MANIFEST, SQLITE_VEC_MAX_KNN_LIMIT, SemanticChunkEmbeddingProjection,
     SemanticChunkEmbeddingRecord, SemanticChunkPayload, SemanticChunkPreview,
-    SemanticChunkVectorMatch, SemanticHeadRecord, Storage, StorageSession, VECTOR_TABLE_NAME,
-    i64_to_u64, usize_to_i64,
+    SemanticChunkVectorMatch, SemanticHeadRecord, Storage, StorageSession, i64_to_u64,
 };
 
 const SEMANTIC_CHUNK_ID_LOOKUP_BATCH_SIZE: usize = 500;
@@ -806,48 +805,14 @@ fn load_semantic_vector_topk_for_repository_snapshot_model_on_connection(
 
     let capped_limit = limit.min(SQLITE_VEC_MAX_KNN_LIMIT);
     let scan_limit = capped_limit.saturating_mul(4).min(SQLITE_VEC_MAX_KNN_LIMIT);
-    let normalized_query =
-        normalize_embedding_for_vector_projection("<query>", query_embedding.to_vec())?;
-    let encoded_query = encode_f32_vector(&normalized_query);
-    let vector_sql = format!(
-        r#"
-        SELECT chunk_id, distance
-        FROM {VECTOR_TABLE_NAME}
-        WHERE k = ?1
-          AND repository_id = ?2
-          AND provider = ?3
-          AND model = ?4
-          AND embedding MATCH ?5
-        "#
-    );
-
-    let mut vector_statement = conn.prepare(&vector_sql).map_err(|err| {
-        FriggError::Internal(format!(
-            "failed to prepare semantic vector top-k query for repository '{repository_id}' snapshot '{snapshot_id}' provider '{provider}' model '{model}': {err}"
-        ))
-    })?;
-    let vector_rows = vector_statement
-        .query_map(
-            (
-                usize_to_i64(scan_limit, "scan_limit")?,
-                repository_id,
-                provider,
-                model,
-                encoded_query,
-            ),
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, f32>(1)?)),
-        )
-        .map_err(|err| {
-            FriggError::Internal(format!(
-                "failed to query semantic vector top-k matches for repository '{repository_id}' snapshot '{snapshot_id}' provider '{provider}' model '{model}': {err}"
-            ))
-        })?;
-
-    let mut matches = vector_rows.collect::<Result<Vec<_>, _>>().map_err(|err| {
-        FriggError::Internal(format!(
-            "failed to decode semantic vector top-k matches for repository '{repository_id}' snapshot '{snapshot_id}' provider '{provider}' model '{model}': {err}"
-        ))
-    })?;
+    let mut matches = nearest_chunks(
+        conn,
+        repository_id,
+        provider,
+        model,
+        query_embedding,
+        scan_limit,
+    )?;
     if matches.is_empty() {
         return Ok(Vec::new());
     }
