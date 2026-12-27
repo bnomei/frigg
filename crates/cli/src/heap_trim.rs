@@ -12,6 +12,7 @@ const TRIM_AFTER_GROWTH_BYTES: usize = 64 * 1024 * 1024;
 
 /// Starts the thread that trims the heap of a long-running server.
 pub(crate) fn start() -> std::io::Result<()> {
+    release_arena_ends();
     std::thread::Builder::new()
         .name("frigg-heap-trim".to_owned())
         .spawn(|| {
@@ -35,6 +36,14 @@ pub(crate) fn start() -> std::io::Result<()> {
             }
         })?;
     Ok(())
+}
+
+/// malloc_trim skips the free block at the end of every arena but the first. glibc returns such a
+/// block itself above a threshold, but raises the threshold to as much as 64 MB unless it is set.
+#[allow(unsafe_code)]
+fn release_arena_ends() {
+    // SAFETY: mallopt takes no pointers and locks the allocator while it changes the setting.
+    unsafe { libc::mallopt(libc::M_TRIM_THRESHOLD, 128 * 1024) };
 }
 
 #[allow(unsafe_code)]
