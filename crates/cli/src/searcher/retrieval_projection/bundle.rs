@@ -121,11 +121,6 @@ pub(crate) fn build_retrieval_projection_bundle(
         &mut path_anchor_sketches,
         &mut input_modes,
     );
-    // Ranking has never used SCIP relations, so they stay out of the stored rows.
-    path_relations.retain(|row| row.evidence_source != super::RETRIEVAL_PROJECTION_INPUT_MODE_SCIP);
-    input_modes
-        .path_relation
-        .remove(super::RETRIEVAL_PROJECTION_INPUT_MODE_SCIP);
 
     normalize_path_relation_projection_records(&mut path_relations);
     normalize_path_surface_term_projection_records(&mut path_surface_terms);

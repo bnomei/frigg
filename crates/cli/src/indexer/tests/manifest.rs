@@ -591,7 +591,10 @@ fn index_materializes_retrieval_projection_heads_with_scip_inputs() -> FriggResu
             "path_relation",
         )?
         .expect("expected path relation head");
-    assert_eq!(path_relation_head.input_modes, vec!["path".to_owned()]);
+    assert_eq!(
+        path_relation_head.input_modes,
+        vec!["path".to_owned(), "scip".to_owned()]
+    );
 
     let path_surface_term_head = storage
         .load_retrieval_projection_head_for_repository_snapshot_family(
@@ -622,8 +625,8 @@ fn index_materializes_retrieval_projection_heads_with_scip_inputs() -> FriggResu
     assert!(
         path_relations
             .iter()
-            .all(|relation| relation.evidence_source != "scip"),
-        "expected no SCIP-backed relation rows: {path_relations:?}"
+            .any(|relation| relation.evidence_source == "scip"),
+        "expected at least one SCIP-backed relation row: {path_relations:?}"
     );
 
     cleanup_workspace(&workspace_root);
