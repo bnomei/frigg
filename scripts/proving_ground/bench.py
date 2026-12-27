@@ -14,9 +14,10 @@ RUNS = 10
 MIN_RUNS = 3
 QUERIES_PER_TOOL = 6
 LARGE_QUERIES_PER_TOOL = 1
-# A cold start on a large repository takes up to minutes. Every navigation tool builds the same symbol
+# One call on a large repository can take minutes. Every navigation tool builds the same symbol
 # corpus first, so one of them stands for all.
-LARGE_COLD_TOOLS = ("search_text", "search_symbol", "search_hybrid", "go_to_definition")
+LARGE_TOOLS = ("search_text", "search_symbol", "search_hybrid", "go_to_definition")
+MEMORY_LIMIT_KB = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 2048
 
 
 def quantile(samples: list[float], share: float) -> float:
@@ -34,12 +35,18 @@ def summary(samples: list[float]) -> dict:
     }
 
 
-def repeat(action, budget: float) -> list:
-    """Run ten times. Past the time budget three runs are enough, and past four budgets one is."""
+def repeat(action, budget: float, exhausted=lambda: False) -> list:
+    """Run ten times. Past the time budget three runs are enough, and past four budgets one is.
+
+    `exhausted` ends the runs early: a server that grows with every call would get this process killed
+    together with all its results.
+    """
     results, started = [], time.monotonic()
     while len(results) < RUNS:
         spent = time.monotonic() - started
         if (len(results) >= MIN_RUNS and spent > budget) or (results and spent > 4 * budget):
+            break
+        if results and exhausted():
             break
         results.append(action())
     return results
@@ -58,7 +65,7 @@ def storage_bytes(root: pathlib.Path) -> int:
     return sum(file.stat().st_size for file in (root / ".frigg").rglob("*") if file.is_file())
 
 
-def measure(binary, root, queries, home, budget: float, large: bool, warm_too: bool) -> dict:
+def measure(binary, root, queries, home, budget: float, large: bool) -> dict:
     env = client.sealed_environment(home)
     result = {}
     with golden.corpus_lock(root):
@@ -91,6 +98,8 @@ def measure(binary, root, queries, home, budget: float, large: bool, warm_too: b
 
             by_tool: dict[str, list[dict]] = {}
             for query in sorted(queries, key=lambda q: "/pinned:" not in q["id"]):
+                if large and query["tool"] not in LARGE_TOOLS:
+                    continue
                 absent = query["id"].endswith(("/zero", "/missing"))
                 if not absent and "target_from" not in query and "match_from" not in query:
                     asked = by_tool.setdefault(query["tool"], [])
@@ -122,14 +131,12 @@ def measure(binary, root, queries, home, budget: float, large: bool, warm_too: b
             result["cold_s"] = {
                 tool: summary(repeat(lambda: first_call(asked[0]), budget / 4))
                 for tool, asked in by_tool.items()
-                if not large or tool in LARGE_COLD_TOOLS
             }
             result["start_s"] = summary(starts)
 
             warm: dict[str, list[list[float]]] = {}
             # On 0.11.0 one server that answered every tool on Symfony grew past 14 GB and was killed.
-            groups = [[tool] for tool in by_tool] if large else [list(by_tool)]
-            for tools in groups if warm_too else []:
+            for tools in [[tool] for tool in by_tool] if large else [list(by_tool)]:
                 with client.StdioServer(binary, root, env) as server:
                     note(rss_start_kb=server.memory()["rss_kb"])
                     for tool in tools:
@@ -139,7 +146,11 @@ def measure(binary, root, queries, home, budget: float, large: bool, warm_too: b
                     for tool in tools:
                         # Rows are rounds and columns are queries, so two binaries can be paired.
                         asked = by_tool[tool]
-                        warm[tool] = repeat(lambda: [ask(server, q) for q in asked], budget)
+                        warm[tool] = repeat(
+                            lambda: [ask(server, q) for q in asked],
+                            budget,
+                            lambda: server.memory()["rss_kb"] > MEMORY_LIMIT_KB,
+                        )
                     end = server.memory()
                     note(rss_end_kb=end["rss_kb"], rss_peak_kb=end["peak_kb"])
             result.update(memory)
@@ -197,11 +208,10 @@ def report(document: dict) -> str:
             f"| {slug} | {row['files_indexed']} | {' | '.join(times)} "
             f"| {row['index_full']['peak_rss_kb'] / 1024:.0f} "
             f"| {row['database_bytes'] / 1e6:.1f} "
-            f"| {row['rss_after_plan_kb'] / 1024 or float('nan'):.0f} "
-            f"/ {row['rss_peak_kb'] / 1024:.0f} |"
+            f"| {row['rss_after_plan_kb'] / 1024:.0f} / {row['rss_peak_kb'] / 1024:.0f} |"
         )
     lines += ["", "Latency in milliseconds, median / p95."]
-    tools = sorted({t for row in corpora.values() for key in ("cold_s", "warm_s") for t in row[key]})
+    tools = sorted({tool for row in corpora.values() for tool in row["warm_s"]})
     for label, key in (("Cold: first request to a new process", "cold_s"),
                        ("Warm: every planned query, repeated", "warm_s")):
         lines += [
@@ -244,8 +254,7 @@ def compare(old: dict, new: dict) -> str:
         for key in ("index_full", "index_unchanged", "index_one_file"):
             add(slug, key, *(r[key]["wall_s"]["median"] for r in (before, after)), "s")
         for key in ("rss_after_plan_kb", "rss_peak_kb"):
-            if before[key] and after[key]:
-                add(slug, key[:-3], before[key] / 1024, after[key] / 1024, "MB")
+            add(slug, key[:-3], before[key] / 1024, after[key] / 1024, "MB")
         add(slug, "index peak RSS", *(r["index_full"]["peak_rss_kb"] / 1024
                                       for r in (before, after)), "MB")
         add(slug, "database", *(r["database_bytes"] / 1e6 for r in (before, after)), "MB")

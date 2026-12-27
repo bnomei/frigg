@@ -332,7 +332,7 @@ def benchmark(args) -> int:
         root = checkout(corpus)
         queries = plan.cached(root, corpus, showcase(corpus), HOME / "plans")
         document["corpora"][corpus["slug"]] = bench.measure(
-            binary, root, queries, HOME, args.budget, corpus["tier"] == "large", not args.no_warm
+            binary, root, queries, HOME, args.budget, corpus["tier"] == "large"
         )
         bench.write(document, args.out)
         print(f"timed  {corpus['slug']:<42} {time.monotonic() - started:6.1f}s", flush=True)
@@ -445,8 +445,6 @@ def main() -> int:
     sub.add_argument("--binary", type=pathlib.Path, required=True)
     sub.add_argument("--out", type=pathlib.Path, required=True, help="JSON file, resumed if present")
     sub.add_argument("--budget", type=float, default=30, help="seconds per measurement")
-    sub.add_argument("--no-warm", action="store_true",
-                     help="time only indexing and cold starts, for very large repositories")
     sub = command("bench-report", bench_report, "show one timing file or compare two",
                   corpora=False)
     sub.add_argument("files", type=pathlib.Path, nargs="+")
