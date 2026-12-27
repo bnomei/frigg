@@ -13,7 +13,7 @@ use super::registry::{SymbolLanguage, node_field_text, node_name_text, parser_fo
 
 /// Candidate implementation relation found without SCIP precise coverage.
 #[derive(Debug, Clone)]
-pub(crate) struct RustImplementationMatchCandidate<'a> {
+pub(crate) struct ImplementationMatchCandidate<'a> {
     pub(crate) source_symbol: &'a SymbolDefinition,
     pub(crate) symbol: String,
     pub(crate) relation: &'static str,
@@ -175,7 +175,7 @@ pub(crate) fn source_suffix_looks_like_call(mut suffix: &str) -> bool {
 pub(crate) fn heuristic_implementation_candidates<'a>(
     target_symbol: &'a SymbolDefinition,
     symbols: &'a [SymbolDefinition],
-) -> Vec<RustImplementationMatchCandidate<'a>> {
+) -> Vec<ImplementationMatchCandidate<'a>> {
     let target_name = target_symbol.name.trim();
     if target_name.is_empty() {
         return Vec::new();
@@ -214,7 +214,7 @@ pub(crate) fn heuristic_implementation_candidates<'a>(
             continue;
         };
 
-        matches.push(RustImplementationMatchCandidate {
+        matches.push(ImplementationMatchCandidate {
             source_symbol: symbol,
             symbol: matched_display_name,
             relation,
@@ -324,7 +324,7 @@ pub(crate) fn implementation_candidates_from_facts<'a>(
     target_symbol: &'a SymbolDefinition,
     symbols: &'a [SymbolDefinition],
     facts: &'a [RustImplementationFact],
-) -> Vec<RustImplementationMatchCandidate<'a>> {
+) -> Vec<ImplementationMatchCandidate<'a>> {
     let target_name = target_symbol.name.trim();
     if target_name.is_empty() {
         return Vec::new();
@@ -346,7 +346,7 @@ pub(crate) fn implementation_candidates_from_facts<'a>(
                 continue;
             }
 
-            matches.push(RustImplementationMatchCandidate {
+            matches.push(ImplementationMatchCandidate {
                 source_symbol,
                 symbol: fact.self_type.clone(),
                 relation: match fact.kind {
@@ -363,7 +363,7 @@ pub(crate) fn implementation_candidates_from_facts<'a>(
             continue;
         }
 
-        matches.push(RustImplementationMatchCandidate {
+        matches.push(ImplementationMatchCandidate {
             source_symbol,
             symbol: source_symbol.name.clone(),
             relation: match fact.kind {
@@ -875,8 +875,8 @@ mod tests {
     use crate::languages::SymbolLanguage;
 
     use super::{
-        RustEnclosingSymbolContext, RustImplementationFact, RustImplementationKind,
-        RustImplementationMatchCandidate, analyze_source, enclosing_symbol_context,
+        ImplementationMatchCandidate, RustEnclosingSymbolContext, RustImplementationFact,
+        RustImplementationKind, analyze_source, enclosing_symbol_context,
         heuristic_implementation_candidates, implementation_candidates_from_facts,
         navigation_query_hint_from_source, parse_impl_signature, relative_path_module_segments,
         source_suffix_looks_like_call,
@@ -1150,7 +1150,7 @@ mod tests {
     }
 
     fn assert_match(
-        candidate: &RustImplementationMatchCandidate<'_>,
+        candidate: &ImplementationMatchCandidate<'_>,
         source_symbol: &SymbolDefinition,
         symbol: &str,
         relation: &str,
