@@ -5,7 +5,6 @@
 //! bounded and repository-invalidated to keep long-lived MCP servers memory-stable.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
@@ -80,9 +79,8 @@ pub(crate) struct ProjectionStoreService {
     projected_graph_adjacency_cache:
         Arc<RwLock<BTreeMap<HybridPathWitnessProjectionCacheKey, Arc<ProjectedGraphRelations>>>>,
     projection_cache_epoch: Arc<AtomicU64>,
-    /// SCIP key of the stored rows per repository root, as the last query read it. The repository
-    /// id is not enough: every repository that was indexed on its own is stored as `repo-001`.
-    observed_scip_keys: Arc<Mutex<BTreeMap<PathBuf, String>>>,
+    /// SCIP key of the stored rows per repository, as the last query read it.
+    observed_scip_keys: Arc<Mutex<BTreeMap<String, String>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,16 +143,19 @@ impl ProjectionStoreService {
     ///
     /// Another process, such as `frigg index`, can rebuild the rows of a snapshot under the same id,
     /// and the cache keys only name the snapshot.
-    pub(crate) fn observe_scip_key(&self, repository_id: &str, root: &Path, scip_key: String) {
+    pub(crate) fn observe_scip_key(&self, repository_id: &str, scip_key: String) {
         // Held during the invalidation, so a query that sees the new key never finds old rows.
         let mut observed = self
             .observed_scip_keys
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if observed.get(root) == Some(&scip_key) {
+        if observed.get(repository_id) == Some(&scip_key) {
             return;
         }
-        if observed.insert(root.to_path_buf(), scip_key).is_some() {
+        if observed
+            .insert(repository_id.to_owned(), scip_key)
+            .is_some()
+        {
             self.invalidate_repository(repository_id);
         }
     }

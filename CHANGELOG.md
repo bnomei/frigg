@@ -16,6 +16,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   parse results are stored in SQLite, and the first symbol request reads them too.
 - The index no longer depends on how the root is written. After `frigg index` inside a repository, a
   server or a command with the full path or a symlink took every unchanged file for a new one.
+- One server can serve several repositories that were indexed on their own. Edits in the second one
+  were never indexed, and its rows and `read_file` could name or open the other repository.
 - A file that is not valid UTF-8 no longer stops semantic indexing of the whole repository.
   `frigg index` leaves it out, counts it in `diagnostics_read` and names it with `--verbose`.
 - SCIP relations now count in `search_hybrid`, which changes the order of some answers in

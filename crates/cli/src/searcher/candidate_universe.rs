@@ -276,7 +276,7 @@ impl TextSearcher {
             storage.load_projection_scip_key(storage_repository_id, &validated_snapshot.snapshot_id)
         {
             self.projection_store_service
-                .observe_scip_key(repository_id, root, scip_key);
+                .observe_scip_key(repository_id, scip_key);
         }
         let freshness_validation_elapsed_us = elapsed_us(freshness_started_at);
         let candidate_intake_started_at = Instant::now();

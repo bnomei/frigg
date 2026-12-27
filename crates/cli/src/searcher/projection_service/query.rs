@@ -582,20 +582,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn repositories_with_the_same_id_do_not_drop_each_others_projections() {
-        let service = ProjectionStoreService::new();
-        let observe = |root: &str, scip_key: &str| {
-            service.observe_scip_key("repo-001", root.as_ref(), scip_key.to_owned());
-            service.capture_projection_cache_epoch()
-        };
-
-        let epoch = observe("/tmp/with-scip", "key-1");
-        assert_eq!(observe("/tmp/without-scip", ""), epoch);
-        assert_eq!(observe("/tmp/with-scip", "key-1"), epoch);
-        assert_ne!(observe("/tmp/with-scip", "key-2"), epoch);
-    }
-
-    #[test]
     fn graph_positions_never_outlive_the_relations_they_point_into() {
         let relations = |targets: &[&str]| {
             let relation = |target: &&str| PathRelationProjection {
