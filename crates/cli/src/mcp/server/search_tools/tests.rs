@@ -219,7 +219,7 @@ fn search_text_context_efficiency_metadata_uses_manifest_and_excerpts_without_st
             path: "src/lib.rs".to_owned(),
             line: 1,
             column: 1,
-            excerpt: "alpha".to_owned(),
+            excerpt: "alpha".into(),
             witness_score_hint_millis: None,
             witness_provenance_ids: None,
         },
@@ -230,7 +230,7 @@ fn search_text_context_efficiency_metadata_uses_manifest_and_excerpts_without_st
             path: "src/lib.rs".to_owned(),
             line: 2,
             column: 1,
-            excerpt: "beta".to_owned(),
+            excerpt: "beta".into(),
             witness_score_hint_millis: None,
             witness_provenance_ids: None,
         },
@@ -295,7 +295,7 @@ fn context_efficiency_metadata_uses_runtime_repository_id_for_manifest_lookup() 
         path: "src/lib.rs".to_owned(),
         line: 1,
         column: 1,
-        excerpt: "alpha".to_owned(),
+        excerpt: "alpha".into(),
         witness_score_hint_millis: None,
         witness_provenance_ids: None,
     }];
@@ -372,7 +372,7 @@ fn search_text_context_efficiency_matches_absolute_manifest_paths() {
         path: "src/lib.rs".to_owned(),
         line: 1,
         column: 1,
-        excerpt: "alpha".to_owned(),
+        excerpt: "alpha".into(),
         witness_score_hint_millis: None,
         witness_provenance_ids: None,
     }];
@@ -426,7 +426,7 @@ fn search_text_context_efficiency_falls_back_to_returned_bytes_for_unindexed_pat
         path: "generated/live_only.rs".to_owned(),
         line: 1,
         column: 1,
-        excerpt: "live".to_owned(),
+        excerpt: "live".into(),
         witness_score_hint_millis: None,
         witness_provenance_ids: None,
     }];
@@ -560,7 +560,7 @@ fn context_efficiency_env_only_metric_failure_degrades_to_no_metadata() {
         path: "src/lib.rs".to_owned(),
         line: 1,
         column: 1,
-        excerpt: "alpha".to_owned(),
+        excerpt: "alpha".into(),
         witness_score_hint_millis: None,
         witness_provenance_ids: None,
     }];

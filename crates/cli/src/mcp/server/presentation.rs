@@ -1237,7 +1237,7 @@ impl FriggMcpServer {
                 })),
             ));
         }
-        found.excerpt = slice.content;
+        found.excerpt = slice.content.into();
         Ok(())
     }
 
@@ -2143,7 +2143,7 @@ mod tests {
                         path: "src/leak.rs".to_owned(),
                         line: 1,
                         column: 8,
-                        excerpt: "secret_token".to_owned(),
+                        excerpt: "secret_token".into(),
                         witness_score_hint_millis: None,
                         witness_provenance_ids: None,
                     }],
@@ -2226,7 +2226,7 @@ mod tests {
             path: path.to_owned(),
             line: 1,
             column: 1,
-            excerpt: "needle".to_owned(),
+            excerpt: "needle".into(),
             witness_score_hint_millis: None,
             witness_provenance_ids: None,
         }

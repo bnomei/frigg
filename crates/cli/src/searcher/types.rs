@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::domain::{
     ChannelDiagnostic, ChannelHealth, ChannelHealthStatus, ChannelResult, ChannelStats,
@@ -393,7 +394,7 @@ pub struct HybridRankedEvidence {
     /// Line- or symbol-scoped anchor within the document.
     pub anchor: EvidenceAnchor,
     /// Excerpt chosen from the highest-priority contributing channel.
-    pub excerpt: String,
+    pub excerpt: Arc<str>,
     /// Weighted blend of channel scores after policy multipliers.
     pub blended_score: f32,
     /// Lexical manifest channel contribution.

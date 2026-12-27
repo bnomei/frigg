@@ -295,7 +295,7 @@ fn search_projected_graph_channel_hits(
             anchor: EvidenceAnchor::new(EvidenceAnchorKind::Symbol, anchor.line, 1, anchor.line, 1)
                 .with_detail(anchor.excerpt.clone()),
             raw_score: hybrid_graph_anchor_kind_score(anchor.kind),
-            excerpt: anchor.excerpt.clone(),
+            excerpt: anchor.excerpt.as_str().into(),
             provenance_ids: vec![format!(
                 "graph_projection:{}:{}:{}",
                 anchor.term, anchor.path, anchor.line
@@ -330,7 +330,7 @@ fn search_projected_graph_channel_hits(
                     } else {
                         0.95
                     },
-                excerpt,
+                excerpt: excerpt.into(),
                 provenance_ids: vec![format!(
                     "graph_projection:{}:{}:{}:{}",
                     anchor.term, relation.relation_kind, target_path, line
@@ -715,7 +715,7 @@ fn build_hybrid_graph_channel_hits(
             )
             .with_detail(anchor.symbol_name.clone()),
             raw_score: hybrid_graph_anchor_kind_score(anchor.kind),
-            excerpt: anchor.symbol_name.clone(),
+            excerpt: anchor.symbol_name.as_str().into(),
             provenance_ids: vec![format!(
                 "graph:{}:anchor:{}:{}",
                 anchor.term, anchor_relative_path, anchor.symbol_line
@@ -767,7 +767,7 @@ fn build_hybrid_graph_channel_hits(
                 )
                 .with_detail(adjacent.symbol.display_name.clone()),
                 raw_score,
-                excerpt: adjacent.symbol.display_name.clone(),
+                excerpt: adjacent.symbol.display_name.as_str().into(),
                 provenance_ids: vec![format!(
                     "graph:{}:{}:{}:{}",
                     anchor.term,
@@ -884,7 +884,7 @@ fn build_hybrid_graph_heuristic_implementation_hits(
                 raw_score: hybrid_graph_anchor_kind_score(anchor.kind)
                     * hybrid_graph_relation_score(relation)
                     * 0.92,
-                excerpt: symbol.name.clone(),
+                excerpt: symbol.name.as_str().into(),
                 provenance_ids: vec![format!(
                     "graph:{}:heuristic:{}:{}:{}",
                     anchor.term,

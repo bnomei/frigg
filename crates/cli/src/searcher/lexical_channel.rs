@@ -9,6 +9,7 @@ use memchr::memchr_iter;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
 use super::{
     HybridChannelHit, HybridDocumentRef, HybridRankingIntent, RepositoryCandidateUniverse,
@@ -401,7 +402,7 @@ pub(super) fn merge_hybrid_lexical_search_output(
         (None, Some(right)) => Some(right.to_owned()),
         (None, None) => None,
     };
-    let mut merged_by_key: BTreeMap<(String, String, usize, usize, String), TextMatch> =
+    let mut merged_by_key: BTreeMap<(String, String, usize, usize, Arc<str>), TextMatch> =
         BTreeMap::new();
     for found in std::mem::take(&mut base.matches) {
         merged_by_key.insert(
@@ -578,7 +579,7 @@ mod tests {
                 path: "tests/unit/user_service_test.rs".to_owned(),
                 line: 7,
                 column: 1,
-                excerpt: "fn user_service_test() {}".to_owned(),
+                excerpt: "fn user_service_test() {}".into(),
                 witness_score_hint_millis: Some(4_200),
                 witness_provenance_ids: Some(vec![
                     "overlay:test_subject:tests/unit/user_service_test.rs->src/user_service.rs"

@@ -86,7 +86,7 @@ fn collect_channel_hits(
                     column: hit.document.column,
                     score: hit.raw_score,
                     channel: hit.channel.as_str().to_owned(),
-                    excerpt: hit.excerpt.clone(),
+                    excerpt: hit.excerpt.to_string(),
                 })
                 .collect()
         })
@@ -112,7 +112,7 @@ fn collect_ranked_hits(
             lexical_score: hit.lexical_score,
             graph_score: hit.graph_score,
             semantic_score: hit.semantic_score,
-            excerpt: hit.excerpt.clone(),
+            excerpt: hit.excerpt.to_string(),
         })
         .collect()
 }

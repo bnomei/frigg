@@ -3,7 +3,7 @@
 //! Streams file bytes line-by-line with optional content scrubbing and bounded match retention,
 //! producing `TextMatch` rows when ripgrep is unavailable or unsuitable.
 
-use std::{collections::BTreeMap, fs};
+use std::{collections::BTreeMap, fs, sync::Arc};
 
 use memchr::memchr_iter;
 use smallvec::SmallVec;
@@ -333,7 +333,7 @@ where
             return true;
         }
 
-        let mut excerpt_for_line: Option<String> = None;
+        let mut excerpt_for_line: Option<Arc<str>> = None;
         for &column in match_columns_buffer.iter() {
             *total_matches = total_matches.saturating_add(1);
             let file_summary = file_matches
@@ -371,9 +371,7 @@ where
                 path: rel_path.to_owned(),
                 line: line_number,
                 column,
-                excerpt: excerpt_for_line
-                    .get_or_insert_with(|| line.to_owned())
-                    .clone(),
+                excerpt: excerpt_for_line.get_or_insert_with(|| line.into()).clone(),
                 witness_score_hint_millis: None,
                 witness_provenance_ids: None,
             };

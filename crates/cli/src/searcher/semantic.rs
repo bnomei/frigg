@@ -532,7 +532,7 @@ pub(super) fn search_semantic_channel_hits(
                 )
                 .with_detail(hit.chunk_id.clone()),
                 raw_score: score,
-                excerpt: excerpt_source,
+                excerpt: excerpt_source.into(),
                 provenance_ids: vec![hit.chunk_id],
             })
         })
@@ -623,7 +623,7 @@ pub(super) fn search_semantic_channel_hits(
             semantic_chunk_end_column(&payload.content_text),
         )
         .with_detail(chunk_id.clone());
-        hit.excerpt = semantic_excerpt(&payload.content_text, &payload.path);
+        hit.excerpt = semantic_excerpt(&payload.content_text, &payload.path).into();
     }
 
     semantic_hits.sort_by(|left, right| {

@@ -8,7 +8,7 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use serde_json::Value;
 
@@ -341,7 +341,7 @@ fn run_ripgrep_batch(
                 path: matched_line.path.clone(),
                 line: matched_line.line,
                 column,
-                excerpt: matched_line.excerpt.clone(),
+                excerpt: Arc::clone(&matched_line.excerpt),
                 witness_score_hint_millis: None,
                 witness_provenance_ids: None,
             };
@@ -394,7 +394,7 @@ fn run_ripgrep_batch(
 struct RipgrepMatchedLine {
     path: String,
     line: usize,
-    excerpt: String,
+    excerpt: Arc<str>,
     columns: Vec<usize>,
 }
 
@@ -421,7 +421,7 @@ fn parse_ripgrep_event_line(line: &str) -> Result<Option<RipgrepMatchedLine>, St
         .and_then(extract_ripgrep_text)
         .unwrap_or_default()
         .trim_end_matches(['\r', '\n'])
-        .to_owned();
+        .into();
     let submatches = data
         .get("submatches")
         .and_then(Value::as_array)

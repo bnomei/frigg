@@ -13,7 +13,7 @@ fn make_ranked(path: &str, score: f32) -> HybridRankedEvidence {
             column: 1,
         },
         anchor: EvidenceAnchor::new(EvidenceAnchorKind::PathWitness, 1, 1, 1, 1),
-        excerpt: path.to_owned(),
+        excerpt: path.into(),
         blended_score: score,
         lexical_score: score,
         witness_score: 0.0,
@@ -44,7 +44,7 @@ fn make_witness(path: &str, score: f32) -> HybridChannelHit {
         },
         anchor: EvidenceAnchor::new(EvidenceAnchorKind::PathWitness, 1, 1, 1, 1),
         raw_score: score,
-        excerpt: path.to_owned(),
+        excerpt: path.into(),
         provenance_ids: vec!["path_witness:test".to_owned()],
     }
 }

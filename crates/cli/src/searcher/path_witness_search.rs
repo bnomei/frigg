@@ -189,7 +189,7 @@ impl TextSearcher {
                 path: rel_path,
                 line,
                 column: 1,
-                excerpt,
+                excerpt: excerpt.into(),
                 witness_score_hint_millis: Some(path_witness_score_hint_millis(score)),
                 witness_provenance_ids: (!witness_provenance_ids.is_empty())
                     .then_some(witness_provenance_ids),

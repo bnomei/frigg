@@ -481,7 +481,7 @@ impl FriggMcpServer {
                         path: matched.path.clone(),
                         line: matched.line,
                         column: Some(matched.column),
-                        excerpt: Some(matched.excerpt),
+                        excerpt: Some(matched.excerpt.to_string()),
                         path_class: Some(repository_path_class(&matched.path).to_owned()),
                         symbol: None,
                     })

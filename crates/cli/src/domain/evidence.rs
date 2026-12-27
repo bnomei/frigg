@@ -3,6 +3,8 @@
 //! Models channel hits, health diagnostics, and product-ring labels so hybrid search, MCP tools,
 //! and replay fixtures describe multi-channel evidence with one shared vocabulary.
 
+use std::sync::Arc;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -120,7 +122,8 @@ pub struct EvidenceHit {
     pub document: EvidenceDocumentRef,
     pub anchor: EvidenceAnchor,
     pub raw_score: f32,
-    pub excerpt: String,
+    // Shared with the other rows of the same line, which can be megabytes long.
+    pub excerpt: Arc<str>,
     pub provenance_ids: Vec<String>,
 }
 
@@ -131,7 +134,7 @@ impl EvidenceHit {
         document: EvidenceDocumentRef,
         anchor: EvidenceAnchor,
         raw_score: f32,
-        excerpt: impl Into<String>,
+        excerpt: impl Into<Arc<str>>,
         provenance_id: impl Into<String>,
     ) -> Self {
         Self {

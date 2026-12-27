@@ -4,6 +4,7 @@
 //! serde- and schema-stable across storage, retrieval, and MCP response envelopes.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use blake3::Hasher;
 use chrono::{DateTime, Utc};
@@ -44,7 +45,8 @@ pub struct TextMatch {
     pub path: String,
     pub line: usize,
     pub column: usize,
-    pub excerpt: String,
+    // Shared by all rows on the line, because a minified line can be megabytes long.
+    pub excerpt: Arc<str>,
     /// Internal path-witness score hint (not serialized on the wire).
     #[serde(skip, default)]
     pub witness_score_hint_millis: Option<u32>,

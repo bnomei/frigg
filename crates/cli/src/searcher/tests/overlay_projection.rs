@@ -1265,7 +1265,7 @@ fn path_witness_hits_preserve_score_hints_and_overlay_provenance() {
             path: "Cargo.toml".to_owned(),
             line: 1,
             column: 1,
-            excerpt: "[package]".to_owned(),
+            excerpt: "[package]".into(),
             witness_score_hint_millis: Some(1750),
             witness_provenance_ids: Some(vec![
                 "overlay:entrypoint_surface:config:Cargo.toml".to_owned(),

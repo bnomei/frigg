@@ -161,7 +161,7 @@ mod tests {
             path: path.to_owned(),
             line,
             column,
-            excerpt: format!("{path}:{line}:{column}"),
+            excerpt: format!("{path}:{line}:{column}").into(),
             witness_score_hint_millis: None,
             witness_provenance_ids: None,
         }

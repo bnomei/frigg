@@ -425,7 +425,7 @@ fn text_match(
         path: path.to_owned(),
         line,
         column,
-        excerpt: excerpt.to_owned(),
+        excerpt: excerpt.into(),
         witness_score_hint_millis: None,
         witness_provenance_ids: None,
     }
@@ -469,7 +469,7 @@ fn hybrid_hit_with_channel(
             1,
         ),
         raw_score,
-        excerpt: format!("excerpt for {path}"),
+        excerpt: format!("excerpt for {path}").into(),
         provenance_ids: vec![provenance_id.to_owned()],
     }
 }

@@ -183,7 +183,7 @@ fn hybrid_ranking_laravel_ui_queries_avoid_unit3d_component_only_collapse() -> F
             1,
         ),
         raw_score,
-        excerpt: excerpt.to_owned(),
+        excerpt: excerpt.into(),
         provenance_ids: vec![format!("lexical::{path}")],
     };
     let lexical = vec![
@@ -1014,7 +1014,7 @@ fn hybrid_path_witness_recall_prefers_authoritative_anchor_sketch_excerpt() -> F
         .expect("expected authoritative anchor-sketch hit");
     assert_eq!(top.path, "src/main.rs");
     assert_eq!(top.line, 7);
-    assert_eq!(top.excerpt, "server bootstrap runtime");
+    assert_eq!(top.excerpt.as_ref(), "server bootstrap runtime");
 
     cleanup_workspace(&root);
     Ok(())

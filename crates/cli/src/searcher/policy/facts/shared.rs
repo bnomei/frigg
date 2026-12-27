@@ -720,7 +720,7 @@ mod tests {
                 column: 1,
             },
             anchor: EvidenceAnchor::new(EvidenceAnchorKind::PathWitness, 1, 1, 1, 1),
-            excerpt: path.to_owned(),
+            excerpt: path.into(),
             blended_score: score,
             lexical_score: score,
             witness_score: 0.0,

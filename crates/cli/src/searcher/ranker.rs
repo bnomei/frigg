@@ -4,6 +4,7 @@
 //! channel weights, and produces the ranked pool consumed by fusion and diversification.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::domain::{EvidenceAnchor, EvidenceChannel, FriggResult};
 
@@ -13,7 +14,7 @@ use super::{HybridChannelHit, HybridChannelWeights, HybridDocumentRef, HybridRan
 struct HybridScoreAccumulator {
     document: HybridDocumentRef,
     anchor: EvidenceAnchor,
-    excerpt: String,
+    excerpt: Arc<str>,
     excerpt_channel_priority: usize,
     lexical_score: f32,
     witness_score: f32,
@@ -469,7 +470,7 @@ mod tests {
                 column: 1,
             },
             anchor: EvidenceAnchor::new(EvidenceAnchorKind::TextSpan, line, 1, line, 24),
-            excerpt: format!("{path}:{line}"),
+            excerpt: format!("{path}:{line}").into(),
             blended_score,
             lexical_score,
             witness_score,
@@ -502,7 +503,7 @@ mod tests {
             },
             anchor: EvidenceAnchor::new(EvidenceAnchorKind::TextSpan, line, 1, line, 24),
             raw_score,
-            excerpt: format!("{path}:{line}"),
+            excerpt: format!("{path}:{line}").into(),
             provenance_ids: vec![format!("{}:{path}:{line}", channel.as_str())],
         }
     }
