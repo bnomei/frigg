@@ -9,7 +9,7 @@ use crate::storage::{PathRelationProjection, Storage, db_runtime::i64_to_u64};
 use super::common::normalize_repository_snapshot_ids;
 
 impl Storage {
-    /// Loads path-relation projections (graph or heuristic edges) for hybrid retrieval.
+    /// Loads path-relation projections (graph or heuristic edges) in the order they were stored.
     pub fn load_path_relation_projections_for_repository_snapshot(
         &self,
         repository_id: &str,
@@ -25,7 +25,7 @@ impl Storage {
                    src_family_bits, dst_family_bits, shared_terms_json, score_hint
             FROM path_relation_projection
             WHERE repository_id = ?1 AND snapshot_id = ?2
-            ORDER BY src_path ASC, dst_path ASC, relation_kind ASC
+            ORDER BY ordinal ASC
             "#,
         ).map_err(|err| {
             FriggError::Internal(format!(

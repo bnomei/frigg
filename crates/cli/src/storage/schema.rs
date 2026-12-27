@@ -5,7 +5,7 @@
 //! user can delete and rebuild them instead of running migrations.
 
 /// Latest durable storage schema version written to empty SQLite databases.
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 11;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 12;
 
 /// Full SQLite DDL for the current durable storage schema.
 pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
@@ -172,6 +172,7 @@ pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
     CREATE TABLE IF NOT EXISTS path_relation_projection (
       repository_id TEXT NOT NULL REFERENCES repository(repository_id) ON DELETE CASCADE,
       snapshot_id TEXT NOT NULL REFERENCES snapshot(snapshot_id) ON DELETE CASCADE,
+      ordinal INTEGER NOT NULL,
       src_path TEXT NOT NULL,
       dst_path TEXT NOT NULL,
       relation_kind TEXT NOT NULL,
@@ -183,7 +184,7 @@ pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
       shared_terms_json TEXT NOT NULL,
       score_hint INTEGER NOT NULL,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (repository_id, snapshot_id, src_path, dst_path, relation_kind)
+      PRIMARY KEY (repository_id, snapshot_id, ordinal)
     );
 
     CREATE INDEX IF NOT EXISTS idx_path_relation_projection_repo_snapshot_src

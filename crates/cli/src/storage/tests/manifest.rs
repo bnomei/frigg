@@ -698,6 +698,28 @@ fn retrieval_projection_bundle_replace_and_load_roundtrip() -> FriggResult<()> {
         ],
     )?;
 
+    let path_relation = |dst_path: &str, evidence_source: &str, dst_symbol_id: Option<&str>| {
+        PathRelationProjection {
+            src_path: "src/main.rs".to_owned(),
+            dst_path: dst_path.to_owned(),
+            relation_kind: "refers_to".to_owned(),
+            evidence_source: evidence_source.to_owned(),
+            src_symbol_id: None,
+            dst_symbol_id: dst_symbol_id.map(str::to_owned),
+            src_family_bits: 1,
+            dst_family_bits: 4,
+            shared_terms: vec!["main".to_owned()],
+            score_hint: 110,
+        }
+    };
+    // Rows that differ only in evidence or symbols are distinct, and their order is significant.
+    let path_relations = vec![
+        path_relation("src/zeta.rs", "ast", Some("zeta-2")),
+        path_relation("src/zeta.rs", "ast", Some("zeta-1")),
+        path_relation("src/zeta.rs", "scip", Some("zeta-1")),
+        path_relation("Cargo.toml", "path", None),
+    ];
+
     let bundle = RetrievalProjectionBundle {
         heads: vec![
             RetrievalProjectionHeadRecord {
@@ -710,7 +732,7 @@ fn retrieval_projection_bundle_replace_and_load_roundtrip() -> FriggResult<()> {
                 family: "path_relation".to_owned(),
                 heuristic_version: 1,
                 input_modes: vec!["path".to_owned()],
-                row_count: 1,
+                row_count: path_relations.len(),
             },
             RetrievalProjectionHeadRecord {
                 family: "subtree_coverage".to_owned(),
@@ -742,18 +764,7 @@ fn retrieval_projection_bundle_replace_and_load_roundtrip() -> FriggResult<()> {
         )],
         test_subject: Vec::new(),
         entrypoint_surface: Vec::new(),
-        path_relations: vec![PathRelationProjection {
-            src_path: "src/main.rs".to_owned(),
-            dst_path: "Cargo.toml".to_owned(),
-            relation_kind: "entrypoint_package".to_owned(),
-            evidence_source: "path".to_owned(),
-            src_symbol_id: None,
-            dst_symbol_id: None,
-            src_family_bits: 1,
-            dst_family_bits: 4,
-            shared_terms: vec!["main".to_owned()],
-            score_hint: 110,
-        }],
+        path_relations: path_relations.clone(),
         subtree_coverage: vec![SubtreeCoverageProjection {
             subtree_root: "src".to_owned(),
             family: "runtime".to_owned(),
@@ -790,13 +801,11 @@ fn retrieval_projection_bundle_replace_and_load_roundtrip() -> FriggResult<()> {
             "path_relation",
         )?
         .expect("expected path relation head");
-    assert_eq!(head.row_count, 1);
+    assert_eq!(head.row_count, path_relations.len());
     assert_eq!(head.input_modes, vec!["path".to_owned()]);
     assert_eq!(
-        storage
-            .load_path_relation_projections_for_repository_snapshot("repo-1", "snapshot-001")?
-            .len(),
-        1
+        storage.load_path_relation_projections_for_repository_snapshot("repo-1", "snapshot-001")?,
+        path_relations
     );
     assert_eq!(
         storage

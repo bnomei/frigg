@@ -211,23 +211,14 @@ impl Storage {
         }
 
         {
-            let mut rows = std::mem::take(&mut bundle.path_relations);
-            rows.sort_by(|left, right| {
-                left.src_path
-                    .cmp(&right.src_path)
-                    .then(left.dst_path.cmp(&right.dst_path))
-                    .then(left.relation_kind.cmp(&right.relation_kind))
-            });
-            rows.dedup_by(|left, right| {
-                left.src_path == right.src_path
-                    && left.dst_path == right.dst_path
-                    && left.relation_kind == right.relation_kind
-            });
+            // Ranking breaks ties by row order, so rows keep the normalizer's order and identity.
+            let rows = std::mem::take(&mut bundle.path_relations);
             let mut insert_stmt = tx.prepare(
                 r#"
                 INSERT INTO path_relation_projection (
                   repository_id,
                   snapshot_id,
+                  ordinal,
                   src_path,
                   dst_path,
                   relation_kind,
@@ -239,17 +230,18 @@ impl Storage {
                   shared_terms_json,
                   score_hint
                 )
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                 "#,
             ).map_err(|err| {
                 FriggError::Internal(format!(
                     "failed to prepare path relation bundle insert for repository '{repository_id}' snapshot '{snapshot_id}': {err}"
                 ))
             })?;
-            for record in rows {
+            for (ordinal, record) in rows.into_iter().enumerate() {
                 insert_stmt.execute((
                     repository_id.as_str(),
                     snapshot_id.as_str(),
+                    usize_to_i64(ordinal, "ordinal")?,
                     record.src_path,
                     record.dst_path,
                     record.relation_kind,
@@ -760,23 +752,14 @@ impl StorageSession {
         }
 
         {
-            let mut rows = std::mem::take(&mut bundle.path_relations);
-            rows.sort_by(|left, right| {
-                left.src_path
-                    .cmp(&right.src_path)
-                    .then(left.dst_path.cmp(&right.dst_path))
-                    .then(left.relation_kind.cmp(&right.relation_kind))
-            });
-            rows.dedup_by(|left, right| {
-                left.src_path == right.src_path
-                    && left.dst_path == right.dst_path
-                    && left.relation_kind == right.relation_kind
-            });
+            // Ranking breaks ties by row order, so rows keep the normalizer's order and identity.
+            let rows = std::mem::take(&mut bundle.path_relations);
             let mut insert_stmt = tx.prepare(
                 r#"
                 INSERT INTO path_relation_projection (
                   repository_id,
                   snapshot_id,
+                  ordinal,
                   src_path,
                   dst_path,
                   relation_kind,
@@ -788,17 +771,18 @@ impl StorageSession {
                   shared_terms_json,
                   score_hint
                 )
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                 "#,
             ).map_err(|err| {
                 FriggError::Internal(format!(
                     "failed to prepare path relation bundle insert for repository '{repository_id}' snapshot '{snapshot_id}': {err}"
                 ))
             })?;
-            for record in rows {
+            for (ordinal, record) in rows.into_iter().enumerate() {
                 insert_stmt.execute((
                     repository_id.as_str(),
                     snapshot_id.as_str(),
+                    usize_to_i64(ordinal, "ordinal")?,
                     record.src_path,
                     record.dst_path,
                     record.relation_kind,
