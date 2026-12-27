@@ -1721,7 +1721,10 @@ exit 63
             &[],
         );
 
-        let generation = (0..200).find_map(|_| {
+        let generation = (0..200).find_map(|attempt| {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_millis(50));
+            }
             let health = server.workspace_index_health_summary(&workspace, &storage);
             let python_generator = health
                 .precise_generators
@@ -1730,10 +1733,6 @@ exit 63
             let generation = python_generator.last_generation.clone()?;
             (generation.status == crate::mcp::types::WorkspacePreciseGenerationStatus::Failed)
                 .then_some(generation)
-                .or_else(|| {
-                    std::thread::sleep(Duration::from_millis(50));
-                    None
-                })
         });
 
         let generation = generation.expect("python failure summary should be cached");
@@ -1945,7 +1944,10 @@ exit 73
             &[],
         );
 
-        let generation = (0..200).find_map(|_| {
+        let generation = (0..200).find_map(|attempt| {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_millis(50));
+            }
             let health = server.workspace_index_health_summary(&workspace, &storage);
             let kotlin_generator = health
                 .precise_generators
@@ -1954,10 +1956,6 @@ exit 73
             let generation = kotlin_generator.last_generation.clone()?;
             (generation.status == crate::mcp::types::WorkspacePreciseGenerationStatus::Failed)
                 .then_some(generation)
-                .or_else(|| {
-                    std::thread::sleep(Duration::from_millis(50));
-                    None
-                })
         });
 
         let generation = generation.expect("kotlin failure summary should be cached");
