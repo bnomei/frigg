@@ -4,8 +4,9 @@
 //! uses that single prepared view to enrich relation, term, and anchor projections without
 //! reparsing the same file set multiple times in one bundle build.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
@@ -31,29 +32,29 @@ use super::super::path_witness_projection::family_bits_for_projection;
 use super::RETRIEVAL_PROJECTION_INPUT_MODE_AST;
 
 enum AstSourceEvidence {
-    Php {
-        evidence: PhpSourceEvidence,
-        canonical_names_by_stable_id: BTreeMap<String, String>,
-    },
-    Blade {
-        evidence: BladeSourceEvidence,
-    },
+    Php { evidence: PhpSourceEvidence },
+    Blade { evidence: BladeSourceEvidence },
 }
 
-struct AstProjectionSource {
-    relative_path: String,
+struct AstProjectionSource<'a> {
+    witness: &'a StoredPathWitnessProjection,
     symbols: Vec<SymbolDefinition>,
     evidence: Option<AstSourceEvidence>,
 }
 
+/// One parsed file and the range its symbols occupy in the shared symbol list.
+struct AstSourceSymbols<'a> {
+    witness: &'a StoredPathWitnessProjection,
+    symbols: Range<usize>,
+}
+
 struct PreparedAstProjectionContext<'a> {
-    witness_by_path: BTreeMap<String, &'a StoredPathWitnessProjection>,
-    relative_symbols: Vec<(String, SymbolDefinition)>,
+    /// Ordered by path, so comparing source positions compares paths.
+    sources: Vec<AstSourceSymbols<'a>>,
     symbols: Vec<SymbolDefinition>,
+    /// Position in `sources` of the file that declares each symbol.
+    source_by_symbol: Vec<usize>,
     symbol_index_by_stable_id: BTreeMap<String, usize>,
-    relative_path_by_stable_id: BTreeMap<String, String>,
-    symbol_indices_by_name: BTreeMap<String, Vec<usize>>,
-    symbol_indices_by_lower_name: BTreeMap<String, Vec<usize>>,
     symbol_indices_by_canonical_name: BTreeMap<String, Vec<usize>>,
     symbol_indices_by_lower_canonical_name: BTreeMap<String, Vec<usize>>,
     php_evidence: Vec<PhpSourceEvidence>,
@@ -67,58 +68,57 @@ fn prepare_ast_projection_context<'a>(
 ) -> Option<PreparedAstProjectionContext<'a>> {
     let witness_by_path = path_witness
         .iter()
-        .map(|projection| (projection.path.clone(), projection))
-        .collect::<BTreeMap<_, _>>();
+        .map(|projection| (projection.path.as_str(), projection))
+        .collect::<HashMap<_, _>>();
 
+    // Large files, such as a directory of data tables, are neighbors in path order. Small batches
+    // keep one worker from being left with all of them.
     let mut ast_sources = absolute_manifest_paths
         .par_iter()
+        .with_max_len(8)
         .filter_map(|absolute_path| {
             prepare_ast_projection_source(workspace_root, absolute_path, &witness_by_path)
         })
         .collect::<Vec<_>>();
-    ast_sources.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
+    ast_sources.sort_by(|left, right| left.witness.path.cmp(&right.witness.path));
 
-    let relative_symbols = ast_sources
-        .iter()
-        .flat_map(|source| {
-            source
-                .symbols
-                .iter()
-                .cloned()
-                .map(|symbol| (source.relative_path.clone(), symbol))
-        })
-        .collect::<Vec<_>>();
-    if relative_symbols.is_empty() {
-        return None;
-    }
-
-    let mut symbols = Vec::with_capacity(relative_symbols.len());
-    let mut symbol_index_by_stable_id = BTreeMap::<String, usize>::new();
-    let mut relative_path_by_stable_id = BTreeMap::<String, String>::new();
-    for (index, (relative_path, symbol)) in relative_symbols.iter().enumerate() {
-        symbol_index_by_stable_id.insert(symbol.stable_id.clone(), index);
-        relative_path_by_stable_id.insert(symbol.stable_id.clone(), relative_path.clone());
-        symbols.push(symbol.clone());
-    }
-
-    let symbol_indices_by_name = php_symbol_indices_by_name(&symbols);
-    let symbol_indices_by_lower_name = php_symbol_indices_by_lower_name(&symbols);
+    let mut sources = Vec::with_capacity(ast_sources.len());
+    let mut symbols = Vec::new();
+    let mut source_by_symbol = Vec::new();
     let mut php_canonical_names_by_stable_id = BTreeMap::<String, String>::new();
     let mut php_evidence = Vec::new();
     let mut blade_evidence = Vec::new();
-
-    for evidence in ast_sources.into_iter().filter_map(|source| source.evidence) {
-        match evidence {
-            AstSourceEvidence::Php {
-                evidence,
-                canonical_names_by_stable_id,
-            } => {
-                php_canonical_names_by_stable_id.extend(canonical_names_by_stable_id);
+    for source in ast_sources {
+        let first_symbol = symbols.len();
+        symbols.extend(source.symbols);
+        source_by_symbol.resize(symbols.len(), sources.len());
+        sources.push(AstSourceSymbols {
+            witness: source.witness,
+            symbols: first_symbol..symbols.len(),
+        });
+        match source.evidence {
+            Some(AstSourceEvidence::Php { mut evidence }) => {
+                php_canonical_names_by_stable_id
+                    .extend(std::mem::take(&mut evidence.canonical_names_by_stable_id));
                 php_evidence.push(evidence);
             }
-            AstSourceEvidence::Blade { evidence } => blade_evidence.push(evidence),
+            Some(AstSourceEvidence::Blade { evidence }) => blade_evidence.push(evidence),
+            None => {}
         }
     }
+    if symbols.is_empty() {
+        return None;
+    }
+    // Only PHP and Blade evidence is resolved by symbol id.
+    let symbol_index_by_stable_id = if php_evidence.is_empty() && blade_evidence.is_empty() {
+        BTreeMap::new()
+    } else {
+        symbols
+            .iter()
+            .enumerate()
+            .map(|(index, symbol)| (symbol.stable_id.clone(), index))
+            .collect()
+    };
 
     let mut symbol_indices_by_canonical_name = BTreeMap::<String, Vec<usize>>::new();
     let mut symbol_indices_by_lower_canonical_name = BTreeMap::<String, Vec<usize>>::new();
@@ -137,13 +137,10 @@ fn prepare_ast_projection_context<'a>(
     }
 
     Some(PreparedAstProjectionContext {
-        witness_by_path,
-        relative_symbols,
+        sources,
         symbols,
+        source_by_symbol,
         symbol_index_by_stable_id,
-        relative_path_by_stable_id,
-        symbol_indices_by_name,
-        symbol_indices_by_lower_name,
         symbol_indices_by_canonical_name,
         symbol_indices_by_lower_canonical_name,
         php_evidence,
@@ -151,15 +148,13 @@ fn prepare_ast_projection_context<'a>(
     })
 }
 
-fn prepare_ast_projection_source(
+fn prepare_ast_projection_source<'a>(
     workspace_root: &Path,
     absolute_path: &Path,
-    witness_by_path: &BTreeMap<String, &StoredPathWitnessProjection>,
-) -> Option<AstProjectionSource> {
+    witness_by_path: &HashMap<&str, &'a StoredPathWitnessProjection>,
+) -> Option<AstProjectionSource<'a>> {
     let relative_path = normalize_repository_relative_path(workspace_root, absolute_path);
-    if !witness_by_path.contains_key(&relative_path) {
-        return None;
-    }
+    let witness = *witness_by_path.get(relative_path.as_str())?;
 
     let language = SymbolLanguage::from_path(absolute_path)?;
     let Ok(source) = fs::read_to_string(absolute_path) else {
@@ -176,10 +171,7 @@ fn prepare_ast_projection_source(
         SymbolLanguage::Php => {
             extract_php_source_evidence_from_source(absolute_path, &source, &symbols)
                 .ok()
-                .map(|evidence| AstSourceEvidence::Php {
-                    canonical_names_by_stable_id: evidence.canonical_names_by_stable_id.clone(),
-                    evidence,
-                })
+                .map(|evidence| AstSourceEvidence::Php { evidence })
         }
         SymbolLanguage::Blade => Some(AstSourceEvidence::Blade {
             evidence: extract_blade_source_evidence_from_source(&source, &symbols),
@@ -188,7 +180,7 @@ fn prepare_ast_projection_source(
     };
 
     Some(AstProjectionSource {
-        relative_path,
+        witness,
         symbols,
         evidence,
     })
@@ -210,9 +202,7 @@ fn augment_path_relation_projection_records_with_ast_relation_evidence_prepared(
         {
             push_ast_relation_projection(
                 path_relations,
-                &prepared.symbols,
-                &prepared.witness_by_path,
-                &prepared.relative_path_by_stable_id,
+                prepared,
                 source_symbol_index,
                 target_symbol_index,
                 relation,
@@ -220,21 +210,24 @@ fn augment_path_relation_projection_records_with_ast_relation_evidence_prepared(
         }
     }
 
+    if prepared.blade_evidence.is_empty() {
+        return;
+    }
+    let symbol_indices_by_name = php_symbol_indices_by_name(&prepared.symbols);
+    let symbol_indices_by_lower_name = php_symbol_indices_by_lower_name(&prepared.symbols);
     for evidence in &prepared.blade_evidence {
         for (source_symbol_index, target_symbol_index, relation) in
             resolve_blade_relation_evidence_edges(
                 &prepared.symbols,
                 &prepared.symbol_index_by_stable_id,
-                &prepared.symbol_indices_by_name,
-                &prepared.symbol_indices_by_lower_name,
+                &symbol_indices_by_name,
+                &symbol_indices_by_lower_name,
                 evidence,
             )
         {
             push_ast_relation_projection(
                 path_relations,
-                &prepared.symbols,
-                &prepared.witness_by_path,
-                &prepared.relative_path_by_stable_id,
+                prepared,
                 source_symbol_index,
                 target_symbol_index,
                 relation,
@@ -286,121 +279,105 @@ pub(super) fn apply_ast_bundle_contributions(
     );
 }
 
-#[allow(clippy::ptr_arg)]
 fn apply_ast_projection_contributions_prepared(
     prepared: &PreparedAstProjectionContext<'_>,
-    path_surface_terms: &mut Vec<PathSurfaceTermProjection>,
+    path_surface_terms: &mut [PathSurfaceTermProjection],
     path_anchor_sketches: &mut Vec<PathAnchorSketchProjection>,
     input_modes: &mut super::bundle::RetrievalProjectionInputModes,
 ) {
-    let mut anchor_candidates = path_anchor_sketches
-        .drain(..)
-        .map(|projection| (projection.path.clone(), projection))
-        .fold(
-            BTreeMap::<String, Vec<PathAnchorSketchProjection>>::new(),
-            |mut acc, (path, row)| {
-                acc.entry(path).or_default().push(row);
-                acc
-            },
-        );
+    let source_by_path = prepared
+        .sources
+        .iter()
+        .map(|source| (source.witness.path.as_str(), source))
+        .collect::<HashMap<_, _>>();
+    // Every witness path has a surface-term row, so walking the rows reaches every source.
+    let anchor_sketches = path_surface_terms
+        .par_iter_mut()
+        .filter_map(|projection| {
+            let source = source_by_path.get(projection.path.as_str())?;
+            Some(apply_symbol_terms(prepared, source, projection))
+        })
+        .flatten_iter()
+        .collect::<Vec<_>>();
+    if !anchor_sketches.is_empty() {
+        for modes in [
+            &mut input_modes.path_surface_term,
+            &mut input_modes.path_anchor_sketch,
+        ] {
+            modes.insert(RETRIEVAL_PROJECTION_INPUT_MODE_AST.to_owned());
+        }
+        path_anchor_sketches.extend(anchor_sketches);
+    }
+}
 
-    let witness_by_path = &prepared.witness_by_path;
-    for (relative_path, symbol) in &prepared.relative_symbols {
-        let Some(witness_projection) = witness_by_path.get(relative_path) else {
-            continue;
-        };
+/// Adds one file's symbol terms to its surface row and returns its strongest symbol anchors.
+fn apply_symbol_terms(
+    prepared: &PreparedAstProjectionContext<'_>,
+    source: &AstSourceSymbols<'_>,
+    projection: &mut PathSurfaceTermProjection,
+) -> Vec<PathAnchorSketchProjection> {
+    let mut anchor_sketches = Vec::new();
+    for symbol in &prepared.symbols[source.symbols.clone()] {
         let mut symbol_terms = symbol_projection_terms(&symbol.name);
-        symbol_terms.extend(symbol_kind_projection_terms(symbol, witness_projection));
+        symbol_terms.extend(symbol_kind_projection_terms(symbol, source.witness));
         symbol_terms.sort();
         symbol_terms.dedup();
         if symbol_terms.is_empty() {
             continue;
         }
 
-        if let Some(projection) =
-            find_path_surface_term_projection_mut(path_surface_terms, relative_path)
-        {
-            for term in &symbol_terms {
-                super::builders::push_weighted_term(&mut projection.term_weights, term, 2);
-            }
-            projection.exact_terms.extend(symbol_terms.iter().cloned());
-            if !symbol.kind.as_str().is_empty() {
-                super::builders::push_weighted_term(
-                    &mut projection.term_weights,
-                    symbol.kind.as_str(),
-                    1,
-                );
-                projection.exact_terms.push(symbol.kind.as_str().to_owned());
-            }
-            input_modes
-                .path_surface_term
-                .insert(RETRIEVAL_PROJECTION_INPUT_MODE_AST.to_owned());
+        for term in &symbol_terms {
+            super::builders::push_weighted_term(&mut projection.term_weights, term, 2);
+        }
+        projection.exact_terms.extend(symbol_terms.iter().cloned());
+        if !symbol.kind.as_str().is_empty() {
+            super::builders::push_weighted_term(
+                &mut projection.term_weights,
+                symbol.kind.as_str(),
+                1,
+            );
+            projection.exact_terms.push(symbol.kind.as_str().to_owned());
         }
 
-        anchor_candidates
-            .entry(relative_path.clone())
-            .or_default()
-            .push(PathAnchorSketchProjection {
-                path: relative_path.clone(),
-                anchor_rank: 0,
-                line: symbol.line.max(1),
-                anchor_kind: ast_anchor_kind(symbol, witness_projection).to_owned(),
-                excerpt: super::builders::trim_excerpt(&format!(
-                    "{} {}",
-                    symbol.kind.as_str(),
-                    symbol.name
-                )),
-                terms: symbol_terms.clone(),
-                score_hint: 48,
-            });
-        input_modes
-            .path_anchor_sketch
-            .insert(RETRIEVAL_PROJECTION_INPUT_MODE_AST.to_owned());
+        anchor_sketches.push(PathAnchorSketchProjection {
+            path: projection.path.clone(),
+            anchor_rank: 0,
+            line: symbol.line.max(1),
+            anchor_kind: ast_anchor_kind(symbol, source.witness).to_owned(),
+            excerpt: super::builders::trim_excerpt(&format!(
+                "{} {}",
+                symbol.kind.as_str(),
+                symbol.name
+            )),
+            terms: symbol_terms,
+            score_hint: 48,
+        });
     }
-
-    *path_anchor_sketches = anchor_candidates.into_values().flatten().collect();
+    // Applying the per-path cap here keeps one anchor per symbol from outliving its file.
+    super::normalize_path_anchor_sketch_projection_records(&mut anchor_sketches);
+    anchor_sketches
 }
 
 fn push_ast_relation_projection(
     path_relations: &mut Vec<PathRelationProjection>,
-    symbols: &[SymbolDefinition],
-    witness_by_path: &BTreeMap<String, &StoredPathWitnessProjection>,
-    relative_path_by_stable_id: &BTreeMap<String, String>,
+    prepared: &PreparedAstProjectionContext<'_>,
     source_symbol_index: usize,
     target_symbol_index: usize,
     relation: RelationKind,
 ) {
-    let Some(source_symbol) = symbols.get(source_symbol_index) else {
-        return;
-    };
-    let Some(target_symbol) = symbols.get(target_symbol_index) else {
-        return;
-    };
-    let Some(src_path) = relative_path_by_stable_id
-        .get(&source_symbol.stable_id)
-        .cloned()
-    else {
-        return;
-    };
-    let Some(dst_path) = relative_path_by_stable_id
-        .get(&target_symbol.stable_id)
-        .cloned()
-    else {
-        return;
-    };
-    if src_path == dst_path {
+    let src_source = prepared.source_by_symbol[source_symbol_index];
+    let dst_source = prepared.source_by_symbol[target_symbol_index];
+    if src_source == dst_source {
         return;
     }
-    let Some(src_projection) = witness_by_path.get(&src_path) else {
-        return;
-    };
-    let Some(dst_projection) = witness_by_path.get(&dst_path) else {
-        return;
-    };
+    let source_symbol = &prepared.symbols[source_symbol_index];
+    let target_symbol = &prepared.symbols[target_symbol_index];
+    let src_projection = prepared.sources[src_source].witness;
+    let dst_projection = prepared.sources[dst_source].witness;
 
     path_relations.push(PathRelationProjection {
-        src_path,
-        dst_path,
+        src_path: src_projection.path.clone(),
+        dst_path: dst_projection.path.clone(),
         relation_kind: relation.as_str().to_owned(),
         evidence_source: RETRIEVAL_PROJECTION_INPUT_MODE_AST.to_owned(),
         src_symbol_id: Some(source_symbol.stable_id.clone()),
@@ -509,11 +486,4 @@ fn ast_anchor_kind(
         | SymbolKind::PhpEnum => "ast_type",
         _ => "ast_symbol",
     }
-}
-
-fn find_path_surface_term_projection_mut<'a>(
-    rows: &'a mut [PathSurfaceTermProjection],
-    path: &str,
-) -> Option<&'a mut PathSurfaceTermProjection> {
-    rows.iter_mut().find(|projection| projection.path == path)
 }
