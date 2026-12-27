@@ -1523,6 +1523,110 @@ async fn navigation_go_to_definition_falls_back_to_direct_precise_symbol_when_co
 }
 
 #[tokio::test]
+async fn navigation_go_to_definition_keeps_scip_local_symbols_in_their_own_file() {
+    let workspace_root = temp_workspace_root("go-to-definition-scip-local");
+    let src_root = workspace_root.join("src");
+    fs::create_dir_all(&src_root).expect("failed to create temporary fixture");
+    // Every file has a `local 0`, and two of them use the same name for it. No file describes the
+    // `local 1` in `clock.rs`.
+    let files = [
+        (
+            "clock.rs",
+            "fn now(time: u32) -> u32 { time }\nfn later() -> u32 { let next = 1; next }\n",
+        ),
+        ("guest.rs", "fn guest() -> u32 { let user = 0; user }\n"),
+        ("member.rs", "fn member() -> u32 { let user = 1; user }\n"),
+    ];
+    for (name, source) in files {
+        fs::write(src_root.join(name), source).expect("failed to seed fixture source");
+    }
+    write_scip_fixture(
+        &workspace_root,
+        "locals.json",
+        r#"{
+          "documents": [
+            {
+              "relative_path": "src/clock.rs",
+              "occurrences": [
+                { "symbol": "local 0", "range": [0, 7, 11], "symbol_roles": 1 },
+                { "symbol": "local 0", "range": [0, 27, 31] },
+                { "symbol": "local 1", "range": [1, 24, 28], "symbol_roles": 1 },
+                { "symbol": "local 1", "range": [1, 34, 38] }
+              ],
+              "symbols": [{ "symbol": "local 0", "display_name": "time", "kind": "parameter" }]
+            },
+            {
+              "relative_path": "src/guest.rs",
+              "occurrences": [
+                { "symbol": "local 0", "range": [0, 24, 28], "symbol_roles": 1 },
+                { "symbol": "local 0", "range": [0, 34, 38] }
+              ],
+              "symbols": [{ "symbol": "local 0", "display_name": "user", "kind": "variable" }]
+            },
+            {
+              "relative_path": "src/member.rs",
+              "occurrences": [
+                { "symbol": "local 0", "range": [0, 25, 29], "symbol_roles": 1 },
+                { "symbol": "local 0", "range": [0, 35, 39] }
+              ],
+              "symbols": [{ "symbol": "local 0", "display_name": "user", "kind": "variable" }]
+            }
+          ]
+        }"#,
+    );
+    let server = server_for_workspace_root(&workspace_root).await;
+    let definitions = async |symbol: Option<&str>, location: Option<(&str, usize, usize)>| {
+        let response = server
+            .go_to_definition(Parameters(GoToDefinitionParams {
+                target: None,
+                symbol: symbol.map(str::to_owned),
+                repository_id: None,
+                path: location.map(|(path, ..)| path.to_owned()),
+                line: location.map(|(_, line, _)| line),
+                column: location.map(|(.., column)| column),
+                include_follow_up_structural: None,
+                limit: Some(20),
+                continuation: None,
+                response_mode: Some(ResponseMode::Full),
+            }))
+            .await
+            .expect("go_to_definition should resolve a local variable")
+            .0;
+        response
+            .matches
+            .into_iter()
+            .map(|found| {
+                let kind = found.kind.unwrap_or_default();
+                let (path, line, column) = (found.path, found.line, found.column);
+                format!("{path}:{line}:{column} {kind} {}", found.symbol)
+            })
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        definitions(None, Some(("src/clock.rs", 1, 29))).await,
+        ["src/clock.rs:1:8 parameter time"]
+    );
+    assert_eq!(
+        definitions(None, Some(("src/clock.rs", 2, 36))).await,
+        ["src/clock.rs:2:25 unknown local 1"]
+    );
+    assert_eq!(
+        definitions(None, Some(("src/guest.rs", 1, 36))).await,
+        ["src/guest.rs:1:25 variable user"]
+    );
+    assert_eq!(
+        definitions(Some("user"), None).await,
+        [
+            "src/guest.rs:1:25 variable user",
+            "src/member.rs:1:26 variable user"
+        ]
+    );
+
+    cleanup_workspace_root(&workspace_root);
+}
+
+#[tokio::test]
 async fn navigation_go_to_definition_uses_php_helper_literal_for_direct_precise_lookup() {
     let workspace_root = temp_workspace_root("go-to-definition-php-helper-precise");
     let views_root = workspace_root.join("resources/views");

@@ -41,6 +41,14 @@ pub(super) struct SymbolLabels {
     pub kind: u32,
 }
 
+/// Symbol information as the document at `path` gives it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SymbolDescription {
+    pub path: u32,
+    pub symbol: u32,
+    pub labels: SymbolLabels,
+}
+
 /// Lists of consecutive array positions, one list per number.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Partition {
@@ -78,6 +86,9 @@ pub(super) struct PreciseRepository {
     pub labels: StringTable,
     /// By symbol; `None` for symbols without symbol information.
     pub symbol_labels: Vec<Option<SymbolLabels>>,
+    /// Local symbols of every document, sorted by path and symbol. `symbol_labels` holds only one
+    /// description per number, whichever document it came from.
+    pub local_descriptions: Vec<SymbolDescription>,
     /// Sorted by path, then by [`StoredOccurrence`] order.
     pub occurrences: Vec<StoredOccurrence>,
     pub occurrences_by_path: Partition,
@@ -131,6 +142,25 @@ impl PreciseRepository {
             display_name: self.labels.get(labels.display_name).to_owned(),
             kind: self.labels.get(labels.kind).to_owned(),
         })
+    }
+
+    /// Display name and kind that the document at `path` gives one of its local symbols.
+    pub(super) fn local_name_and_kind(&self, path: &str, symbol: u32) -> (&str, &str) {
+        let descriptions = &self.local_descriptions;
+        self.paths
+            .find(path)
+            .and_then(|path| {
+                descriptions
+                    .binary_search_by_key(&(path, symbol), |item| (item.path, item.symbol))
+                    .ok()
+            })
+            .map_or(("", "unknown"), |index| {
+                let labels = descriptions[index].labels;
+                (
+                    self.labels.get(labels.display_name),
+                    self.labels.get(labels.kind),
+                )
+            })
     }
 
     /// Numbers and display names of the symbols that have symbol information, in symbol order.

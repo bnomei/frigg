@@ -239,6 +239,11 @@ pub struct PreciseRelationshipRecord {
     pub kind: PreciseRelationshipKind,
 }
 
+/// Whether SCIP numbers this symbol per document, so that `local 3` in two files is two symbols.
+pub(crate) fn is_local_symbol(symbol: &str) -> bool {
+    symbol.starts_with("local ")
+}
+
 /// Extract the terminal identifier token from a SCIP/display symbol string for navigation matching.
 pub(crate) fn precise_navigation_identifier(raw: &str) -> Option<&str> {
     let trimmed = raw.trim();

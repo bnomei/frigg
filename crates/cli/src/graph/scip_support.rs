@@ -9,7 +9,8 @@ use std::time::Instant;
 use serde::Deserialize;
 
 use super::precise_store::{
-    Partition, PreciseRepository, StoredOccurrence, StoredRelationship, SymbolLabels,
+    Partition, PreciseRepository, StoredOccurrence, StoredRelationship, SymbolDescription,
+    SymbolLabels,
 };
 use super::scip::ScipSymbolKind;
 use super::scip::reader::{
@@ -48,6 +49,8 @@ pub struct ScipOverlay<'g> {
     symbols: Interner,
     labels: Interner,
     symbol_labels: Vec<Option<SymbolLabels>>,
+    /// In the order they were added.
+    local_descriptions: Vec<SymbolDescription>,
     /// Grouped into `runs`, and sorted and distinct within a run.
     occurrences: Vec<StoredOccurrence>,
     runs: Vec<OccurrenceRun>,
@@ -60,12 +63,6 @@ pub struct ScipOverlay<'g> {
 struct OccurrenceRun {
     path: u32,
     end: u32,
-}
-
-struct SymbolDescription {
-    path: u32,
-    symbol: u32,
-    labels: SymbolLabels,
 }
 
 /// Lengths of the growing collections, to return to when an artifact fails.
@@ -91,6 +88,7 @@ impl<'g> ScipOverlay<'g> {
             symbols: Interner::new(stored.symbols),
             labels: Interner::new(stored.labels),
             symbol_labels: stored.symbol_labels,
+            local_descriptions: stored.local_descriptions,
             occurrences: stored.occurrences,
             runs,
             relationships: stored.relationships,
@@ -320,6 +318,9 @@ impl<'g> ScipOverlay<'g> {
         self.symbol_labels.resize(self.symbols.len(), None);
         for description in &self.descriptions {
             self.symbol_labels[description.symbol as usize] = Some(description.labels);
+            if is_local_symbol(self.symbols.get(description.symbol)) {
+                self.local_descriptions.push(*description);
+            }
         }
     }
 
@@ -332,6 +333,22 @@ impl<'g> ScipOverlay<'g> {
         for (rank, labels) in symbol_ranks.iter().zip(self.symbol_labels) {
             symbol_labels[*rank as usize] = labels;
         }
+
+        let mut local_descriptions = self.local_descriptions;
+        for description in &mut local_descriptions {
+            description.path = path_ranks[description.path as usize];
+            description.symbol = symbol_ranks[description.symbol as usize];
+        }
+        // The sort is stable and the last description of a symbol wins, as in `symbol_labels`.
+        local_descriptions.sort_by_key(|item| (item.path, item.symbol));
+        local_descriptions.dedup_by(|later, kept| {
+            let same = (later.path, later.symbol) == (kept.path, kept.symbol);
+            if same {
+                *kept = *later;
+            }
+            same
+        });
+        local_descriptions.shrink_to_fit();
 
         let mut start = 0;
         let mut runs = Vec::with_capacity(self.runs.len());
@@ -377,6 +394,7 @@ impl<'g> ScipOverlay<'g> {
             symbols,
             labels: self.labels.into_table(),
             symbol_labels,
+            local_descriptions,
             occurrences,
             occurrences_by_path: Partition::from_ends(path_ends),
             relationships,

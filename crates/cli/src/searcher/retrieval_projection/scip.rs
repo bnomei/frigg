@@ -9,6 +9,7 @@ use std::path::Path;
 
 use crate::graph::{
     PreciseOccurrenceRecord, PreciseSymbolRecord, ScipEncoding, ScipResourceBudgets, SymbolGraph,
+    is_local_symbol,
 };
 use crate::storage::{
     PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection,
@@ -152,11 +153,9 @@ fn push_scip_path_relations(
         witness_by_path,
         definitions_by_symbol,
     } = prepared;
-    // Local symbols are numbered per file, so `local 3` in two files is two symbols.
-    let is_local = |symbol: &str| symbol.starts_with("local ");
     let mut relations = Vec::new();
     for (symbol_id, (_, definition, src_family_bits)) in definitions_by_symbol {
-        if is_local(symbol_id) {
+        if is_local_symbol(symbol_id) {
             continue;
         }
         for reference in graph.precise_references_for_symbol(repository_id, symbol_id) {
@@ -186,7 +185,7 @@ fn push_scip_path_relations(
             else {
                 continue;
             };
-            if target_definition.path == definition.path || is_local(&relation.to_symbol) {
+            if target_definition.path == definition.path || is_local_symbol(&relation.to_symbol) {
                 continue;
             }
             relations.push(PathRelationProjection {

@@ -61,6 +61,31 @@ impl SymbolGraph {
             .next()
     }
 
+    /// Definition occurrences of a navigation target, sorted by path/range.
+    ///
+    /// A local symbol matches only in a document that gives it the name of the target, and only in
+    /// `path` when the document is known.
+    pub fn precise_definitions_of_target(
+        &self,
+        repository_id: &str,
+        target: &PreciseSymbolRecord,
+        path: Option<&str>,
+    ) -> Vec<PreciseOccurrenceRecord> {
+        let mut definitions = self
+            .occurrences_of(repository_id, &target.symbol, is_definition)
+            .collect::<Vec<_>>();
+        if is_local_symbol(&target.symbol)
+            && let Some(precise) = self.precise.get(repository_id)
+            && let Some(symbol) = precise.symbols.find(&target.symbol)
+        {
+            definitions.retain(|definition| {
+                let (name, _) = precise.local_name_and_kind(&definition.path, symbol);
+                path.is_none_or(|path| path == definition.path) && name == target.display_name
+            });
+        }
+        definitions
+    }
+
     /// Non-definition occurrences for a symbol (references and other non-definition roles).
     pub fn precise_references_for_symbol(
         &self,
@@ -113,6 +138,7 @@ impl SymbolGraph {
     ///
     /// Prefers occurrences that fully contain `(line, column)`, then smallest line/column distance
     /// among starts at or before the caret. Returns `None` when the file has no usable occurrences.
+    /// A local symbol gets the name and kind that this file gives it, if any.
     pub fn select_precise_symbol_for_location(
         &self,
         repository_id: &str,
@@ -124,7 +150,10 @@ impl SymbolGraph {
         precise
             .occurrences_in(path)
             .iter()
-            .filter(|occurrence| precise.symbol_labels[occurrence.symbol as usize].is_some())
+            .filter(|occurrence| {
+                precise.symbol_labels[occurrence.symbol as usize].is_some()
+                    || is_local_symbol(precise.symbols.get(occurrence.symbol))
+            })
             .filter_map(|occurrence| {
                 let one_based = |value: u32| value as usize + 1;
                 let start_line = one_based(occurrence.start_line);
@@ -152,7 +181,19 @@ impl SymbolGraph {
                 ))
             })
             .min()
-            .and_then(|(.., symbol)| precise.symbol_record(repository_id, symbol))
+            .and_then(|(.., symbol)| {
+                let text = precise.symbols.get(symbol);
+                if !is_local_symbol(text) {
+                    return precise.symbol_record(repository_id, symbol);
+                }
+                let (name, kind) = precise.local_name_and_kind(path, symbol);
+                Some(PreciseSymbolRecord {
+                    repository_id: repository_id.to_owned(),
+                    symbol: text.to_owned(),
+                    display_name: name.to_owned(),
+                    kind: kind.to_owned(),
+                })
+            })
     }
 
     /// Outgoing precise relationships from a SCIP symbol (definition/reference/implementation/…).

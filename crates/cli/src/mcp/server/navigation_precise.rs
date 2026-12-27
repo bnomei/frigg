@@ -85,9 +85,12 @@ impl FriggMcpServer {
             };
 
             let mut precise_matches = graph
-                .precise_occurrences_for_symbol(&corpus.repository_id, &precise_target.symbol)
+                .precise_definitions_of_target(
+                    &corpus.repository_id,
+                    &precise_target,
+                    Some(&relative_path),
+                )
                 .into_iter()
-                .filter(|occurrence| occurrence.is_definition())
                 .map(|occurrence| NavigationLocation {
                     match_id: None,
                     target_ref: None,
@@ -426,9 +429,8 @@ impl FriggMcpServer {
     ) -> Vec<NavigationLocation> {
         let mut matches = target
             .graph
-            .precise_occurrences_for_symbol(&target.repository_id, &target.precise_target.symbol)
+            .precise_definitions_of_target(&target.repository_id, &target.precise_target, None)
             .into_iter()
-            .filter(|occurrence| occurrence.is_definition())
             .map(|occurrence| NavigationLocation {
                 match_id: None,
                 target_ref: None,
