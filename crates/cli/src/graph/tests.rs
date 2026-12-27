@@ -10,6 +10,66 @@ fn symbol(symbol_id: &str, display_name: &str, kind: &str, path: &str, line: usi
     SymbolNode::new(symbol_id, "repo-001", display_name, kind, path, line)
 }
 
+/// Adds one artifact in its own overlay.
+fn add(
+    graph: &mut SymbolGraph,
+    repository_id: &str,
+    artifact_label: &str,
+    encoding: ScipEncoding,
+    payload: &[u8],
+    budgets: ScipResourceBudgets,
+) -> ScipIngestResult<ScipIngestSummary> {
+    let mut overlay = graph.scip_overlay(repository_id);
+    let result = overlay.add(artifact_label, encoding, payload, budgets);
+    overlay.finish();
+    result
+}
+
+fn add_json(
+    graph: &mut SymbolGraph,
+    repository_id: &str,
+    artifact_label: &str,
+    payload: &[u8],
+) -> ScipIngestResult<ScipIngestSummary> {
+    let budgets = ScipResourceBudgets::unbounded();
+    add_json_with_budgets(graph, repository_id, artifact_label, payload, budgets)
+}
+
+fn add_json_with_budgets(
+    graph: &mut SymbolGraph,
+    repository_id: &str,
+    artifact_label: &str,
+    payload: &[u8],
+    budgets: ScipResourceBudgets,
+) -> ScipIngestResult<ScipIngestSummary> {
+    let encoding = ScipEncoding::Json;
+    add(
+        graph,
+        repository_id,
+        artifact_label,
+        encoding,
+        payload,
+        budgets,
+    )
+}
+
+fn add_protobuf(
+    graph: &mut SymbolGraph,
+    repository_id: &str,
+    artifact_label: &str,
+    payload: &[u8],
+) -> ScipIngestResult<ScipIngestSummary> {
+    let (encoding, budgets) = (ScipEncoding::Protobuf, ScipResourceBudgets::unbounded());
+    add(
+        graph,
+        repository_id,
+        artifact_label,
+        encoding,
+        payload,
+        budgets,
+    )
+}
+
 #[test]
 fn relation_traversal_registers_symbols_and_relations_deterministically() {
     let mut graph = SymbolGraph::default();
@@ -234,8 +294,7 @@ fn scip_ingest_maps_and_persists_normalized_records() {
           ]
         }"#;
 
-    let summary = graph
-        .ingest_scip_json("repo-001", "fixture:scip.json", payload)
+    let summary = add_json(&mut graph, "repo-001", "fixture:scip.json", payload)
         .expect("valid scip payload should ingest successfully");
     assert_eq!(summary.documents_ingested, 2);
     assert_eq!(summary.symbols_upserted, 2);
@@ -288,61 +347,6 @@ fn scip_ingest_maps_and_persists_normalized_records() {
             PreciseRelationshipKind::Implementation
         ]
     );
-}
-
-#[test]
-fn scip_replace_deduplicates_symbol_ref_counts_per_file() {
-    let mut graph = SymbolGraph::default();
-    let duplicate_symbol_records = br#"{
-          "documents": [
-            {
-              "relative_path": "src/a.rs",
-              "occurrences": [],
-              "symbols": [
-                { "symbol": "scip-rust pkg a#User", "display_name": "User", "kind": "struct", "relationships": [] },
-                { "symbol": "scip-rust pkg a#User", "display_name": "UserAlias", "kind": "class", "relationships": [] }
-              ]
-            }
-          ]
-        }"#;
-    graph
-        .ingest_scip_json(
-            "repo-001",
-            "fixture:duplicate-symbol-records.json",
-            duplicate_symbol_records,
-        )
-        .expect("duplicate-name symbol records should ingest");
-    assert!(
-        graph
-            .precise_symbol("repo-001", "scip-rust pkg a#User")
-            .is_some(),
-        "symbol should be available after ingest"
-    );
-
-    let empty_replacement = br#"{
-          "documents": [
-            {
-              "relative_path": "src/a.rs",
-              "occurrences": [],
-              "symbols": []
-            }
-          ]
-        }"#;
-    graph
-        .ingest_scip_json(
-            "repo-001",
-            "fixture:empty-symbol-replacement.json",
-            empty_replacement,
-        )
-        .expect("empty replacement should ingest");
-
-    assert!(
-        graph
-            .precise_symbol("repo-001", "scip-rust pkg a#User")
-            .is_none(),
-        "removing the file's only unique symbol reference should evict it"
-    );
-    assert_eq!(graph.precise_counts().symbols, 0);
 }
 
 #[test]
@@ -408,8 +412,7 @@ fn scip_protobuf_ingest_maps_and_persists_normalized_records() {
         .expect("document should serialize");
     let payload = writer.finish().expect("index should serialize");
 
-    let summary = graph
-        .ingest_scip_protobuf("repo-001", "fixture:scip.scip", &payload)
+    let summary = add_protobuf(&mut graph, "repo-001", "fixture:scip.scip", &payload)
         .expect("valid protobuf scip payload should ingest successfully");
     assert_eq!(summary.documents_ingested, 2);
     assert_eq!(summary.symbols_upserted, 2);
@@ -449,9 +452,13 @@ fn precise_navigation_symbol_selection_is_deterministic() {
             }
           ]
         }"#;
-    graph
-        .ingest_scip_json("repo-001", "fixture:precise-navigation.json", payload)
-        .expect("fixture payload should ingest");
+    add_json(
+        &mut graph,
+        "repo-001",
+        "fixture:precise-navigation.json",
+        payload,
+    )
+    .expect("fixture payload should ingest");
 
     let exact = graph
         .select_precise_symbol_for_navigation("repo-001", "scip-rust pkg a#User", "fallback")
@@ -501,9 +508,13 @@ fn precise_navigation_symbol_selection_matches_symbol_tail_when_display_name_is_
             }
           ]
         }"#;
-    graph
-        .ingest_scip_json("repo-001", "fixture:precise-navigation-tail.json", payload)
-        .expect("fixture payload should ingest");
+    add_json(
+        &mut graph,
+        "repo-001",
+        "fixture:precise-navigation-tail.json",
+        payload,
+    )
+    .expect("fixture payload should ingest");
 
     let matched = graph
         .select_precise_symbol_for_navigation("repo-001", "requireServerUser", "fallback")
@@ -533,9 +544,13 @@ fn precise_navigation_location_selection_prefers_containing_occurrence() {
             }
           ]
         }"#;
-    graph
-        .ingest_scip_json("repo-001", "fixture:precise-location.json", payload)
-        .expect("fixture payload should ingest");
+    add_json(
+        &mut graph,
+        "repo-001",
+        "fixture:precise-location.json",
+        payload,
+    )
+    .expect("fixture payload should ingest");
 
     let containing = graph
         .select_precise_symbol_for_location("repo-001", "src/a.rs", 1, Some(9))
@@ -569,8 +584,7 @@ fn scip_ingest_returns_typed_invalid_input_and_preserves_state() {
             }
           ]
         }"#;
-    graph
-        .ingest_scip_json("repo-001", "fixture:valid.json", valid)
+    add_json(&mut graph, "repo-001", "fixture:valid.json", valid)
         .expect("valid ingest should succeed");
     let before = graph.precise_counts();
 
@@ -585,9 +599,13 @@ fn scip_ingest_returns_typed_invalid_input_and_preserves_state() {
             }
           ]
         }"#;
-    let error = graph
-        .ingest_scip_json("repo-001", "fixture:invalid-range.json", invalid)
-        .expect_err("invalid range payload should fail with typed invalid-input error");
+    let error = add_json(
+        &mut graph,
+        "repo-001",
+        "fixture:invalid-range.json",
+        invalid,
+    )
+    .expect_err("invalid range payload should fail with typed invalid-input error");
     assert_eq!(
             error,
             ScipIngestError::InvalidInput {
@@ -640,8 +658,7 @@ fn scip_ingest_rejects_document_paths_that_escape_repository_root() {
               ]
             }}"#
         );
-        let error = graph
-            .ingest_scip_json("repo-001", label, payload.as_bytes())
+        let error = add_json(&mut graph, "repo-001", label, payload.as_bytes())
             .expect_err("document path escaping the repository root should be rejected");
         assert!(
             matches!(
@@ -673,9 +690,13 @@ fn scip_ingest_rejects_document_paths_that_escape_repository_root() {
             }
           ]
         }"#;
-    graph
-        .ingest_scip_json("repo-001", "fixture:normalized.json", normalized)
-        .expect("repository-relative document path should ingest");
+    add_json(
+        &mut graph,
+        "repo-001",
+        "fixture:normalized.json",
+        normalized,
+    )
+    .expect("repository-relative document path should ingest");
     assert_eq!(
         graph
             .precise_occurrences_for_symbol("repo-001", "scip-rust pkg a#User")
@@ -692,18 +713,18 @@ fn scip_ingest_rejects_payload_budget_overflow_with_typed_error() {
           "padding": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
         }"#;
 
-    let error = graph
-        .ingest_scip_json_with_budgets(
-            "repo-001",
-            "fixture:payload-budget.json",
-            payload,
-            ScipResourceBudgets {
-                max_payload_bytes: 16,
-                max_documents: usize::MAX,
-                max_elapsed_ms: u64::MAX,
-            },
-        )
-        .expect_err("oversized payload should fail with typed resource-budget error");
+    let error = add_json_with_budgets(
+        &mut graph,
+        "repo-001",
+        "fixture:payload-budget.json",
+        payload,
+        ScipResourceBudgets {
+            max_payload_bytes: 16,
+            max_documents: usize::MAX,
+            max_elapsed_ms: u64::MAX,
+        },
+    )
+    .expect_err("oversized payload should fail with typed resource-budget error");
     assert_eq!(
         error,
         ScipIngestError::ResourceBudgetExceeded {
@@ -729,18 +750,18 @@ fn scip_ingest_rejects_document_budget_overflow_with_typed_error() {
           ]
         }"#;
 
-    let error = graph
-        .ingest_scip_json_with_budgets(
-            "repo-001",
-            "fixture:document-budget.json",
-            payload,
-            ScipResourceBudgets {
-                max_payload_bytes: usize::MAX,
-                max_documents: 1,
-                max_elapsed_ms: u64::MAX,
-            },
-        )
-        .expect_err("document overflow should fail with typed resource-budget error");
+    let error = add_json_with_budgets(
+        &mut graph,
+        "repo-001",
+        "fixture:document-budget.json",
+        payload,
+        ScipResourceBudgets {
+            max_payload_bytes: usize::MAX,
+            max_documents: 1,
+            max_elapsed_ms: u64::MAX,
+        },
+    )
+    .expect_err("document overflow should fail with typed resource-budget error");
     assert_eq!(
         error,
         ScipIngestError::ResourceBudgetExceeded {
@@ -763,18 +784,18 @@ fn scip_ingest_rejects_zero_elapsed_budget_with_typed_error() {
           "documents": []
         }"#;
 
-    let error = graph
-        .ingest_scip_json_with_budgets(
-            "repo-001",
-            "fixture:elapsed-budget.json",
-            payload,
-            ScipResourceBudgets {
-                max_payload_bytes: usize::MAX,
-                max_documents: usize::MAX,
-                max_elapsed_ms: 0,
-            },
-        )
-        .expect_err("zero elapsed budget should fail deterministically");
+    let error = add_json_with_budgets(
+        &mut graph,
+        "repo-001",
+        "fixture:elapsed-budget.json",
+        payload,
+        ScipResourceBudgets {
+            max_payload_bytes: usize::MAX,
+            max_documents: usize::MAX,
+            max_elapsed_ms: 0,
+        },
+    )
+    .expect_err("zero elapsed budget should fail deterministically");
     assert_eq!(
         error,
         ScipIngestError::ResourceBudgetExceeded {
@@ -788,268 +809,6 @@ fn scip_ingest_rejects_zero_elapsed_budget_with_typed_error() {
         }
     );
     assert_eq!(graph.precise_counts(), PreciseGraphCounts::default());
-}
-
-#[test]
-fn scip_ingest_replaces_file_level_precise_occurrences() {
-    let mut graph = SymbolGraph::default();
-    let first = br#"{
-          "documents": [
-            {
-              "relative_path": "src/a.rs",
-              "occurrences": [
-                { "symbol": "scip-rust pkg a#User", "range": [0, 7, 11], "symbol_roles": 1 },
-                { "symbol": "scip-rust pkg a#User", "range": [1, 7, 11], "symbol_roles": 8 }
-              ],
-              "symbols": [
-                {
-                  "symbol": "scip-rust pkg a#User",
-                  "display_name": "User",
-                  "kind": "struct",
-                  "relationships": [
-                    { "symbol": "scip-rust pkg a#Entity", "is_reference": true }
-                  ]
-                }
-              ]
-            }
-          ]
-        }"#;
-    graph
-        .ingest_scip_json("repo-001", "fixture:first.json", first)
-        .expect("first ingest should succeed");
-
-    let second = br#"{
-          "documents": [
-            {
-              "relative_path": "src/a.rs",
-              "occurrences": [
-                { "symbol": "scip-rust pkg a#User", "range": [2, 7, 11], "symbol_roles": 8 }
-              ],
-              "symbols": [
-                {
-                  "symbol": "scip-rust pkg a#User",
-                  "display_name": "User",
-                  "kind": "struct",
-                  "relationships": []
-                }
-              ]
-            }
-          ]
-        }"#;
-    graph
-        .ingest_scip_json("repo-001", "fixture:second.json", second)
-        .expect("second ingest should succeed");
-
-    let file_occurrences = graph.precise_occurrences_for_file("repo-001", "src/a.rs");
-    assert_eq!(file_occurrences.len(), 1);
-    assert_eq!(file_occurrences[0].range.start_line, 3);
-
-    let relationships = graph.precise_relationships_from_symbol("repo-001", "scip-rust pkg a#User");
-    assert!(
-        relationships.is_empty(),
-        "file-level reingest should replace prior relationships"
-    );
-}
-
-#[test]
-fn scip_incremental_update_replaces_only_target_file_and_preserves_unaffected_data() {
-    let mut graph = SymbolGraph::default();
-    let initial = br#"{
-          "documents": [
-            {
-              "relative_path": "src/a.rs",
-              "occurrences": [
-                { "symbol": "scip-rust pkg a#User", "range": [0, 7, 11], "symbol_roles": 1 }
-              ],
-              "symbols": [
-                {
-                  "symbol": "scip-rust pkg a#User",
-                  "display_name": "User",
-                  "kind": "struct",
-                  "relationships": [
-                    { "symbol": "scip-rust pkg a#Base", "is_reference": true }
-                  ]
-                }
-              ]
-            },
-            {
-              "relative_path": "src/b.rs",
-              "occurrences": [
-                { "symbol": "scip-rust pkg b#Service", "range": [0, 7, 14], "symbol_roles": 1 }
-              ],
-              "symbols": [
-                {
-                  "symbol": "scip-rust pkg b#Service",
-                  "display_name": "Service",
-                  "kind": "struct",
-                  "relationships": [
-                    { "symbol": "scip-rust pkg a#Base", "is_reference": true }
-                  ]
-                }
-              ]
-            }
-          ]
-        }"#;
-
-    graph
-        .ingest_scip_json("repo-001", "fixture:initial.json", initial)
-        .expect("initial payload should ingest");
-
-    let before_b_occurrences = graph.precise_occurrences_for_file("repo-001", "src/b.rs");
-    let before_b_relationships =
-        graph.precise_relationships_from_symbol("repo-001", "scip-rust pkg b#Service");
-    assert_eq!(before_b_occurrences.len(), 1);
-    assert_eq!(before_b_relationships.len(), 1);
-    assert!(
-        graph
-            .precise_symbol("repo-001", "scip-rust pkg a#User")
-            .is_some(),
-        "expected initial symbol for src/a.rs"
-    );
-
-    let incremental = br#"{
-          "documents": [
-            {
-              "relative_path": "src/a.rs",
-              "occurrences": [
-                { "symbol": "scip-rust pkg a#Account", "range": [2, 7, 14], "symbol_roles": 1 }
-              ],
-              "symbols": [
-                {
-                  "symbol": "scip-rust pkg a#Account",
-                  "display_name": "Account",
-                  "kind": "struct",
-                  "relationships": []
-                }
-              ]
-            }
-          ]
-        }"#;
-
-    graph
-        .ingest_scip_json("repo-001", "fixture:incremental.json", incremental)
-        .expect("incremental payload should ingest");
-
-    assert!(
-        graph
-            .precise_symbol("repo-001", "scip-rust pkg a#User")
-            .is_none(),
-        "old symbol from updated file should be removed"
-    );
-    assert!(
-        graph
-            .precise_symbol("repo-001", "scip-rust pkg a#Account")
-            .is_some(),
-        "new symbol from updated file should be present"
-    );
-    let a_occurrences = graph.precise_occurrences_for_file("repo-001", "src/a.rs");
-    assert_eq!(a_occurrences.len(), 1);
-    assert_eq!(a_occurrences[0].symbol, "scip-rust pkg a#Account");
-    assert!(
-        graph
-            .precise_relationships_from_symbol("repo-001", "scip-rust pkg a#Account")
-            .is_empty(),
-        "updated file relationships should reflect replacement payload"
-    );
-
-    assert_eq!(
-        graph.precise_occurrences_for_file("repo-001", "src/b.rs"),
-        before_b_occurrences
-    );
-    assert_eq!(
-        graph.precise_relationships_from_symbol("repo-001", "scip-rust pkg b#Service"),
-        before_b_relationships
-    );
-}
-
-#[test]
-fn scip_incremental_update_is_deterministic_across_repeated_reingest() {
-    let mut graph = SymbolGraph::default();
-    let seed = br#"{
-          "documents": [
-            {
-              "relative_path": "src/a.rs",
-              "occurrences": [
-                { "symbol": "scip-rust pkg a#User", "range": [0, 7, 11], "symbol_roles": 1 }
-              ],
-              "symbols": [
-                {
-                  "symbol": "scip-rust pkg a#User",
-                  "display_name": "User",
-                  "kind": "struct",
-                  "relationships": []
-                }
-              ]
-            },
-            {
-              "relative_path": "src/b.rs",
-              "occurrences": [
-                { "symbol": "scip-rust pkg b#Service", "range": [0, 7, 14], "symbol_roles": 1 }
-              ],
-              "symbols": [
-                {
-                  "symbol": "scip-rust pkg b#Service",
-                  "display_name": "Service",
-                  "kind": "struct",
-                  "relationships": []
-                }
-              ]
-            }
-          ]
-        }"#;
-    graph
-        .ingest_scip_json("repo-001", "fixture:seed.json", seed)
-        .expect("seed ingest should succeed");
-
-    let incremental = br#"{
-          "documents": [
-            {
-              "relative_path": "src/a.rs",
-              "occurrences": [
-                { "symbol": "scip-rust pkg a#Account", "range": [2, 7, 14], "symbol_roles": 1 },
-                { "symbol": "scip-rust pkg a#Account", "range": [3, 10, 17], "symbol_roles": 8 }
-              ],
-              "symbols": [
-                {
-                  "symbol": "scip-rust pkg a#Account",
-                  "display_name": "Account",
-                  "kind": "struct",
-                  "relationships": [
-                    { "symbol": "scip-rust pkg b#Service", "is_reference": true }
-                  ]
-                }
-              ]
-            }
-          ]
-        }"#;
-    graph
-        .ingest_scip_json("repo-001", "fixture:inc-1.json", incremental)
-        .expect("first incremental ingest should succeed");
-
-    let counts_after_first = graph.precise_counts();
-    let file_a_after_first = graph.precise_occurrences_for_file("repo-001", "src/a.rs");
-    let refs_after_first =
-        graph.precise_relationships_from_symbol("repo-001", "scip-rust pkg a#Account");
-
-    graph
-        .ingest_scip_json("repo-001", "fixture:inc-2.json", incremental)
-        .expect("second incremental ingest should succeed");
-
-    assert_eq!(graph.precise_counts(), counts_after_first);
-    assert_eq!(
-        graph.precise_occurrences_for_file("repo-001", "src/a.rs"),
-        file_a_after_first
-    );
-    assert_eq!(
-        graph.precise_relationships_from_symbol("repo-001", "scip-rust pkg a#Account"),
-        refs_after_first
-    );
-    assert!(
-        graph
-            .precise_symbol("repo-001", "scip-rust pkg a#User")
-            .is_none(),
-        "stale symbols must not reappear across repeated incremental updates"
-    );
 }
 
 #[test]
@@ -1082,14 +841,14 @@ fn scip_overlay_ingest_preserves_overlapping_same_file_precise_data() {
             }
           ]
         }"#;
-    graph
-        .overlay_scip_json_with_budgets(
-            "repo-001",
-            "fixture:canary.json",
-            canary,
-            ScipResourceBudgets::default(),
-        )
-        .expect("canary overlay should ingest");
+    add_json_with_budgets(
+        &mut graph,
+        "repo-001",
+        "fixture:canary.json",
+        canary,
+        ScipResourceBudgets::default(),
+    )
+    .expect("canary overlay should ingest");
 
     let main = br#"{
           "documents": [
@@ -1109,14 +868,14 @@ fn scip_overlay_ingest_preserves_overlapping_same_file_precise_data() {
             }
           ]
         }"#;
-    graph
-        .overlay_scip_json_with_budgets(
-            "repo-001",
-            "fixture:main.json",
-            main,
-            ScipResourceBudgets::default(),
-        )
-        .expect("main overlay should ingest");
+    add_json_with_budgets(
+        &mut graph,
+        "repo-001",
+        "fixture:main.json",
+        main,
+        ScipResourceBudgets::default(),
+    )
+    .expect("main overlay should ingest");
 
     let matched = graph.matching_precise_symbols_for_navigation("repo-001", "Service", "Service");
     assert_eq!(matched.len(), 2);
@@ -1139,5 +898,95 @@ fn scip_overlay_ingest_preserves_overlapping_same_file_precise_data() {
             to_symbol: "scip-rust pkg repo#Service".to_owned(),
             kind: PreciseRelationshipKind::Implementation,
         }]
+    );
+}
+
+#[test]
+fn scip_overlay_resolves_collisions_by_order_and_rolls_back_failed_artifacts() {
+    let mut graph = SymbolGraph::default();
+    // `src/b.rs` comes first in the file, but documents apply in path order, so its label wins.
+    // Its second document repeats a site of the first one with fewer roles, and still wins.
+    let first = br#"{ "documents": [
+      { "relative_path": "src/b.rs",
+        "occurrences": [
+          { "symbol": "pkg T#", "range": [4, 0, 1], "symbol_roles": 9 },
+          { "symbol": "pkg T#", "range": [2, 0, 1], "symbol_roles": 1 },
+          { "symbol": "pkg T#", "range": [2, 0, 1], "symbol_roles": 8 }
+        ],
+        "symbols": [{ "symbol": "pkg T#", "display_name": "FromB", "kind": 7 }] },
+      { "relative_path": "src/a.rs",
+        "symbols": [{ "symbol": "pkg T#", "display_name": "FromA", "kind": 7 }] },
+      { "relative_path": "./src/b.rs",
+        "occurrences": [{ "symbol": "pkg T#", "range": [4, 0, 1], "symbol_roles": 0 }] }
+    ] }"#;
+    // Fails in its last document, after records that would have replaced everything above.
+    let failing = br#"{ "documents": [
+      { "relative_path": "src/b.rs",
+        "occurrences": [
+          { "symbol": "pkg T#", "range": [2, 0, 1], "symbol_roles": 1 },
+          { "symbol": "pkg New#", "range": [9, 0, 1], "symbol_roles": 1 }
+        ],
+        "symbols": [{ "symbol": "pkg T#", "display_name": "Failed", "kind": 7,
+          "relationships": [{ "symbol": "pkg New#", "is_reference": true }] }] },
+      { "relative_path": "src/c.rs",
+        "occurrences": [{ "symbol": "pkg T#", "range": [3, 5, 2, 0] }] }
+    ] }"#;
+    let last = br#"{ "documents": [
+      { "relative_path": "src/a.rs",
+        "occurrences": [{ "symbol": "pkg T#", "range": [0, 0, 1], "symbol_roles": 1 }],
+        "symbols": [{ "symbol": "pkg U#", "display_name": "U", "kind": "Type Alias" }] }
+    ] }"#;
+
+    let (json, unbounded) = (ScipEncoding::Json, ScipResourceBudgets::unbounded());
+    let mut overlay = graph.scip_overlay("repo-001");
+    let summary = overlay
+        .add("first.json", json, first, unbounded)
+        .expect("first artifact should ingest");
+    assert_eq!(
+        (summary.documents_ingested, summary.symbols_upserted),
+        (3, 2)
+    );
+    assert_eq!(summary.occurrences_upserted, 4);
+    overlay
+        .add("failing.json", json, failing, unbounded)
+        .expect_err("a range that ends before it starts should fail the artifact");
+    overlay
+        .add("last.json", json, last, unbounded)
+        .expect("an artifact after a failed one should ingest");
+    overlay.finish();
+
+    let label = |symbol: &str| {
+        let record = graph.precise_symbol("repo-001", symbol)?;
+        Some((record.display_name, record.kind))
+    };
+    assert_eq!(
+        label("pkg T#"),
+        Some(("FromB".to_owned(), "class".to_owned()))
+    );
+    assert_eq!(
+        label("pkg U#"),
+        Some(("U".to_owned(), "type_alias".to_owned()))
+    );
+    assert_eq!(label("pkg New#"), None);
+    let sites = graph
+        .precise_occurrences_for_symbol("repo-001", "pkg T#")
+        .into_iter()
+        .map(|item| (item.path, item.range.start_line, item.symbol_roles))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        sites,
+        vec![
+            ("src/a.rs".to_owned(), 1, 1),
+            ("src/b.rs".to_owned(), 3, 8),
+            ("src/b.rs".to_owned(), 5, 0),
+        ]
+    );
+    assert_eq!(
+        graph.precise_counts(),
+        PreciseGraphCounts {
+            symbols: 2,
+            occurrences: 3,
+            relationships: 0,
+        }
     );
 }

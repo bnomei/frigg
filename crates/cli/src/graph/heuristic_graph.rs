@@ -204,3 +204,44 @@ impl SymbolGraph {
         hints
     }
 }
+
+/// Stable ordering for heuristic relation edge lists.
+fn symbol_relation_order(left: &SymbolRelation, right: &SymbolRelation) -> std::cmp::Ordering {
+    left.from_symbol
+        .cmp(&right.from_symbol)
+        .then(left.to_symbol.cmp(&right.to_symbol))
+        .then(left.relation.cmp(&right.relation))
+}
+
+/// Stable ordering for heuristic adjacency results (relation, then symbol id/path/line).
+fn adjacent_symbol_order(left: &AdjacentSymbol, right: &AdjacentSymbol) -> std::cmp::Ordering {
+    left.relation
+        .cmp(&right.relation)
+        .then(left.symbol.symbol_id.cmp(&right.symbol.symbol_id))
+        .then(left.symbol.path.cmp(&right.symbol.path))
+        .then(left.symbol.line.cmp(&right.symbol.line))
+}
+
+/// Orders heuristic hints by descending confidence, then source location.
+fn heuristic_relation_hint_order(
+    left: &HeuristicRelationHint,
+    right: &HeuristicRelationHint,
+) -> std::cmp::Ordering {
+    right
+        .confidence
+        .rank()
+        .cmp(&left.confidence.rank())
+        .then(left.source_symbol.path.cmp(&right.source_symbol.path))
+        .then(left.source_symbol.line.cmp(&right.source_symbol.line))
+        .then(
+            left.source_symbol
+                .symbol_id
+                .cmp(&right.source_symbol.symbol_id),
+        )
+        .then(
+            left.target_symbol
+                .symbol_id
+                .cmp(&right.target_symbol.symbol_id),
+        )
+        .then(left.relation.cmp(&right.relation))
+}

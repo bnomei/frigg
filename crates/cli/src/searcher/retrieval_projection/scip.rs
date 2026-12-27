@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use crate::graph::{ScipResourceBudgets, SymbolGraph};
+use crate::graph::{ScipEncoding, ScipResourceBudgets, SymbolGraph};
 use crate::storage::{
     PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection,
 };
@@ -28,13 +28,7 @@ const MAX_SCIP_ELAPSED_MS: u64 = 5_000;
 struct ScipArtifactInput {
     path: std::path::PathBuf,
     label: String,
-    format: ScipArtifactInputFormat,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ScipArtifactInputFormat {
-    Json,
-    Protobuf,
+    encoding: ScipEncoding,
 }
 
 #[allow(clippy::ptr_arg)]
@@ -59,6 +53,7 @@ pub(super) fn apply_scip_projection_contributions(
     let mut graph = SymbolGraph::default();
     let mut processed_total_bytes = 0usize;
     let mut ingested = false;
+    let mut overlay = graph.scip_overlay(repository_id);
 
     for artifact in scip_artifacts.into_iter().take(MAX_SCIP_ARTIFACTS) {
         let Ok(payload) = fs::read(&artifact.path) else {
@@ -76,24 +71,12 @@ pub(super) fn apply_scip_projection_contributions(
             max_documents: MAX_SCIP_DOCUMENTS_PER_ARTIFACT,
             max_elapsed_ms: MAX_SCIP_ELAPSED_MS,
         };
-        let result = match artifact.format {
-            ScipArtifactInputFormat::Json => graph.overlay_scip_json_with_budgets(
-                repository_id,
-                &artifact.label,
-                &payload,
-                budgets,
-            ),
-            ScipArtifactInputFormat::Protobuf => graph.overlay_scip_protobuf_with_budgets(
-                repository_id,
-                &artifact.label,
-                &payload,
-                budgets,
-            ),
-        };
+        let result = overlay.add(&artifact.label, artifact.encoding, &payload, budgets);
         if result.is_ok() {
             ingested = true;
         }
     }
+    overlay.finish();
 
     if !ingested {
         return;
@@ -266,15 +249,15 @@ fn collect_scip_artifact_inputs(workspace_root: &Path) -> Vec<ScipArtifactInput>
             if !metadata.is_file() {
                 return None;
             }
-            let format = match path.extension().and_then(|ext| ext.to_str()) {
-                Some("json") => ScipArtifactInputFormat::Json,
-                Some("scip") => ScipArtifactInputFormat::Protobuf,
+            let encoding = match path.extension().and_then(|ext| ext.to_str()) {
+                Some("json") => ScipEncoding::Json,
+                Some("scip") => ScipEncoding::Protobuf,
                 _ => return None,
             };
             Some(ScipArtifactInput {
                 label: format!("index:{}", path.display()),
                 path,
-                format,
+                encoding,
             })
         })
         .collect::<Vec<_>>();

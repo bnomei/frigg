@@ -1,18 +1,23 @@
-//! Validation of SCIP records and their application to the symbol graph.
+//! SCIP ingest: validates records and adds them to the compact precise store.
 //!
-//! Opens JSON and protobuf indexes behind one interface, checks and normalizes one document at a
-//! time, and applies symbols, occurrences, and relationships through the storage helpers.
+//! A [`ScipOverlay`] takes artifacts one at a time. It decodes documents straight into the arrays
+//! of the store, so neither an object tree nor a copy of the index exists in between.
 
 use std::borrow::Cow;
+use std::time::Instant;
 
 use serde::Deserialize;
 
+use super::precise_store::{
+    Partition, PreciseRepository, StoredOccurrence, StoredRelationship, SymbolLabels,
+};
 use super::scip::ScipSymbolKind;
 use super::scip::reader::{
-    ScipDocumentReader, ScipIndexReader, ScipKindRecord, ScipOccurrenceRecord, ScipRangeRecord,
-    ScipRelationshipRecord, ScipSymbolRecord,
+    ScipIndexReader, ScipKindRecord, ScipOccurrenceRecord, ScipRangeRecord, ScipRelationshipRecord,
+    ScipSymbolRecord,
 };
 use super::scip::wire::WireError;
+use super::string_table::{Interner, TableFull};
 use super::*;
 
 #[derive(Debug, Deserialize)]
@@ -22,7 +27,7 @@ struct ScipIndexJson<'a> {
 }
 
 #[derive(Debug, Deserialize)]
-pub(super) struct ScipDocumentJson<'a> {
+struct ScipDocumentJson<'a> {
     #[serde(borrow)]
     relative_path: Cow<'a, str>,
     #[serde(default, borrow)]
@@ -31,123 +36,368 @@ pub(super) struct ScipDocumentJson<'a> {
     symbols: Vec<ScipSymbolRecord<'a>>,
 }
 
-/// Documents of one artifact. JSON is parsed up front; protobuf documents stay encoded until used.
-pub(super) enum ScipDocuments<'a> {
-    Json(Vec<ScipDocumentJson<'a>>),
-    Protobuf(Vec<ScipDocumentReader<'a>>),
+/// Adds SCIP artifacts to a repository of a [`SymbolGraph`].
+///
+/// Artifacts merge with what the graph already holds. Where two describe the same symbol or
+/// occurrence, the later one wins, and within an artifact the document with the greater path does.
+/// An artifact that fails leaves no trace. Call [`ScipOverlay::finish`] to make the data visible.
+#[must_use = "the repository has no precise data until `finish` is called"]
+pub struct ScipOverlay<'g> {
+    target: &'g mut PreciseRepository,
+    paths: Interner,
+    symbols: Interner,
+    labels: Interner,
+    symbol_labels: Vec<Option<SymbolLabels>>,
+    /// Grouped into `runs`, and sorted and distinct within a run.
+    occurrences: Vec<StoredOccurrence>,
+    runs: Vec<OccurrenceRun>,
+    relationships: Vec<StoredRelationship>,
+    /// Symbol information of the artifact being added, in document order.
+    descriptions: Vec<SymbolDescription>,
 }
 
-impl<'a> ScipDocuments<'a> {
-    /// Finds the documents of a payload and checks their number against the budget.
-    pub(super) fn open(
+/// Occurrences of one document, which end at `end` and start where the previous run ends.
+struct OccurrenceRun {
+    path: u32,
+    end: u32,
+}
+
+struct SymbolDescription {
+    path: u32,
+    symbol: u32,
+    labels: SymbolLabels,
+}
+
+/// Lengths of the growing collections, to return to when an artifact fails.
+struct Checkpoint {
+    paths: usize,
+    symbols: usize,
+    labels: usize,
+    occurrences: usize,
+    runs: usize,
+    relationships: usize,
+}
+
+impl<'g> ScipOverlay<'g> {
+    pub(super) fn new(target: &'g mut PreciseRepository) -> Self {
+        let stored = std::mem::take(target);
+        let runs = (0..)
+            .zip(stored.occurrences_by_path.ends())
+            .map(|(path, end)| OccurrenceRun { path, end: *end })
+            .collect();
+        Self {
+            target,
+            paths: Interner::new(stored.paths),
+            symbols: Interner::new(stored.symbols),
+            labels: Interner::new(stored.labels),
+            symbol_labels: stored.symbol_labels,
+            occurrences: stored.occurrences,
+            runs,
+            relationships: stored.relationships,
+            descriptions: Vec::new(),
+        }
+    }
+
+    /// Adds one artifact, or returns why it was refused and keeps the data as it was.
+    pub fn add(
+        &mut self,
         artifact_label: &str,
-        encoding: ScipPayloadEncoding,
-        payload: &'a [u8],
+        encoding: ScipEncoding,
+        payload: &[u8],
         budgets: ScipResourceBudgets,
-    ) -> ScipIngestResult<Self> {
-        let check_count = |count: usize| {
-            if count <= budgets.max_documents {
-                return Ok(());
-            }
-            Err(resource_budget_exceeded(
+    ) -> ScipIngestResult<ScipIngestSummary> {
+        let checkpoint = Checkpoint {
+            paths: self.paths.len(),
+            symbols: self.symbols.len(),
+            labels: self.labels.len(),
+            occurrences: self.occurrences.len(),
+            runs: self.runs.len(),
+            relationships: self.relationships.len(),
+        };
+        let result = self.add_documents(artifact_label, encoding, payload, budgets);
+        if result.is_ok() {
+            self.apply_descriptions();
+        } else {
+            self.paths.truncate(checkpoint.paths);
+            self.symbols.truncate(checkpoint.symbols);
+            self.labels.truncate(checkpoint.labels);
+            self.occurrences.truncate(checkpoint.occurrences);
+            self.runs.truncate(checkpoint.runs);
+            self.relationships.truncate(checkpoint.relationships);
+        }
+        self.descriptions.clear();
+        result
+    }
+
+    fn add_documents(
+        &mut self,
+        artifact_label: &str,
+        encoding: ScipEncoding,
+        payload: &[u8],
+        budgets: ScipResourceBudgets,
+    ) -> ScipIngestResult<ScipIngestSummary> {
+        if budgets.max_elapsed_ms == 0 {
+            return Err(resource_budget_exceeded(
+                artifact_label,
+                ScipResourceBudgetCode::ElapsedMs,
+                "scip ingest elapsed time budget is zero",
+                0,
+                0,
+            ));
+        }
+        enforce_limit(
+            artifact_label,
+            ScipResourceBudgetCode::PayloadBytes,
+            "scip payload bytes exceed configured budget",
+            budgets.max_payload_bytes,
+            payload.len(),
+        )?;
+        let enforce_document_limit = |count| {
+            enforce_limit(
                 artifact_label,
                 ScipResourceBudgetCode::Documents,
                 "scip document count exceeds configured budget",
-                u64::try_from(budgets.max_documents).unwrap_or(u64::MAX),
-                u64::try_from(count).unwrap_or(u64::MAX),
-            ))
+                budgets.max_documents,
+                count,
+            )
+        };
+
+        let started_at = Instant::now();
+        let mut summary = ScipIngestSummary {
+            artifact_label: artifact_label.to_owned(),
+            documents_ingested: 0,
+            symbols_upserted: 0,
+            occurrences_upserted: 0,
+            relationships_upserted: 0,
         };
         match encoding {
-            ScipPayloadEncoding::Json => {
-                let index = serde_json::from_slice::<ScipIndexJson<'a>>(payload)
+            ScipEncoding::Json => {
+                let index = serde_json::from_slice::<ScipIndexJson<'_>>(payload)
                     .map_err(|error| json_error(artifact_label, &error))?;
-                check_count(index.documents.len())?;
-                Ok(Self::Json(index.documents))
+                enforce_document_limit(index.documents.len())?;
+                for document in index.documents {
+                    enforce_elapsed_budget(artifact_label, started_at, budgets)?;
+                    self.add_document(
+                        &document.relative_path,
+                        document.occurrences.into_iter().map(Ok),
+                        document.symbols.into_iter().map(Ok),
+                        &mut summary,
+                    )?;
+                }
             }
-            ScipPayloadEncoding::Protobuf => {
+            ScipEncoding::Protobuf => {
+                let wire_error = |error| wire_error(artifact_label, error);
+                // Counting only steps over the documents, so do it before any work.
                 let mut count = 0;
                 for document in ScipIndexReader::new(payload) {
-                    document.map_err(|error| wire_error(artifact_label, error))?;
+                    document.map_err(wire_error)?;
                     count += 1;
                 }
-                check_count(count)?;
-                let documents = ScipIndexReader::new(payload)
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|error| wire_error(artifact_label, error))?;
-                Ok(Self::Protobuf(documents))
+                enforce_document_limit(count)?;
+                for document in ScipIndexReader::new(payload) {
+                    enforce_elapsed_budget(artifact_label, started_at, budgets)?;
+                    let document = document.map_err(wire_error)?;
+                    self.add_document(
+                        document.relative_path().map_err(wire_error)?,
+                        document.occurrences(),
+                        document.symbols(),
+                        &mut summary,
+                    )?;
+                }
             }
         }
+        enforce_elapsed_budget(artifact_label, started_at, budgets)?;
+        Ok(summary)
     }
 
-    pub(super) fn len(&self) -> usize {
-        match self {
-            Self::Json(documents) => documents.len(),
-            Self::Protobuf(documents) => documents.len(),
+    fn add_document<'a>(
+        &mut self,
+        relative_path: &str,
+        occurrence_records: impl Iterator<Item = Result<ScipOccurrenceRecord<'a>, WireError>>,
+        symbol_records: impl Iterator<Item = Result<ScipSymbolRecord<'a>, WireError>>,
+        summary: &mut ScipIngestSummary,
+    ) -> ScipIngestResult<()> {
+        let artifact_label = summary.artifact_label.as_str();
+        let table_full = |TableFull| store_full(artifact_label);
+        let path = document_path(artifact_label, relative_path)?;
+        let path_id = self.paths.intern(&path).map_err(table_full)?;
+
+        let mut occurrences = Vec::new();
+        for record in occurrence_records {
+            let record = record.map_err(|error| wire_error(artifact_label, error))?;
+            let (symbol, range, roles) = checked_occurrence(artifact_label, &path, &record)?;
+            let [start_line, start_column, end_line, end_column] = range;
+            occurrences.push(StoredOccurrence {
+                start_line,
+                start_column,
+                end_line,
+                end_column,
+                symbol: self.symbols.intern(symbol).map_err(table_full)?,
+                roles,
+            });
         }
-    }
+        occurrences.sort_unstable();
+        occurrences.dedup();
+        summary.occurrences_upserted += occurrences.len();
+        keep_last_of_each_site(&mut occurrences);
+        self.occurrences.append(&mut occurrences);
+        self.runs.push(OccurrenceRun {
+            path: path_id,
+            end: u32::try_from(self.occurrences.len()).map_err(|_| store_full(artifact_label))?,
+        });
 
-    /// Validates and normalizes one document into records ready for storage.
-    pub(super) fn map(
-        &self,
-        repository_id: &str,
-        artifact_label: &str,
-        index: usize,
-    ) -> ScipIngestResult<ParsedScipDocument> {
-        match self {
-            Self::Json(documents) => {
-                let document = &documents[index];
-                map_scip_document(
-                    repository_id,
+        let first_description = self.descriptions.len();
+        let mut relationships = Vec::new();
+        for record in symbol_records {
+            let record = record.map_err(|error| wire_error(artifact_label, error))?;
+            let symbol = record.symbol.trim();
+            if symbol.is_empty() {
+                return Err(invalid_input(
                     artifact_label,
-                    &document.relative_path,
-                    document.occurrences.iter().cloned().map(Ok),
-                    document.symbols.iter().cloned().map(Ok),
-                )
+                    ScipInvalidInputCode::MissingSymbol,
+                    format!("document '{path}' contains symbol info with empty symbol"),
+                ));
             }
-            Self::Protobuf(documents) => {
-                let document = documents[index];
-                let relative_path = document
-                    .relative_path()
-                    .map_err(|error| wire_error(artifact_label, error))?;
-                map_scip_document(
-                    repository_id,
-                    artifact_label,
-                    relative_path,
-                    document.occurrences(),
-                    document.symbols(),
-                )
+            let symbol_id = self.symbols.intern(symbol).map_err(table_full)?;
+            let kind = symbol_kind(record.kind.as_ref());
+            let labels = SymbolLabels {
+                display_name: self
+                    .labels
+                    .intern(record.display_name.trim())
+                    .map_err(table_full)?,
+                kind: self.labels.intern(&kind).map_err(table_full)?,
+            };
+            self.descriptions.push(SymbolDescription {
+                path: path_id,
+                symbol: symbol_id,
+                labels,
+            });
+            for relationship in &record.relationships {
+                let (target, kinds) =
+                    checked_relationship(artifact_label, &path, symbol, relationship)?;
+                let to = self.symbols.intern(target).map_err(table_full)?;
+                relationships.extend(kinds.map(|kind| StoredRelationship {
+                    from: symbol_id,
+                    to,
+                    kind,
+                }));
             }
         }
+        relationships.sort_unstable();
+        relationships.dedup();
+        summary.relationships_upserted += relationships.len();
+        self.relationships.append(&mut relationships);
+        u32::try_from(self.relationships.len()).map_err(|_| store_full(artifact_label))?;
+
+        // Of several descriptions in one document, the greatest is applied last and wins.
+        let labels = &self.labels;
+        let key = |item: &SymbolDescription| {
+            (
+                item.symbol,
+                labels.get(item.labels.display_name),
+                labels.get(item.labels.kind),
+            )
+        };
+        self.descriptions[first_description..]
+            .sort_unstable_by(|left, right| key(left).cmp(&key(right)));
+        summary.symbols_upserted += self.descriptions[first_description..]
+            .chunk_by(|left, right| left.symbol == right.symbol && left.labels == right.labels)
+            .count();
+        summary.documents_ingested += 1;
+        Ok(())
+    }
+
+    /// Applies the symbol information of a complete artifact in path order; the last write wins.
+    fn apply_descriptions(&mut self) {
+        let paths = &self.paths;
+        self.descriptions.sort_by(|left, right| {
+            if left.path == right.path {
+                std::cmp::Ordering::Equal
+            } else {
+                paths.get(left.path).cmp(paths.get(right.path))
+            }
+        });
+        self.symbol_labels.resize(self.symbols.len(), None);
+        for description in &self.descriptions {
+            self.symbol_labels[description.symbol as usize] = Some(description.labels);
+        }
+    }
+
+    /// Sorts what was added and makes it visible in the graph.
+    pub fn finish(self) {
+        let (paths, path_ranks) = self.paths.into_sorted_table();
+        let (symbols, symbol_ranks) = self.symbols.into_sorted_table();
+
+        let mut symbol_labels = vec![None; symbols.len()];
+        for (rank, labels) in symbol_ranks.iter().zip(self.symbol_labels) {
+            symbol_labels[*rank as usize] = labels;
+        }
+
+        let mut start = 0;
+        let mut runs = Vec::with_capacity(self.runs.len());
+        for run in &self.runs {
+            runs.push((path_ranks[run.path as usize], start..run.end as usize));
+            start = run.end as usize;
+        }
+        // The sort is stable, so runs of the same path stay in the order they were added.
+        runs.sort_by_key(|(path, _)| *path);
+        let mut occurrences = Vec::with_capacity(self.occurrences.len());
+        let mut path_ends = Vec::with_capacity(paths.len());
+        let mut in_file = Vec::new();
+        for file in runs.chunk_by(|left, right| left.0 == right.0) {
+            for (_, run) in file {
+                in_file.extend(self.occurrences[run.clone()].iter().map(|occurrence| {
+                    StoredOccurrence {
+                        symbol: symbol_ranks[occurrence.symbol as usize],
+                        ..*occurrence
+                    }
+                }));
+            }
+            in_file.sort_by_key(|occurrence| StoredOccurrence {
+                roles: 0,
+                ..*occurrence
+            });
+            keep_last_of_each_site(&mut in_file);
+            occurrences.append(&mut in_file);
+            path_ends.push(occurrences.len() as u32);
+        }
+        occurrences.shrink_to_fit();
+
+        let mut relationships = self.relationships;
+        for relationship in &mut relationships {
+            relationship.from = symbol_ranks[relationship.from as usize];
+            relationship.to = symbol_ranks[relationship.to as usize];
+        }
+        relationships.sort_unstable();
+        relationships.dedup();
+        relationships.shrink_to_fit();
+
+        *self.target = PreciseRepository {
+            paths,
+            symbols,
+            labels: self.labels.into_table(),
+            symbol_labels,
+            occurrences,
+            occurrences_by_path: Partition::from_ends(path_ends),
+            relationships,
+            ..PreciseRepository::default()
+        };
+        self.target.rebuild_indexes();
     }
 }
 
-fn json_error(artifact_label: &str, error: &serde_json::Error) -> ScipIngestError {
-    ScipIngestError::InvalidInput {
-        diagnostic: ScipInvalidInputDiagnostic {
-            artifact_label: artifact_label.to_owned(),
-            code: ScipInvalidInputCode::JsonDecode,
-            message: error.to_string(),
-            line: Some(error.line()),
-            column: Some(error.column()),
-        },
-    }
+/// Drops all but the last of neighbors that differ only in their roles.
+fn keep_last_of_each_site(occurrences: &mut Vec<StoredOccurrence>) {
+    occurrences.dedup_by(|later, kept| {
+        let same = later.is_same_site(kept);
+        if same {
+            *kept = *later;
+        }
+        same
+    });
 }
 
-fn wire_error(artifact_label: &str, error: WireError) -> ScipIngestError {
-    invalid_input(
-        artifact_label,
-        ScipInvalidInputCode::ProtobufDecode,
-        error.to_string(),
-    )
-}
-
-fn map_scip_document<'a>(
-    repository_id: &str,
-    artifact_label: &str,
-    relative_path: &str,
-    occurrence_records: impl Iterator<Item = Result<ScipOccurrenceRecord<'a>, WireError>>,
-    symbol_records: impl Iterator<Item = Result<ScipSymbolRecord<'a>, WireError>>,
-) -> ScipIngestResult<ParsedScipDocument> {
+fn document_path(artifact_label: &str, relative_path: &str) -> ScipIngestResult<String> {
     let raw_path = relative_path.trim();
     if raw_path.is_empty() {
         return Err(invalid_input(
@@ -156,71 +406,15 @@ fn map_scip_document<'a>(
             "document.relative_path must not be empty",
         ));
     }
-    let Some(path) = normalize_scip_document_relative_path(raw_path) else {
-        return Err(invalid_input(
+    normalize_scip_document_relative_path(raw_path).ok_or_else(|| {
+        invalid_input(
             artifact_label,
             ScipInvalidInputCode::InvalidDocumentPath,
             format!(
                 "document.relative_path '{raw_path}' must be a repository-relative path \
                  without absolute roots or parent-directory escapes"
             ),
-        ));
-    };
-
-    let mut occurrences = Vec::new();
-    for record in occurrence_records {
-        let record = record.map_err(|error| wire_error(artifact_label, error))?;
-        occurrences.push(map_scip_occurrence(
-            repository_id,
-            artifact_label,
-            &path,
-            &record,
-        )?);
-    }
-    occurrences.sort_by(precise_occurrence_order);
-    occurrences.dedup();
-
-    let mut symbols = Vec::new();
-    let mut relationships = Vec::new();
-    for record in symbol_records {
-        let record = record.map_err(|error| wire_error(artifact_label, error))?;
-        let symbol = record.symbol.trim();
-        if symbol.is_empty() {
-            return Err(invalid_input(
-                artifact_label,
-                ScipInvalidInputCode::MissingSymbol,
-                format!("document '{path}' contains symbol info with empty symbol"),
-            ));
-        }
-        symbols.push(PreciseSymbolRecord {
-            repository_id: repository_id.to_owned(),
-            symbol: symbol.to_owned(),
-            display_name: record.display_name.trim().to_owned(),
-            kind: normalize_scip_symbol_kind(record.kind.as_ref()),
-        });
-        for relationship in &record.relationships {
-            map_scip_relationship(
-                repository_id,
-                artifact_label,
-                &path,
-                symbol,
-                relationship,
-                &mut relationships,
-            )?;
-        }
-    }
-
-    symbols.sort_by(precise_symbol_order);
-    symbols.dedup();
-    relationships.sort_by(precise_relationship_order);
-    relationships.dedup();
-
-    Ok(ParsedScipDocument {
-        repository_id: repository_id.to_owned(),
-        path,
-        symbols,
-        occurrences,
-        relationships,
+        )
     })
 }
 
@@ -242,22 +436,16 @@ fn normalize_scip_document_relative_path(path: &str) -> Option<String> {
     Some(normalized.to_string_lossy().replace('\\', "/"))
 }
 
-fn normalize_scip_symbol_kind(kind: Option<&ScipKindRecord<'_>>) -> String {
+fn symbol_kind(kind: Option<&ScipKindRecord<'_>>) -> Cow<'static, str> {
     match kind {
         Some(ScipKindRecord::Number(value)) => i32::try_from(*value)
             .ok()
             .and_then(ScipSymbolKind::from_number)
-            .map(|kind| kind.name().to_owned())
-            .unwrap_or_else(|| format!("kind_{value}")),
-        Some(ScipKindRecord::Text(value)) => {
-            let normalized = value.trim();
-            if normalized.is_empty() {
-                "unknown".to_owned()
-            } else {
-                normalize_scip_kind_name(normalized)
-            }
+            .map_or_else(|| format!("kind_{value}").into(), |kind| kind.name().into()),
+        Some(ScipKindRecord::Text(value)) if !value.trim().is_empty() => {
+            normalize_scip_kind_name(value.trim()).into()
         }
-        None => "unknown".to_owned(),
+        _ => "unknown".into(),
     }
 }
 
@@ -292,14 +480,14 @@ fn normalize_scip_kind_name(raw: &str) -> String {
     output
 }
 
-fn map_scip_occurrence(
-    repository_id: &str,
+/// Checks an occurrence and returns its symbol, zero-based range, and roles.
+fn checked_occurrence<'r>(
     artifact_label: &str,
     path: &str,
-    occurrence: &ScipOccurrenceRecord<'_>,
-) -> ScipIngestResult<PreciseOccurrenceRecord> {
+    occurrence: &'r ScipOccurrenceRecord<'_>,
+) -> ScipIngestResult<(&'r str, [u32; 4], u32)> {
     let symbol = occurrence.symbol.trim();
-    let symbol_roles = u32::try_from(occurrence.symbol_roles).map_err(|_| {
+    let roles = u32::try_from(occurrence.symbol_roles).map_err(|_| {
         invalid_input(
             artifact_label,
             ScipInvalidInputCode::InvalidRange,
@@ -315,70 +503,52 @@ fn map_scip_occurrence(
             format!("occurrence in '{path}' has empty symbol"),
         ));
     }
-    Ok(PreciseOccurrenceRecord {
-        repository_id: repository_id.to_owned(),
-        path: path.to_owned(),
-        symbol: symbol.to_owned(),
-        range: map_scip_range(artifact_label, path, symbol, &occurrence.range)?,
-        symbol_roles,
-    })
+    let range = checked_range(artifact_label, path, symbol, &occurrence.range)?;
+    Ok((symbol, range, roles))
 }
 
-fn map_scip_range(
+/// Checks a range and returns start line, start column, end line, and end column.
+fn checked_range(
     artifact_label: &str,
     path: &str,
     symbol: &str,
     range: &ScipRangeRecord,
-) -> ScipIngestResult<PreciseRange> {
-    let invalid_range = |message: String| {
-        invalid_input(artifact_label, ScipInvalidInputCode::InvalidRange, message)
+) -> ScipIngestResult<[u32; 4]> {
+    let invalid_range = |problem: &str| {
+        invalid_input(
+            artifact_label,
+            ScipInvalidInputCode::InvalidRange,
+            format!("occurrence range for symbol '{symbol}' in '{path}' {problem}"),
+        )
     };
-    let (start_line, start_column, end_line, end_column) = match range.values() {
-        Some(&[line, start_column, end_column]) => (line, start_column, line, end_column),
+    let values = match range.values() {
+        Some(&[line, start_column, end_column]) => [line, start_column, line, end_column],
         Some(&[start_line, start_column, end_line, end_column]) => {
-            (start_line, start_column, end_line, end_column)
+            [start_line, start_column, end_line, end_column]
         }
-        _ => {
-            return Err(invalid_range(format!(
-                "occurrence range for symbol '{symbol}' in '{path}' must have 3 or 4 numbers"
-            )));
-        }
+        _ => return Err(invalid_range("must have 3 or 4 numbers")),
     };
-    // SCIP counts from zero and Frigg from one.
-    let one_based = |value: i64| {
-        usize::try_from(value)
-            .map(|value| value.saturating_add(1))
-            .map_err(|_| {
-                invalid_range(format!(
-                    "occurrence range for symbol '{symbol}' in '{path}' must not be negative"
-                ))
-            })
-    };
-    let mapped = PreciseRange {
-        start_line: one_based(start_line)?,
-        start_column: one_based(start_column)?,
-        end_line: one_based(end_line)?,
-        end_column: one_based(end_column)?,
-    };
-
-    if (mapped.end_line, mapped.end_column) < (mapped.start_line, mapped.start_column) {
-        return Err(invalid_range(format!(
-            "occurrence range for symbol '{symbol}' in '{path}' has end before start"
-        )));
+    let mut checked = [0; 4];
+    for (checked, value) in checked.iter_mut().zip(values) {
+        *checked = u32::try_from(value).map_err(|_| invalid_range("must not be negative"))?;
     }
-
-    Ok(mapped)
+    let [start_line, start_column, end_line, end_column] = checked;
+    if (end_line, end_column) < (start_line, start_column) {
+        return Err(invalid_range("has end before start"));
+    }
+    Ok(checked)
 }
 
-/// Adds one record per flag that the relationship sets.
-fn map_scip_relationship(
-    repository_id: &str,
+/// Checks a relationship and returns its target and one kind per flag that it sets.
+fn checked_relationship<'r>(
     artifact_label: &str,
     path: &str,
     source_symbol: &str,
-    relationship: &ScipRelationshipRecord<'_>,
-    mapped: &mut Vec<PreciseRelationshipRecord>,
-) -> ScipIngestResult<()> {
+    relationship: &'r ScipRelationshipRecord<'_>,
+) -> ScipIngestResult<(
+    &'r str,
+    impl Iterator<Item = PreciseRelationshipKind> + use<>,
+)> {
     let target_symbol = relationship.symbol.trim();
     if target_symbol.is_empty() {
         return Err(invalid_input(
@@ -389,7 +559,6 @@ fn map_scip_relationship(
             ),
         ));
     }
-
     let kinds = [
         (
             relationship.is_definition,
@@ -417,44 +586,118 @@ fn map_scip_relationship(
             ),
         ));
     }
-    for (_, kind) in kinds.into_iter().filter(|(is_set, _)| *is_set) {
-        mapped.push(PreciseRelationshipRecord {
-            repository_id: repository_id.to_owned(),
-            from_symbol: source_symbol.to_owned(),
-            to_symbol: target_symbol.to_owned(),
-            kind,
-        });
-    }
-    Ok(())
+    let kinds = kinds
+        .into_iter()
+        .filter_map(|(is_set, kind)| is_set.then_some(kind));
+    Ok((target_symbol, kinds))
 }
 
-/// Applies one mapped document in replace or overlay mode.
-pub(super) fn apply_scip_document(
-    graph: &mut SymbolGraph,
-    document: &ParsedScipDocument,
-    mode: ScipFileIngestMode,
-) {
-    let (repository_id, path) = (&document.repository_id, &document.path);
-    match mode {
-        ScipFileIngestMode::Replace => {
-            replace_precise_occurrences_for_file(graph, repository_id, path, &document.occurrences);
-            replace_precise_symbols_for_file(graph, repository_id, path, &document.symbols);
-            replace_precise_relationships_for_file(
-                graph,
-                repository_id,
-                path,
-                &document.relationships,
-            );
-        }
-        ScipFileIngestMode::Overlay => {
-            overlay_precise_occurrences_for_file(graph, repository_id, path, &document.occurrences);
-            overlay_precise_symbols_for_file(graph, repository_id, path, &document.symbols);
-            overlay_precise_relationships_for_file(
-                graph,
-                repository_id,
-                path,
-                &document.relationships,
-            );
-        }
+fn json_error(artifact_label: &str, error: &serde_json::Error) -> ScipIngestError {
+    ScipIngestError::InvalidInput {
+        diagnostic: ScipInvalidInputDiagnostic {
+            artifact_label: artifact_label.to_owned(),
+            code: ScipInvalidInputCode::JsonDecode,
+            message: error.to_string(),
+            line: Some(error.line()),
+            column: Some(error.column()),
+        },
     }
+}
+
+fn wire_error(artifact_label: &str, error: WireError) -> ScipIngestError {
+    invalid_input(
+        artifact_label,
+        ScipInvalidInputCode::ProtobufDecode,
+        error.to_string(),
+    )
+}
+
+/// The store numbers strings and records with 32 bits.
+fn store_full(artifact_label: &str) -> ScipIngestError {
+    resource_budget_exceeded(
+        artifact_label,
+        ScipResourceBudgetCode::PayloadBytes,
+        "precise graph cannot hold more scip data",
+        u64::from(u32::MAX),
+        u64::from(u32::MAX) + 1,
+    )
+}
+
+fn enforce_limit(
+    artifact_label: &str,
+    code: ScipResourceBudgetCode,
+    message: &str,
+    limit: usize,
+    actual: usize,
+) -> ScipIngestResult<()> {
+    if actual <= limit {
+        return Ok(());
+    }
+    Err(resource_budget_exceeded(
+        artifact_label,
+        code,
+        message,
+        u64::try_from(limit).unwrap_or(u64::MAX),
+        u64::try_from(actual).unwrap_or(u64::MAX),
+    ))
+}
+
+/// Builds a structured SCIP invalid-input error without source coordinates.
+fn invalid_input(
+    artifact_label: &str,
+    code: ScipInvalidInputCode,
+    message: impl Into<String>,
+) -> ScipIngestError {
+    ScipIngestError::InvalidInput {
+        diagnostic: ScipInvalidInputDiagnostic {
+            artifact_label: artifact_label.to_owned(),
+            code,
+            message: message.into(),
+            line: None,
+            column: None,
+        },
+    }
+}
+
+/// Builds a structured SCIP resource-budget exceeded error with limit/actual values.
+fn resource_budget_exceeded(
+    artifact_label: &str,
+    code: ScipResourceBudgetCode,
+    message: impl Into<String>,
+    limit: u64,
+    actual: u64,
+) -> ScipIngestError {
+    ScipIngestError::ResourceBudgetExceeded {
+        diagnostic: ScipResourceBudgetDiagnostic {
+            artifact_label: artifact_label.to_owned(),
+            code,
+            message: message.into(),
+            limit,
+            actual,
+        },
+    }
+}
+
+/// Fails when an artifact takes longer than the configured budget.
+fn enforce_elapsed_budget(
+    artifact_label: &str,
+    started_at: Instant,
+    budgets: ScipResourceBudgets,
+) -> ScipIngestResult<()> {
+    if budgets.max_elapsed_ms == u64::MAX {
+        return Ok(());
+    }
+
+    let elapsed_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+    if elapsed_ms > budgets.max_elapsed_ms {
+        return Err(resource_budget_exceeded(
+            artifact_label,
+            ScipResourceBudgetCode::ElapsedMs,
+            "scip ingest elapsed time exceeded",
+            budgets.max_elapsed_ms,
+            elapsed_ms,
+        ));
+    }
+
+    Ok(())
 }

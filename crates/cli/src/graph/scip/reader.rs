@@ -87,7 +87,7 @@ fn next_message<'a>(
 }
 
 /// A symbol at a place in a document, as the file states it and before validation.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub(crate) struct ScipOccurrenceRecord<'a> {
     #[serde(borrow)]
     pub symbol: Cow<'a, str>,
@@ -134,7 +134,7 @@ impl<'a> ScipOccurrenceRecord<'a> {
 }
 
 /// Range numbers of an occurrence. A valid range has three or four, so only those are kept.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(from = "Vec<u32>")]
 pub(crate) struct ScipRangeRecord {
     values: [i64; 4],
@@ -180,7 +180,7 @@ impl From<Vec<u32>> for ScipRangeRecord {
 }
 
 /// What a document says about a symbol, before validation.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub(crate) struct ScipSymbolRecord<'a> {
     #[serde(borrow)]
     pub symbol: Cow<'a, str>,
@@ -223,7 +223,7 @@ impl<'a> ScipSymbolRecord<'a> {
 }
 
 /// Symbol kind: a schema number, or free text in JSON input.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum ScipKindRecord<'a> {
     Number(i64),
@@ -232,7 +232,7 @@ pub(crate) enum ScipKindRecord<'a> {
 }
 
 /// Relationship from the enclosing symbol to another one, before validation.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub(crate) struct ScipRelationshipRecord<'a> {
     #[serde(borrow)]
     pub symbol: Cow<'a, str>,

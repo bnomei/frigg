@@ -509,9 +509,8 @@ impl FriggMcpServer {
         )
         .into_iter()
         .filter_map(|relationship| {
-            let implementation_symbol = graph
-                .precise_symbol(repository_id, &relationship.from_symbol)?
-                .clone();
+            let implementation_symbol =
+                graph.precise_symbol(repository_id, &relationship.from_symbol)?;
             let definition = Self::precise_definition_occurrence_for_symbol(
                 graph,
                 repository_id,
@@ -679,9 +678,7 @@ impl FriggMcpServer {
         )
         .into_iter()
         .filter_map(|relationship| {
-            let caller_symbol = graph
-                .precise_symbol(repository_id, &relationship.from_symbol)?
-                .clone();
+            let caller_symbol = graph.precise_symbol(repository_id, &relationship.from_symbol)?;
             let caller_definition = Self::precise_definition_occurrence_for_symbol(
                 graph,
                 repository_id,
@@ -926,7 +923,8 @@ impl FriggMcpServer {
     ) -> String {
         crate::graph::precise_navigation_identifier(&precise_symbol.display_name)
             .or_else(|| crate::graph::precise_navigation_identifier(&precise_symbol.symbol))
-            .unwrap_or_else(|| precise_symbol.symbol.clone())
+            .unwrap_or(&precise_symbol.symbol)
+            .to_owned()
     }
 
     fn precise_target_call_name(precise_target: &crate::graph::PreciseSymbolRecord) -> String {
@@ -982,9 +980,8 @@ impl FriggMcpServer {
                     return None;
                 }
 
-                let callee_symbol = graph
-                    .precise_symbol(&target_corpus.repository_id, &occurrence.symbol)?
-                    .clone();
+                let callee_symbol =
+                    graph.precise_symbol(&target_corpus.repository_id, &occurrence.symbol)?;
                 if !Self::precise_occurrence_has_call_like_source(
                     root,
                     &callee_symbol,

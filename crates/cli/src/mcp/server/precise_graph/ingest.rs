@@ -215,6 +215,7 @@ impl FriggMcpServer {
         let mut processed_artifacts = 0usize;
         let mut processed_bytes = 0u64;
         let total_artifacts = artifact_digests.len();
+        let mut overlay = graph.scip_overlay(repository_id);
 
         for (artifact_index, artifact_digest) in artifact_digests.iter().enumerate() {
             if started_at.elapsed() > max_elapsed {
@@ -351,28 +352,20 @@ impl FriggMcpServer {
             }
 
             let artifact_label = artifact_digest.path.to_string_lossy().into_owned();
-            let ingest_result = match artifact_digest.format {
-                ScipArtifactFormat::Json => graph.overlay_scip_json_with_budgets(
-                    repository_id,
-                    &artifact_label,
-                    &payload,
-                    ScipResourceBudgets {
-                        max_payload_bytes: budgets.scip_max_artifact_bytes,
-                        max_documents: budgets.scip_max_documents_per_artifact,
-                        max_elapsed_ms: budgets.scip_max_elapsed_ms,
-                    },
-                ),
-                ScipArtifactFormat::Protobuf => graph.overlay_scip_protobuf_with_budgets(
-                    repository_id,
-                    &artifact_label,
-                    &payload,
-                    ScipResourceBudgets {
-                        max_payload_bytes: budgets.scip_max_artifact_bytes,
-                        max_documents: budgets.scip_max_documents_per_artifact,
-                        max_elapsed_ms: budgets.scip_max_elapsed_ms,
-                    },
-                ),
+            let encoding = match artifact_digest.format {
+                ScipArtifactFormat::Json => ScipEncoding::Json,
+                ScipArtifactFormat::Protobuf => ScipEncoding::Protobuf,
             };
+            let ingest_result = overlay.add(
+                &artifact_label,
+                encoding,
+                &payload,
+                ScipResourceBudgets {
+                    max_payload_bytes: budgets.scip_max_artifact_bytes,
+                    max_documents: budgets.scip_max_documents_per_artifact,
+                    max_elapsed_ms: budgets.scip_max_elapsed_ms,
+                },
+            );
             match ingest_result {
                 Ok(_) => {
                     stats.artifacts_ingested += 1;
@@ -426,6 +419,7 @@ impl FriggMcpServer {
             }
             processed_artifacts = processed_artifacts.saturating_add(1);
         }
+        overlay.finish();
 
         Ok(stats)
     }

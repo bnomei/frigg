@@ -2,8 +2,7 @@
 //! combines heuristic repository analysis with precise SCIP ingest so MCP tools and search flows
 //! can ask structure-aware questions through one reusable substrate.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::time::Instant;
+use std::collections::BTreeMap;
 
 use petgraph::graph::{DiGraph, NodeIndex};
 use thiserror::Error;
@@ -13,8 +12,9 @@ mod precise_graph;
 mod precise_store;
 pub mod scip;
 mod scip_support;
-use precise_store::*;
-use scip_support::{ScipDocuments, apply_scip_document};
+mod string_table;
+use precise_store::PreciseRepository;
+pub use scip_support::ScipOverlay;
 
 /// In-memory symbol node keyed by stable symbol id for graph navigation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -240,7 +240,7 @@ pub struct PreciseRelationshipRecord {
 }
 
 /// Extract the terminal identifier token from a SCIP/display symbol string for navigation matching.
-pub(crate) fn precise_navigation_identifier(raw: &str) -> Option<String> {
+pub(crate) fn precise_navigation_identifier(raw: &str) -> Option<&str> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -263,7 +263,7 @@ pub(crate) fn precise_navigation_identifier(raw: &str) -> Option<String> {
     if identifier.is_empty() {
         None
     } else {
-        Some(identifier.to_owned())
+        Some(identifier)
     }
 }
 
@@ -427,63 +427,13 @@ pub enum ScipIngestError {
 /// Result alias for SCIP ingest operations bounded by validation and budgets.
 pub type ScipIngestResult<T> = Result<T, ScipIngestError>;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct PreciseOccurrenceKey {
-    repository_id: String,
-    path: String,
-    symbol: String,
-    range: PreciseRange,
-}
-
-impl From<&PreciseOccurrenceRecord> for PreciseOccurrenceKey {
-    fn from(value: &PreciseOccurrenceRecord) -> Self {
-        Self {
-            repository_id: value.repository_id.clone(),
-            path: value.path.clone(),
-            symbol: value.symbol.clone(),
-            range: value.range,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct PreciseRelationshipKey {
-    repository_id: String,
-    from_symbol: String,
-    to_symbol: String,
-    kind: PreciseRelationshipKind,
-}
-
-impl From<&PreciseRelationshipRecord> for PreciseRelationshipKey {
-    fn from(value: &PreciseRelationshipRecord) -> Self {
-        Self {
-            repository_id: value.repository_id.clone(),
-            from_symbol: value.from_symbol.clone(),
-            to_symbol: value.to_symbol.clone(),
-            kind: value.kind,
-        }
-    }
-}
-
-#[derive(Debug)]
-struct ParsedScipDocument {
-    repository_id: String,
-    path: String,
-    symbols: Vec<PreciseSymbolRecord>,
-    occurrences: Vec<PreciseOccurrenceRecord>,
-    relationships: Vec<PreciseRelationshipRecord>,
-}
-
+/// File format of a SCIP artifact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ScipPayloadEncoding {
+pub enum ScipEncoding {
+    /// Frigg's JSON form, which spells the SCIP field names.
     Json,
+    /// The protobuf form that SCIP indexers write.
     Protobuf,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ScipFileIngestMode {
-    Replace,
-    Overlay,
 }
 
 /// Failure modes for heuristic symbol graph mutation and traversal.
@@ -505,191 +455,13 @@ pub type SymbolGraphResult<T> = Result<T, SymbolGraphError>;
 pub struct SymbolGraph {
     graph: DiGraph<SymbolNode, RelationKind>,
     node_by_symbol: BTreeMap<String, NodeIndex>,
-    precise_symbols: BTreeMap<(String, String), PreciseSymbolRecord>,
-    precise_symbol_keys_by_repository: BTreeMap<String, BTreeSet<String>>,
-    precise_symbols_by_file: BTreeMap<(String, String), BTreeSet<String>>,
-    precise_symbol_ref_counts: BTreeMap<(String, String), usize>,
-    precise_occurrences: BTreeMap<PreciseOccurrenceKey, PreciseOccurrenceRecord>,
-    precise_occurrence_keys_by_file: BTreeMap<(String, String), BTreeSet<PreciseOccurrenceKey>>,
-    precise_occurrence_keys_by_symbol: BTreeMap<(String, String), BTreeSet<PreciseOccurrenceKey>>,
-    precise_relationships: BTreeMap<PreciseRelationshipKey, PreciseRelationshipRecord>,
-    precise_relationship_keys_by_from_symbol:
-        BTreeMap<(String, String), BTreeSet<PreciseRelationshipKey>>,
-    precise_relationship_keys_by_to_symbol:
-        BTreeMap<(String, String), BTreeSet<PreciseRelationshipKey>>,
-    precise_relationships_by_file: BTreeMap<(String, String), BTreeSet<PreciseRelationshipKey>>,
-    precise_relationship_ref_counts: BTreeMap<PreciseRelationshipKey, usize>,
+    precise: BTreeMap<String, PreciseRepository>,
 }
 
 impl SymbolGraph {
-    /// Replaces per-file precise records from a JSON SCIP index (unbounded resource budgets).
-    ///
-    /// On success returns upsert counts; fails on decode/normalization errors or invalid document paths.
-    pub fn ingest_scip_json(
-        &mut self,
-        repository_id: &str,
-        artifact_label: &str,
-        payload: &[u8],
-    ) -> ScipIngestResult<ScipIngestSummary> {
-        self.ingest_scip_with_budgets_and_mode(
-            repository_id,
-            artifact_label,
-            payload,
-            ScipResourceBudgets::default(),
-            ScipPayloadEncoding::Json,
-            ScipFileIngestMode::Replace,
-        )
-    }
-
-    /// Like [`Self::ingest_scip_json`] but enforces payload, document, and elapsed-time budgets.
-    pub fn ingest_scip_json_with_budgets(
-        &mut self,
-        repository_id: &str,
-        artifact_label: &str,
-        payload: &[u8],
-        budgets: ScipResourceBudgets,
-    ) -> ScipIngestResult<ScipIngestSummary> {
-        self.ingest_scip_with_budgets_and_mode(
-            repository_id,
-            artifact_label,
-            payload,
-            budgets,
-            ScipPayloadEncoding::Json,
-            ScipFileIngestMode::Replace,
-        )
-    }
-
-    /// Merges JSON SCIP records without clearing prior per-file symbols/occurrences/relationships.
-    pub(crate) fn overlay_scip_json_with_budgets(
-        &mut self,
-        repository_id: &str,
-        artifact_label: &str,
-        payload: &[u8],
-        budgets: ScipResourceBudgets,
-    ) -> ScipIngestResult<ScipIngestSummary> {
-        self.ingest_scip_with_budgets_and_mode(
-            repository_id,
-            artifact_label,
-            payload,
-            budgets,
-            ScipPayloadEncoding::Json,
-            ScipFileIngestMode::Overlay,
-        )
-    }
-
-    /// Replaces per-file precise records from a protobuf SCIP index (unbounded resource budgets).
-    pub fn ingest_scip_protobuf(
-        &mut self,
-        repository_id: &str,
-        artifact_label: &str,
-        payload: &[u8],
-    ) -> ScipIngestResult<ScipIngestSummary> {
-        self.ingest_scip_with_budgets_and_mode(
-            repository_id,
-            artifact_label,
-            payload,
-            ScipResourceBudgets::default(),
-            ScipPayloadEncoding::Protobuf,
-            ScipFileIngestMode::Replace,
-        )
-    }
-
-    /// Like [`Self::ingest_scip_protobuf`] but enforces payload, document, and elapsed-time budgets.
-    pub fn ingest_scip_protobuf_with_budgets(
-        &mut self,
-        repository_id: &str,
-        artifact_label: &str,
-        payload: &[u8],
-        budgets: ScipResourceBudgets,
-    ) -> ScipIngestResult<ScipIngestSummary> {
-        self.ingest_scip_with_budgets_and_mode(
-            repository_id,
-            artifact_label,
-            payload,
-            budgets,
-            ScipPayloadEncoding::Protobuf,
-            ScipFileIngestMode::Replace,
-        )
-    }
-
-    /// Merges protobuf SCIP records without clearing prior per-file precise graph state.
-    pub(crate) fn overlay_scip_protobuf_with_budgets(
-        &mut self,
-        repository_id: &str,
-        artifact_label: &str,
-        payload: &[u8],
-        budgets: ScipResourceBudgets,
-    ) -> ScipIngestResult<ScipIngestSummary> {
-        self.ingest_scip_with_budgets_and_mode(
-            repository_id,
-            artifact_label,
-            payload,
-            budgets,
-            ScipPayloadEncoding::Protobuf,
-            ScipFileIngestMode::Overlay,
-        )
-    }
-
-    fn ingest_scip_with_budgets_and_mode(
-        &mut self,
-        repository_id: &str,
-        artifact_label: &str,
-        payload: &[u8],
-        budgets: ScipResourceBudgets,
-        encoding: ScipPayloadEncoding,
-        mode: ScipFileIngestMode,
-    ) -> ScipIngestResult<ScipIngestSummary> {
-        if budgets.max_elapsed_ms == 0 {
-            return Err(resource_budget_exceeded(
-                artifact_label,
-                ScipResourceBudgetCode::ElapsedMs,
-                "scip ingest elapsed time budget is zero",
-                0,
-                0,
-            ));
-        }
-
-        let payload_bytes = u64::try_from(payload.len()).unwrap_or(u64::MAX);
-        let max_payload_bytes = u64::try_from(budgets.max_payload_bytes).unwrap_or(u64::MAX);
-        if payload_bytes > max_payload_bytes {
-            return Err(resource_budget_exceeded(
-                artifact_label,
-                ScipResourceBudgetCode::PayloadBytes,
-                "scip payload bytes exceed configured budget",
-                max_payload_bytes,
-                payload_bytes,
-            ));
-        }
-
-        let started_at = Instant::now();
-        enforce_elapsed_budget(artifact_label, started_at, budgets, "decoding payload")?;
-
-        let documents = ScipDocuments::open(artifact_label, encoding, payload, budgets)?;
-        enforce_elapsed_budget(artifact_label, started_at, budgets, "mapping documents")?;
-        // Map every document once before the graph changes, so an invalid one leaves it untouched.
-        let mut order = Vec::with_capacity(documents.len());
-        for index in 0..documents.len() {
-            let document = documents.map(repository_id, artifact_label, index)?;
-            order.push((document.path, index));
-        }
-        order.sort_unstable();
-        enforce_elapsed_budget(artifact_label, started_at, budgets, "applying documents")?;
-        let mut summary = ScipIngestSummary {
-            artifact_label: artifact_label.to_owned(),
-            documents_ingested: documents.len(),
-            symbols_upserted: 0,
-            occurrences_upserted: 0,
-            relationships_upserted: 0,
-        };
-        for (_, index) in order {
-            let document = documents.map(repository_id, artifact_label, index)?;
-            apply_scip_document(self, &document, mode);
-            summary.symbols_upserted += document.symbols.len();
-            summary.occurrences_upserted += document.occurrences.len();
-            summary.relationships_upserted += document.relationships.len();
-        }
-        enforce_elapsed_budget(artifact_label, started_at, budgets, "finalizing ingest")?;
-        Ok(summary)
+    /// Starts adding SCIP artifacts to a repository.
+    pub fn scip_overlay(&mut self, repository_id: &str) -> ScipOverlay<'_> {
+        ScipOverlay::new(self.precise.entry(repository_id.to_owned()).or_default())
     }
 }
 

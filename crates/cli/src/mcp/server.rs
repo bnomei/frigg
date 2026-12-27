@@ -20,7 +20,8 @@ use crate::domain::{
 };
 use crate::graph::scip::ScipSymbolKind;
 use crate::graph::{
-    PreciseRelationshipKind, RelationKind, ScipIngestError, ScipResourceBudgets, SymbolGraph,
+    PreciseRelationshipKind, RelationKind, ScipEncoding, ScipIngestError, ScipResourceBudgets,
+    SymbolGraph,
 };
 use crate::indexer::{
     FileMetadataDigest, HeuristicReference, HeuristicReferenceConfidence,

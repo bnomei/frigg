@@ -8,54 +8,37 @@ use super::*;
 impl SymbolGraph {
     /// Cardinality of currently loaded precise symbols, occurrences, and relationships.
     pub fn precise_counts(&self) -> PreciseGraphCounts {
-        PreciseGraphCounts {
-            symbols: self.precise_symbols.len(),
-            occurrences: self.precise_occurrences.len(),
-            relationships: self.precise_relationships.len(),
-        }
+        self.precise
+            .values()
+            .fold(PreciseGraphCounts::default(), |total, precise| {
+                PreciseGraphCounts {
+                    symbols: total.symbols + precise.described_symbols().count(),
+                    occurrences: total.occurrences + precise.occurrences.len(),
+                    relationships: total.relationships + precise.relationships.len(),
+                }
+            })
     }
 
     /// Drops all precise SCIP state while leaving the heuristic graph intact.
     pub fn clear_precise_data(&mut self) {
-        self.precise_symbols.clear();
-        self.precise_symbol_keys_by_repository.clear();
-        self.precise_symbols_by_file.clear();
-        self.precise_symbol_ref_counts.clear();
-        self.precise_occurrences.clear();
-        self.precise_occurrence_keys_by_file.clear();
-        self.precise_occurrence_keys_by_symbol.clear();
-        self.precise_relationships.clear();
-        self.precise_relationship_keys_by_from_symbol.clear();
-        self.precise_relationship_keys_by_to_symbol.clear();
-        self.precise_relationships_by_file.clear();
-        self.precise_relationship_ref_counts.clear();
+        self.precise.clear();
     }
 
     /// Looks up one precise symbol by repository and SCIP symbol identifier.
-    pub fn precise_symbol(
-        &self,
-        repository_id: &str,
-        symbol: &str,
-    ) -> Option<&PreciseSymbolRecord> {
-        self.precise_symbols
-            .get(&(repository_id.to_owned(), symbol.to_owned()))
+    pub fn precise_symbol(&self, repository_id: &str, symbol: &str) -> Option<PreciseSymbolRecord> {
+        let precise = self.precise.get(repository_id)?;
+        precise.symbol_record(repository_id, precise.symbols.find(symbol)?)
     }
 
     /// All precise symbols registered for a repository, sorted for stable consumers.
     pub fn precise_symbols_for_repository(&self, repository_id: &str) -> Vec<PreciseSymbolRecord> {
-        let mut symbols = self
-            .precise_symbol_keys_by_repository
-            .get(repository_id)
-            .into_iter()
-            .flat_map(|symbol_ids| symbol_ids.iter())
-            .filter_map(|symbol_id| {
-                self.precise_symbols
-                    .get(&(repository_id.to_owned(), symbol_id.clone()))
-                    .cloned()
-            })
-            .collect::<Vec<_>>();
-        symbols.sort_by(precise_symbol_order);
-        symbols
+        let Some(precise) = self.precise.get(repository_id) else {
+            return Vec::new();
+        };
+        precise
+            .described_symbols()
+            .filter_map(|(symbol, _)| precise.symbol_record(repository_id, symbol))
+            .collect()
     }
 
     /// All precise occurrences of a symbol (definitions and references), sorted by path/range.
@@ -64,15 +47,8 @@ impl SymbolGraph {
         repository_id: &str,
         symbol: &str,
     ) -> Vec<PreciseOccurrenceRecord> {
-        let mut occurrences = self
-            .precise_occurrence_keys_by_symbol
-            .get(&precise_symbol_key(repository_id, symbol))
-            .into_iter()
-            .flat_map(|keys| keys.iter())
-            .filter_map(|key| self.precise_occurrences.get(key).cloned())
-            .collect::<Vec<_>>();
-        occurrences.sort_by(precise_occurrence_order);
-        occurrences
+        self.occurrences_of(repository_id, symbol, |_| true)
+            .collect()
     }
 
     /// First definition-role occurrence for a symbol, if any SCIP definition site is loaded.
@@ -81,13 +57,8 @@ impl SymbolGraph {
         repository_id: &str,
         symbol: &str,
     ) -> Option<PreciseOccurrenceRecord> {
-        self.precise_occurrence_keys_by_symbol
-            .get(&precise_symbol_key(repository_id, symbol))
-            .into_iter()
-            .flat_map(|keys| keys.iter())
-            .filter_map(|key| self.precise_occurrences.get(key))
-            .find(|occurrence| occurrence.is_definition())
-            .cloned()
+        self.occurrences_of(repository_id, symbol, is_definition)
+            .next()
     }
 
     /// Non-definition occurrences for a symbol (references and other non-definition roles).
@@ -96,10 +67,30 @@ impl SymbolGraph {
         repository_id: &str,
         symbol: &str,
     ) -> Vec<PreciseOccurrenceRecord> {
-        self.precise_occurrences_for_symbol(repository_id, symbol)
-            .into_iter()
-            .filter(|occurrence| !occurrence.is_definition())
+        self.occurrences_of(repository_id, symbol, |roles| !is_definition(roles))
             .collect()
+    }
+
+    /// Occurrences of a symbol whose roles pass the filter, sorted by path/range.
+    fn occurrences_of<'g>(
+        &'g self,
+        repository_id: &'g str,
+        symbol: &str,
+        has_wanted_roles: fn(u32) -> bool,
+    ) -> impl Iterator<Item = PreciseOccurrenceRecord> + use<'g> {
+        let precise = self.precise.get(repository_id);
+        precise
+            .map(|precise| {
+                precise
+                    .positions_of(symbol)
+                    .iter()
+                    .filter(move |position| {
+                        has_wanted_roles(precise.occurrences[**position as usize].roles)
+                    })
+                    .map(move |position| precise.occurrence_record(repository_id, *position))
+            })
+            .into_iter()
+            .flatten()
     }
 
     /// Precise occurrences in one repository-relative file, sorted by range.
@@ -108,15 +99,14 @@ impl SymbolGraph {
         repository_id: &str,
         path: &str,
     ) -> Vec<PreciseOccurrenceRecord> {
-        let mut occurrences = self
-            .precise_occurrence_keys_by_file
-            .get(&precise_file_key(repository_id, path))
-            .into_iter()
-            .flat_map(|keys| keys.iter())
-            .filter_map(|key| self.precise_occurrences.get(key).cloned())
-            .collect::<Vec<_>>();
-        occurrences.sort_by(precise_occurrence_order);
-        occurrences
+        let Some(precise) = self.precise.get(repository_id) else {
+            return Vec::new();
+        };
+        precise
+            .occurrences_in(path)
+            .iter()
+            .map(|occurrence| precise.to_record(repository_id, path, occurrence))
+            .collect()
     }
 
     /// Picks the best precise symbol under a caret using containment, then nearest range start.
@@ -130,56 +120,39 @@ impl SymbolGraph {
         line: usize,
         column: Option<usize>,
     ) -> Option<PreciseSymbolRecord> {
-        let mut ranked = self
-            .precise_occurrences_for_file(repository_id, path)
-            .into_iter()
-            .filter(|occurrence| occurrence.range.start_line <= line)
-            .filter(|occurrence| {
-                column.is_none_or(|value| {
-                    occurrence.range.start_line < line || occurrence.range.start_column <= value
-                })
-            })
+        let precise = self.precise.get(repository_id)?;
+        precise
+            .occurrences_in(path)
+            .iter()
+            .filter(|occurrence| precise.symbol_labels[occurrence.symbol as usize].is_some())
             .filter_map(|occurrence| {
-                let symbol = self
-                    .precise_symbol(repository_id, &occurrence.symbol)?
-                    .clone();
-                let line_distance = line.saturating_sub(occurrence.range.start_line);
-                let column_distance = if line_distance == 0 {
-                    column
-                        .map(|value| value.saturating_sub(occurrence.range.start_column))
-                        .unwrap_or(0)
-                } else {
-                    0
+                let one_based = |value: u32| value as usize + 1;
+                let start_line = one_based(occurrence.start_line);
+                let start_column = one_based(occurrence.start_column);
+                let end_line = one_based(occurrence.end_line);
+                let starts_after = |value| start_line == line && start_column > value;
+                if start_line > line || column.is_some_and(starts_after) {
+                    return None;
+                }
+                let is_past_end = line > end_line
+                    || (line == end_line
+                        && column.is_some_and(|value| value > one_based(occurrence.end_column)));
+                let line_distance = line - start_line;
+                let column_distance = match column {
+                    Some(value) if line_distance == 0 => value - start_column,
+                    _ => 0,
                 };
-                let containment_rank = if occurrence.contains_location(line, column) {
-                    0u8
-                } else {
-                    1u8
-                };
+                // Containing ranges first, then the nearest start; symbol order breaks ties.
                 Some((
-                    containment_rank,
+                    is_past_end,
                     line_distance,
                     column_distance,
-                    occurrence.range.start_line,
-                    occurrence.range.start_column,
-                    occurrence.symbol.clone(),
-                    symbol,
+                    std::cmp::Reverse(start_column),
+                    occurrence.symbol,
                 ))
             })
-            .collect::<Vec<_>>();
-        ranked.sort_by(|left, right| {
-            left.0
-                .cmp(&right.0)
-                .then(left.1.cmp(&right.1))
-                .then(left.2.cmp(&right.2))
-                .then(right.3.cmp(&left.3))
-                .then(right.4.cmp(&left.4))
-                .then(left.5.cmp(&right.5))
-        });
-        ranked
-            .into_iter()
-            .next()
-            .map(|(_, _, _, _, _, _, symbol)| symbol)
+            .min()
+            .and_then(|(.., symbol)| precise.symbol_record(repository_id, symbol))
     }
 
     /// Outgoing precise relationships from a SCIP symbol (definition/reference/implementation/…).
@@ -188,15 +161,14 @@ impl SymbolGraph {
         repository_id: &str,
         from_symbol: &str,
     ) -> Vec<PreciseRelationshipRecord> {
-        let mut relationships = self
-            .precise_relationship_keys_by_from_symbol
-            .get(&precise_symbol_key(repository_id, from_symbol))
-            .into_iter()
-            .flat_map(|keys| keys.iter())
-            .filter_map(|key| self.precise_relationships.get(key).cloned())
-            .collect::<Vec<_>>();
-        relationships.sort_by(precise_relationship_order);
-        relationships
+        let Some(precise) = self.precise.get(repository_id) else {
+            return Vec::new();
+        };
+        precise
+            .relationships_from(from_symbol)
+            .iter()
+            .map(|relationship| precise.relationship_record(repository_id, relationship))
+            .collect()
     }
 
     /// Incoming precise relationships filtered to the requested kinds (e.g. implementations only).
@@ -206,17 +178,14 @@ impl SymbolGraph {
         to_symbol: &str,
         kinds: &[PreciseRelationshipKind],
     ) -> Vec<PreciseRelationshipRecord> {
-        let mut relationships = self
-            .precise_relationship_keys_by_to_symbol
-            .get(&precise_symbol_key(repository_id, to_symbol))
-            .into_iter()
-            .flat_map(|keys| keys.iter())
-            .filter_map(|key| self.precise_relationships.get(key))
+        let Some(precise) = self.precise.get(repository_id) else {
+            return Vec::new();
+        };
+        precise
+            .relationships_to(to_symbol)
             .filter(|relationship| kinds.contains(&relationship.kind))
-            .cloned()
-            .collect::<Vec<_>>();
-        relationships.sort_by(precise_relationship_order);
-        relationships
+            .map(|relationship| precise.relationship_record(repository_id, relationship))
+            .collect()
     }
 
     /// Best-ranked precise symbol matching a navigation query (exact SCIP id, then display name).
@@ -226,13 +195,10 @@ impl SymbolGraph {
         symbol_query: &str,
         fallback_symbol_name: &str,
     ) -> Option<PreciseSymbolRecord> {
-        self.matching_precise_symbols_for_navigation(
-            repository_id,
-            symbol_query,
-            fallback_symbol_name,
-        )
-        .into_iter()
-        .next()
+        let precise = self.precise.get(repository_id)?;
+        let (_, symbol) =
+            ranked_navigation_symbols(precise, symbol_query, fallback_symbol_name).min()?;
+        precise.symbol_record(repository_id, symbol)
     }
 
     /// All precise symbols matching a navigation query, ordered by match quality then symbol id.
@@ -242,24 +208,77 @@ impl SymbolGraph {
         symbol_query: &str,
         fallback_symbol_name: &str,
     ) -> Vec<PreciseSymbolRecord> {
-        let mut ranked = self
-            .precise_symbols_for_repository(repository_id)
-            .into_iter()
-            .filter_map(|precise_symbol| {
-                precise_navigation_symbol_rank(&precise_symbol, symbol_query, fallback_symbol_name)
-                    .map(|rank| (rank, precise_symbol))
-            })
+        let Some(precise) = self.precise.get(repository_id) else {
+            return Vec::new();
+        };
+        let mut ranked = ranked_navigation_symbols(precise, symbol_query, fallback_symbol_name)
             .collect::<Vec<_>>();
-        ranked.sort_by(|left, right| {
-            left.0
-                .cmp(&right.0)
-                .then(left.1.symbol.cmp(&right.1.symbol))
-                .then(left.1.display_name.cmp(&right.1.display_name))
-                .then(left.1.kind.cmp(&right.1.kind))
-        });
+        ranked.sort_unstable();
         ranked
             .into_iter()
-            .map(|(_, precise_symbol)| precise_symbol)
+            .filter_map(|(_, symbol)| precise.symbol_record(repository_id, symbol))
             .collect()
     }
+}
+
+fn is_definition(roles: u32) -> bool {
+    roles & SCIP_SYMBOL_ROLE_DEFINITION != 0
+}
+
+/// Match rank and number of every symbol that matches a navigation query.
+fn ranked_navigation_symbols<'g>(
+    precise: &'g PreciseRepository,
+    symbol_query: &'g str,
+    fallback_symbol_name: &'g str,
+) -> impl Iterator<Item = (u8, u32)> + 'g {
+    precise
+        .described_symbols()
+        .filter_map(move |(symbol, display_name)| {
+            precise_navigation_symbol_rank(
+                precise.symbols.get(symbol),
+                display_name,
+                symbol_query,
+                fallback_symbol_name,
+            )
+            .map(|rank| (rank, symbol))
+        })
+}
+
+/// Lower rank is a better navigation match; `None` when neither query nor fallback applies.
+fn precise_navigation_symbol_rank(
+    symbol: &str,
+    display_name: &str,
+    symbol_query: &str,
+    fallback_symbol_name: &str,
+) -> Option<u8> {
+    let symbol_tail = precise_navigation_identifier(symbol).unwrap_or(symbol);
+    if symbol == symbol_query {
+        return Some(0);
+    }
+    if display_name == symbol_query {
+        return Some(1);
+    }
+    if symbol_tail == symbol_query {
+        return Some(2);
+    }
+    if display_name.eq_ignore_ascii_case(symbol_query) {
+        return Some(3);
+    }
+    if symbol_tail.eq_ignore_ascii_case(symbol_query) {
+        return Some(4);
+    }
+    if display_name == fallback_symbol_name {
+        return Some(5);
+    }
+    if symbol_tail == fallback_symbol_name {
+        return Some(6);
+    }
+    if display_name.eq_ignore_ascii_case(fallback_symbol_name) {
+        return Some(7);
+    }
+    if symbol_tail.eq_ignore_ascii_case(fallback_symbol_name) {
+        return Some(8);
+    }
+
+    None
 }
