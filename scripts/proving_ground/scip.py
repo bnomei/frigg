@@ -1,8 +1,9 @@
 """Generate the SCIP files for the `precise` phase with pinned indexers.
 
-Frigg takes hybrid-search relations only from artifacts up to 2 MiB, 8 MiB in total, while
-navigation reads larger ones. The indexers write one big file, so most corpora are split into parts
-Frigg accepts for both. frp keeps its 13 MB original, to cover an artifact that only navigation reads.
+Frigg takes hybrid-search relations only from artifacts up to 8 MiB in total, and up to 0.11.0 only
+from artifacts up to 2 MiB each, while navigation reads larger ones. The indexers write one big
+file, so most corpora are split into parts that every version accepts for both. frp keeps its 13 MB
+original, to cover an artifact that only navigation reads.
 """
 
 import json

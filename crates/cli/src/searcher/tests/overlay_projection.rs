@@ -1395,6 +1395,11 @@ fn path_relations_include_scip_rows_whether_stored_or_rebuilt() -> FriggResult<(
             ),
         ],
     )?;
+    // Trailing blanks make the file 3 MB large. One file may use the whole limit of 8 MB.
+    let artifact = root.join(".frigg/scip/fixture.json");
+    let mut json = fs::read(&artifact).map_err(FriggError::Io)?;
+    json.resize(3 << 20, b' ');
+    fs::write(&artifact, json).map_err(FriggError::Io)?;
     seed_manifest_snapshot(&root, "repo-001", "snapshot-001", &paths)?;
 
     let stored = crate::searcher::retrieval_projection::build_retrieval_projection_bundle(

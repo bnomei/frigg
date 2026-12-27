@@ -22,7 +22,7 @@ use super::RETRIEVAL_PROJECTION_INPUT_MODE_SCIP;
 use super::builders::{push_weighted_term, trim_excerpt};
 
 const MAX_SCIP_ARTIFACTS: usize = 16;
-const MAX_SCIP_ARTIFACT_BYTES: usize = 2 * 1024 * 1024;
+const MAX_SCIP_ARTIFACT_BYTES: usize = MAX_SCIP_TOTAL_BYTES;
 const MAX_SCIP_TOTAL_BYTES: usize = 8 * 1024 * 1024;
 const MAX_SCIP_DOCUMENTS_PER_ARTIFACT: usize = 2_048;
 const MAX_SCIP_ELAPSED_MS: u64 = 5_000;
