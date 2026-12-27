@@ -9,7 +9,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
-use smallvec::SmallVec;
 
 use crate::graph::RelationKind;
 use crate::indexer::{
@@ -281,7 +280,6 @@ pub(super) fn apply_ast_bundle_contributions(
     );
     apply_ast_projection_contributions_prepared(
         &prepared,
-        path_relations,
         path_surface_terms,
         path_anchor_sketches,
         input_modes,
@@ -291,7 +289,6 @@ pub(super) fn apply_ast_bundle_contributions(
 #[allow(clippy::ptr_arg)]
 fn apply_ast_projection_contributions_prepared(
     prepared: &PreparedAstProjectionContext<'_>,
-    path_relations: &mut Vec<PathRelationProjection>,
     path_surface_terms: &mut Vec<PathSurfaceTermProjection>,
     path_anchor_sketches: &mut Vec<PathAnchorSketchProjection>,
     input_modes: &mut super::bundle::RetrievalProjectionInputModes,
@@ -308,8 +305,7 @@ fn apply_ast_projection_contributions_prepared(
         );
 
     let witness_by_path = &prepared.witness_by_path;
-    let mut relative_symbols = prepared.relative_symbols.clone();
-    for (relative_path, symbol) in &relative_symbols {
+    for (relative_path, symbol) in &prepared.relative_symbols {
         let Some(witness_projection) = witness_by_path.get(relative_path) else {
             continue;
         };
@@ -360,78 +356,6 @@ fn apply_ast_projection_contributions_prepared(
         input_modes
             .path_anchor_sketch
             .insert(RETRIEVAL_PROJECTION_INPUT_MODE_AST.to_owned());
-    }
-
-    relative_symbols.sort_by(|left, right| {
-        left.0
-            .cmp(&right.0)
-            .then(left.1.line.cmp(&right.1.line))
-            .then(left.1.name.cmp(&right.1.name))
-            .then(left.1.stable_id.cmp(&right.1.stable_id))
-    });
-    let mut symbols_by_name = BTreeMap::<String, Vec<(String, SymbolDefinition)>>::new();
-    for (relative_path, symbol) in relative_symbols {
-        let normalized_name = symbol.name.trim().to_ascii_lowercase();
-        if normalized_name.is_empty() {
-            continue;
-        }
-        symbols_by_name
-            .entry(normalized_name)
-            .or_default()
-            .push((relative_path, symbol));
-    }
-
-    for symbols in symbols_by_name.into_values() {
-        if symbols.len() < 2 {
-            continue;
-        }
-        let shared_terms = symbol_projection_terms(&symbols[0].1.name);
-        for (relative_path, symbol) in &symbols {
-            let Some(src_projection) = witness_by_path.get(relative_path) else {
-                continue;
-            };
-            let Some(src_subtree_root) = src_projection.subtree_root.as_deref() else {
-                continue;
-            };
-            let mut per_source = SmallVec::<[PathRelationProjection; 8]>::new();
-            for (candidate_path, candidate_symbol) in &symbols {
-                if candidate_path == relative_path {
-                    continue;
-                }
-                let Some(dst_projection) = witness_by_path.get(candidate_path) else {
-                    continue;
-                };
-                if dst_projection.subtree_root.as_deref() != Some(src_subtree_root) {
-                    continue;
-                }
-                per_source.push(PathRelationProjection {
-                    src_path: relative_path.clone(),
-                    dst_path: candidate_path.clone(),
-                    relation_kind: "symbol_overlap".to_owned(),
-                    evidence_source: RETRIEVAL_PROJECTION_INPUT_MODE_AST.to_owned(),
-                    src_symbol_id: Some(symbol.stable_id.clone()),
-                    dst_symbol_id: Some(candidate_symbol.stable_id.clone()),
-                    src_family_bits: family_bits_for_projection(src_projection),
-                    dst_family_bits: family_bits_for_projection(dst_projection),
-                    shared_terms: shared_terms.clone(),
-                    score_hint: 96 + usize::from(symbol.language == candidate_symbol.language) * 8,
-                });
-            }
-            per_source.sort_by(|left, right| {
-                right
-                    .score_hint
-                    .cmp(&left.score_hint)
-                    .then(left.dst_path.cmp(&right.dst_path))
-                    .then(left.dst_symbol_id.cmp(&right.dst_symbol_id))
-            });
-            per_source.truncate(8);
-            if !per_source.is_empty() {
-                path_relations.extend(per_source);
-                input_modes
-                    .path_relation
-                    .insert(RETRIEVAL_PROJECTION_INPUT_MODE_AST.to_owned());
-            }
-        }
     }
 
     *path_anchor_sketches = anchor_candidates.into_values().flatten().collect();
