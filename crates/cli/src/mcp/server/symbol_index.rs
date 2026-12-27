@@ -1,10 +1,34 @@
 //! Symbol corpus construction and caching for navigation-oriented MCP tools.
 //!
 //! Repository corpora are expensive enough to cache across requests. The cache keeps one corpus
-//! per repository within a byte budget.
+//! per repository within a byte budget, and concurrent requests share a single build.
+
+use std::sync::{MutexGuard, TryLockError};
 
 use super::*;
 use crate::languages::{analyze_rust_indexed_source, assign_blood_containers, blood_symbol_names};
+
+/// Manifest state that identifies one symbol corpus and lists the files it covers.
+struct SymbolCorpusManifest {
+    cache_key: SymbolCorpusCacheKey,
+    cache_epoch: u64,
+    file_digests: Arc<Vec<FileMetadataDigest>>,
+    diagnostics: RepositoryDiagnosticsSummary,
+}
+
+/// Locks `mutex` and reports whether another thread held it first.
+fn lock_reporting_wait<T>(mutex: &Mutex<T>) -> (MutexGuard<'_, T>, bool) {
+    match mutex.try_lock() {
+        Ok(guard) => (guard, false),
+        Err(TryLockError::Poisoned(poisoned)) => (poisoned.into_inner(), false),
+        Err(TryLockError::WouldBlock) => (
+            mutex
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            true,
+        ),
+    }
+}
 
 impl FriggMcpServer {
     fn container_symbol_index_by_index(
@@ -13,9 +37,6 @@ impl FriggMcpServer {
     ) -> Vec<Option<usize>> {
         let mut containers = vec![None; symbols.len()];
         for file_symbol_indices in symbols_by_relative_path.values() {
-            if crate::mcp::search_work_should_stop() {
-                break;
-            }
             let mut ordered = file_symbol_indices.clone();
             ordered.sort_by(|left, right| {
                 let left_span = &symbols[*left].span;
@@ -45,8 +66,8 @@ impl FriggMcpServer {
     }
 
     pub(super) fn invalidate_repository_symbol_corpus_cache(&self, repository_id: &str) {
-        self.cache_state
-            .symbol_corpus_cache_epoch
+        self.symbol_corpus_builds(repository_id)
+            .epoch
             .fetch_add(1, Ordering::Relaxed);
         self.cache_state
             .symbol_corpus_cache
@@ -55,34 +76,125 @@ impl FriggMcpServer {
             .retain(|key| key.repository_id != repository_id);
     }
 
+    fn symbol_corpus_builds(&self, repository_id: &str) -> Arc<SymbolCorpusBuilds> {
+        let mut builds = self
+            .cache_state
+            .symbol_corpus_builds
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(existing) = builds.get(repository_id) {
+            return Arc::clone(existing);
+        }
+        Arc::clone(builds.entry(repository_id.to_owned()).or_default())
+    }
+
+    fn next_symbol_corpus_ticket(&self) -> u64 {
+        self.cache_state
+            .symbol_corpus_clock
+            .fetch_add(1, Ordering::Relaxed)
+            + 1
+    }
+
+    /// Returns the current symbol corpus, building it at most once for all waiting requests.
+    ///
+    /// A corpus of a large repository takes seconds and hundreds of megabytes to build, so each
+    /// repository builds one at a time. Requests that wait share the next result, but never one
+    /// whose manifest was read before they arrived. A build that has started always finishes and
+    /// reaches the cache, even when its own request times out, so a retry does not start over.
     pub(super) fn collect_repository_symbol_corpus(
         &self,
         repository_id: String,
         runtime_repository_id: String,
         root: PathBuf,
     ) -> Result<Arc<RepositorySymbolCorpus>, ErrorData> {
-        let cache_epoch = self
-            .cache_state
-            .symbol_corpus_cache_epoch
-            .load(Ordering::Relaxed);
-        let mut diagnostics = RepositoryDiagnosticsSummary::default();
-        let mut manifest_output = None;
-        let mut source_paths = None;
+        Self::ensure_symbol_corpus_still_wanted()?;
+        let builds = self.symbol_corpus_builds(&repository_id);
+        let mut ticket = self.next_symbol_corpus_ticket();
+        let mut manifest =
+            self.symbol_corpus_manifest(&builds, &repository_id, &runtime_repository_id, &root)?;
+        if let Some(cached) = self.cached_symbol_corpus(&manifest.cache_key) {
+            return Ok(cached);
+        }
+
+        let (mut latest, waited) = lock_reporting_wait(&builds.latest);
+        if latest.ticket > ticket
+            && let Some(corpus) = latest.corpus.upgrade()
+        {
+            return Ok(corpus);
+        }
+        Self::ensure_symbol_corpus_still_wanted()?;
+        let mut cached = None;
+        if waited {
+            // Files may have changed during the wait, and the build that just ended may have
+            // cached exactly the corpus this request needs.
+            ticket = self.next_symbol_corpus_ticket();
+            manifest = self.symbol_corpus_manifest(
+                &builds,
+                &repository_id,
+                &runtime_repository_id,
+                &root,
+            )?;
+            cached = self.cached_symbol_corpus(&manifest.cache_key);
+        }
+        let corpus = match cached {
+            Some(corpus) => corpus,
+            None => self.build_symbol_corpus(
+                &builds,
+                repository_id,
+                runtime_repository_id,
+                root,
+                manifest,
+            )?,
+        };
+        *latest = LatestSymbolCorpus {
+            ticket,
+            corpus: Arc::downgrade(&corpus),
+        };
+        Ok(corpus)
+    }
+
+    fn ensure_symbol_corpus_still_wanted() -> Result<(), ErrorData> {
+        if crate::mcp::search_work_should_stop() {
+            return Err(Self::timeout(
+                "symbol corpus construction was cancelled",
+                Some(json!({ "operation": "search_symbol" })),
+            ));
+        }
+        Ok(())
+    }
+
+    fn cached_symbol_corpus(
+        &self,
+        cache_key: &SymbolCorpusCacheKey,
+    ) -> Option<Arc<RepositorySymbolCorpus>> {
+        self.cache_state
+            .symbol_corpus_cache
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(cache_key)
+    }
+
+    fn symbol_corpus_manifest(
+        &self,
+        builds: &SymbolCorpusBuilds,
+        repository_id: &str,
+        runtime_repository_id: &str,
+        root: &Path,
+    ) -> Result<SymbolCorpusManifest, ErrorData> {
+        let cache_epoch = builds.epoch.load(Ordering::Relaxed);
         let dirty_root = self
             .runtime_state
             .validated_manifest_candidate_cache
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .is_dirty_root(&root);
+            .is_dirty_root(root);
         let can_trust_validated_manifest_cache = !dirty_root
-            && self.repository_has_active_watch_lease(&repository_id)
-            && !self.repository_has_active_runtime_work(&repository_id);
-        let can_reuse_dirty_live_corpus =
-            dirty_root && self.repository_has_active_watch_lease(&repository_id);
+            && self.repository_has_active_watch_lease(repository_id)
+            && !self.repository_has_active_runtime_work(repository_id);
         let trusted_snapshot = if can_trust_validated_manifest_cache {
             Self::load_latest_cached_validated_manifest_snapshot_shared(
-                &root,
-                &runtime_repository_id,
+                root,
+                runtime_repository_id,
                 &self.runtime_state.validated_manifest_candidate_cache,
             )?
         } else {
@@ -91,98 +203,66 @@ impl FriggMcpServer {
         let validated_snapshot = match trusted_snapshot {
             Some(snapshot) => Some(snapshot),
             None => Self::load_latest_validated_manifest_snapshot_shared(
-                &root,
-                &runtime_repository_id,
+                root,
+                runtime_repository_id,
                 can_trust_validated_manifest_cache
                     .then_some(&self.runtime_state.validated_manifest_candidate_cache),
             )?,
         };
+        let mut diagnostics = RepositoryDiagnosticsSummary::default();
         let (file_digests, manifest_token) = match validated_snapshot {
-            Some(snapshot) => {
-                let snapshot_source_paths =
-                    Self::manifest_source_paths_for_digests(snapshot.digests.as_ref());
-                source_paths = Some(snapshot_source_paths);
-                (
-                    snapshot.digests,
-                    format!("snapshot:{}", snapshot.snapshot_id),
-                )
-            }
+            Some(snapshot) => (
+                snapshot.digests,
+                format!("snapshot:{}", snapshot.snapshot_id),
+            ),
             None => {
                 let live_output = ManifestBuilder::default()
-                    .build_metadata_with_diagnostics(&root)
+                    .build_metadata_with_diagnostics(root)
                     .map_err(Self::map_frigg_error)?;
-                let live_signature = Self::root_signature(&live_output.entries);
-                let live_manifest_token = format!("live:{live_signature}");
-                if can_reuse_dirty_live_corpus {
-                    let live_cache_key = SymbolCorpusCacheKey {
-                        repository_id: repository_id.clone(),
-                        manifest_token: live_manifest_token.clone(),
-                    };
-                    if let Some(cached) = self
-                        .cache_state
-                        .symbol_corpus_cache
-                        .write()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .get(&live_cache_key)
-                    {
-                        return Ok(cached);
+                for manifest_diagnostic in &live_output.diagnostics {
+                    match manifest_diagnostic.kind {
+                        ManifestDiagnosticKind::Walk => diagnostics.manifest_walk_count += 1,
+                        ManifestDiagnosticKind::Read => diagnostics.manifest_read_count += 1,
                     }
                 }
-                manifest_output = Some(live_output);
+                let live_signature = Self::root_signature(&live_output.entries);
                 (
-                    Arc::new(
-                        manifest_output
-                            .as_ref()
-                            .expect("live manifest output just assigned")
-                            .entries
-                            .clone(),
-                    ),
-                    live_manifest_token,
+                    Arc::new(live_output.entries),
+                    format!("live:{live_signature}"),
                 )
             }
         };
-        if let Some(manifest_output) = &manifest_output {
-            for manifest_diagnostic in &manifest_output.diagnostics {
-                match manifest_diagnostic.kind {
-                    ManifestDiagnosticKind::Walk => diagnostics.manifest_walk_count += 1,
-                    ManifestDiagnosticKind::Read => diagnostics.manifest_read_count += 1,
-                }
-            }
-        }
+        Ok(SymbolCorpusManifest {
+            cache_key: SymbolCorpusCacheKey {
+                repository_id: repository_id.to_owned(),
+                manifest_token,
+            },
+            cache_epoch,
+            file_digests,
+            diagnostics,
+        })
+    }
+
+    fn build_symbol_corpus(
+        &self,
+        builds: &SymbolCorpusBuilds,
+        repository_id: String,
+        runtime_repository_id: String,
+        root: PathBuf,
+        manifest: SymbolCorpusManifest,
+    ) -> Result<Arc<RepositorySymbolCorpus>, ErrorData> {
+        let SymbolCorpusManifest {
+            cache_key,
+            cache_epoch,
+            file_digests,
+            mut diagnostics,
+        } = manifest;
         let root_signature = Self::symbol_corpus_root_signature(file_digests.as_ref());
-        let cache_key = SymbolCorpusCacheKey {
-            repository_id: repository_id.clone(),
-            manifest_token: manifest_token.clone(),
-        };
-
-        if let Some(cached) = self
-            .cache_state
-            .symbol_corpus_cache
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&cache_key)
-        {
-            return Ok(cached);
-        }
-
-        let mut source_paths = source_paths.unwrap_or_else(|| {
-            file_digests
-                .iter()
-                .map(|digest| digest.path.clone())
-                .filter(|path| {
-                    supported_language_for_path(path, LanguageCapability::SymbolCorpus).is_some()
-                })
-                .collect::<Vec<_>>()
-        });
+        let mut source_paths = Self::manifest_source_paths_for_digests(file_digests.as_ref());
         source_paths.sort();
+        drop(file_digests);
 
         let mut symbol_extraction = extract_symbols_for_paths(&source_paths);
-        if crate::mcp::search_work_should_stop() {
-            return Err(Self::timeout(
-                "symbol corpus construction was cancelled",
-                Some(json!({ "operation": "search_symbol" })),
-            ));
-        }
         crate::indexer::assign_repository_relative_symbol_identities(&root, &mut symbol_extraction);
         let SymbolExtractionOutput {
             symbols,
@@ -201,12 +281,6 @@ impl FriggMcpServer {
         let mut blood_names_by_stable_id = BTreeMap::new();
 
         for path in &source_paths {
-            if crate::mcp::search_work_should_stop() {
-                return Err(Self::timeout(
-                    "symbol corpus construction was cancelled",
-                    Some(json!({ "operation": "search_symbol" })),
-                ));
-            }
             let relative_path = Self::relative_display_path(&root, path);
             let file_symbol_indices = symbols_by_relative_path
                 .get(&relative_path)
@@ -282,18 +356,12 @@ impl FriggMcpServer {
         );
         // Added after the two canonical indexes, which Blood lookups do not need.
         canonical_symbol_name_by_stable_id.append(&mut blood_names_by_stable_id);
-        if crate::mcp::search_work_should_stop() {
-            return Err(Self::timeout(
-                "symbol corpus construction was cancelled",
-                Some(json!({ "operation": "search_symbol" })),
-            ));
-        }
 
         let corpus = Arc::new(RepositorySymbolCorpus {
             repository_id: repository_id.clone(),
             runtime_repository_id,
             root,
-            root_signature: root_signature.clone(),
+            root_signature,
             source_paths,
             symbols,
             container_symbol_index_by_index,
@@ -316,12 +384,7 @@ impl FriggMcpServer {
             .symbol_corpus_cache
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if self
-            .cache_state
-            .symbol_corpus_cache_epoch
-            .load(Ordering::Relaxed)
-            == cache_epoch
-        {
+        if builds.epoch.load(Ordering::Relaxed) == cache_epoch {
             cache.retain(|key| key.repository_id != repository_id);
             let bytes = corpus.estimated_heap_bytes();
             cache.insert(cache_key, Arc::clone(&corpus), bytes);
@@ -690,5 +753,51 @@ mod tests {
             FriggMcpServer::container_symbol_index_by_index(&symbols, &by_path),
             vec![None, Some(0), Some(1), None]
         );
+    }
+
+    #[test]
+    fn corpus_build_that_outlives_its_request_is_complete_and_cached() {
+        let root = std::env::temp_dir().join(format!(
+            "frigg-corpus-outlives-request-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(root.join(".git")).expect("failed to create Git marker");
+        fs::create_dir_all(root.join("src")).expect("failed to create source directory");
+        fs::write(
+            root.join("src/lib.rs"),
+            "mod outer {\n    pub fn inner() {}\n}\n",
+        )
+        .expect("failed to write source fixture");
+        let server = FriggMcpServer::new(
+            FriggConfig::from_workspace_roots(vec![root.clone()])
+                .expect("workspace root must produce valid config"),
+        );
+        let builds = server.symbol_corpus_builds("repo");
+        let manifest = server
+            .symbol_corpus_manifest(&builds, "repo", "repo", &root)
+            .expect("manifest should build");
+        let cache_key = manifest.cache_key.clone();
+        let deadline_passed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+
+        crate::mcp::with_search_work_cancellation(Some(deadline_passed), || {
+            server
+                .build_symbol_corpus(
+                    &builds,
+                    "repo".into(),
+                    "repo".into(),
+                    root.clone(),
+                    manifest,
+                )
+                .expect("a started build should finish");
+        });
+
+        let cached = server
+            .cached_symbol_corpus(&cache_key)
+            .expect("the retry should find the finished corpus");
+        let inner = cached.symbol_indices_by_name["inner"][0];
+        let container = cached.container_symbol_index_by_index[inner]
+            .expect("containers should be resolved for every symbol");
+        assert_eq!(cached.symbols[container].name, "outer");
+        let _ = fs::remove_dir_all(root);
     }
 }

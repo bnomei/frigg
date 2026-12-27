@@ -430,11 +430,30 @@ struct WorkspaceAttachSessionState {
     default_confirmed: bool,
 }
 
+/// Build state of one repository's symbol corpus.
+#[derive(Default)]
+struct SymbolCorpusBuilds {
+    /// Raised when the repository is invalidated, so an outdated build is not cached.
+    epoch: AtomicU64,
+    /// Held while the repository's corpus is built.
+    latest: Mutex<LatestSymbolCorpus>,
+}
+
+/// Newest corpus that requests waiting for a build may share.
+#[derive(Default)]
+struct LatestSymbolCorpus {
+    /// `symbol_corpus_clock` value taken before the corpus manifest was read.
+    ticket: u64,
+    corpus: std::sync::Weak<RepositorySymbolCorpus>,
+}
+
 #[derive(Clone)]
 struct FriggMcpCacheState {
     symbol_corpus_cache:
         Arc<RwLock<ByteLruCache<SymbolCorpusCacheKey, Arc<RepositorySymbolCorpus>>>>,
-    symbol_corpus_cache_epoch: Arc<AtomicU64>,
+    symbol_corpus_builds: Arc<Mutex<BTreeMap<String, Arc<SymbolCorpusBuilds>>>>,
+    /// Orders corpus requests against the manifest reads of corpus builds.
+    symbol_corpus_clock: Arc<AtomicU64>,
     precise_graph_cache: Arc<RwLock<BTreeMap<PreciseGraphCacheKey, Arc<CachedPreciseGraph>>>>,
     latest_precise_graph_cache: Arc<RwLock<BTreeMap<String, Arc<CachedPreciseGraph>>>>,
     repository_response_freshness_cache: Arc<
@@ -588,7 +607,8 @@ impl FriggMcpServer {
                 symbol_corpus_cache: Arc::new(RwLock::new(ByteLruCache::new(
                     Self::SYMBOL_CORPUS_CACHE_MAX_BYTES,
                 ))),
-                symbol_corpus_cache_epoch: Arc::new(AtomicU64::new(0)),
+                symbol_corpus_builds: Arc::new(Mutex::new(BTreeMap::new())),
+                symbol_corpus_clock: Arc::new(AtomicU64::new(0)),
                 precise_graph_cache: Arc::new(RwLock::new(BTreeMap::new())),
                 latest_precise_graph_cache: Arc::new(RwLock::new(BTreeMap::new())),
                 repository_response_freshness_cache: Arc::new(RwLock::new(BTreeMap::new())),

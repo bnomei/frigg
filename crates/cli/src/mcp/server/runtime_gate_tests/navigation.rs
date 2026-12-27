@@ -473,6 +473,78 @@ async fn search_structural_invalid_query_returns_recovery_guidance() {
 }
 
 #[test]
+fn concurrent_requests_share_one_symbol_corpus_and_see_later_edits() {
+    let workspace_root = temp_workspace_root("navigation-shared-corpus");
+    fs::create_dir_all(workspace_root.join("src"))
+        .expect("failed to create workspace src directory");
+    for index in 0..64 {
+        fs::write(
+            workspace_root.join(format!("src/file_{index}.rs")),
+            format!("fn before_{index}() {{}}\n").repeat(1 + index % 3),
+        )
+        .expect("failed to write source fixture");
+    }
+    let server = FriggMcpServer::new(
+        FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
+            .expect("workspace root must produce valid config"),
+    );
+    let workspace = server
+        .runtime_state
+        .workspace_registry
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .known_workspaces()
+        .into_iter()
+        .next()
+        .expect("server should register workspace");
+    server
+        .adopt_workspace(&workspace, true)
+        .expect("server should adopt known workspace");
+    let concurrent_corpora = || {
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            let requests = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        server
+                            .collect_repository_symbol_corpora(Some(&workspace.repository_id))
+                            .expect("symbol corpus collection should succeed")
+                            .remove(0)
+                    })
+                })
+                .collect::<Vec<_>>();
+            requests
+                .into_iter()
+                .map(|request| request.join().expect("request should not panic"))
+                .collect::<Vec<_>>()
+        })
+    };
+
+    let first = concurrent_corpora();
+    assert!(
+        first.iter().all(|corpus| Arc::ptr_eq(corpus, &first[0])),
+        "concurrent requests must not each hold their own corpus"
+    );
+
+    fs::write(
+        workspace_root.join("src/file_0.rs"),
+        "fn after_edit_with_another_length() {}\n",
+    )
+    .expect("failed to edit source fixture");
+    for corpus in concurrent_corpora() {
+        assert!(
+            corpus
+                .symbol_indices_by_name
+                .contains_key("after_edit_with_another_length"),
+            "a request that arrives after an edit must see it"
+        );
+    }
+
+    let _ = fs::remove_dir_all(workspace_root);
+}
+
+#[test]
 fn navigation_rejects_line_past_eof_like_read_file_bounds() {
     let workspace_root = temp_workspace_root("navigation-line-past-eof");
     fs::create_dir_all(workspace_root.join("src"))
