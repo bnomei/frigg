@@ -3,17 +3,20 @@
 //! Encodes test-subject and entrypoint-surface links with scored flags, then merges overlay
 //! bonuses into path-witness candidate frontiers during hybrid search.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use crate::domain::{FriggError, FriggResult, PathClass, SourceClass};
 use crate::languages::SymbolLanguage;
 use crate::path_class::classify_repository_path;
 use crate::searcher::lexical_channel::HybridPathWitnessQueryContext;
+use crate::searcher::retrieval_projection::insert_bounded;
 use crate::storage::{
     EntrypointSurfaceProjection, PathRelationProjection, PathSurfaceTermProjection,
     TestSubjectProjection,
 };
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -87,43 +90,92 @@ pub(crate) fn build_test_subject_projection_records(
     paths: &[String],
 ) -> FriggResult<Vec<TestSubjectProjection>> {
     let candidates = paths
-        .iter()
+        .par_iter()
         .map(|path| TestSubjectCandidate::from_path(path))
         .collect::<Vec<_>>();
-    let test_candidates = candidates
+    let tests = candidates
         .iter()
         .filter(|candidate| candidate.is_testish)
         .collect::<Vec<_>>();
-    let subject_candidates = candidates
+    // Sorted by path, so the lower index wins between subjects with equal scores.
+    let mut subjects = candidates
         .iter()
         .filter(|candidate| candidate.is_subjectish)
         .collect::<Vec<_>>();
+    subjects.sort_by(|left, right| left.path.cmp(&right.path));
 
-    let mut by_subject = BTreeMap::<String, Vec<StoredTestSubjectProjection>>::new();
-    for test_candidate in test_candidates {
-        let mut subject_links = subject_candidates
-            .iter()
-            .filter_map(|subject_candidate| {
-                build_test_subject_projection_from_candidates(test_candidate, subject_candidate)
-            })
-            .collect::<Vec<_>>();
-        subject_links.sort_by(test_subject_projection_order);
-        subject_links.truncate(MAX_TEST_SUBJECT_LINKS_PER_TEST);
-
-        for projection in subject_links {
-            by_subject
-                .entry(projection.subject_path.clone())
+    let mut subjects_by_term = HashMap::<&str, Vec<usize>>::new();
+    for (index, subject) in subjects.iter().enumerate() {
+        for term in &subject.subject_terms {
+            subjects_by_term
+                .entry(term.as_str())
                 .or_default()
-                .push(projection);
+                .push(index);
         }
     }
 
-    let mut retained = by_subject
+    // Links stay index pairs until both caps are applied. Most tests share a term with most
+    // subjects, so building a projection per pair would allocate tests x subjects rows.
+    let links_by_test = tests
+        .par_iter()
+        .map_init(
+            || (vec![0usize; subjects.len()], Vec::<usize>::new()),
+            |(shared_term_counts, touched), test| {
+                for &subject in test
+                    .subject_terms
+                    .iter()
+                    .filter_map(|term| subjects_by_term.get(term.as_str()))
+                    .flatten()
+                {
+                    if shared_term_counts[subject] == 0 {
+                        touched.push(subject);
+                    }
+                    shared_term_counts[subject] += 1;
+                }
+                let mut strongest = Vec::new();
+                for subject in touched.drain(..) {
+                    let shared_terms = std::mem::take(&mut shared_term_counts[subject]);
+                    if !test_subject_languages_compatible(test.language, subjects[subject].language)
+                    {
+                        continue;
+                    }
+                    let score = test_subject_score_hint(test, subjects[subject], shared_terms);
+                    insert_bounded(
+                        &mut strongest,
+                        (Reverse(score), subject),
+                        MAX_TEST_SUBJECT_LINKS_PER_TEST,
+                    );
+                }
+                strongest
+            },
+        )
+        .collect::<Vec<_>>();
+
+    let mut links_by_subject = BTreeMap::<&str, Vec<_>>::new();
+    for (test, links) in tests.iter().zip(links_by_test) {
+        for (score, subject) in links {
+            insert_bounded(
+                links_by_subject
+                    .entry(subjects[subject].path.as_str())
+                    .or_default(),
+                (score, test.path.as_str(), subject),
+                MAX_TEST_SUBJECT_LINKS_PER_SUBJECT,
+            );
+        }
+    }
+
+    let tests_by_path = tests
+        .iter()
+        .map(|test| (test.path.as_str(), *test))
+        .collect::<HashMap<_, _>>();
+    let mut retained = links_by_subject
         .into_values()
-        .flat_map(|mut projections| {
-            projections.sort_by(test_subject_projection_order);
-            projections.truncate(MAX_TEST_SUBJECT_LINKS_PER_SUBJECT);
-            projections
+        .flatten()
+        .filter_map(|(_, test_path, subject)| {
+            build_test_subject_projection_from_candidates(
+                tests_by_path[test_path],
+                subjects[subject],
+            )
         })
         .collect::<Vec<_>>();
     retained.sort_by(test_subject_projection_order);
@@ -891,11 +943,7 @@ fn build_test_subject_projection_from_candidates(
         test_candidate.language == subject_candidate.language && test_candidate.language.is_some();
     let runtime_subject = subject_candidate.path_class == PathClass::Runtime;
     let support_subject = subject_candidate.path_class == PathClass::Support;
-    let score_hint = shared_terms.len().saturating_mul(10)
-        + usize::from(exact_stem_match).saturating_mul(6)
-        + usize::from(same_language).saturating_mul(3)
-        + usize::from(runtime_subject).saturating_mul(2)
-        + usize::from(support_subject);
+    let score_hint = test_subject_score_hint(test_candidate, subject_candidate, shared_terms.len());
 
     Some(StoredTestSubjectProjection {
         test_path: test_candidate.path.clone(),
@@ -909,6 +957,21 @@ fn build_test_subject_projection_from_candidates(
             support_subject,
         },
     })
+}
+
+fn test_subject_score_hint(
+    test: &TestSubjectCandidate,
+    subject: &TestSubjectCandidate,
+    shared_terms: usize,
+) -> usize {
+    let exact_stem_match =
+        test.file_stem_subject == subject.file_stem_subject && !test.file_stem_subject.is_empty();
+    let same_language = test.language == subject.language && test.language.is_some();
+    shared_terms.saturating_mul(10)
+        + usize::from(exact_stem_match).saturating_mul(6)
+        + usize::from(same_language).saturating_mul(3)
+        + usize::from(subject.path_class == PathClass::Runtime).saturating_mul(2)
+        + usize::from(subject.path_class == PathClass::Support)
 }
 
 fn test_subject_projection_order(

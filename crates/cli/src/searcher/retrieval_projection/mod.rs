@@ -59,6 +59,17 @@ pub(crate) fn required_retrieval_projection_versions() -> [(&'static str, i64); 
     ]
 }
 
+/// Inserts into an ascending list that keeps only its `limit` smallest distinct values.
+pub(crate) fn insert_bounded<T: Ord>(kept: &mut Vec<T>, value: T, limit: usize) {
+    if kept.len() == limit && kept.last().is_some_and(|largest| *largest <= value) {
+        return;
+    }
+    if let Err(position) = kept.binary_search(&value) {
+        kept.insert(position, value);
+        kept.truncate(limit);
+    }
+}
+
 pub(crate) use ast::augment_path_relation_projection_records_with_ast_relation_evidence;
 pub(crate) use builders::{
     build_path_anchor_sketch_projection_records, build_path_relation_projection_records,

@@ -632,6 +632,72 @@ fn index_materializes_retrieval_projection_heads_with_scip_inputs() -> FriggResu
 }
 
 #[test]
+fn index_keeps_six_strongest_test_subject_links_with_ties_in_path_order() -> FriggResult<()> {
+    let db_path = temp_db_path("index-test-subject-link-caps");
+    let workspace_root = temp_workspace_root("index-test-subject-link-caps");
+    prepare_workspace(
+        &workspace_root,
+        &[
+            "src/gadget.rs",
+            "src/widget_a.rs",
+            "src/widget_b.rs",
+            "src/widget_c.rs",
+            "src/widget_d.rs",
+            "src/widget_e.rs",
+            "src/widget_f.rs",
+            "src/widget_g.rs",
+            "src/z/widget.rs",
+            "tests/gadget_a_test.rs",
+            "tests/gadget_b_test.rs",
+            "tests/gadget_c_test.rs",
+            "tests/gadget_d_test.rs",
+            "tests/gadget_e_test.rs",
+            "tests/gadget_f_test.rs",
+            "tests/gadget_g_test.rs",
+            "tests/widget_test.rs",
+        ]
+        .map(|path| (path, "fn fixture() {}\n")),
+    )?;
+    let summary = index_repository_with_runtime_config(
+        "repo-001",
+        &workspace_root,
+        &db_path,
+        IndexMode::Full,
+        &SemanticRuntimeConfig::default(),
+        &SemanticRuntimeCredentials::default(),
+    )?;
+
+    let links = Storage::new(&db_path)
+        .load_test_subject_projections_for_repository_snapshot("repo-001", &summary.snapshot_id)?
+        .into_iter()
+        .map(|link| (link.test_path, link.subject_path))
+        .collect::<Vec<_>>();
+    // `src/z/widget.rs` sorts last but matches the test's stem, so it displaces a tied subject.
+    assert_eq!(
+        links,
+        [
+            ("tests/gadget_a_test.rs", "src/gadget.rs"),
+            ("tests/gadget_b_test.rs", "src/gadget.rs"),
+            ("tests/gadget_c_test.rs", "src/gadget.rs"),
+            ("tests/gadget_d_test.rs", "src/gadget.rs"),
+            ("tests/gadget_e_test.rs", "src/gadget.rs"),
+            ("tests/gadget_f_test.rs", "src/gadget.rs"),
+            ("tests/widget_test.rs", "src/widget_a.rs"),
+            ("tests/widget_test.rs", "src/widget_b.rs"),
+            ("tests/widget_test.rs", "src/widget_c.rs"),
+            ("tests/widget_test.rs", "src/widget_d.rs"),
+            ("tests/widget_test.rs", "src/widget_e.rs"),
+            ("tests/widget_test.rs", "src/z/widget.rs"),
+        ]
+        .map(|(test, subject)| (test.to_owned(), subject.to_owned()))
+    );
+
+    cleanup_workspace(&workspace_root);
+    cleanup_db(&db_path);
+    Ok(())
+}
+
+#[test]
 fn index_changed_only_repairs_missing_retrieval_projection_family_on_reused_snapshot()
 -> FriggResult<()> {
     let db_path = temp_db_path("index-repairs-missing-retrieval-projection-family");
