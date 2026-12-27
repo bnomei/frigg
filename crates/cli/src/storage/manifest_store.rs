@@ -252,7 +252,8 @@ fn upsert_manifest_on_connection(
         INSERT INTO snapshot (snapshot_id, repository_id, kind, revision, created_at)
         VALUES (?1, ?2, 'manifest', NULL, STRFTIME('%Y-%m-%dT%H:%M:%fZ', 'now'))
         ON CONFLICT(snapshot_id) DO UPDATE SET
-            repository_id = excluded.repository_id
+            repository_id = excluded.repository_id,
+            created_at = excluded.created_at
         "#,
         [snapshot_id, repository_id],
     )

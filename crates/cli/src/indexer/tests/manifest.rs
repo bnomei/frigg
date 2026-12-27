@@ -1106,6 +1106,38 @@ fn incremental_roundtrip_changed_only_reports_zero_for_unchanged_workspace() -> 
 }
 
 #[test]
+fn changed_only_index_returns_to_the_snapshot_of_an_earlier_file_state() -> FriggResult<()> {
+    let db_path = temp_db_path("index-returns-to-earlier-state");
+    let workspace_root = temp_workspace_root("index-returns-to-earlier-state");
+    prepare_workspace(&workspace_root, &[("src/lib.rs", "pub struct User;\n")])?;
+    let index = || {
+        index_repository_without_semantic(
+            "repo-001",
+            &workspace_root,
+            &db_path,
+            IndexMode::ChangedOnly,
+        )
+    };
+
+    let original = index()?.snapshot_id;
+    let scratch_file = workspace_root.join("src/scratch.rs");
+    fs::write(&scratch_file, "pub struct Scratch;\n").map_err(FriggError::Io)?;
+    assert_ne!(index()?.snapshot_id, original);
+    fs::remove_file(&scratch_file).map_err(FriggError::Io)?;
+    assert_eq!(index()?.snapshot_id, original);
+
+    // The snapshot id depends only on the files, so the earlier snapshot is the newest again.
+    let newest = Storage::new(&db_path).load_latest_manifest_for_repository("repo-001")?;
+    assert_eq!(newest.map(|snapshot| snapshot.snapshot_id), Some(original));
+    let unchanged = index()?;
+    assert_eq!((unchanged.files_changed, unchanged.files_deleted), (0, 0));
+
+    cleanup_workspace(&workspace_root);
+    cleanup_db(&db_path);
+    Ok(())
+}
+
+#[test]
 fn incremental_roundtrip_changed_only_detects_modified_added_and_deleted_files() -> FriggResult<()>
 {
     let db_path = temp_db_path("incremental-changed-db");
