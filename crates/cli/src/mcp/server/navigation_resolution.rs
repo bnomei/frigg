@@ -554,6 +554,32 @@ impl FriggMcpServer {
         })
     }
 
+    /// Blood symbols that a dotted query such as `View.spring` names, best fit first.
+    pub(in crate::mcp::server) fn ranked_blood_matches(
+        corpus: &RepositorySymbolCorpus,
+        query: &str,
+        path_class_filter: Option<SearchSymbolPathClass>,
+        path_regex: Option<&regex::Regex>,
+    ) -> Vec<RankedSymbolMatch> {
+        blood_symbols_named(
+            query,
+            &corpus.symbols,
+            &corpus.symbol_indices_by_lower_name,
+            &corpus.canonical_symbol_name_by_stable_id,
+        )
+        .into_iter()
+        .filter_map(|(symbol_index, name_match)| {
+            Self::build_ranked_symbol_match(
+                corpus,
+                symbol_index,
+                name_match as u8,
+                path_class_filter,
+                path_regex,
+            )
+        })
+        .collect()
+    }
+
     pub(in crate::mcp::server) fn sort_ranked_symbol_matches(
         ranked_matches: &mut [RankedSymbolMatch],
     ) {

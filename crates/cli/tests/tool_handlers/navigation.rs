@@ -5466,6 +5466,42 @@ async fn blood_navigation_follows_dotted_names_without_imports() {
     let server = server_for_workspace_root(&workspace_root).await;
     let repository_id = Some("repo-001".to_owned());
 
+    // The type of a method can be declared in another file of its namespace.
+    let found = server
+        .search_symbol(Parameters(SearchSymbolParams {
+            query: "Line.discount".to_owned(),
+            repository_id: repository_id.clone(),
+            path_class: None,
+            path_regex: None,
+            limit: Some(20),
+            continuation: None,
+            response_mode: Some(ResponseMode::Full),
+        }))
+        .await
+        .expect("search_symbol should resolve a dotted Blood name")
+        .0;
+    let found = found
+        .matches
+        .iter()
+        .map(|matched| {
+            (
+                matched.path.as_str(),
+                matched.line,
+                matched.container.as_deref(),
+                matched.signature.as_deref(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        found,
+        [(
+            "shop/stores.blood",
+            9,
+            Some("Line"),
+            Some("shop.cart.Line.discount")
+        )]
+    );
+
     // Both calls end in `new`. The path in front of it decides which one is meant.
     for (line, column, expected) in [
         (3, 55, ("shop/cart.blood", 6)),

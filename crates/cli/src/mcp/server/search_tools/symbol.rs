@@ -134,6 +134,12 @@ impl FriggMcpServer {
                                 Some(json!({ "operation": "search_symbol" })),
                             ));
                         }
+                        ranked_matches.extend(Self::ranked_blood_matches(
+                            corpus,
+                            &query,
+                            path_class_filter,
+                            path_regex.as_ref(),
+                        ));
                         if query_looks_canonical {
                             if let Some(symbol_indices) =
                                 corpus.symbol_indices_by_canonical_name.get(&query)
