@@ -44,13 +44,17 @@ pub(crate) fn extract_symbols_and_tree(
         collect_blade_symbols_from_source(path, source, &mut symbols);
         None
     } else {
-        let mut parser = parser_for_path(language, path)?;
-        let tree = parser.parse(source, None).ok_or_else(|| {
-            FriggError::Internal(format!(
-                "failed to parse source for symbol extraction: {}",
-                path.display()
-            ))
-        })?;
+        let tree = if language == SymbolLanguage::Blood {
+            parse_blood_declarations(source)?
+        } else {
+            let mut parser = parser_for_path(language, path)?;
+            parser.parse(source, None).ok_or_else(|| {
+                FriggError::Internal(format!(
+                    "failed to parse source for symbol extraction: {}",
+                    path.display()
+                ))
+            })?
+        };
         collect_symbols_from_tree(language, path, source, &tree, &mut symbols);
         Some(tree)
     };

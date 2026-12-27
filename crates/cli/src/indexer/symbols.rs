@@ -11,7 +11,8 @@ use crate::domain::{FriggError, FriggResult};
 use crate::graph::{HeuristicConfidence, SymbolGraph, SymbolNode};
 use crate::languages::{
     SymbolLanguage, blood_declarations, blood_mention_can_mean, blood_namespace_at,
-    collect_blade_symbols_from_source, is_blood_path, parser_for_path, symbol_from_node,
+    collect_blade_symbols_from_source, is_blood_path, parse_blood_declarations, parser_for_path,
+    symbol_from_node,
 };
 use blake3::Hasher;
 use serde::{Deserialize, Serialize};

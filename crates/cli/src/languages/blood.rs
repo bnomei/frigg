@@ -3,6 +3,8 @@
 //! Blood has no imports. A `namespace` line applies until the next one, and a method is declared
 //! outside its type as `fn Type.name`, so neither can be read from how the syntax tree nests.
 
+mod skeleton;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
@@ -12,6 +14,8 @@ use crate::indexer::{SourceSpan, SymbolDefinition, SymbolKind, source_span};
 
 use super::registry::{SymbolLanguage, node_field_text};
 use super::rust::ImplementationMatchCandidate;
+
+pub(crate) use skeleton::parse_blood_declarations;
 
 pub(crate) fn is_blood_path(path: &Path) -> bool {
     path.extension()
