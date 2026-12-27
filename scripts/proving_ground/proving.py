@@ -167,6 +167,7 @@ def compare_directories(old_dir: pathlib.Path, new_dir: pathlib.Path, show_drift
         print(f"no recordings in {old_dir}", file=sys.stderr)
         return 2
     totals = collections.Counter()
+    shorter: list[str] = []
     table = collections.defaultdict(collections.Counter)
     for name, path in old_files.items():
         old = golden.load(path)
@@ -187,6 +188,7 @@ def compare_directories(old_dir: pathlib.Path, new_dir: pathlib.Path, show_drift
         totals["corpora"] += 1
         hits_old, questions = golden.showcase_hits(old)
         hits_new, _ = golden.showcase_hits(new)
+        shorter += [f"{slug}  {line}" for line in golden.shortened(old, new)]
         totals["questions"] += questions
         totals["hits_old"] += hits_old
         totals["hits_new"] += hits_new
@@ -270,6 +272,9 @@ def compare_directories(old_dir: pathlib.Path, new_dir: pathlib.Path, show_drift
         f"{totals['hits_old']}/{totals['questions']} before, "
         f"{totals['hits_new']}/{totals['questions']} after."
     )
+    if shorter:
+        print("Hybrid answers with fewer files, although the old answer had filled its limit:")
+        print(*(f"    {line}" for line in shorter), sep="\n")
     if totals["unstable_old"]:
         print(f"The old recording contradicts itself on {totals['unstable_old']} repeated answers.")
     if totals["accepted"]:

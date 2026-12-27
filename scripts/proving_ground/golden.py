@@ -52,6 +52,8 @@ ROW_IDENTITY = (
     "anchor_capture_name",
 )
 CONCURRENT_SESSIONS = 6
+# What Frigg returns at most when a question names no limit.
+DEFAULT_LIMIT = 200
 # A large repository gets a new server once the old one holds a quarter of the memory.
 SERVER_LIMIT_KB = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 4096
 # Frigg scans this many nearest chunks, then filters them and sorts by distance and chunk id. Only
@@ -596,6 +598,23 @@ def _diff_rows(old, new, where, entry, diagnostic) -> list[dict]:
 def _short(value) -> str:
     text = json.dumps(value, ensure_ascii=False, sort_keys=True)
     return text if len(text) <= 240 else f"{text[:237]}..."
+
+
+def shortened(old: dict, new: dict) -> list[str]:
+    """List hybrid answers that lost files although the old one had filled its limit.
+
+    The old answer proves that enough files match, so the search must have dropped some of them.
+    """
+    found = []
+    for name, before in sorted(old["answers"].items()):
+        after = new["answers"].get(name)
+        if before["tool"] != "search_hybrid" or after is None or timed_out(after["pages"]):
+            continue
+        rows, kept = ([row["path"] for row in answer["pages"][0].get("matches") or []]
+                      for answer in (before, after))
+        if len(rows) >= before["args"].get("limit", DEFAULT_LIMIT) and len(set(kept)) < len(set(rows)):
+            found.append(f"{name}  {len(set(rows))} -> {len(set(kept))} files")
+    return found
 
 
 def showcase_hits(recording: dict) -> tuple[int, int]:

@@ -59,6 +59,9 @@ An answer that changed on purpose is listed in `accepted.json` with its reason, 
 place and detail of every difference as `compare` prints them. It passes only when it differs in
 exactly that way. Add an entry only when the owner of the change confirms it.
 
+After the totals, the comparison lists hybrid answers that return fewer files although the old answer
+had filled its limit. It lists them even when the change is in `accepted.json`.
+
 Excluded: result handles, match ids, continuation tokens, snapshot ids, durations, modification
 times and cache budgets. Stage counters are reported as drift.
 
