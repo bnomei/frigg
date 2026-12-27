@@ -50,7 +50,7 @@ pub(crate) struct RepositorySymbolCorpus {
 }
 
 impl RepositorySymbolCorpus {
-    /// Conservative heap estimate used when enforcing runtime cache budgets.
+    /// Heap estimate used when enforcing the symbol corpus cache budget.
     pub(crate) fn estimated_heap_bytes(&self) -> usize {
         size_of::<Self>()
             + self.repository_id.len()
@@ -74,6 +74,11 @@ impl RepositorySymbolCorpus {
     }
 }
 
+/// Heap bytes one map entry takes in B-tree nodes, which are about two thirds full on average.
+const fn map_slot_bytes<K, V>() -> usize {
+    size_of::<(K, V)>() * 3 / 2
+}
+
 fn path_bytes(path: &Path) -> usize {
     size_of::<PathBuf>() + path.as_os_str().to_string_lossy().len()
 }
@@ -91,17 +96,23 @@ fn symbol_vec_bytes(symbols: &[SymbolDefinition]) -> usize {
 }
 
 fn string_vec_map_bytes(map: &BTreeMap<String, Vec<usize>>) -> usize {
-    map.iter()
-        .map(|(key, values)| key.len() + values.capacity() * size_of::<usize>())
-        .sum()
+    map.len() * map_slot_bytes::<String, Vec<usize>>()
+        + map
+            .iter()
+            .map(|(key, values)| key.len() + values.capacity() * size_of::<usize>())
+            .sum::<usize>()
 }
 
 fn string_usize_map_bytes(map: &BTreeMap<String, usize>) -> usize {
-    map.keys().map(|key| key.len() + size_of::<usize>()).sum()
+    map.len() * map_slot_bytes::<String, usize>() + map.keys().map(String::len).sum::<usize>()
 }
 
 fn string_string_map_bytes(map: &BTreeMap<String, String>) -> usize {
-    map.iter().map(|(key, value)| key.len() + value.len()).sum()
+    map.len() * map_slot_bytes::<String, String>()
+        + map
+            .iter()
+            .map(|(key, value)| key.len() + value.len())
+            .sum::<usize>()
 }
 
 fn optional_string_bytes(value: &Option<String>) -> usize {
@@ -121,9 +132,11 @@ fn rust_implementation_fact_vec_bytes(facts: &[RustImplementationFact]) -> usize
 }
 
 fn php_evidence_map_bytes(map: &BTreeMap<String, PhpSourceEvidence>) -> usize {
-    map.iter()
-        .map(|(path, evidence)| path.len() + php_evidence_bytes(evidence))
-        .sum()
+    map.len() * map_slot_bytes::<String, PhpSourceEvidence>()
+        + map
+            .iter()
+            .map(|(path, evidence)| path.len() + php_evidence_bytes(evidence))
+            .sum::<usize>()
 }
 
 fn php_evidence_bytes(evidence: &PhpSourceEvidence) -> usize {
@@ -159,9 +172,11 @@ fn php_evidence_bytes(evidence: &PhpSourceEvidence) -> usize {
 }
 
 fn blade_evidence_map_bytes(map: &BTreeMap<String, BladeSourceEvidence>) -> usize {
-    map.iter()
-        .map(|(path, evidence)| path.len() + blade_evidence_bytes(evidence))
-        .sum()
+    map.len() * map_slot_bytes::<String, BladeSourceEvidence>()
+        + map
+            .iter()
+            .map(|(path, evidence)| path.len() + blade_evidence_bytes(evidence))
+            .sum::<usize>()
 }
 
 fn blade_evidence_bytes(evidence: &BladeSourceEvidence) -> usize {

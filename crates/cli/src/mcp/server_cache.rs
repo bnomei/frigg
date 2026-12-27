@@ -2,6 +2,7 @@
 //!
 //! The hot-path caches here are process-wide but explicitly budgeted.
 
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io;
@@ -21,6 +22,87 @@ use crate::mcp::types::{
     ExploreAnchor, ExploreCursor, ExploreLineWindow, ResultUnit, WorkspacePreciseGenerationSummary,
     WorkspacePreciseGeneratorState,
 };
+
+/// Byte-bounded cache that evicts the least recently used entry first.
+///
+/// The newest entry always stays, even when it exceeds the budget alone: dropping it would make
+/// every request rebuild the most expensive value. Peak size is therefore the larger of the budget
+/// and the biggest single entry.
+#[derive(Debug)]
+pub(crate) struct ByteLruCache<K, V> {
+    entries: BTreeMap<K, ByteLruEntry<V>>,
+    max_bytes: usize,
+    clock: u64,
+}
+
+#[derive(Debug)]
+struct ByteLruEntry<V> {
+    value: V,
+    bytes: usize,
+    last_used: u64,
+}
+
+impl<K: Ord + Clone, V: Clone> ByteLruCache<K, V> {
+    pub(crate) fn new(max_bytes: usize) -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            max_bytes,
+            clock: 0,
+        }
+    }
+
+    /// Returns the cached value and marks it as the most recently used.
+    pub(crate) fn get<Q>(&mut self, key: &Q) -> Option<V>
+    where
+        K: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        self.clock += 1;
+        let entry = self.entries.get_mut(key)?;
+        entry.last_used = self.clock;
+        Some(entry.value.clone())
+    }
+
+    /// Stores a value with its estimated heap size and evicts older entries over the budget.
+    pub(crate) fn insert(&mut self, key: K, value: V, bytes: usize) {
+        self.clock += 1;
+        let last_used = self.clock;
+        self.entries.insert(
+            key,
+            ByteLruEntry {
+                value,
+                bytes,
+                last_used,
+            },
+        );
+        while self.entries.len() > 1 && self.total_bytes() > self.max_bytes {
+            let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+    }
+
+    /// Keeps only the entries whose key satisfies `keep`.
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) {
+        self.entries.retain(|key, _| keep(key));
+    }
+
+    /// Estimated heap bytes of all cached values.
+    pub(crate) fn total_bytes(&self) -> usize {
+        self.entries.values().map(|entry| entry.bytes).sum()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &K> {
+        self.entries.keys()
+    }
+}
 
 /// Named runtime cache family governed by budget, freshness, and reuse policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -698,10 +780,35 @@ impl FileContentSnapshot {
 #[cfg(test)]
 mod tests {
     use super::{
-        ExploreCursor, ExploreMatcher, ExploreScopeRequest, FileContentSnapshot,
+        ByteLruCache, ExploreCursor, ExploreMatcher, ExploreScopeRequest, FileContentSnapshot,
         RuntimeCacheFamily, RuntimeCacheFreshnessContract, RuntimeCacheRegistry,
         RuntimeCacheResidency, RuntimeCacheReuseClass,
     };
+
+    #[test]
+    fn byte_lru_cache_evicts_least_recently_used_entries_over_budget() {
+        let mut cache = ByteLruCache::new(100);
+        cache.insert("a", 1, 40);
+        cache.insert("b", 2, 40);
+        assert_eq!(cache.get("a"), Some(1), "reading a makes b the oldest");
+        cache.insert("c", 3, 40);
+
+        assert_eq!(cache.get("b"), None, "b was used least recently");
+        assert_eq!(cache.get("a"), Some(1));
+        assert_eq!(cache.get("c"), Some(3));
+        assert_eq!(cache.total_bytes(), 80);
+
+        cache.insert("a", 4, 10);
+        assert_eq!(cache.total_bytes(), 50, "a replaced entry counts once");
+
+        cache.insert("huge", 5, 500);
+        assert_eq!(
+            cache.get("huge"),
+            Some(5),
+            "a value over the budget stays, or every request would rebuild it"
+        );
+        assert_eq!(cache.keys().count(), 1);
+    }
 
     #[test]
     fn runtime_cache_registry_defines_budgets_for_cross_request_families() {

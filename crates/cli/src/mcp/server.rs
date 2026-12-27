@@ -91,12 +91,13 @@ use crate::mcp::guidance::{
     read_policy_resource,
 };
 use crate::mcp::server_cache::{
-    CachedHeuristicReferences, CachedPreciseGeneratorProbe, CachedRepositoryResponseFreshness,
-    CachedWorkspacePreciseGeneration, FileContentSnapshot, HeuristicReferenceCacheKey,
-    PreciseGeneratorProbeCacheKey, RepositoryFreshnessCacheScope, RepositoryResponseCacheFreshness,
-    RepositoryResponseCacheFreshnessMode, RepositoryResponseFreshnessCacheKey, RuntimeCacheBudget,
-    RuntimeCacheEvent, RuntimeCacheFamily, RuntimeCacheRegistry, RuntimeCacheTelemetry,
-    SessionResultHandleCache, SessionResultHandleEntry, WorkspaceSemanticRefreshPlan,
+    ByteLruCache, CachedHeuristicReferences, CachedPreciseGeneratorProbe,
+    CachedRepositoryResponseFreshness, CachedWorkspacePreciseGeneration, FileContentSnapshot,
+    HeuristicReferenceCacheKey, PreciseGeneratorProbeCacheKey, RepositoryFreshnessCacheScope,
+    RepositoryResponseCacheFreshness, RepositoryResponseCacheFreshnessMode,
+    RepositoryResponseFreshnessCacheKey, RuntimeCacheBudget, RuntimeCacheEvent, RuntimeCacheFamily,
+    RuntimeCacheRegistry, RuntimeCacheTelemetry, SessionResultHandleCache,
+    SessionResultHandleEntry, WorkspaceSemanticRefreshPlan,
 };
 use crate::mcp::server_state::{
     CachedPreciseGraph, DeterministicSignatureHasher, DisambiguationRequiredSymbolTarget,
@@ -431,7 +432,8 @@ struct WorkspaceAttachSessionState {
 
 #[derive(Clone)]
 struct FriggMcpCacheState {
-    symbol_corpus_cache: Arc<RwLock<BTreeMap<SymbolCorpusCacheKey, Arc<RepositorySymbolCorpus>>>>,
+    symbol_corpus_cache:
+        Arc<RwLock<ByteLruCache<SymbolCorpusCacheKey, Arc<RepositorySymbolCorpus>>>>,
     symbol_corpus_cache_epoch: Arc<AtomicU64>,
     precise_graph_cache: Arc<RwLock<BTreeMap<PreciseGraphCacheKey, Arc<CachedPreciseGraph>>>>,
     latest_precise_graph_cache: Arc<RwLock<BTreeMap<String, Arc<CachedPreciseGraph>>>>,
@@ -483,6 +485,7 @@ impl FriggMcpServer {
     const WORKSPACE_INDEX_RESPONSE_PATH_LIMIT: usize = 50;
     const SEARCH_STRUCTURAL_MAX_QUERY_CHARS: usize = 4_096;
     const PROVENANCE_MATCH_SAMPLE_LIMIT: usize = 4;
+    const SYMBOL_CORPUS_CACHE_MAX_BYTES: usize = 256 * 1024 * 1024;
     const REPOSITORY_RESPONSE_FRESHNESS_CACHE_MAX_ENTRIES: usize = 64;
     const PRECISE_GENERATOR_PROBE_CACHE_TTL: Duration = Duration::from_secs(30);
     const PRECISE_GENERATOR_PROBE_CACHE_MAX_ENTRIES: usize = 128;
@@ -582,7 +585,9 @@ impl FriggMcpServer {
                 session_result_handle_caches,
             ),
             cache_state: FriggMcpCacheState {
-                symbol_corpus_cache: Arc::new(RwLock::new(BTreeMap::new())),
+                symbol_corpus_cache: Arc::new(RwLock::new(ByteLruCache::new(
+                    Self::SYMBOL_CORPUS_CACHE_MAX_BYTES,
+                ))),
                 symbol_corpus_cache_epoch: Arc::new(AtomicU64::new(0)),
                 precise_graph_cache: Arc::new(RwLock::new(BTreeMap::new())),
                 latest_precise_graph_cache: Arc::new(RwLock::new(BTreeMap::new())),
