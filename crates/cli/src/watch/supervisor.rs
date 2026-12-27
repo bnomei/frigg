@@ -534,7 +534,10 @@ pub fn maybe_start_watch_runtime_with_reporter(
     let queue_snapshots = Arc::new(RwLock::new(BTreeMap::new()));
     let (command_tx, command_rx) = mpsc::unbounded_channel();
     let callback_tx = command_tx.clone();
+    // Linux reports every file open, including Frigg's own reads while it indexes or answers a
+    // query. Those events must not reach the unbounded command queue, where they would pile up.
     let watcher = notify::recommended_watcher(move |result: notify::Result<Event>| match result {
+        Ok(event) if !event_kind_is_relevant(&event.kind) => {}
         Ok(event) => {
             let _ = callback_tx.send(SupervisorCommand::Event(event));
         }
@@ -719,7 +722,10 @@ async fn run_supervisor(
                         }
                     }
                 }
-                publish_scheduler_queue_snapshots(&scheduler, &queue_snapshots);
+                // Counting dirty paths visits all of them, so a burst publishes once at its end.
+                if command_rx.is_empty() {
+                    publish_scheduler_queue_snapshots(&scheduler, &queue_snapshots);
+                }
             }
             _ = ticker.tick() => {}
         }
@@ -1082,10 +1088,6 @@ fn handle_notify_event(
     debounce: Duration,
     reporter: &Option<WatchEventReporter>,
 ) {
-    if !event_kind_is_relevant(&event.kind) {
-        return;
-    }
-
     let mut dirty_paths_by_repo: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for path in event.paths {
         let repository = {

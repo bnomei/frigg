@@ -579,9 +579,9 @@ impl WatchSchedulerState {
             });
         }
         let mut unique_dirty = BTreeSet::new();
-        unique_dirty.extend(state.dirty_path_hints.iter().cloned());
-        unique_dirty.extend(state.manifest_fast_inflight_paths.iter().cloned());
-        unique_dirty.extend(state.semantic_followup_paths.iter().cloned());
+        unique_dirty.extend(&state.dirty_path_hints);
+        unique_dirty.extend(&state.manifest_fast_inflight_paths);
+        unique_dirty.extend(&state.semantic_followup_paths);
         Some(WatchRepositoryQueueSnapshot {
             manifest_fast_pending: state.manifest_fast.pending,
             semantic_followup_pending: state.semantic_followup.pending,
