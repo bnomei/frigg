@@ -5,7 +5,7 @@
 //! This module only validates advisory follow-ups before they leave the server. It deliberately
 //! does not dispatch tools, replay origins, or mutate the registered router.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use rmcp::handler::server::router::tool::ToolRouter;
 use tracing::warn;
@@ -46,11 +46,11 @@ pub(super) fn validate_next_actions_for_router(
 ) -> Vec<NextAction> {
     let actions = actions.into_iter().collect::<Vec<_>>();
     let input_count = actions.len();
-    let mut validators = HashMap::new();
     let retained = actions
         .into_iter()
         .filter(|action| {
-            target_validates_against_live_schema(router, &action.target, &mut validators)
+            router.get(action.target.tool_name()).is_some()
+                && target_satisfies_schema(&action.target)
                 && target_has_required_fields(&action.target)
         })
         .collect::<Vec<_>>();
@@ -67,27 +67,43 @@ pub(super) fn validate_next_actions_for_router(
     normalized
 }
 
-fn target_validates_against_live_schema(
-    router: &ToolRouter<FriggMcpServer>,
-    target: &NextActionTarget,
-    validators: &mut HashMap<&'static str, Option<jsonschema::Validator>>,
-) -> bool {
-    let tool_name = target.tool_name();
-    let validator = validators.entry(tool_name).or_insert_with(|| {
-        let tool = router.get(tool_name)?;
-        let schema = serde_json::Value::Object(tool.input_schema.as_ref().clone());
-        jsonschema::validator_for(&schema).ok()
-    });
-    let Some(validator) = validator.as_ref() else {
-        return false;
+/// Checks the rules of the tool input schemas that a typed target can still break. The types
+/// guarantee every other rule.
+fn target_satisfies_schema(target: &NextActionTarget) -> bool {
+    let identity = match target {
+        NextActionTarget::ReadMatch(params) => {
+            return params
+                .origin
+                .as_ref()
+                .is_none_or(|origin| target_satisfies_schema(&origin.0.as_next_action_target()));
+        }
+        NextActionTarget::ImpactBundle(params) => {
+            if params.target.is_some() != params.symbol.is_empty() {
+                return false;
+            }
+            &params.target
+        }
+        NextActionTarget::FindReferences(params) => &params.target,
+        NextActionTarget::GoToDefinition(params) => &params.target,
+        NextActionTarget::FindDeclarations(params) => &params.target,
+        NextActionTarget::FindImplementations(params) => &params.target,
+        NextActionTarget::IncomingCalls(params) => &params.target,
+        NextActionTarget::OutgoingCalls(params) => &params.target,
+        NextActionTarget::DocumentSymbols(params) => &params.target,
+        NextActionTarget::Workspace(_)
+        | NextActionTarget::ListFiles(_)
+        | NextActionTarget::ReadFile(_)
+        | NextActionTarget::Explore(_)
+        | NextActionTarget::SearchText(_)
+        | NextActionTarget::SearchHybrid(_)
+        | NextActionTarget::SearchSymbol(_)
+        | NextActionTarget::SearchBatch(_)
+        | NextActionTarget::InspectSyntaxTree(_)
+        | NextActionTarget::SearchStructural(_) => return true,
     };
-    let Ok(serialized) = serde_json::to_value(target) else {
-        return false;
-    };
-    let Some(arguments) = serialized.get("arguments") else {
-        return false;
-    };
-    validator.validate(arguments).is_ok()
+    identity
+        .as_ref()
+        .is_none_or(|identity| identity.validate().is_ok())
 }
 
 fn target_has_required_fields(target: &NextActionTarget) -> bool {
@@ -335,7 +351,7 @@ mod tests {
         );
         assert!(
             retained.is_empty(),
-            "live target schema must contribute minLength validation"
+            "empty identity fields must be rejected"
         );
     }
 
