@@ -99,6 +99,27 @@ impl Storage {
         })
     }
 
+    /// Loads the key of the SCIP files that a snapshot's projections were built from.
+    pub(crate) fn load_projection_scip_key(
+        &self,
+        repository_id: &str,
+        snapshot_id: &str,
+    ) -> FriggResult<Option<String>> {
+        self.open_current_schema_connection()?
+            .query_row(
+                "SELECT scip_key FROM retrieval_projection_head
+                 WHERE repository_id = ?1 AND snapshot_id = ?2 LIMIT 1",
+                (repository_id, snapshot_id),
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|err| {
+                FriggError::Internal(format!(
+                    "failed to load the SCIP key of the projections for repository '{repository_id}' snapshot '{snapshot_id}': {err}"
+                ))
+            })
+    }
+
     /// Lists required projection families that have no head row for the snapshot.
     pub fn missing_retrieval_projection_families_for_repository_snapshot(
         &self,

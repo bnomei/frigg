@@ -2335,6 +2335,19 @@ printf '\172\002%02d' "$(($(wc -c < "$0.runs")))"
                 "storing the rows must not start a generator"
             );
         }
+
+        // Another process rebuilds the rows of the same snapshot, which this server is not told.
+        fs::remove_file(workspace.root.join(".frigg/scip/rust.scip"))
+            .expect("generated artifact should be removable");
+        let rebuilt = crate::indexer::index_repository(
+            &workspace.runtime_repository_id,
+            &workspace.root,
+            &workspace.db_path,
+            IndexMode::ChangedOnly,
+        )
+        .expect("workspace should index again");
+        assert_eq!(rebuilt.snapshot_id, snapshot_id);
+        assert!(scip_relations().is_empty());
     });
 
     let _ = fs::remove_dir_all(workspace_root);

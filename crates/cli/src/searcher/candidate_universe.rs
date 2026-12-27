@@ -268,6 +268,13 @@ impl TextSearcher {
         else {
             return Ok(None);
         };
+        // Without a readable key the cached rows stay, which is better than failing the search.
+        if let Ok(Some(scip_key)) =
+            storage.load_projection_scip_key(repository_id, &validated_snapshot.snapshot_id)
+        {
+            self.projection_store_service
+                .observe_scip_key(repository_id, scip_key);
+        }
         let freshness_validation_elapsed_us = elapsed_us(freshness_started_at);
         let candidate_intake_started_at = Instant::now();
         let root_is_dirty = self
