@@ -14,6 +14,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   out of the watch queue, and on Linux with glibc freed memory goes back to the system.
 - `frigg index --changed` and the watcher parse only the files whose content changed. Per-file
   parse results are stored in SQLite, and the first symbol request reads them too.
+- The index no longer depends on how the root is written. After `frigg index` inside a repository, a
+  server or a command with the full path or a symlink took every unchanged file for a new one.
 - A file that is not valid UTF-8 no longer stops semantic indexing of the whole repository.
   `frigg index` leaves it out, counts it in `diagnostics_read` and names it with `--verbose`.
 - SCIP relations now count in `search_hybrid`, which changes the order of some answers in
@@ -35,6 +37,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   local embeddings. Linux keeps 1.24.2.
 - Removed sqlite-vec, the Blade grammar, aws-lc-sys, protobuf, the `scip` crate, petgraph and the
   unused top-level `vendor/` directory. ring does all TLS.
+- With the watcher off, `search_text` and `search_symbol` on large repositories answer in about a
+  second instead of ten. They walked the whole repository again for every file with a result.
 - Navigation tools and `search_batch` no longer block other requests while a symbol corpus builds,
   and HTTP answers no longer wait for the client's delayed acknowledgement.
 - Attaching a workspace no longer waits for a precise generation that never started.

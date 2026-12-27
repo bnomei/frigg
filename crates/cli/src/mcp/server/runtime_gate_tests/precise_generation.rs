@@ -2287,8 +2287,10 @@ printf '\172\002%02d' "$(($(wc -c < "$0.runs")))"
         .snapshot_id;
         // What a query of the running server uses, through its shared projection cache.
         let scip_relations = || {
+            let (config, repository_ids, _) =
+                server.scoped_search_config(std::slice::from_ref(&workspace));
             let repository = server
-                .runtime_text_searcher(server.config.as_ref().clone())
+                .runtime_text_searcher_with_repository_ids(config, repository_ids)
                 .first_repository_candidate_universe()
                 .expect("expected manifest-backed repository");
             server

@@ -25,6 +25,11 @@ pub(crate) fn resolve_base_config(
     } else {
         FriggConfig::from_optional_workspace_roots(cli.workspace_roots.clone())?
     };
+    // The index stores each file under the root it was given, and later runs compare those paths as
+    // text. The server always uses the canonical root, so every command has to do the same.
+    for root in &mut config.workspace_roots {
+        *root = root.canonicalize()?;
+    }
     if let Some(max_file_bytes) = cli.max_file_bytes {
         config.max_file_bytes = max_file_bytes;
     }

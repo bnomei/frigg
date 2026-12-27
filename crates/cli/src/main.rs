@@ -1127,7 +1127,10 @@ mod tests {
 
         let config = resolve_command_config(&cli, Command::Init)
             .expect("utility commands should default to the current directory");
-        assert_eq!(config.workspace_roots, vec![PathBuf::from(".")]);
+        let current_dir = PathBuf::from(".")
+            .canonicalize()
+            .expect("directory should exist");
+        assert_eq!(config.workspace_roots, vec![current_dir]);
     }
 
     #[test]
@@ -1143,7 +1146,10 @@ mod tests {
             },
         )
         .expect("index command should default to the current directory");
-        assert_eq!(config.workspace_roots, vec![PathBuf::from(".")]);
+        let current_dir = PathBuf::from(".")
+            .canonicalize()
+            .expect("directory should exist");
+        assert_eq!(config.workspace_roots, vec![current_dir]);
     }
 
     #[test]
