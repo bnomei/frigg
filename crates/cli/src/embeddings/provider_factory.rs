@@ -496,14 +496,14 @@ mod tests {
             endpoint: None,
         })
         .expect("canonical local model key should build");
-        let fastembed_alias = provider_cache_key(&SemanticEmbeddingProviderFactoryConfig {
+        let short_alias = provider_cache_key(&SemanticEmbeddingProviderFactoryConfig {
             provider: SemanticRuntimeProvider::Local,
             model: "AllMiniLML6V2",
             credentials: &credentials,
             local_artifact_policy: LocalArtifactPolicy::RequirePrepared,
             endpoint: None,
         })
-        .expect("fastembed local model alias key should build");
+        .expect("short local model alias key should build");
         let repository_alias = provider_cache_key(&SemanticEmbeddingProviderFactoryConfig {
             provider: SemanticRuntimeProvider::Local,
             model: "Qdrant/all-MiniLM-L6-v2-onnx",
@@ -513,7 +513,7 @@ mod tests {
         })
         .expect("repository local model alias key should build");
 
-        assert_eq!(canonical, fastembed_alias);
+        assert_eq!(canonical, short_alias);
         assert_eq!(canonical, repository_alias);
         assert_eq!(canonical.model, "all-MiniLM-L6-v2");
     }

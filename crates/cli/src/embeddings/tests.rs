@@ -1142,7 +1142,7 @@ async fn local_embedding_provider_rejects_empty_and_non_finite_vectors() {
 
 #[test]
 #[cfg(feature = "local-embeddings")]
-fn local_embedding_provider_rejects_hf_home_cache_override_before_fastembed_load() {
+fn local_embedding_provider_rejects_hf_home_cache_override_before_model_load() {
     let artifact = local_model::LocalModelArtifact {
         semantic_model: local_model::DEFAULT_LOCAL_EMBEDDING_MODEL.to_owned(),
         cache_root: PathBuf::from("/tmp/frigg-models"),

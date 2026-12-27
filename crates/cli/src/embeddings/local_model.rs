@@ -1,16 +1,16 @@
 //! Local embedding model artifact resolution and explicit preparation.
 //!
 //! Resolves Hugging Face model aliases, downloads artifacts into the Frigg cache, and surfaces
-//! preparation errors before fastembed-backed providers are constructed at runtime.
+//! preparation errors before the local provider is constructed at runtime.
 
 #[cfg(feature = "local-embeddings")]
 mod enabled {
     use std::ffi::OsString;
     use std::fs;
+    use std::io;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
-    use fastembed::{EmbeddingModel, ModelTrait};
     use hf_hub::api::Progress;
     use hf_hub::api::sync::ApiBuilder;
     use indicatif::{HumanBytes, ProgressBar, ProgressDrawTarget, ProgressStyle};
@@ -26,6 +26,14 @@ mod enabled {
     const HF_HOME_ENV: &str = "HF_HOME";
     const HF_ENDPOINT_ENV: &str = "HF_ENDPOINT";
     const DEFAULT_MODEL_REPOSITORY: &str = "Qdrant/all-MiniLM-L6-v2-onnx";
+    const MODEL_FILE: &str = "model.onnx";
+    const REQUIRED_FILES: [&str; 5] = [
+        "config.json",
+        MODEL_FILE,
+        "special_tokens_map.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+    ];
     const DOWNLOAD_PROGRESS_LABEL_WIDTH: usize = 28;
     const DOWNLOAD_PROGRESS_WIDTH: usize = 80;
     const DOWNLOAD_PROGRESS_SERVER_BADGE: &str = "SRV";
@@ -35,11 +43,10 @@ mod enabled {
     const DOWNLOAD_PROGRESS_TEMPLATE: &str = "{msg}";
     const DOWNLOAD_PROGRESS_TITLE: &str = "Loading semantic model";
 
-    /// Mapping between a semantic runtime model name and its fastembed artifact metadata.
+    /// Mapping between a semantic runtime model name and its repository.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct LocalModelAlias {
         pub semantic_model: &'static str,
-        pub fastembed_model: EmbeddingModel,
         pub repository: &'static str,
         pub dimensions: usize,
     }
@@ -47,7 +54,6 @@ mod enabled {
     /// Default local model alias used when semantic runtime omits an explicit model.
     pub const DEFAULT_LOCAL_MODEL_ALIAS: LocalModelAlias = LocalModelAlias {
         semantic_model: DEFAULT_LOCAL_EMBEDDING_MODEL,
-        fastembed_model: EmbeddingModel::AllMiniLML6V2,
         repository: DEFAULT_MODEL_REPOSITORY,
         dimensions: 384,
     };
@@ -154,34 +160,14 @@ mod enabled {
     ) -> LocalModelResult<LocalModelArtifact> {
         let alias = resolve_model_alias(semantic_model)?;
         let cache_root = resolve_cache_root_with_env(platform, env)?;
-        let model_info =
-            EmbeddingModel::get_model_info(&alias.fastembed_model).ok_or_else(|| {
-                LocalModelError::Unsupported {
-                    model: semantic_model.trim().to_owned(),
-                    supported: DEFAULT_LOCAL_EMBEDDING_MODEL,
-                }
-            })?;
-        let mut required_files = vec![
-            model_info.model_file.clone(),
-            "config.json".to_owned(),
-            "special_tokens_map.json".to_owned(),
-            "tokenizer.json".to_owned(),
-            "tokenizer_config.json".to_owned(),
-        ];
-        required_files.extend(model_info.additional_files.iter().cloned());
-        required_files.sort();
-        required_files.dedup();
-        let repository = model_info.model_code.clone();
-        let repository_cache_dir = cache_root.join(hf_model_cache_folder(&repository));
-
         Ok(LocalModelArtifact {
             semantic_model: alias.semantic_model.to_owned(),
+            repository_cache_dir: cache_root.join(hf_model_cache_folder(alias.repository)),
             cache_root,
-            cache_key: artifact_cache_key(alias.semantic_model, &repository),
-            repository,
-            repository_cache_dir,
-            model_file: model_info.model_file.clone(),
-            required_files,
+            cache_key: artifact_cache_key(alias.semantic_model, alias.repository),
+            repository: alias.repository.to_owned(),
+            model_file: MODEL_FILE.to_owned(),
+            required_files: REQUIRED_FILES.map(str::to_owned).to_vec(),
         })
     }
 
@@ -277,23 +263,13 @@ mod enabled {
             });
         }
 
-        let has_complete_snapshot = fs::read_dir(&snapshots_dir)
-            .map_err(|err| LocalModelError::Corrupt {
-                model: artifact.semantic_model.clone(),
-                cache_root: artifact.cache_root.clone(),
-                message: format!("failed to read {}: {err}", snapshots_dir.display()),
-            })?
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| path.is_dir())
-            .any(|snapshot| {
-                artifact
-                    .required_files
-                    .iter()
-                    .all(|relative| snapshot.join(relative).is_file())
-            });
+        let snapshot = complete_snapshot(&artifact).map_err(|err| LocalModelError::Corrupt {
+            model: artifact.semantic_model.clone(),
+            cache_root: artifact.cache_root.clone(),
+            message: format!("failed to read {}: {err}", snapshots_dir.display()),
+        })?;
 
-        if !has_complete_snapshot {
+        if snapshot.is_none() {
             return Err(LocalModelError::Corrupt {
                 model: artifact.semantic_model,
                 cache_root: artifact.cache_root,
@@ -303,6 +279,24 @@ mod enabled {
         }
 
         Ok(LocalModelArtifactStatus::Ready(artifact))
+    }
+
+    /// The directory with all model files: the revision of `refs/main`, or else any complete one.
+    pub(in crate::embeddings) fn complete_snapshot(
+        artifact: &LocalModelArtifact,
+    ) -> io::Result<Option<PathBuf>> {
+        let snapshots = artifact.repository_cache_dir.join("snapshots");
+        let main = fs::read_to_string(artifact.repository_cache_dir.join("refs").join("main"))
+            .map(|revision| snapshots.join(revision.trim()));
+        let others = fs::read_dir(&snapshots)?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path());
+        Ok(main.into_iter().chain(others).find(|snapshot| {
+            artifact
+                .required_files
+                .iter()
+                .all(|file| snapshot.join(file).is_file())
+        }))
     }
 
     /// Requires a ready local artifact; missing artifacts fail without attempting download.
@@ -382,14 +376,12 @@ mod enabled {
 
         prefetch_local_model_files(&artifact)?;
 
-        crate::embeddings::local::load_model(
-            DEFAULT_LOCAL_MODEL_ALIAS.fastembed_model,
-            artifact.cache_root.clone(),
-        )
-        .map_err(|message| LocalModelError::PreparationFailed {
-            model: artifact.semantic_model.clone(),
-            cache_root: artifact.cache_root.clone(),
-            message,
+        crate::embeddings::local::load_model(&artifact).map_err(|message| {
+            LocalModelError::PreparationFailed {
+                model: artifact.semantic_model.clone(),
+                cache_root: artifact.cache_root.clone(),
+                message,
+            }
         })?;
 
         match check_resolved_local_model_artifact(artifact.clone())? {
@@ -675,7 +667,7 @@ mod enabled {
         format!("{ELLIPSIS}{suffix}")
     }
 
-    /// Maps supported semantic/fastembed/repository aliases to the v1 local model metadata.
+    /// Maps supported semantic/short/repository aliases to the v1 local model metadata.
     pub fn resolve_model_alias(semantic_model: &str) -> LocalModelResult<&'static LocalModelAlias> {
         let normalized = semantic_model.trim();
         if normalized.eq_ignore_ascii_case(DEFAULT_LOCAL_EMBEDDING_MODEL)

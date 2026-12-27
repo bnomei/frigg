@@ -44,9 +44,10 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - Semantic search scans embeddings in Rust instead of sqlite-vec. An embedding without a usable
   length is refused when it is written. `frigg index --validate-embeddings` checks that every chunk
   has a usable embedding, and the hidden `repair-storage` command is gone.
-- Building Frigg from source needs Rust 1.92 or newer. The new fastembed 8.1.2 no longer builds the C
-  library `onig`. On macOS and Windows it links ONNX Runtime 1.31.0, which changes the last digits of
-  local embeddings. Linux keeps 1.24.2.
+- Building Frigg from source needs Rust 1.92 or newer. Frigg cuts text into tokens itself and calls
+  ONNX Runtime directly, without fastembed, tokenizers and the C library `onig`. On macOS and Windows
+  it links ONNX Runtime 1.31.0, which changes the last digits of local embeddings. Linux keeps
+  1.24.2 and its vectors.
 - Removed sqlite-vec, the Blade grammar, aws-lc-sys, protobuf, the `scip` crate, petgraph and the
   unused top-level `vendor/` directory. ring does all TLS.
 - With the watcher off, `search_text` and `search_symbol` on large repositories answer in about a

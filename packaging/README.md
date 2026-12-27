@@ -32,7 +32,7 @@ VERSION=0.11.0 TARGET=aarch64-unknown-linux-gnu scripts/package-release.sh
 VERSION=0.11.0 TARGET=aarch64-unknown-linux-gnu scripts/smoke-release.sh
 ```
 
-Static musl assets omit the default local ONNX/FastEmbed provider because ONNX Runtime does not
+Static musl assets omit the default local ONNX provider because ONNX Runtime does not
 publish musl binaries. The npm wrapper detects Node's runtime libc and selects these assets on musl
 instead of hard-coding GNU Linux:
 
@@ -48,7 +48,7 @@ VERSION=0.11.0 TARGET=aarch64-unknown-linux-musl scripts/smoke-release.sh
 
 Use `cross` for these targets unless the matching musl C toolchain is installed on the host.
 
-The Intel macOS release asset also omits the default local ONNX/FastEmbed provider because
+The Intel macOS release asset also omits the default local ONNX provider because
 `ort-sys` does not provide prebuilt ONNX Runtime binaries for `x86_64-apple-darwin`:
 
 ```bash
