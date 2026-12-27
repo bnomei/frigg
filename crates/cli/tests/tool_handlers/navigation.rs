@@ -5434,3 +5434,104 @@ fn impact_section_result_owns_rows_completeness_and_execution_truth() {
         .is_none()
     );
 }
+
+#[tokio::test]
+async fn blood_navigation_follows_dotted_names_without_imports() {
+    let workspace_root = temp_workspace_root("navigation-blood-dotted-names");
+    let src_root = workspace_root.join("shop");
+    fs::create_dir_all(&src_root).expect("failed to create temporary fixture");
+    fs::write(
+        src_root.join("cart.blood"),
+        "namespace shop.cart\n\
+         pub struct Line { sku: str, qty: u64 = 1 }\n\
+         pub trait Priced { fn total(l: Self) -> u64 }\n\
+         impl Priced for Line { fn total(l: Line) -> u64 { l.qty } }\n\
+         pub service Store { fn load(id: u64) -> Line }\n\
+         pub fn Line.new(sku: str) -> Line { Line { sku: sku.clone() } }\n",
+    )
+    .expect("failed to seed temporary fixture source");
+    fs::write(
+        src_root.join("stores.blood"),
+        "namespace shop.stores\n\
+         pub layer Memory(first: shop.cart.Line): shop.cart.Store needs { std.sys.Clock } {\n\
+             fn load(id: u64) -> shop.cart.Line { shop.cart.Line.new(\"a\") }\n\
+         }\n\
+         pub struct Basket { size: u64 = 0 }\n\
+         pub fn Basket.new() -> Basket { Basket {} }\n\
+         pub fn open() -> Basket { Basket.new() }\n\
+         namespace shop.cart\n\
+         pub fn Line.discount(l: Line) -> u64 { l.qty }\n",
+    )
+    .expect("failed to seed temporary fixture source");
+    let server = server_for_workspace_root(&workspace_root).await;
+    let repository_id = Some("repo-001".to_owned());
+
+    // Both calls end in `new`. The path in front of it decides which one is meant.
+    for (line, column, expected) in [
+        (3, 55, ("shop/cart.blood", 6)),
+        (7, 34, ("shop/stores.blood", 6)),
+    ] {
+        let definition = server
+            .go_to_definition(Parameters(GoToDefinitionParams {
+                repository_id: repository_id.clone(),
+                path: Some("shop/stores.blood".to_owned()),
+                line: Some(line),
+                column: Some(column),
+                response_mode: Some(ResponseMode::Full),
+                ..Default::default()
+            }))
+            .await
+            .expect("go_to_definition should resolve a dotted Blood path")
+            .0;
+        let first = &definition.matches[0];
+        assert_eq!((first.path.as_str(), first.line), expected);
+    }
+
+    for (symbol, expected) in [
+        ("Line.new", vec![("shop/stores.blood", 3)]),
+        ("Basket.new", vec![("shop/stores.blood", 7)]),
+    ] {
+        let references = server
+            .find_references(Parameters(FindReferencesParams {
+                symbol: Some(symbol.to_owned()),
+                repository_id: repository_id.clone(),
+                include_definition: Some(false),
+                response_mode: Some(ResponseMode::Full),
+                ..Default::default()
+            }))
+            .await
+            .expect("find_references should resolve a dotted Blood name")
+            .0;
+        let found = references
+            .matches
+            .iter()
+            .map(|matched| (matched.path.as_str(), matched.line))
+            .collect::<Vec<_>>();
+        assert_eq!(found, expected, "references of {symbol}");
+    }
+
+    for (symbol, expected) in [
+        ("Priced", ("shop/cart.blood", 4, "Line")),
+        ("Store", ("shop/stores.blood", 2, "Memory")),
+        ("Store.load", ("shop/stores.blood", 3, "load")),
+    ] {
+        let implementations = server
+            .find_implementations(Parameters(FindImplementationsParams {
+                symbol: Some(symbol.to_owned()),
+                repository_id: repository_id.clone(),
+                response_mode: Some(ResponseMode::Full),
+                ..Default::default()
+            }))
+            .await
+            .expect("find_implementations should resolve Blood traits and services")
+            .0;
+        let found = implementations
+            .matches
+            .iter()
+            .map(|matched| (matched.path.as_str(), matched.line, matched.symbol.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(found, [expected], "implementations of {symbol}");
+    }
+
+    cleanup_workspace_root(&workspace_root);
+}

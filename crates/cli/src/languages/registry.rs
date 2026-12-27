@@ -641,6 +641,7 @@ pub(crate) fn semantic_chunk_language_for_path(path: &Path) -> Option<&'static s
 pub(crate) enum HeuristicImplementationStrategy {
     RustImplBlocks,
     PhpDeclarationRelations,
+    BloodImplsAndLayers,
 }
 
 /// Returns the heuristic implementation strategy supported by a language, if any.
@@ -650,8 +651,8 @@ pub(crate) fn heuristic_implementation_strategy(
     match language {
         SymbolLanguage::Rust => Some(HeuristicImplementationStrategy::RustImplBlocks),
         SymbolLanguage::Php => Some(HeuristicImplementationStrategy::PhpDeclarationRelations),
+        SymbolLanguage::Blood => Some(HeuristicImplementationStrategy::BloodImplsAndLayers),
         SymbolLanguage::Blade
-        | SymbolLanguage::Blood
         | SymbolLanguage::TypeScript
         | SymbolLanguage::Python
         | SymbolLanguage::Go

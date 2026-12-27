@@ -12,6 +12,13 @@ pub struct HeuristicReferenceResolver<'a> {
     relation_hint_by_source: HashMap<String, (HeuristicReferenceConfidence, String)>,
     symbols_by_path: HashMap<PathBuf, Vec<&'a SymbolDefinition>>,
     by_location: BTreeMap<(PathBuf, usize, usize), HeuristicReference>,
+    blood_target: Option<BloodReferenceTarget<'a>>,
+}
+
+/// What decides whether a mention in Blood source can mean the target.
+struct BloodReferenceTarget<'a> {
+    full_name: String,
+    namespaces: HashSet<&'a str>,
 }
 
 impl<'a> HeuristicReferenceResolver<'a> {
@@ -77,12 +84,33 @@ impl<'a> HeuristicReferenceResolver<'a> {
             relation_hint_by_source,
             symbols_by_path,
             by_location,
+            blood_target: None,
         })
+    }
+
+    /// Keeps only mentions in Blood files whose written path can resolve to `full_name`.
+    pub(crate) fn for_blood_name(mut self, full_name: String) -> Self {
+        let namespaces = self
+            .symbols_by_path
+            .values()
+            .flatten()
+            .filter(|symbol| {
+                symbol.language == SymbolLanguage::Blood && symbol.kind == SymbolKind::Module
+            })
+            .map(|symbol| symbol.name.as_str())
+            .collect();
+        self.blood_target = Some(BloodReferenceTarget {
+            full_name,
+            namespaces,
+        });
+        self
     }
 
     /// Scans one source file for lexical mentions of the target symbol name.
     pub fn ingest_source(&mut self, path: &Path, source: &str) {
-        if !is_identifier_token(&self.target_symbol.name) {
+        if !is_identifier_token(&self.target_symbol.name)
+            || (self.blood_target.is_some() && !is_blood_path(path))
+        {
             return;
         }
 
@@ -106,6 +134,20 @@ impl<'a> HeuristicReferenceResolver<'a> {
                     && line_number == self.target_symbol.line
                 {
                     continue;
+                }
+                if let Some(target) = &self.blood_target {
+                    let namespace =
+                        blood_namespace_at(symbols_for_path.iter().copied(), line_number);
+                    if !blood_mention_can_mean(
+                        line,
+                        column,
+                        namespace,
+                        self.target_symbol,
+                        &target.full_name,
+                        |path| target.namespaces.contains(path),
+                    ) {
+                        continue;
+                    }
                 }
 
                 let containing_symbol = *containing_symbol_by_line

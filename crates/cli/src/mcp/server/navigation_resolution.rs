@@ -4,6 +4,7 @@
 //! multiple candidates compete.
 
 use super::*;
+use crate::languages::{BloodNameMatch, blood_namespace_at, blood_path_at, blood_symbols_named};
 use crate::mcp::server::presentation::SessionResultHandleLookup;
 use crate::mcp::types::TargetRef;
 use std::fs::File;
@@ -598,6 +599,17 @@ impl FriggMcpServer {
         for corpus in corpora {
             if let Some(symbol_index) = corpus.symbol_index_by_stable_id.get(symbol_query) {
                 Self::push_symbol_candidate(&mut candidates, corpus, *symbol_index, 0);
+            }
+            for (symbol_index, name_match) in blood_symbols_named(
+                symbol_query,
+                &corpus.symbols,
+                &corpus.symbol_indices_by_lower_name,
+                &corpus.canonical_symbol_name_by_stable_id,
+            ) {
+                if name_match < BloodNameMatch::Prefix {
+                    let rank = 1 + name_match as u8;
+                    Self::push_symbol_candidate(&mut candidates, corpus, symbol_index, rank);
+                }
             }
             if query_looks_canonical {
                 if let Some(symbol_indices) =
@@ -1219,6 +1231,18 @@ impl FriggMcpServer {
                     rust_hint: None,
                 });
             }
+            if language == Some(SymbolLanguage::Blood)
+                && let Some(name) =
+                    Self::blood_name_at(corpus, &requested_path, line, &line_source, offset)
+            {
+                return Some(NavigationLocationTokenHint {
+                    symbol_query: name,
+                    relative_path: requested_path,
+                    resolution_source: "location_token_blood",
+                    helper_kind: None,
+                    rust_hint: None,
+                });
+            }
             let Some(token) = Self::identifier_token_around_offset(&line_source, offset) else {
                 continue;
             };
@@ -1233,6 +1257,39 @@ impl FriggMcpServer {
             }
         }
         None
+    }
+
+    /// Full name of the symbol that the dotted path at a Blood location refers to.
+    fn blood_name_at(
+        corpus: &RepositorySymbolCorpus,
+        relative_path: &str,
+        line: usize,
+        line_source: &str,
+        offset: usize,
+    ) -> Option<String> {
+        let written = blood_path_at(line_source, offset)?;
+        let file_symbols = corpus.symbols_by_relative_path.get(relative_path)?;
+        let namespace = blood_namespace_at(
+            file_symbols.iter().map(|index| &corpus.symbols[*index]),
+            line,
+        );
+        // The order in which the compiler looks: here, as written, then the `std` prelude.
+        [
+            format!("{namespace}.{written}"),
+            written.to_owned(),
+            format!("std.{written}"),
+        ]
+        .into_iter()
+        .find(|name| {
+            blood_symbols_named(
+                name,
+                &corpus.symbols,
+                &corpus.symbol_indices_by_lower_name,
+                &corpus.canonical_symbol_name_by_stable_id,
+            )
+            .iter()
+            .any(|(_, name_match)| *name_match == BloodNameMatch::Whole)
+        })
     }
 
     fn read_source_line_for_navigation(path: &Path, line: usize) -> std::io::Result<String> {

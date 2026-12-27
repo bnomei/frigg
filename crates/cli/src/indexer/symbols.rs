@@ -3,15 +3,16 @@
 //! Coordinates tree-sitter extraction, structural inspection, and heuristic relation resolution
 //! into symbol inventories the graph layer and retrieval projections can consume after indexing.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::domain::{FriggError, FriggResult};
 use crate::graph::{HeuristicConfidence, SymbolGraph, SymbolNode};
 use crate::languages::{
-    SymbolLanguage, blood_declarations, collect_blade_symbols_from_source, parser_for_path,
-    symbol_from_node, tree_sitter_language_for_path,
+    SymbolLanguage, blood_declarations, blood_mention_can_mean, blood_namespace_at,
+    collect_blade_symbols_from_source, is_blood_path, parser_for_path, symbol_from_node,
+    tree_sitter_language_for_path,
 };
 use blake3::Hasher;
 use serde::{Deserialize, Serialize};

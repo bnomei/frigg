@@ -173,6 +173,13 @@ impl FriggMcpServer {
                 })),
             )
         })?;
+        if target_symbol.language == SymbolLanguage::Blood {
+            let full_name = target_corpus
+                .canonical_symbol_name_by_stable_id
+                .get(&target_symbol.stable_id)
+                .unwrap_or(&target_symbol.name);
+            resolver = resolver.for_blood_name(full_name.clone());
+        }
         let heuristic_cache_key = HeuristicReferenceCacheKey {
             repository_id: target_corpus.repository_id.clone(),
             symbol_id: target_symbol.stable_id.clone(),

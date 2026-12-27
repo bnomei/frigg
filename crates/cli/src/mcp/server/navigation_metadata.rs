@@ -4,7 +4,10 @@
 //! location tool responses.
 
 use super::*;
-use crate::languages::rust_implementation_candidates_from_facts;
+use crate::languages::{
+    ImplementationMatchCandidate, blood_implementation_candidates,
+    rust_implementation_candidates_from_facts,
+};
 use crate::mcp::types::NavigationResolutionSource;
 
 #[derive(Debug, Clone)]
@@ -537,6 +540,27 @@ impl FriggMcpServer {
                     target_root,
                 )
             }
+            Some(HeuristicImplementationStrategy::BloodImplsAndLayers) => {
+                let Some(target_index) = target_corpus
+                    .symbol_index_by_stable_id
+                    .get(&target_symbol.stable_id)
+                else {
+                    return Vec::new();
+                };
+                let candidates = blood_implementation_candidates(
+                    *target_index,
+                    &target_corpus.symbols,
+                    &target_corpus.symbols_by_relative_path,
+                    &target_corpus.canonical_symbol_name_by_stable_id,
+                    &target_corpus.container_symbol_index_by_index,
+                    |path| {
+                        Self::navigation_path_within_root(target_root, path)
+                            .then(|| fs::read_to_string(path).ok())
+                            .flatten()
+                    },
+                );
+                Self::implementation_matches_from_candidates(candidates, target_corpus, target_root)
+            }
             None => Vec::new(),
         }
     }
@@ -560,6 +584,14 @@ impl FriggMcpServer {
                 indexed
             }
         };
+        Self::implementation_matches_from_candidates(candidates, target_corpus, target_root)
+    }
+
+    fn implementation_matches_from_candidates(
+        candidates: Vec<ImplementationMatchCandidate<'_>>,
+        target_corpus: &RepositorySymbolCorpus,
+        target_root: &Path,
+    ) -> Vec<ImplementationMatch> {
         let matches = candidates
             .into_iter()
             .map(|candidate| {

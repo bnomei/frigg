@@ -5,7 +5,7 @@
 //! snapshot forever.
 
 use super::*;
-use crate::languages::analyze_rust_indexed_source;
+use crate::languages::{analyze_rust_indexed_source, assign_blood_containers, blood_symbol_names};
 
 const SYMBOL_CORPUS_CACHE_MAX_ENTRIES: usize = 16;
 const SYMBOL_CORPUS_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -243,6 +243,7 @@ impl FriggMcpServer {
         let mut php_evidence_by_relative_path = BTreeMap::new();
         let mut blade_evidence_by_relative_path = BTreeMap::new();
         let mut canonical_symbol_name_by_stable_id = BTreeMap::new();
+        let mut blood_names_by_stable_id = BTreeMap::new();
 
         for path in &source_paths {
             if crate::mcp::search_work_should_stop() {
@@ -300,6 +301,11 @@ impl FriggMcpServer {
                     mark_local_flux_overlays(&mut evidence, &symbols, &symbol_indices_by_name);
                     blade_evidence_by_relative_path.insert(relative_path, evidence);
                 }
+                Some(SymbolLanguage::Blood) => blood_names_by_stable_id.extend(
+                    blood_symbol_names(&source, &symbols, &file_symbol_indices)
+                        .into_iter()
+                        .map(|(index, name)| (symbols[index].stable_id.clone(), name)),
+                ),
                 _ => {}
             }
         }
@@ -311,8 +317,16 @@ impl FriggMcpServer {
             &symbol_index_by_stable_id,
             &canonical_symbol_name_by_stable_id,
         );
-        let container_symbol_index_by_index =
+        let mut container_symbol_index_by_index =
             Self::container_symbol_index_by_index(&symbols, &symbols_by_relative_path);
+        assign_blood_containers(
+            &symbols,
+            &symbols_by_relative_path,
+            &blood_names_by_stable_id,
+            &mut container_symbol_index_by_index,
+        );
+        // Added after the two canonical indexes, which Blood lookups do not need.
+        canonical_symbol_name_by_stable_id.append(&mut blood_names_by_stable_id);
         if crate::mcp::search_work_should_stop() {
             return Err(Self::timeout(
                 "symbol corpus construction was cancelled",

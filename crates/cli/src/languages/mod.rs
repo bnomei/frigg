@@ -27,7 +27,9 @@ pub(crate) use blade::{
     resolve_relation_evidence_edges as resolve_blade_relation_evidence_edges,
 };
 pub(crate) use blood::{
-    blood_declarations, is_blood_manifest_path, is_blood_path, is_blood_test_path,
+    BloodNameMatch, assign_blood_containers, blood_declarations, blood_implementation_candidates,
+    blood_mention_can_mean, blood_namespace_at, blood_path_at, blood_symbol_names,
+    blood_symbols_named, is_blood_manifest_path, is_blood_path, is_blood_test_path,
 };
 #[allow(unused_imports)]
 pub(crate) use php::{
@@ -54,8 +56,8 @@ pub(crate) use registry::{
 };
 #[allow(unused_imports)]
 pub(crate) use rust::{
-    RustEnclosingSymbolContext, RustImplementationFact, RustIndexedSourceAnalysis,
-    RustNavigationQueryHint, RustSymbolContext,
+    ImplementationMatchCandidate, RustEnclosingSymbolContext, RustImplementationFact,
+    RustIndexedSourceAnalysis, RustNavigationQueryHint, RustSymbolContext,
     analyze_indexed_source as analyze_rust_indexed_source,
     enclosing_symbol_context as rust_enclosing_symbol_context,
     heuristic_implementation_candidates as heuristic_rust_implementation_candidates,
@@ -337,6 +339,10 @@ mod tests {
         assert_eq!(heuristic_implementation_strategy(SymbolLanguage::Lua), None);
         assert_eq!(heuristic_implementation_strategy(SymbolLanguage::Roc), None);
         assert_eq!(heuristic_implementation_strategy(SymbolLanguage::Nim), None);
+        assert_eq!(
+            heuristic_implementation_strategy(SymbolLanguage::Blood),
+            Some(HeuristicImplementationStrategy::BloodImplsAndLayers)
+        );
     }
 
     #[test]
