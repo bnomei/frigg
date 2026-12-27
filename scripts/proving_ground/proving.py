@@ -1,0 +1,403 @@
+#!/usr/bin/env python3
+"""Decide whether a Frigg performance patch keeps every answer. See README.md in this directory."""
+
+import argparse
+import collections
+import concurrent.futures
+import contextlib
+import hashlib
+import json
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+import time
+
+sys.dont_write_bytecode = True
+
+import bench
+import golden
+import plan
+
+HERE = pathlib.Path(__file__).resolve().parent
+SHOWCASES = HERE.parent.parent / "showcases"
+HOME = pathlib.Path(os.environ.get("FRIGG_PROVING_HOME", "~/frigg-corpora")).expanduser()
+ALL_PHASES = ("warm", "concurrent", "precise", "native", "edited")
+
+
+def manifest() -> list[dict]:
+    return json.loads((HERE / "corpora.json").read_text())["corpora"]
+
+
+def directory(slug: str) -> str:
+    return slug.replace("/", "__")
+
+
+def checkout(corpus: dict) -> pathlib.Path:
+    return HOME / "repos" / directory(corpus["slug"])
+
+
+def showcase(corpus: dict) -> dict | None:
+    file = SHOWCASES / f"{directory(corpus['slug'])}.json"
+    return json.loads(file.read_text()) if file.is_file() else None
+
+
+def select(args) -> list[dict]:
+    corpora = manifest()
+    if args.corpus:
+        names = {name for value in args.corpus for name in value.split(",")}
+        chosen = [c for c in corpora if c["slug"] in names or c["slug"].split("/")[1] in names]
+        unknown = names - {c["slug"] for c in chosen} - {c["slug"].split("/")[1] for c in chosen}
+        if unknown:
+            raise SystemExit(f"unknown corpus: {', '.join(sorted(unknown))}")
+        return chosen
+    return [c for c in corpora if args.tier == "full" or c["tier"] == "quick"]
+
+
+def git(root: pathlib.Path, *command: str) -> str:
+    env = {**os.environ, "GIT_LFS_SKIP_SMUDGE": "1"}
+    return subprocess.run(
+        ["git", "-C", str(root), "-c", "core.autocrlf=false", *command],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    ).stdout.strip()
+
+
+def prepare_corpus(corpus: dict) -> str:
+    root = checkout(corpus)
+    if not (root / ".git").is_dir():
+        root.mkdir(parents=True, exist_ok=True)
+        git(root, "init", "-q")
+        git(root, "remote", "add", "origin", corpus["url"])
+    try:
+        head = git(root, "rev-parse", "HEAD")
+    except subprocess.CalledProcessError:
+        head = None
+    if head != corpus["commit"]:
+        git(root, "fetch", "-q", "--depth", "1", "origin", corpus["commit"])
+        git(root, "checkout", "-q", "--force", "FETCH_HEAD")
+    exclude = root / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(exist_ok=True)
+    current = exclude.read_text() if exclude.is_file() else ""
+    if ".frigg/" not in current.splitlines():
+        exclude.write_text(f"{current}\n.frigg/\n")
+    return corpus["slug"]
+
+
+def prepare(args) -> int:
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        for slug in pool.map(prepare_corpus, select(args)):
+            print(f"ready  {slug}", flush=True)
+    return 0
+
+
+def record_all(binary: pathlib.Path, corpora, out: pathlib.Path, jobs: int, phases,
+               fallback: pathlib.Path | None = None) -> None:
+    binary = binary.expanduser().resolve(strict=True)
+
+    def one(corpus):
+        started = time.monotonic()
+        root = prepare_corpus(corpus) and checkout(corpus)
+        queries = plan.cached(
+            root, corpus["slug"], corpus["commit"], showcase(corpus), HOME / "plans"
+        )
+        recording = golden.record(
+            binary, root, corpus["slug"], corpus["commit"], queries, HOME, phases, fallback
+        )
+        golden.save(recording, out / f"{directory(corpus['slug'])}.json.gz")
+        return corpus["slug"], recording, started
+
+    # Longest first, so one large repository does not run alone at the end.
+    ordered = sorted(corpora, key=lambda c: -c["files"])
+    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+        futures = [pool.submit(one, corpus) for corpus in ordered]
+        for future in concurrent.futures.as_completed(futures):
+            if future.exception():
+                pool.shutdown(wait=False, cancel_futures=True)
+            slug, recording, started = future.result()
+            note = "".join(
+                f"  {len(recording[key])} {label}"
+                for key, label in (("unstable", "UNSTABLE"), ("timeouts", "timed out"))
+                if recording[key]
+            )
+            print(
+                f"recorded  {slug:<42} {len(recording['answers']):>4} answers  "
+                f"{time.monotonic() - started:6.1f}s{note}",
+                flush=True,
+            )
+
+
+def record(args) -> int:
+    record_all(args.binary, select(args), args.out, args.jobs, phases_of(args), args.fallback)
+    return 0
+
+
+def phases_of(args) -> tuple[str, ...]:
+    return () if args.fresh_only else ALL_PHASES
+
+
+def compare_directories(old_dir: pathlib.Path, new_dir: pathlib.Path, show_drift: bool) -> int:
+    old_files = {p.name: p for p in sorted(old_dir.glob("*.json.gz"))}
+    new_files = {p.name: p for p in sorted(new_dir.glob("*.json.gz"))}
+    if not old_files:
+        print(f"no recordings in {old_dir}", file=sys.stderr)
+        return 2
+    totals = collections.Counter()
+    table = collections.defaultdict(collections.Counter)
+    for name, path in old_files.items():
+        old = golden.load(path)
+        slug = old["meta"]["slug"]
+        if name not in new_files:
+            print(f"{slug}\n  missing recording in {new_dir}")
+            totals["failed"] += 1
+            continue
+        new = golden.load(new_files[name])
+        for key in ("commit", "plan_sha256", "phases", "scip", "root"):
+            if old["meta"][key] != new["meta"][key]:
+                print(
+                    f"{slug}: recordings are not comparable, {key} differs: "
+                    f"{old['meta'][key]} and {new['meta'][key]}",
+                    file=sys.stderr,
+                )
+                return 2
+        totals["corpora"] += 1
+        hits_old, questions = golden.showcase_hits(old)
+        hits_new, _ = golden.showcase_hits(new)
+        totals["questions"] += questions
+        totals["hits_old"] += hits_old
+        totals["hits_new"] += hits_new
+        for query in sorted({*old["answers"], *new["answers"]}):
+            before, after = old["answers"].get(query), new["answers"].get(query)
+            tool = (before or after)["tool"]
+            table[tool]["queries"] += 1
+            if before is None or after is None:
+                found = [
+                    {
+                        "kind": "missing" if after is None else "added",
+                        "where": "answer",
+                        "detail": query,
+                        "diagnostic": False,
+                    }
+                ]
+            elif before["timed_out"] and after["timed_out"]:
+                totals["both_timed_out"] += 1
+                found = []
+            elif before["timed_out"] and golden.timed_out(before["pages"]):
+                print(f"{slug}  {query}\n  the old binary timed out and has no answer to compare")
+                totals["unanswered"] += 1
+                found = []
+            elif after["timed_out"]:
+                found = [
+                    {
+                        "kind": "missing",
+                        "where": "answer",
+                        "detail": "the new binary hit its search deadline, the old one answered",
+                        "diagnostic": False,
+                    }
+                ]
+            else:
+                found = golden.diff(before["pages"], after["pages"])
+            strict = [entry for entry in found if not entry["diagnostic"]]
+            drift = [entry for entry in found if entry["diagnostic"]]
+            table[tool]["differ"] += bool(strict)
+            table[tool]["drift"] += bool(drift)
+            for entry in strict:
+                table[tool][entry["kind"]] += 1
+            shown = found if show_drift else strict
+            if shown:
+                print(f"{slug}  {query}\n  args {json.dumps((before or after)['args'])}")
+                for entry in shown:
+                    label = "drift" if entry["diagnostic"] else entry["kind"]
+                    print(f"    {label:<8} {entry['where']}  {entry['detail']}")
+            totals["failed"] += bool(strict)
+        # An answer that changes on repetition is a failure only when the base did not do it too.
+        for query in sorted({*new["unstable"]} - {*old["unstable"]}):
+            print(f"{slug}  {query}\n  the candidate contradicts its own first answer")
+            for entry in new["unstable"][query]:
+                print(f"    {entry['kind']:<8} {entry['where']}  {entry['detail']}")
+            totals["failed"] += 1
+        totals["unstable_old"] += len(old["unstable"])
+
+    print(f"\n{'tool':<22}{'answers':>8}{'differ':>8}{'missing':>9}{'added':>7}{'moved':>7}"
+          f"{'changed':>9}{'drift':>7}")
+    for tool, row in sorted(table.items()):
+        print(
+            f"{tool:<22}{row['queries']:>8}{row['differ']:>8}{row['missing']:>9}{row['added']:>7}"
+            f"{row['moved']:>7}{row['changed']:>9}{row['drift']:>7}"
+        )
+    print(
+        f"\n{totals['corpora']} corpora, {sum(r['queries'] for r in table.values())} answers, "
+        f"{totals['failed']} differ. Showcase questions with an expected path: "
+        f"{totals['hits_old']}/{totals['questions']} before, "
+        f"{totals['hits_new']}/{totals['questions']} after."
+    )
+    if totals["unstable_old"]:
+        print(f"The old recording contradicts itself on {totals['unstable_old']} repeated answers.")
+    if totals["both_timed_out"]:
+        print(f"Both binaries time out on {totals['both_timed_out']} questions.")
+    if totals["failed"]:
+        print("FAIL")
+        return 1
+    if totals["unanswered"]:
+        print(f"INCOMPLETE: record the old binary with --fallback to answer {totals['unanswered']}.")
+        return 2
+    print("PASS")
+    return 0
+
+
+def compare(args) -> int:
+    return compare_directories(args.old, args.new, args.drift)
+
+
+def check(args) -> int:
+    corpora = select(args)
+    out = args.out or HOME / "recordings"
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    old, new = out / f"{stamp}-base", out / f"{stamp}-candidate"
+    record_all(args.base, corpora, old, args.jobs, phases_of(args))
+    record_all(args.candidate, corpora, new, args.jobs, phases_of(args))
+    return compare_directories(old, new, args.drift)
+
+
+def benchmark(args) -> int:
+    binary = args.binary.expanduser().resolve(strict=True)
+    busy = os.getloadavg()[0]
+    if busy > 1.5:
+        print(f"warning: load average is {busy:.1f}; timings need an idle machine", file=sys.stderr)
+    document = {"machine": bench.machine(), "corpora": {}}
+    if args.out.is_file():
+        document = json.loads(args.out.read_text())
+    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    if document.setdefault("binary_sha256", digest) != digest:
+        raise SystemExit(f"{args.out} holds timings of another binary")
+    for corpus in sorted(select(args), key=lambda c: c["files"]):
+        if corpus["slug"] in document["corpora"]:
+            continue
+        started = time.monotonic()
+        prepare_corpus(corpus)
+        root = checkout(corpus)
+        queries = plan.cached(
+            root, corpus["slug"], corpus["commit"], showcase(corpus), HOME / "plans"
+        )
+        document["corpora"][corpus["slug"]] = bench.measure(
+            binary, root, queries, HOME, args.budget
+        )
+        bench.write(document, args.out)
+        print(f"timed  {corpus['slug']:<42} {time.monotonic() - started:6.1f}s", flush=True)
+    return 0
+
+
+def bench_report(args) -> int:
+    documents = [json.loads(path.read_text()) for path in args.files]
+    print(bench.report(documents[0]) if len(documents) == 1 else bench.compare(*documents), end="")
+    return 0
+
+
+def gate(args) -> int:
+    """Run every merge check on the working tree and stop at nothing, so one report has it all."""
+    repository = HERE.parent.parent
+    out = (args.out or HOME / "gates" / time.strftime("%Y%m%d-%H%M%S")).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    cargo = ["cargo", "+stable"]
+    steps = [
+        ("fmt", [*cargo, "fmt", "--all", "--", "--check"], 120),
+        ("clippy", [*cargo, "clippy", "-p", "frigg", "--all-targets", "--", "-D", "warnings"], 1800),
+        ("tests", [*cargo, "test", "-p", "frigg", "--all-targets", "--no-fail-fast"], 3600),
+        ("tests on 1.88", ["cargo", "+1.88", "test", "-p", "frigg", "--all-targets"], 3600),
+        ("futura", [*cargo, "test", "-p", "frigg", "--features", "futura-bench", "--test",
+                    "futura_bench", "--release", "--", "--nocapture"], 1800),
+        ("release build", [*cargo, "build", "--release", "-p", "frigg"], 1800),
+    ]
+    results = []
+    for name, command, limit in steps:
+        log = out / f"{name.replace(' ', '-')}.log"
+        with open(log, "w") as handle:
+            # A new session lets a timeout stop the hung test binary and not only cargo.
+            process = subprocess.Popen(
+                command, cwd=repository, stdout=handle, stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+            try:
+                verdict = "pass" if process.wait(limit) == 0 else "FAIL"
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+                verdict = f"FAIL (no exit within {limit}s)"
+        results.append((name, verdict, log))
+        print(f"{name:<16}{verdict:<8}{log}", flush=True)
+    log = out / "golden.log"
+    if results[-1][1] == "pass":
+        record_all(repository / "target/release/frigg", recorded_corpora(args.base), out / "golden",
+                   args.jobs, phases_of(args))
+        with open(log, "w") as handle, contextlib.redirect_stdout(handle):
+            code = compare_directories(args.base, out / "golden", False)
+        verdict = "pass" if code == 0 else "FAIL"
+    else:
+        verdict = "FAIL (no binary)"
+    results.append(("golden", verdict, log))
+    print(f"{'golden':<16}{verdict:<8}{log}")
+    passed = all(verdict == "pass" for _, verdict, _ in results)
+    print("PASS" if passed else "FAIL")
+    return 0 if passed else 1
+
+
+def recorded_corpora(directory_path: pathlib.Path) -> list[dict]:
+    """The base recording decides which corpora a gate needs."""
+    names = {path.name.removesuffix(".json.gz") for path in directory_path.glob("*.json.gz")}
+    if not names:
+        raise SystemExit(f"no recordings in {directory_path}")
+    return [corpus for corpus in manifest() if directory(corpus["slug"]) in names]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    def command(name, handler, summary, *, corpora=True, recording=False):
+        sub = commands.add_parser(name, help=summary, description=summary)
+        sub.set_defaults(handler=handler)
+        if corpora:
+            sub.add_argument("--tier", choices=("quick", "full"), default="quick")
+            sub.add_argument("--corpus", action="append", help="owner/name or name, repeatable")
+        if recording:
+            sub.add_argument("--jobs", type=int, default=3, help="corpora recorded at once")
+            sub.add_argument("--fresh-only", action="store_true",
+                             help="run only the fresh phase")
+        return sub
+
+    command("prepare", prepare, "clone the pinned corpora")
+    sub = command("record", record, "record one binary's answers", recording=True)
+    sub.add_argument("--binary", type=pathlib.Path, required=True)
+    sub.add_argument("--out", type=pathlib.Path, required=True)
+    sub.add_argument("--fallback", type=pathlib.Path,
+                     help="same commit with a longer search deadline, for questions that time out")
+    sub = command("compare", compare, "diff two recordings", corpora=False)
+    sub.add_argument("old", type=pathlib.Path)
+    sub.add_argument("new", type=pathlib.Path)
+    sub.add_argument("--drift", action="store_true", help="also print work-counter drift")
+    sub = command("check", check, "record two binaries and diff them", recording=True)
+    sub.add_argument("--base", type=pathlib.Path, required=True)
+    sub.add_argument("--candidate", type=pathlib.Path, required=True)
+    sub.add_argument("--out", type=pathlib.Path)
+    sub.add_argument("--drift", action="store_true", help="also print work-counter drift")
+    sub = command("bench", benchmark, "time one binary; run nothing else meanwhile")
+    sub.add_argument("--binary", type=pathlib.Path, required=True)
+    sub.add_argument("--out", type=pathlib.Path, required=True, help="JSON file, resumed if present")
+    sub.add_argument("--budget", type=float, default=30, help="seconds per measurement")
+    sub = command("bench-report", bench_report, "show one timing file or compare two",
+                  corpora=False)
+    sub.add_argument("files", type=pathlib.Path, nargs="+")
+    sub = command("gate", gate, "run every merge check on this working tree", corpora=False)
+    sub.add_argument("--base", type=pathlib.Path, required=True, help="recording of the base")
+    sub.add_argument("--out", type=pathlib.Path)
+    sub.add_argument("--jobs", type=int, default=3)
+    sub.add_argument("--fresh-only", action="store_true")
+    args = parser.parse_args()
+    return args.handler(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
