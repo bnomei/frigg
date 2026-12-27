@@ -1,7 +1,7 @@
 //! Regression tests for ripgrep backend availability, manifest candidate filtering, and JSON stream parsing.
 
 use super::*;
-use crate::searcher::{ExactSearchExecutionOutput, SearchTextExecutionOptions};
+use crate::searcher::{ExactSearchExecutionOutput, SearchTextExecutionOptions, SearchTextRowMode};
 
 fn assert_exact_execution_parity(
     expected: &ExactSearchExecutionOutput,
@@ -396,6 +396,86 @@ fn exact_regex_search_matches_forced_native_ripgrep_and_mixed_backends() -> Frig
 
     assert_exact_execution_parity(&native, &mixed);
     assert_eq!(mixed.lexical_backend, Some(SearchLexicalBackend::Mixed));
+
+    cleanup_workspace(&root);
+    Ok(())
+}
+
+#[test]
+fn ripgrep_line_with_more_hits_than_the_limit_matches_native_rows_and_counts() -> FriggResult<()> {
+    clear_ripgrep_availability_cache();
+    let root = temp_workspace_root("ripgrep-many-hits-per-line");
+    let dense = "needle ".repeat(5);
+    prepare_workspace(
+        &root,
+        &[
+            ("src/a.rs", &format!("{dense}\n")),
+            ("src/b.rs", &format!("{dense}\nneedle\n")),
+            ("src/c.rs", &format!("{dense}\n")),
+        ],
+    )?;
+    // Ripgrep reports files in any order. Here a better file follows b.rs, and c.rs adds no row to
+    // the full match window but still needs its own per-file rows.
+    let event = |path: &str, line: usize, text: &str| {
+        let submatches = text
+            .match_indices("needle")
+            .map(|(start, hit)| {
+                serde_json::json!({"match": {"text": hit}, "start": start, "end": start + hit.len()})
+            })
+            .collect::<Vec<_>>();
+        serde_json::json!({"type": "match", "data": {
+            "path": {"text": path},
+            "lines": {"text": format!("{text}\n")},
+            "line_number": line,
+            "absolute_offset": 0,
+            "submatches": submatches,
+        }})
+        .to_string()
+    };
+    let fake_rg = write_fake_ripgrep_script(
+        &root,
+        &[
+            event("src/b.rs", 1, &dense),
+            event("src/b.rs", 2, "needle"),
+            event("src/a.rs", 1, &dense),
+            event("src/c.rs", 1, &dense),
+        ]
+        .join("\n"),
+    )?;
+    let mut native_config = FriggConfig::from_workspace_roots(vec![root.clone()])?;
+    native_config.lexical_runtime.backend = crate::settings::LexicalBackendMode::Native;
+    let mut ripgrep_config = FriggConfig::from_workspace_roots(vec![root.clone()])?;
+    ripgrep_config.lexical_runtime.backend = crate::settings::LexicalBackendMode::Ripgrep;
+    ripgrep_config.lexical_runtime.ripgrep_executable = Some(fake_rg);
+
+    for limit in [2, 7, usize::MAX] {
+        for row_mode in [
+            SearchTextRowMode::Occurrence,
+            SearchTextRowMode::UniqueFile,
+            SearchTextRowMode::PerFileCapped {
+                max_count_per_file: 3,
+            },
+        ] {
+            let search = |config: &FriggConfig| {
+                TextSearcher::new(config.clone()).search_literal_with_execution_options_diagnostics(
+                    SearchTextQuery {
+                        query: "needle".to_owned(),
+                        path_regex: Some(Regex::new(r"^src/").expect("valid fixture regex")),
+                        limit,
+                    },
+                    SearchFilters::default(),
+                    SearchTextExecutionOptions {
+                        row_mode,
+                        ..SearchTextExecutionOptions::default()
+                    },
+                )
+            };
+            let ripgrep = search(&ripgrep_config)?;
+            assert_eq!(ripgrep.lexical_backend, Some(SearchLexicalBackend::Ripgrep));
+            assert_eq!(ripgrep.total_matches, Some(16));
+            assert_exact_execution_parity(&search(&native_config)?, &ripgrep);
+        }
+    }
 
     cleanup_workspace(&root);
     Ok(())

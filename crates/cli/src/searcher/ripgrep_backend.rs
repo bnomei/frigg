@@ -18,8 +18,8 @@ use crate::settings::{LexicalBackendMode, LexicalRuntimeConfig};
 use super::{
     FileMatchSummary, SearchCandidateUniverse, SearchDiagnostic, SearchDiagnosticKind,
     SearchExecutionDiagnostics, SearchExecutionOutput, SearchLexicalBackend, SearchTextQuery,
-    ordering::BoundedTextMatches, sort_matches_deterministically,
-    sort_search_diagnostics_deterministically,
+    ordering::{BoundedTextMatches, text_match_candidate_order},
+    sort_matches_deterministically, sort_search_diagnostics_deterministically,
 };
 
 const RIPGREP_BATCH_ARG_BYTES_LIMIT: usize = 96 * 1024;
@@ -304,19 +304,53 @@ fn run_ripgrep_batch(
         if line.trim().is_empty() {
             continue;
         }
-        let mut line_matches = Vec::new();
-        parse_ripgrep_event_line(&line, &mut line_matches)?;
-        line_matches.retain(|matched| allowed_paths.contains(&matched.path));
-        total_matches = total_matches.saturating_add(line_matches.len());
-        for matched in line_matches {
-            let summary = file_matches
-                .entry((String::new(), matched.path.clone()))
-                .or_insert_with(FileMatchSummary::default);
-            summary.count = summary.count.saturating_add(1);
-            if limit != usize::MAX && summary.retained.len() < limit {
+        let Some(matched_line) = parse_ripgrep_event_line(&line)? else {
+            continue;
+        };
+        if matched_line.columns.is_empty() || !allowed_paths.contains(&matched_line.path) {
+            continue;
+        }
+        total_matches = total_matches.saturating_add(matched_line.columns.len());
+        let summary = file_matches
+            .entry((String::new(), matched_line.path.clone()))
+            .or_insert_with(FileMatchSummary::default);
+        summary.count = summary.count.saturating_add(matched_line.columns.len());
+        for &column in &matched_line.columns {
+            let retain_for_file = limit != usize::MAX && summary.retained.len() < limit;
+            let is_non_improving = matches.is_full()
+                && matches.worst().is_some_and(|worst| {
+                    !text_match_candidate_order(
+                        "",
+                        &matched_line.path,
+                        matched_line.line,
+                        column,
+                        &matched_line.excerpt,
+                        worst,
+                    )
+                    .is_lt()
+                });
+            // A minified line can be megabytes long and match thousands of times, so the line is
+            // copied only for rows that are kept.
+            if is_non_improving && !retain_for_file {
+                continue;
+            }
+            let matched = TextMatch {
+                match_id: None,
+                target_ref: None,
+                repository_id: String::new(),
+                path: matched_line.path.clone(),
+                line: matched_line.line,
+                column,
+                excerpt: matched_line.excerpt.clone(),
+                witness_score_hint_millis: None,
+                witness_provenance_ids: None,
+            };
+            if retain_for_file {
                 summary.retained.push(matched.clone());
             }
-            matches.push(matched);
+            if !is_non_improving {
+                matches.push(matched);
+            }
         }
     }
 
@@ -356,10 +390,18 @@ fn run_ripgrep_batch(
     })
 }
 
-fn parse_ripgrep_event_line(line: &str, matches: &mut Vec<TextMatch>) -> Result<(), String> {
+/// One matched line with the start column of every match on it.
+struct RipgrepMatchedLine {
+    path: String,
+    line: usize,
+    excerpt: String,
+    columns: Vec<usize>,
+}
+
+fn parse_ripgrep_event_line(line: &str) -> Result<Option<RipgrepMatchedLine>, String> {
     let value: Value = serde_json::from_str(line).map_err(|err| err.to_string())?;
     if value.get("type").and_then(Value::as_str) != Some("match") {
-        return Ok(());
+        return Ok(None);
     }
 
     let data = value
@@ -385,26 +427,23 @@ fn parse_ripgrep_event_line(line: &str, matches: &mut Vec<TextMatch>) -> Result<
         .and_then(Value::as_array)
         .ok_or_else(|| "ripgrep match event missing submatches".to_owned())?;
 
-    for submatch in submatches {
-        let start = submatch
-            .get("start")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| "ripgrep submatch missing start".to_owned())?
-            as usize;
-        matches.push(TextMatch {
-            match_id: None,
-            target_ref: None,
-            repository_id: String::new(),
-            path: normalize_ripgrep_path(&path),
-            line: line_number,
-            column: start.saturating_add(1),
-            excerpt: excerpt.clone(),
-            witness_score_hint_millis: None,
-            witness_provenance_ids: None,
-        });
-    }
+    let columns = submatches
+        .iter()
+        .map(|submatch| {
+            submatch
+                .get("start")
+                .and_then(Value::as_u64)
+                .map(|start| (start as usize).saturating_add(1))
+                .ok_or_else(|| "ripgrep submatch missing start".to_owned())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
 
-    Ok(())
+    Ok(Some(RipgrepMatchedLine {
+        path: normalize_ripgrep_path(&path),
+        line: line_number,
+        excerpt,
+        columns,
+    }))
 }
 
 fn extract_ripgrep_text(value: &Value) -> Option<String> {
