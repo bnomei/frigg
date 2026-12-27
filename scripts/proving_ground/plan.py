@@ -11,9 +11,8 @@ import pathlib
 import re
 import subprocess
 
-# Bump when the plan changes: recordings made from different plans must not be compared.
-PLAN_VERSION = 1
 MAX_SOURCE_BYTES = 512 * 1024
+LARGE_QUERIES_PER_TOOL = 4
 
 EXTENSIONS = {
     ".rs": "rust",
@@ -154,8 +153,20 @@ def languages_of(sources) -> list[str]:
     return kept
 
 
-def build(root: pathlib.Path, slug: str, showcase: dict | None) -> list[dict]:
+def _definitions(language: str, files: dict[str, str]) -> dict[str, list]:
+    found = collections.defaultdict(list)
+    pattern = re.compile(DEFINITIONS[language], re.MULTILINE)
+    for path, text in files.items():
+        for match in pattern.finditer(text):
+            name = next(group for group in match.groups() if group)
+            if len(name) >= 3:
+                found[name].append((path, text, match))
+    return found
+
+
+def build(root: pathlib.Path, corpus: dict, showcase: dict | None) -> list[dict]:
     """Return the ordered queries for one corpus."""
+    slug = corpus["slug"]
     sources = _load(root)
     languages = languages_of(sources)
     frequency = collections.Counter()
@@ -170,32 +181,44 @@ def build(root: pathlib.Path, slug: str, showcase: dict | None) -> list[dict]:
 
     _hybrid(add, slug, showcase, languages)
     for language in languages:
-        # Symbol tools look at runtime paths by default, so sample names from those.
+        # Symbol tools look at runtime paths by default, so sample names from those. Android puts
+        # everything under com/example, which leaves only build scripts that define nothing.
         runtime = {p: t for p, t in sources[language].items() if not SUPPORT_PATH.search(p)}
-        files = runtime if len(runtime) >= 5 else sources[language]
-        definitions = collections.defaultdict(list)
-        pattern = re.compile(DEFINITIONS[language], re.MULTILINE)
-        for path, text in files.items():
-            for match in pattern.finditer(text):
-                name = next(group for group in match.groups() if group)
-                if len(name) >= 3:
-                    definitions[name].append((path, text, match))
+        files, definitions = runtime, _definitions(language, runtime)
+        if len(runtime) < 5 or not definitions:
+            files = sources[language]
+            definitions = _definitions(language, files)
         _text(add, language, files, definitions, frequency)
         _symbols(add, language, definitions, frequency)
         _outlines(add, language, files)
         _navigation(add, language, definitions, frequency)
     _batches(add, languages, queries, showcase)
+    for question in corpus.get("questions", []):
+        add(f"pinned:{question['args']['query']}", question["tool"], question["args"])
     add("zero", "search_text", {"query": "zz_frigg_proving_ground_absent"})
     add("zero", "search_symbol", {"query": "ZzFriggProvingGroundAbsent"})
     add("zero", "search_hybrid", {"query": "zz_frigg_proving_ground_absent"})
     add("missing", "document_symbols", {"path": "zz/absent.rs"})
     add("page", "list_files", {"limit": 200}, pages=3)
     add("support", "list_files", {"path_class": "support", "limit": 100})
+    if corpus["tier"] == "large":
+        queries = thin(queries)
     ids = collections.Counter(query["id"] for query in queries)
     repeated = [name for name, count in ids.items() if count > 1]
     if repeated:
         raise ValueError(f"{slug}: query ids are not unique: {repeated[:5]}")
     return queries
+
+
+def thin(queries: list[dict]) -> list[dict]:
+    """Keep a few questions per tool, because one can take half a minute on a large repository."""
+    kept, taken = [], collections.Counter()
+    for query in sorted(queries, key=lambda q: ("/pinned:" not in q["id"], _order(q["id"]))):
+        taken[query["tool"]] += 1
+        if "/pinned:" in query["id"] or taken[query["tool"]] <= LARGE_QUERIES_PER_TOOL:
+            kept.append(query)
+    chosen = {query["id"] for query in kept}
+    return [query for query in queries if query["id"] in chosen]
 
 
 def _hybrid(add, slug, showcase, languages) -> None:
@@ -479,15 +502,15 @@ def _batches(add, languages, queries, showcase) -> None:
         )
 
 
-def cached(root: pathlib.Path, slug: str, commit: str, showcase: dict | None, cache: pathlib.Path):
-    """Build the plan once per commit, plan source and showcase; large corpora take a while."""
+def cached(root: pathlib.Path, corpus: dict, showcase: dict | None, cache: pathlib.Path):
+    """Build the plan once per corpus, plan source and showcase; large corpora take a while."""
     key = hashlib.sha256(
-        json.dumps([commit, showcase], sort_keys=True).encode() + pathlib.Path(__file__).read_bytes()
+        json.dumps([corpus, showcase], sort_keys=True).encode() + pathlib.Path(__file__).read_bytes()
     ).hexdigest()[:16]
-    file = cache / f"{slug.replace('/', '__')}-{key}.json"
+    file = cache / f"{root.name}-{key}.json"
     if file.is_file():
         return json.loads(file.read_text())
-    queries = build(root, slug, showcase)
+    queries = build(root, corpus, showcase)
     cache.mkdir(parents=True, exist_ok=True)
     partial = file.with_suffix(".partial")
     partial.write_text(json.dumps(queries))

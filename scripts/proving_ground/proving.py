@@ -19,11 +19,14 @@ sys.dont_write_bytecode = True
 import bench
 import golden
 import plan
+import scip
 
 HERE = pathlib.Path(__file__).resolve().parent
 SHOWCASES = HERE.parent.parent / "showcases"
 HOME = pathlib.Path(os.environ.get("FRIGG_PROVING_HOME", "~/frigg-corpora")).expanduser()
 ALL_PHASES = ("warm", "concurrent", "precise", "native", "edited")
+# Repeating every question on a large repository would take hours on the base commit.
+LARGE_PHASES = ("precise", "edited", "semantic")
 
 
 def manifest() -> list[dict]:
@@ -52,7 +55,7 @@ def select(args) -> list[dict]:
         if unknown:
             raise SystemExit(f"unknown corpus: {', '.join(sorted(unknown))}")
         return chosen
-    return [c for c in corpora if args.tier == "full" or c["tier"] == "quick"]
+    return [c for c in corpora if args.tier in ("full", c["tier"])]
 
 
 def git(root: pathlib.Path, *command: str) -> str:
@@ -94,6 +97,19 @@ def prepare(args) -> int:
     return 0
 
 
+def scip_files(args) -> int:
+    """Create the SCIP artifacts; recordings made with different artifacts are not comparable."""
+    scip.install(HOME / "scip-tools")
+    for corpus in select(args) if args.corpus else manifest():
+        if corpus["slug"] in scip.INDEXERS:
+            prepare_corpus(corpus)
+            with golden.corpus_lock(checkout(corpus)):
+                files = scip.generate(corpus["slug"], checkout(corpus), HOME)
+            sizes = ", ".join(f"{file.stat().st_size / 1e6:.1f}" for file in files)
+            print(f"scip  {corpus['slug']:<42} {len(files)} files, {sizes} MB", flush=True)
+    return 0
+
+
 def record_all(binary: pathlib.Path, corpora, out: pathlib.Path, jobs: int, phases,
                fallback: pathlib.Path | None = None) -> None:
     binary = binary.expanduser().resolve(strict=True)
@@ -101,11 +117,10 @@ def record_all(binary: pathlib.Path, corpora, out: pathlib.Path, jobs: int, phas
     def one(corpus):
         started = time.monotonic()
         root = prepare_corpus(corpus) and checkout(corpus)
-        queries = plan.cached(
-            root, corpus["slug"], corpus["commit"], showcase(corpus), HOME / "plans"
-        )
+        queries = plan.cached(root, corpus, showcase(corpus), HOME / "plans")
+        wanted = [p for p in phases if corpus["tier"] != "large" or p in LARGE_PHASES]
         recording = golden.record(
-            binary, root, corpus["slug"], corpus["commit"], queries, HOME, phases, fallback
+            binary, root, corpus["slug"], corpus["commit"], queries, HOME, wanted, fallback
         )
         golden.save(recording, out / f"{directory(corpus['slug'])}.json.gz")
         return corpus["slug"], recording, started
@@ -123,6 +138,7 @@ def record_all(binary: pathlib.Path, corpora, out: pathlib.Path, jobs: int, phas
                 for key, label in (("unstable", "UNSTABLE"), ("timeouts", "timed out"))
                 if recording[key]
             )
+            note += "  SCIP FILES REJECTED" if recording["rejected_scip"] else ""
             print(
                 f"recorded  {slug:<42} {len(recording['answers']):>4} answers  "
                 f"{time.monotonic() - started:6.1f}s{note}",
@@ -136,6 +152,8 @@ def record(args) -> int:
 
 
 def phases_of(args) -> tuple[str, ...]:
+    if args.semantic:
+        return ("semantic",)
     return () if args.fresh_only else ALL_PHASES
 
 
@@ -220,6 +238,9 @@ def compare_directories(old_dir: pathlib.Path, new_dir: pathlib.Path, show_drift
                 print(f"    {entry['kind']:<8} {entry['where']}  {entry['detail']}")
             totals["failed"] += 1
         totals["unstable_old"] += len(old["unstable"])
+        if old["rejected_scip"]:
+            print(f"{slug}\n  the old binary rejected its SCIP files, so precise answers prove nothing")
+            totals["unanswered"] += 1
 
     print(f"\n{'tool':<22}{'answers':>8}{'differ':>8}{'missing':>9}{'added':>7}{'moved':>7}"
           f"{'changed':>9}{'drift':>7}")
@@ -242,7 +263,8 @@ def compare_directories(old_dir: pathlib.Path, new_dir: pathlib.Path, show_drift
         print("FAIL")
         return 1
     if totals["unanswered"]:
-        print(f"INCOMPLETE: record the old binary with --fallback to answer {totals['unanswered']}.")
+        print(f"INCOMPLETE: {totals['unanswered']} of the old answers above prove nothing. "
+              "Record the old binary with --fallback to answer questions that time out.")
         return 2
     print("PASS")
     return 0
@@ -279,11 +301,9 @@ def benchmark(args) -> int:
         started = time.monotonic()
         prepare_corpus(corpus)
         root = checkout(corpus)
-        queries = plan.cached(
-            root, corpus["slug"], corpus["commit"], showcase(corpus), HOME / "plans"
-        )
+        queries = plan.cached(root, corpus, showcase(corpus), HOME / "plans")
         document["corpora"][corpus["slug"]] = bench.measure(
-            binary, root, queries, HOME, args.budget
+            binary, root, queries, HOME, args.budget, corpus["tier"] == "large"
         )
         bench.write(document, args.out)
         print(f"timed  {corpus['slug']:<42} {time.monotonic() - started:6.1f}s", flush=True)
@@ -306,18 +326,21 @@ def gate(args) -> int:
         ("fmt", [*cargo, "fmt", "--all", "--", "--check"], 120),
         ("clippy", [*cargo, "clippy", "-p", "frigg", "--all-targets", "--", "-D", "warnings"], 1800),
         ("tests", [*cargo, "test", "-p", "frigg", "--all-targets", "--no-fail-fast"], 3600),
-        ("tests on 1.88", ["cargo", "+1.88", "test", "-p", "frigg", "--all-targets"], 3600),
+        ("tests on 1.88", ["cargo", "+1.88", "test", "-p", "frigg", "--all-targets",
+                           "--no-fail-fast"], 3600),
         ("futura", [*cargo, "test", "-p", "frigg", "--features", "futura-bench", "--test",
                     "futura_bench", "--release", "--", "--nocapture"], 1800),
         ("release build", [*cargo, "build", "--release", "-p", "frigg"], 1800),
     ]
+    # Cargo 1.88 sets this only at compile time, and the CLI tests read it while they run.
+    env = {**os.environ, "CARGO_BIN_EXE_frigg": str(repository / "target/debug/frigg")}
     results = []
     for name, command, limit in steps:
         log = out / f"{name.replace(' ', '-')}.log"
         with open(log, "w") as handle:
             # A new session lets a timeout stop the hung test binary and not only cargo.
             process = subprocess.Popen(
-                command, cwd=repository, stdout=handle, stderr=subprocess.STDOUT,
+                command, cwd=repository, env=env, stdout=handle, stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
             try:
@@ -328,28 +351,31 @@ def gate(args) -> int:
                 verdict = f"FAIL (no exit within {limit}s)"
         results.append((name, verdict, log))
         print(f"{name:<16}{verdict:<8}{log}", flush=True)
-    log = out / "golden.log"
-    if results[-1][1] == "pass":
-        record_all(repository / "target/release/frigg", recorded_corpora(args.base), out / "golden",
-                   args.jobs, phases_of(args))
-        with open(log, "w") as handle, contextlib.redirect_stdout(handle):
-            code = compare_directories(args.base, out / "golden", False)
-        verdict = "pass" if code == 0 else "FAIL"
-    else:
+    built = results[-1][1] == "pass"
+    for base in args.base:
+        name, log = f"golden {base.name}", out / f"golden-{base.name}.log"
         verdict = "FAIL (no binary)"
-    results.append(("golden", verdict, log))
-    print(f"{'golden':<16}{verdict:<8}{log}")
+        if built:
+            corpora, phases = recorded_corpora(base)
+            answers = out / base.name
+            record_all(repository / "target/release/frigg", corpora, answers, args.jobs, phases)
+            with open(log, "w") as handle, contextlib.redirect_stdout(handle):
+                code = compare_directories(base, answers, False)
+            verdict = "pass" if code == 0 else "FAIL"
+        results.append((name, verdict, log))
+        print(f"{name:<16}{verdict:<8}{log}", flush=True)
     passed = all(verdict == "pass" for _, verdict, _ in results)
     print("PASS" if passed else "FAIL")
     return 0 if passed else 1
 
 
-def recorded_corpora(directory_path: pathlib.Path) -> list[dict]:
-    """The base recording decides which corpora a gate needs."""
-    names = {path.name.removesuffix(".json.gz") for path in directory_path.glob("*.json.gz")}
-    if not names:
+def recorded_corpora(directory_path: pathlib.Path) -> tuple[list[dict], set[str]]:
+    """The base recording decides which corpora and phases a gate needs."""
+    files = {path.name.removesuffix(".json.gz"): path for path in directory_path.glob("*.json.gz")}
+    if not files:
         raise SystemExit(f"no recordings in {directory_path}")
-    return [corpus for corpus in manifest() if directory(corpus["slug"]) in names]
+    phases = {phase for path in files.values() for phase in golden.load(path)["meta"]["phases"]}
+    return [corpus for corpus in manifest() if directory(corpus["slug"]) in files], phases
 
 
 def main() -> int:
@@ -360,15 +386,18 @@ def main() -> int:
         sub = commands.add_parser(name, help=summary, description=summary)
         sub.set_defaults(handler=handler)
         if corpora:
-            sub.add_argument("--tier", choices=("quick", "full"), default="quick")
+            sub.add_argument("--tier", choices=("quick", "large", "full"), default="quick")
             sub.add_argument("--corpus", action="append", help="owner/name or name, repeatable")
         if recording:
             sub.add_argument("--jobs", type=int, default=3, help="corpora recorded at once")
             sub.add_argument("--fresh-only", action="store_true",
                              help="run only the fresh phase")
+            sub.add_argument("--semantic", action="store_true",
+                             help="run only the fresh phase and hybrid search with the local model")
         return sub
 
     command("prepare", prepare, "clone the pinned corpora")
+    command("scip", scip_files, "create the SCIP files for the precise phase")
     sub = command("record", record, "record one binary's answers", recording=True)
     sub.add_argument("--binary", type=pathlib.Path, required=True)
     sub.add_argument("--out", type=pathlib.Path, required=True)
@@ -391,10 +420,10 @@ def main() -> int:
                   corpora=False)
     sub.add_argument("files", type=pathlib.Path, nargs="+")
     sub = command("gate", gate, "run every merge check on this working tree", corpora=False)
-    sub.add_argument("--base", type=pathlib.Path, required=True, help="recording of the base")
+    sub.add_argument("--base", type=pathlib.Path, required=True, nargs="+",
+                     help="recordings of the base; the same corpora and phases are run")
     sub.add_argument("--out", type=pathlib.Path)
     sub.add_argument("--jobs", type=int, default=3)
-    sub.add_argument("--fresh-only", action="store_true")
     args = parser.parse_args()
     return args.handler(args)
 

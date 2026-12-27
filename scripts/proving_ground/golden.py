@@ -6,7 +6,9 @@ import fcntl
 import gzip
 import hashlib
 import json
+import os
 import pathlib
+import platform
 import re
 import shutil
 import subprocess
@@ -98,8 +100,12 @@ def restore(root: pathlib.Path) -> None:
     subprocess.run([*git, "clean", "-fdq", "-e", ".frigg"], check=True)
 
 
-def full_index(binary, root, env, extra=()) -> dict:
+def full_index(binary, root, env, extra=(), artifacts=()) -> dict:
     shutil.rmtree(root / ".frigg", ignore_errors=True)
+    if artifacts:
+        (root / ".frigg" / "scip").mkdir(parents=True)
+        for artifact in artifacts:
+            shutil.copy(artifact, root / ".frigg" / "scip")
     client.run_cli(binary, root, env, "init", extra=extra)
     return client.run_cli(binary, root, env, "index", extra=extra)
 
@@ -143,6 +149,24 @@ def index_answer(result: dict) -> list:
     return [{key: result["fields"].get(key) for key in wanted}]
 
 
+def semantic_environment(env: dict, home: pathlib.Path) -> dict:
+    """Fetch the ONNX runtime once. Frigg downloads the model itself when it is missing."""
+    script = pathlib.Path(__file__).resolve().parent.parent / "prepare-onnxruntime.sh"
+    library = subprocess.run(
+        ["bash", str(script)],
+        check=True,
+        stdout=subprocess.PIPE,
+        text=True,
+        env={
+            **os.environ,
+            "TARGET": f"{platform.machine()}-unknown-linux-gnu",
+            "ONNX_RUNTIME_CACHE_DIR": str(home / "semantic"),
+        },
+    ).stdout.strip()
+    models = str(home / "semantic" / "models")
+    return {**env, "ORT_DYLIB_PATH": library, "FRIGG_SEMANTIC_MODEL_CACHE": models}
+
+
 def apply_edits(root: pathlib.Path) -> None:
     """Change three files, delete one, rename one and add one, as an agent's edit would."""
     sources = plan._load(root)
@@ -179,6 +203,7 @@ def record(binary, root, slug, commit, queries, home, phases, fallback=None) -> 
     unstable: dict[str, list] = {}
     timeouts: list[str] = []
     stats: dict[str, dict] = {"tools": {}}
+    rejected_scip = False
 
     def compare_with_cold(phase, query, pages):
         if timed_out(pages):
@@ -245,15 +270,20 @@ def record(binary, root, slug, commit, queries, home, phases, fallback=None) -> 
                     stats["concurrent_server"] = server.memory()
 
             if artifacts:
-                (root / ".frigg" / "scip").mkdir()
-                for artifact in artifacts:
-                    shutil.copy(artifact, root / ".frigg" / "scip")
+                # Index with the artifacts in place: hybrid search reads the relations stored then.
+                stats["precise_index"] = full_index(binary, root, env, artifacts=artifacts)
+                related = (*plan.NAVIGATION_TOOLS, "impact_bundle", "search_hybrid", "search_batch")
                 with client.StdioServer(binary, root, env) as server:
                     for query in queries:
-                        if query["tool"] in (*plan.NAVIGATION_TOOLS, "impact_bundle"):
+                        if query["tool"] in related:
                             store("precise", query, ask(server, query, replacements)[0])
                     stats["precise_server"] = server.memory()
-                shutil.rmtree(root / ".frigg" / "scip")
+                rejected_scip = any(
+                    re.search(r'"artifacts_failed": [1-9]', json.dumps(answer["pages"]))
+                    for name, answer in answers.items()
+                    if name.startswith("precise:")
+                )
+                full_index(binary, root, env)
 
             if "native" in phases:
                 extra = ("--lexical-backend", "native")
@@ -289,11 +319,7 @@ def record(binary, root, slug, commit, queries, home, phases, fallback=None) -> 
                             store(phase, query, ask(server, query, replacements)[0])
 
             if "semantic" in phases:
-                semantic_env = {
-                    **env,
-                    "ORT_DYLIB_PATH": str(home / "semantic" / "libonnxruntime.so.1.24.2"),
-                    "FRIGG_SEMANTIC_MODEL_CACHE": str(home / "semantic" / "models"),
-                }
+                semantic_env = semantic_environment(env, home)
                 stats["semantic_index"] = full_index(binary, root, semantic_env, SEMANTIC)
                 with client.StdioServer(binary, root, semantic_env, SEMANTIC) as server:
                     for query in queries:
@@ -316,6 +342,7 @@ def record(binary, root, slug, commit, queries, home, phases, fallback=None) -> 
         "answers": answers,
         "unstable": unstable,
         "timeouts": timeouts,
+        "rejected_scip": rejected_scip,
         "stats": stats,
     }
 

@@ -12,7 +12,8 @@ import golden
 
 RUNS = 10
 MIN_RUNS = 3
-WARM_ROUNDS = 10
+QUERIES_PER_TOOL = 6
+LARGE_QUERIES_PER_TOOL = 2
 
 
 def quantile(samples: list[float], share: float) -> float:
@@ -31,10 +32,11 @@ def summary(samples: list[float]) -> dict:
 
 
 def repeat(action, budget: float) -> list:
-    """Run ten times, or at least three when ten would exceed the time budget."""
+    """Run ten times. Past the time budget three runs are enough, and past four budgets one is."""
     results, started = [], time.monotonic()
     while len(results) < RUNS:
-        if len(results) >= MIN_RUNS and time.monotonic() - started > budget:
+        spent = time.monotonic() - started
+        if (len(results) >= MIN_RUNS and spent > budget) or (results and spent > 4 * budget):
             break
         results.append(action())
     return results
@@ -53,7 +55,7 @@ def storage_bytes(root: pathlib.Path) -> int:
     return sum(file.stat().st_size for file in (root / ".frigg").rglob("*") if file.is_file())
 
 
-def measure(binary, root, queries, home, budget: float) -> dict:
+def measure(binary, root, queries, home, budget: float, large: bool) -> dict:
     env = client.sealed_environment(home)
     result = {}
     with golden.corpus_lock(root):
@@ -85,15 +87,24 @@ def measure(binary, root, queries, home, budget: float) -> dict:
             for query in queries:
                 absent = query["id"].endswith(("/zero", "/missing"))
                 if not absent and "target_from" not in query and "match_from" not in query:
-                    by_tool.setdefault(query["tool"], []).append(query)
+                    asked = by_tool.setdefault(query["tool"], [])
+                    if len(asked) < (LARGE_QUERIES_PER_TOOL if large else QUERIES_PER_TOOL):
+                        asked.append(query)
 
             starts: list[float] = []
+            deadline_hits: dict[str, int] = {}
+
+            def ask(server, query):
+                answer, seconds = server.call(query["tool"], query["args"])
+                if golden.timed_out([answer]):
+                    deadline_hits[query["id"]] = deadline_hits.get(query["id"], 0) + 1
+                return seconds
 
             def first_call(query):
                 started = time.perf_counter()
                 with client.StdioServer(binary, root, env) as server:
                     starts.append(time.perf_counter() - started)
-                    return server.call(query["tool"], query["args"])[1]
+                    return ask(server, query)
 
             result["cold_s"] = {
                 tool: summary(repeat(lambda: first_call(asked[0]), budget / 4))
@@ -106,16 +117,11 @@ def measure(binary, root, queries, home, budget: float) -> dict:
                 result["rss_start_kb"] = server.memory()["rss_kb"]
                 for asked in by_tool.values():
                     for query in asked:
-                        server.call(query["tool"], query["args"])
+                        ask(server, query)
                 result["rss_after_plan_kb"] = server.memory()["rss_kb"]
                 for tool, asked in by_tool.items():
                     # Rows are rounds and columns are queries, so two binaries can be paired.
-                    rounds, started = [], time.monotonic()
-                    while len(rounds) < WARM_ROUNDS:
-                        if len(rounds) >= MIN_RUNS and time.monotonic() - started > budget:
-                            break
-                        rounds.append([server.call(q["tool"], q["args"])[1] for q in asked])
-                    warm[tool] = rounds
+                    warm[tool] = repeat(lambda: [ask(server, query) for query in asked], budget)
                 memory = server.memory()
                 result["rss_end_kb"] = memory["rss_kb"]
                 result["rss_peak_kb"] = memory["peak_kb"]
@@ -131,6 +137,7 @@ def measure(binary, root, queries, home, budget: float) -> dict:
                 }
                 for tool, rounds in warm.items()
             }
+            result["deadline_hits"] = deadline_hits
         finally:
             golden.restore(root)
     return result
@@ -193,6 +200,13 @@ def report(document: dict) -> str:
                 for row in corpora.values()
             ]
             lines.append(f"| {tool} | " + " | ".join(cells) + " |")
+    hits = [
+        f"- {slug}: {', '.join(sorted(row['deadline_hits']))}"
+        for slug, row in corpora.items()
+        if row["deadline_hits"]
+    ]
+    if hits:
+        lines += ["", "Questions that hit the 30-second search deadline at least once:", "", *hits]
     return "\n".join(lines) + "\n"
 
 
