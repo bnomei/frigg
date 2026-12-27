@@ -1512,7 +1512,9 @@ impl FriggMcpServer {
         }
     }
 
-    /// CLI-facing synchronous run of selected SCIP generators, with cache invalidation and graph prewarm on success.
+    /// CLI-facing synchronous run of selected SCIP generators, with cache invalidation on success.
+    ///
+    /// The graph is not loaded here, because a command ends right after this and would discard it.
     #[doc(hidden)]
     pub fn run_precise_generation_for_repository(
         &self,
@@ -1556,14 +1558,6 @@ impl FriggMcpServer {
             self.refresh_projections_for_generated_scip(&workspace);
             self.invalidate_repository_navigation_caches(&workspace.repository_id);
             self.invalidate_repository_precise_graph_caches(&workspace.repository_id);
-            if let Err(err) = self.prewarm_precise_graph_for_workspace(&workspace) {
-                warn!(
-                    repository_id = %workspace.repository_id,
-                    root = %workspace.root.display(),
-                    error = %err,
-                    "failed to prewarm precise graph after synchronous generation"
-                );
-            }
         }
 
         Ok(WorkspacePreciseGenerationRunSummary {
