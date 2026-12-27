@@ -28,10 +28,21 @@ pub fn extract_symbols_from_source_with_identity_path(
     identity_path: &Path,
     source: &str,
 ) -> FriggResult<Vec<SymbolDefinition>> {
+    extract_symbols_and_tree(language, path, identity_path, source).map(|(symbols, _)| symbols)
+}
+
+/// Extracts symbols and returns the syntax tree they were read from, for further extraction.
+pub(crate) fn extract_symbols_and_tree(
+    language: SymbolLanguage,
+    path: &Path,
+    identity_path: &Path,
+    source: &str,
+) -> FriggResult<(Vec<SymbolDefinition>, Option<Tree>)> {
     let mut symbols = Vec::new();
-    if language == SymbolLanguage::Blade {
+    let tree = if language == SymbolLanguage::Blade {
         // Blade symbols are scanned from the text, so a syntax tree would go unused.
         collect_blade_symbols_from_source(path, source, &mut symbols);
+        None
     } else {
         let mut parser = parser_for_path(language, path)?;
         let tree = parser.parse(source, None).ok_or_else(|| {
@@ -41,10 +52,11 @@ pub fn extract_symbols_from_source_with_identity_path(
             ))
         })?;
         collect_symbols_from_tree(language, path, source, &tree, &mut symbols);
-    }
+        Some(tree)
+    };
     assign_symbol_identity_path(&mut symbols, identity_path);
     symbols.sort_by(symbol_definition_order);
-    Ok(symbols)
+    Ok((symbols, tree))
 }
 
 /// Reassigns extracted symbols to one repository-relative identity path.

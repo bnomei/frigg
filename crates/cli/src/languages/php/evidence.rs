@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use tree_sitter::Node;
+use tree_sitter::{Node, Tree};
 
 use crate::domain::{FriggError, FriggResult};
 use crate::graph::RelationKind;
@@ -80,6 +80,19 @@ pub(crate) fn extract_source_evidence_from_source(
             path.display()
         ))
     })?;
+    Ok(extract_source_evidence_from_tree(
+        source,
+        &tree,
+        file_symbols,
+    ))
+}
+
+/// Extracts the same evidence from a tree the caller already has.
+pub(crate) fn extract_source_evidence_from_tree(
+    source: &str,
+    tree: &Tree,
+    file_symbols: &[SymbolDefinition],
+) -> PhpSourceEvidence {
     let context = super::php_name_resolution_context_from_root(source, tree.root_node());
     let mut evidence = PhpSourceEvidence::default();
     collect_source_evidence(
@@ -93,7 +106,7 @@ pub(crate) fn extract_source_evidence_from_source(
         &mut evidence,
     );
     normalize_source_evidence(&mut evidence);
-    Ok(evidence)
+    evidence
 }
 
 /// Resolves PHP target-evidence records into concrete graph relation edges.

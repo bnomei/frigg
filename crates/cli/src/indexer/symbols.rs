@@ -31,7 +31,7 @@ pub use extraction::{
 };
 pub(crate) use extraction::{
     assign_repository_relative_symbol_identities, assign_symbol_identity_path,
-    push_symbol_definition,
+    extract_symbols_and_tree, push_symbol_definition,
 };
 pub use heuristics::{HeuristicReferenceResolver, resolve_heuristic_references};
 pub use inspection::{

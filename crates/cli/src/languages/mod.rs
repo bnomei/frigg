@@ -42,6 +42,7 @@ pub(crate) use php::{
     extract_declaration_relations_from_source as extract_php_declaration_relations_from_source,
     extract_graph_analysis_from_source as extract_php_graph_analysis_from_source,
     extract_source_evidence_from_source as extract_php_source_evidence_from_source,
+    extract_source_evidence_from_tree as extract_php_source_evidence_from_tree,
     heuristic_implementation_candidates_for_target as php_heuristic_implementation_candidates_for_target,
     php_relation_targets_symbol_name, resolve_php_declaration_relation_indices,
     resolve_target_evidence_edges as resolve_php_target_evidence_edges,

@@ -25,7 +25,7 @@ pub(crate) use declarations::{
 pub(crate) use evidence::{
     PhpLiteralEvidence, PhpSourceEvidence, PhpTargetEvidence, PhpTargetEvidenceKind,
     PhpTypeEvidence, PhpTypeEvidenceKind, extract_source_evidence_from_source,
-    resolve_target_evidence_edges,
+    extract_source_evidence_from_tree, resolve_target_evidence_edges,
 };
 #[allow(unused_imports)]
 pub(crate) use resolution::{

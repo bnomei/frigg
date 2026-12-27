@@ -11,14 +11,13 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     SourceSpan, SymbolDefinition, SymbolKind, assign_symbol_identity_path,
-    extract_blade_source_evidence_from_source, extract_php_source_evidence_from_source,
-    extract_symbols_from_source_with_identity_path,
+    extract_blade_source_evidence_from_source, extract_symbols_and_tree,
 };
 use crate::domain::{FriggError, FriggResult};
 use crate::languages::{
     BladeRelationEvidence, BladeRelationKind, BladeSourceEvidence, FluxComponentHint,
     PhpLiteralEvidence, PhpSourceEvidence, PhpTargetEvidence, PhpTargetEvidenceKind,
-    PhpTypeEvidence, PhpTypeEvidenceKind, SymbolLanguage,
+    PhpTypeEvidence, PhpTypeEvidenceKind, SymbolLanguage, extract_php_source_evidence_from_tree,
 };
 
 /// Raise this when symbol or evidence extraction, a grammar, or the encoding changes what a file
@@ -109,14 +108,13 @@ impl SourceFacts {
         identity_path: &Path,
         source: &str,
     ) -> FriggResult<Self> {
-        let symbols =
-            extract_symbols_from_source_with_identity_path(language, path, identity_path, source)?;
-        let evidence = match language {
+        let (symbols, tree) = extract_symbols_and_tree(language, path, identity_path, source)?;
+        let evidence = match (language, tree) {
             _ if symbols.is_empty() => None,
-            SymbolLanguage::Php => Some(SourceEvidence::Php(
-                extract_php_source_evidence_from_source(path, source, &symbols)?,
+            (SymbolLanguage::Php, Some(tree)) => Some(SourceEvidence::Php(
+                extract_php_source_evidence_from_tree(source, &tree, &symbols),
             )),
-            SymbolLanguage::Blade => Some(SourceEvidence::Blade(
+            (SymbolLanguage::Blade, _) => Some(SourceEvidence::Blade(
                 extract_blade_source_evidence_from_source(source, &symbols),
             )),
             _ => None,

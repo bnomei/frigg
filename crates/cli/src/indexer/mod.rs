@@ -71,8 +71,8 @@ pub use symbols::{
 };
 pub(crate) use symbols::{
     assign_repository_relative_symbol_identities, assign_symbol_identity_path,
-    byte_offset_for_line_column, line_column_for_offset, push_symbol_definition, source_span,
-    source_span_from_offsets,
+    byte_offset_for_line_column, extract_symbols_and_tree, line_column_for_offset,
+    push_symbol_definition, source_span, source_span_from_offsets,
 };
 #[cfg(test)]
 pub use symbols::{
