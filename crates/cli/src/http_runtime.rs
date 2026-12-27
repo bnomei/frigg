@@ -16,6 +16,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use axum::serve::ListenerExt;
 use frigg::mcp::{FriggMcpServer, routing_stats};
 use frigg::settings::RuntimeTransportKind;
 use rmcp::transport::StreamableHttpServerConfig;
@@ -132,7 +133,15 @@ pub(super) async fn serve_http(
     server: FriggMcpServer,
     output: CliOutput,
 ) -> Result<(), Box<dyn Error>> {
-    let listener = tokio::net::TcpListener::bind(runtime.bind_addr).await?;
+    // An answer leaves in several small writes. With Nagle's algorithm on, the later ones wait for
+    // the client's delayed ACK, which holds every fast answer back for about 40 ms.
+    let listener = tokio::net::TcpListener::bind(runtime.bind_addr)
+        .await?
+        .tap_io(|stream| {
+            if let Err(error) = stream.set_nodelay(true) {
+                warn!(%error, "failed to set TCP_NODELAY on an accepted connection");
+            }
+        });
     let mut config = StreamableHttpServerConfig::default();
     config.stateful_mode = true;
     let shutdown = config.cancellation_token.clone();
