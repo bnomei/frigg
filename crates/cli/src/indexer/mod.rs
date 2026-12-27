@@ -2,7 +2,6 @@
 //! into manifests, symbol inventories, semantic chunks, and retrieval projections that the
 //! search, graph, and MCP layers can reuse instead of rescanning the filesystem on every request.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};

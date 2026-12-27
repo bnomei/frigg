@@ -8,6 +8,7 @@ use crate::storage::ManifestEntry;
 use crate::workspace_ignores::hard_excluded_runtime_path;
 use ignore::WalkState;
 use rayon::prelude::*;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 impl ManifestBuilder {
@@ -128,14 +129,24 @@ impl ManifestBuilder {
         let hinted_paths = dirty_path_hints
             .iter()
             .filter_map(|path| normalize_dirty_hint_path(root, path))
-            .collect::<BTreeSet<_>>();
+            .collect::<HashSet<_>>();
+        let hinted_directories = hinted_paths
+            .iter()
+            .map(PathBuf::as_path)
+            .filter(|path| path.is_dir())
+            .collect::<HashSet<_>>();
         let mut entries = Vec::with_capacity(metadata_output.entries.len());
         let mut diagnostics = metadata_output.diagnostics;
         let mut hash_jobs = Vec::new();
 
         for metadata in metadata_output.entries {
-            let is_hinted = dirty_hint_matches_manifest_path(&hinted_paths, &metadata.path);
-            if let Some(previous) = previous_by_path.get(&metadata.path)
+            let is_hinted = hinted_paths.contains(&metadata.path)
+                || (!hinted_directories.is_empty()
+                    && metadata
+                        .path
+                        .ancestors()
+                        .any(|directory| hinted_directories.contains(directory)));
+            if let Some(previous) = previous_by_path.get(metadata.path.as_path()).copied()
                 && !is_hinted
                 && metadata_matches_previous_digest(&metadata, previous)
             {
@@ -161,7 +172,9 @@ impl ManifestBuilder {
                     });
                     if is_hinted {
                         return Err(FriggError::Io(err));
-                    } else if let Some(previous) = previous_by_path.get(&metadata.path) {
+                    } else if let Some(previous) =
+                        previous_by_path.get(metadata.path.as_path()).copied()
+                    {
                         entries.push(previous.clone());
                     } else {
                         return Err(FriggError::Io(err));
@@ -415,7 +428,7 @@ pub fn diff(old: &[FileDigest], new: &[FileDigest]) -> ManifestDiff {
     let mut modified = Vec::new();
     let mut deleted = Vec::new();
 
-    for (path, new_entry) in &new_by_path {
+    for (path, &new_entry) in &new_by_path {
         match old_by_path.get(path) {
             None => added.push(new_entry.clone()),
             Some(old_entry) if !same_manifest_record(old_entry, new_entry) => {
@@ -425,10 +438,13 @@ pub fn diff(old: &[FileDigest], new: &[FileDigest]) -> ManifestDiff {
         }
     }
 
-    for (path, old_entry) in &old_by_path {
+    for (path, &old_entry) in &old_by_path {
         if !new_by_path.contains_key(path) {
             deleted.push(old_entry.clone());
         }
+    }
+    for entries in [&mut added, &mut modified, &mut deleted] {
+        entries.sort_by(file_digest_order);
     }
 
     ManifestDiff {
@@ -509,22 +525,11 @@ fn normalize_dirty_hint_path(root: &Path, path: &Path) -> Option<PathBuf> {
     (!hard_excluded_runtime_path(root, &normalized)).then_some(normalized)
 }
 
-fn dirty_hint_matches_manifest_path(
-    hinted_paths: &BTreeSet<PathBuf>,
-    manifest_path: &Path,
-) -> bool {
-    hinted_paths
+fn manifest_by_path(entries: &[FileDigest]) -> HashMap<&Path, &FileDigest> {
+    entries
         .iter()
-        .any(|hint| manifest_path == hint || (hint.is_dir() && manifest_path.starts_with(hint)))
-}
-
-fn manifest_by_path(entries: &[FileDigest]) -> BTreeMap<PathBuf, FileDigest> {
-    let mut by_path = BTreeMap::new();
-    for entry in entries {
-        by_path.insert(entry.path.clone(), entry.clone());
-    }
-
-    by_path
+        .map(|entry| (entry.path.as_path(), entry))
+        .collect()
 }
 
 /// Deterministic ordering for file digests so manifest snapshots sort stably by path then metadata.
