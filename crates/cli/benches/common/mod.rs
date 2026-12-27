@@ -8,17 +8,15 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use frigg::graph::scip::{
+    ScipDocument, ScipMetadata, ScipOccurrence, ScipRange, ScipSymbol, ScipSymbolKind, ScipWriter,
+};
 use frigg::indexer::ManifestBuilder;
 use frigg::mcp::FriggMcpServer;
 use frigg::mcp::types::{WorkspaceAttachParams, WorkspaceResolveMode};
 use frigg::settings::{FriggConfig, LexicalBackendMode, SemanticRuntimeCredentials};
 use frigg::test_support::config_for;
-use protobuf::{EnumOrUnknown, Message};
 use rmcp::handler::server::wrapper::Parameters;
-use scip::types::{
-    Document as ScipDocumentProto, Index as ScipIndexProto, Occurrence as ScipOccurrenceProto,
-    SymbolInformation as ScipSymbolInformationProto,
-};
 use tokio::runtime::{Builder, Runtime};
 
 pub(crate) struct BenchServerSession {
@@ -154,33 +152,38 @@ pub(crate) fn write_scip_protobuf_fixture(workspace_root: &Path, file_name: &str
     let fixture_dir = workspace_root.join(".frigg/scip");
     fs::create_dir_all(&fixture_dir).expect("benchmark scip dir should exist");
 
-    let mut index = ScipIndexProto::new();
-    let mut document = ScipDocumentProto::new();
-    document.relative_path = "src/module_000.rs".to_owned();
-
-    let mut definition = ScipOccurrenceProto::new();
-    definition.symbol = "scip-rust pkg fixture#Widget0".to_owned();
-    definition.range = vec![0, 11, 18];
-    definition.symbol_roles = 1;
-    document.occurrences.push(definition);
-
-    let mut reference = ScipOccurrenceProto::new();
-    reference.symbol = "scip-rust pkg fixture#Widget0".to_owned();
-    reference.range = vec![6, 29, 36];
-    reference.symbol_roles = 8;
-    document.occurrences.push(reference);
-
-    let mut symbol = ScipSymbolInformationProto::new();
-    symbol.symbol = "scip-rust pkg fixture#Widget0".to_owned();
-    symbol.display_name = "Widget0".to_owned();
-    symbol.kind = EnumOrUnknown::from_i32(7);
-    document.symbols.push(symbol);
-
-    index.documents.push(document);
-    let payload = index
-        .write_to_bytes()
-        .expect("benchmark scip payload should serialize");
-    fs::write(fixture_dir.join(file_name), payload).expect("benchmark scip payload should persist");
+    let file = fs::File::create(fixture_dir.join(file_name)).expect("scip file should be created");
+    let metadata = ScipMetadata {
+        tool_name: "frigg-bench",
+        tool_version: "1.0.0",
+        project_root: "file:///fixture",
+    };
+    let mut writer = ScipWriter::new(file, &metadata).expect("scip metadata should persist");
+    writer
+        .write_document(&ScipDocument {
+            language: "rust",
+            relative_path: "src/module_000.rs",
+            occurrences: &[
+                ScipOccurrence {
+                    symbol: "scip-rust pkg fixture#Widget0",
+                    range: ScipRange::on_line(0, 11, 18),
+                    symbol_roles: 1,
+                },
+                ScipOccurrence {
+                    symbol: "scip-rust pkg fixture#Widget0",
+                    range: ScipRange::on_line(6, 29, 36),
+                    symbol_roles: 8,
+                },
+            ],
+            symbols: &[ScipSymbol {
+                symbol: "scip-rust pkg fixture#Widget0",
+                display_name: "Widget0",
+                kind: ScipSymbolKind::Class,
+                relationships: &[],
+            }],
+        })
+        .expect("scip document should persist");
+    writer.finish().expect("scip file should be complete");
 }
 
 fn is_symbol_source_path(path: &Path) -> bool {

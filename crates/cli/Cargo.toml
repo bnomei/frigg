@@ -86,10 +86,8 @@ cc = "1.4.7"
 
 [dev-dependencies]
 criterion = "0.8.2"
-protobuf.workspace = true
 rmcp = { workspace = true, features = ["client"] }
 rusqlite.workspace = true
-scip.workspace = true
 
 [[bench]]
 name = "manifest_build"
