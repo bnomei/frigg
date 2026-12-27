@@ -943,6 +943,7 @@ dependencies = [
  "ignore",
  "indicatif",
  "jsonschema",
+ "libc",
  "memchr",
  "notify",
  "ort",

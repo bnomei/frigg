@@ -8,6 +8,8 @@ use tracing_subscriber::{EnvFilter, fmt};
 mod cli_args;
 mod cli_dispatch;
 mod cli_runtime;
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod heap_trim;
 mod http_runtime;
 #[cfg(test)]
 use axum::http::{StatusCode, header};

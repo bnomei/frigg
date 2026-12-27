@@ -223,6 +223,8 @@ pub(super) async fn async_main(startup_trace_enabled: bool) -> Result<(), Box<dy
     )?;
     let _watch_runtime = watch_runtime.map(Arc::new);
     server.set_watch_runtime(_watch_runtime.clone());
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    crate::heap_trim::start()?;
     if let Some(runtime) = http_runtime {
         startup_trace(startup_trace_enabled, "async_main: serving http");
         serve_http(runtime, server, cli_output).await?;
