@@ -76,14 +76,8 @@ pub(crate) struct ProjectionStoreService {
             >,
         >,
     >,
-    projected_graph_adjacency_cache: Arc<
-        RwLock<
-            BTreeMap<
-                HybridPathWitnessProjectionCacheKey,
-                Arc<BTreeMap<String, Vec<ProjectedGraphAdjacentRelation>>>,
-            >,
-        >,
-    >,
+    projected_graph_adjacency_cache:
+        Arc<RwLock<BTreeMap<HybridPathWitnessProjectionCacheKey, Arc<ProjectedGraphRelations>>>>,
     projection_cache_epoch: Arc<AtomicU64>,
 }
 
@@ -92,6 +86,13 @@ pub(super) struct ProjectedGraphAdjacentRelation {
     pub direction_rank: u8,
     pub target_path: String,
     pub relation_index: usize,
+}
+
+/// Relations of a snapshot with the positions that touch each path. They are cached as one value,
+/// because a snapshot's rows can be rebuilt and positions into other rows are wrong.
+struct ProjectedGraphRelations {
+    relations: Arc<Vec<PathRelationProjection>>,
+    adjacency_by_path: Arc<BTreeMap<String, Vec<ProjectedGraphAdjacentRelation>>>,
 }
 
 #[derive(Clone)]
@@ -125,11 +126,12 @@ impl ProjectionStoreService {
         value: Arc<V>,
         load_epoch: u64,
     ) -> Option<()> {
+        let mut cache = cache.write().ok()?;
+        // Invalidation raises the epoch before it clears the cache, so with the lock held either
+        // the new epoch is visible or this entry is still going to be cleared.
         if self.projection_cache_epoch.load(Ordering::Relaxed) != load_epoch {
             return Some(());
         }
-
-        let mut cache = cache.write().ok()?;
         cache.insert(cache_key, value);
         trim_projection_cache(&mut cache);
         Some(())

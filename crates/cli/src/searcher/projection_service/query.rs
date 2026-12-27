@@ -26,7 +26,10 @@ use super::super::path_witness_search::PathWitnessCandidate;
 use super::super::retrieval_projection::PATH_RELATION_PROJECTION_HEURISTIC_VERSION;
 use super::super::types::{HybridPathWitnessProjectionCacheKey, RepositoryCandidateUniverse};
 
-use super::{ProjectedGraphAdjacentRelation, ProjectedGraphContext, ProjectionStoreService};
+use super::{
+    ProjectedGraphAdjacentRelation, ProjectedGraphContext, ProjectedGraphRelations,
+    ProjectionStoreService,
+};
 
 impl ProjectionStoreService {
     pub(in crate::searcher) fn load_projected_graph_context_for_repository(
@@ -34,15 +37,12 @@ impl ProjectionStoreService {
         repository: &RepositoryCandidateUniverse,
     ) -> Option<ProjectedGraphContext> {
         let snapshot_id = repository.snapshot_id.as_deref()?;
-        let relations =
-            self.load_read_only_path_relation_projections_for_repository(repository, snapshot_id)?;
+        let graph = self.load_projected_graph_relations(repository, snapshot_id, || {
+            self.load_read_only_path_relation_projections_for_repository(repository, snapshot_id)
+        })?;
         Some(ProjectedGraphContext {
-            adjacency_by_path: self.load_projected_graph_adjacency_for_repository(
-                repository,
-                snapshot_id,
-                relations.as_ref(),
-            )?,
-            relations,
+            relations: Arc::clone(&graph.relations),
+            adjacency_by_path: Arc::clone(&graph.adjacency_by_path),
             surface_terms_by_path: self
                 .load_read_only_path_surface_term_projections_for_repository(
                     repository,
@@ -53,12 +53,12 @@ impl ProjectionStoreService {
         })
     }
 
-    fn load_projected_graph_adjacency_for_repository(
+    fn load_projected_graph_relations(
         &self,
         repository: &RepositoryCandidateUniverse,
         snapshot_id: &str,
-        relations: &[PathRelationProjection],
-    ) -> Option<Arc<BTreeMap<String, Vec<ProjectedGraphAdjacentRelation>>>> {
+        load_relations: impl FnOnce() -> Option<Arc<Vec<PathRelationProjection>>>,
+    ) -> Option<Arc<ProjectedGraphRelations>> {
         let cache_key = HybridPathWitnessProjectionCacheKey {
             repository_id: repository.repository_id.clone(),
             root: repository.root.clone(),
@@ -76,14 +76,18 @@ impl ProjectionStoreService {
         }
 
         let load_epoch = self.capture_projection_cache_epoch();
-        let adjacency = Arc::new(build_projected_graph_adjacency_index(relations));
+        let relations = load_relations()?;
+        let graph = Arc::new(ProjectedGraphRelations {
+            adjacency_by_path: Arc::new(build_projected_graph_adjacency_index(&relations)),
+            relations,
+        });
         self.insert_cached_projection_entry(
             &self.projected_graph_adjacency_cache,
             cache_key,
-            Arc::clone(&adjacency),
+            Arc::clone(&graph),
             load_epoch,
         )?;
-        Some(adjacency)
+        Some(graph)
     }
 
     pub(in crate::searcher) fn projected_path_witness_candidates_for_repository(
@@ -562,4 +566,54 @@ fn live_path_witness_projections_for_repository(
             .map(|candidate| StoredPathWitnessProjection::from_path(&candidate.relative_path))
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn graph_positions_never_outlive_the_relations_they_point_into() {
+        let relations = |targets: &[&str]| {
+            let relation = |target: &&str| PathRelationProjection {
+                src_path: "src/user.rs".to_owned(),
+                dst_path: (*target).to_owned(),
+                relation_kind: "symbol_reference".to_owned(),
+                evidence_source: "scip".to_owned(),
+                src_symbol_id: None,
+                dst_symbol_id: None,
+                src_family_bits: 0,
+                dst_family_bits: 0,
+                shared_terms: Vec::new(),
+                score_hint: 120,
+            };
+            Some(Arc::new(targets.iter().map(relation).collect::<Vec<_>>()))
+        };
+        let targets = |graph: &ProjectedGraphRelations| {
+            graph.adjacency_by_path["src/user.rs"]
+                .iter()
+                .map(|adjacent| graph.relations[adjacent.relation_index].dst_path.clone())
+                .collect::<Vec<_>>()
+        };
+        let service = ProjectionStoreService::new();
+        let repository = RepositoryCandidateUniverse {
+            repository_id: "repo-001".to_owned(),
+            root: "/tmp/repo-001".into(),
+            snapshot_id: Some("snapshot-001".to_owned()),
+            candidates: Vec::new(),
+        };
+
+        // While one query loads the rows, they are replaced and the caches are dropped.
+        let running = service.load_projected_graph_relations(&repository, "snapshot-001", || {
+            let old = relations(&["src/a.rs", "src/b.rs", "src/c.rs"]);
+            service.invalidate_repository("repo-001");
+            old
+        });
+        assert_eq!(targets(&running.expect("running query")).len(), 3);
+
+        let next = service.load_projected_graph_relations(&repository, "snapshot-001", || {
+            relations(&["src/d.rs"])
+        });
+        assert_eq!(targets(&next.expect("next query")), ["src/d.rs"]);
+    }
 }
