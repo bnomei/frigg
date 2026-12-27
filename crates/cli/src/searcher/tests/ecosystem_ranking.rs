@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod blood;
 mod cli_workflows;
 mod firecrawl;
 mod go;

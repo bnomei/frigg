@@ -405,6 +405,29 @@ mod tests {
     }
 
     #[test]
+    fn blood_paths_are_classified_by_file_name() {
+        for path in ["main.blood", "src/main.blood", "pkg/app/main.blood"] {
+            assert!(is_entrypoint_runtime_path(path), "{path}");
+        }
+        for path in [
+            "src/domain.blood",
+            "examples/counter/src/main.blood",
+            "tests/apps/main.blood",
+        ] {
+            assert!(!is_entrypoint_runtime_path(path), "{path}");
+        }
+
+        for path in [
+            "src/tests.blood",
+            "src/cart_tests.blood",
+            "src/cart_spec.blood",
+        ] {
+            assert_eq!(hybrid_source_class(path), SourceClass::Tests, "{path}");
+        }
+        assert!(!is_test_support_path("spec.blood"));
+    }
+
+    #[test]
     fn python_test_witness_paths_include_loose_test_modules() {
         for path in [
             "autogpt_platform/backend/backend/api/test_helpers.py",

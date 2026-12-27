@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use crate::domain::{PathClass, SourceClass};
-use crate::languages::{LanguageCapability, supported_language_for_path};
+use crate::languages::{LanguageCapability, is_blood_test_path, supported_language_for_path};
 use crate::path_class::classify_repository_path;
 
 use super::artifacts::{
@@ -184,6 +184,7 @@ pub(in crate::searcher) fn is_test_support_path(path: &str) -> bool {
         || normalized.ends_with("_test.rs")
         || normalized.ends_with("_tests.rs")
         || is_python_named_test_module_path(&normalized)
+        || is_blood_test_path(Path::new(&normalized))
 }
 
 pub(in crate::searcher) fn is_fixture_support_path(path: &str) -> bool {

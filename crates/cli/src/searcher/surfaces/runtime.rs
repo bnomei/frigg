@@ -300,6 +300,14 @@ pub(in crate::searcher) fn is_roc_entrypoint_runtime_path(path: &str) -> bool {
         || normalized.ends_with("/platform/main.roc")
 }
 
+pub(in crate::searcher) fn is_blood_entrypoint_runtime_path(path: &str) -> bool {
+    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
+    (normalized == "main.blood" || normalized.ends_with("/main.blood"))
+        && !is_test_support_path(&normalized)
+        && !is_example_support_path(&normalized)
+        && !is_bench_support_path(&normalized)
+}
+
 pub(in crate::searcher) fn is_navigation_runtime_path(path: &str) -> bool {
     let normalized = path.trim_start_matches("./");
     let path_class = classify_repository_path(normalized);
@@ -348,6 +356,7 @@ pub(in crate::searcher) fn is_entrypoint_runtime_path(path: &str) -> bool {
         || is_go_entrypoint_runtime_path(normalized)
         || is_kotlin_android_entrypoint_runtime_path(normalized)
         || is_roc_entrypoint_runtime_path(normalized)
+        || is_blood_entrypoint_runtime_path(normalized)
         || is_lua_entrypoint_runtime_path(normalized)
         || is_python_entrypoint_runtime_path(normalized)
         || is_typescript_entrypoint_runtime_path(normalized)
