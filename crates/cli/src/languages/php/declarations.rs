@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use tree_sitter::{Node, Tree};
+use tree_sitter::Node;
 
 use crate::graph::RelationKind;
 use crate::indexer::{SymbolDefinition, SymbolKind, source_span};
@@ -50,18 +50,6 @@ pub(crate) fn symbol_indices_by_lower_name(
         }
     }
     indices
-}
-
-/// Returns the sorted declaration relations of a parsed file, used for graph edge construction.
-pub(super) fn extract_declaration_relations_from_tree(
-    source: &str,
-    tree: &Tree,
-) -> Vec<PhpDeclarationRelation> {
-    let mut relations = Vec::new();
-    collect_declaration_relations(source, tree.root_node(), &mut relations);
-    relations.sort();
-    relations.dedup();
-    relations
 }
 
 pub(crate) fn declaration_relation_edges_for_relations(
@@ -160,7 +148,8 @@ pub(crate) fn heuristic_implementation_candidates_for_target(
     matches
 }
 
-fn collect_declaration_relations(
+/// Collects what the class, interface or enum declared by this node extends and implements.
+pub(super) fn collect_declaration_relations(
     source: &str,
     node: Node<'_>,
     relations: &mut Vec<PhpDeclarationRelation>,
@@ -207,10 +196,5 @@ fn collect_declaration_relations(
                 }
             }
         }
-    }
-
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        collect_declaration_relations(source, child, relations);
     }
 }

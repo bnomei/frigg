@@ -196,32 +196,30 @@ fn collect_symbols_from_tree(
         }
         return;
     }
-    collect_symbols_from_node(language, path, source, tree.root_node(), symbols);
-}
-
-fn collect_symbols_from_node(
-    language: SymbolLanguage,
-    path: &Path,
-    source: &str,
-    node: Node<'_>,
-    symbols: &mut Vec<SymbolDefinition>,
-) {
-    if let Some((kind, name)) = symbol_from_node(language, source, node) {
-        let span = source_span(node);
-        symbols.push(SymbolDefinition {
-            stable_id: stable_symbol_id(language, kind, path, &name, &span),
-            language,
-            kind,
-            name,
-            path: path.to_path_buf(),
-            line: span.start_line,
-            span,
-        });
-    }
-
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        collect_symbols_from_node(language, path, source, child, symbols);
+    // One cursor serves the whole walk, because every new cursor allocates.
+    let mut cursor = tree.walk();
+    loop {
+        let node = cursor.node();
+        if let Some((kind, name)) = symbol_from_node(language, source, node) {
+            let span = source_span(node);
+            symbols.push(SymbolDefinition {
+                stable_id: stable_symbol_id(language, kind, path, &name, &span),
+                language,
+                kind,
+                name,
+                path: path.to_path_buf(),
+                line: span.start_line,
+                span,
+            });
+        }
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return;
+            }
+        }
     }
 }
 
