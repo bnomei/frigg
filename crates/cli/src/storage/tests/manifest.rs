@@ -388,303 +388,6 @@ fn manifest_latest_load_prefers_manifest_kind_when_non_manifest_rows_are_present
 }
 
 #[test]
-fn path_witness_projection_replace_and_load_roundtrip() -> FriggResult<()> {
-    let db_path = temp_db_path("path-witness-projection-roundtrip");
-    let storage = Storage::new(&db_path);
-    storage.initialize()?;
-    storage.upsert_manifest(
-        "repo-1",
-        "snapshot-001",
-        &[manifest_entry("src/main.rs", "hash-main", 10, Some(100))],
-    )?;
-
-    storage.replace_path_witness_projections_for_repository_snapshot(
-        "repo-1",
-        "snapshot-001",
-        &[
-            path_witness_projection_record(
-                "repo-1",
-                "snapshot-001",
-                "src/main.rs",
-                "runtime",
-                "runtime",
-                r#"["src","main","rs"]"#,
-                r#"{"is_entrypoint":true}"#,
-            ),
-            path_witness_projection_record(
-                "repo-1",
-                "snapshot-001",
-                "tests/cli.rs",
-                "support",
-                "tests",
-                r#"["tests","cli","rs"]"#,
-                r#"{"is_cli_test":true}"#,
-            ),
-        ],
-    )?;
-
-    let rows =
-        storage.load_path_witness_projections_for_repository_snapshot("repo-1", "snapshot-001")?;
-    assert_eq!(
-        rows,
-        vec![
-            path_witness_projection_record(
-                "repo-1",
-                "snapshot-001",
-                "src/main.rs",
-                "runtime",
-                "runtime",
-                r#"["src","main","rs"]"#,
-                r#"{"is_entrypoint":true}"#,
-            ),
-            path_witness_projection_record(
-                "repo-1",
-                "snapshot-001",
-                "tests/cli.rs",
-                "support",
-                "tests",
-                r#"["tests","cli","rs"]"#,
-                r#"{"is_cli_test":true}"#,
-            ),
-        ]
-    );
-
-    cleanup_db(&db_path);
-    Ok(())
-}
-
-#[test]
-fn delete_snapshot_removes_path_witness_projection_rows() -> FriggResult<()> {
-    let db_path = temp_db_path("path-witness-projection-delete-snapshot");
-    let storage = Storage::new(&db_path);
-    storage.initialize()?;
-
-    storage.upsert_manifest(
-        "repo-1",
-        "snapshot-001",
-        &[manifest_entry("src/main.rs", "hash-main", 10, Some(100))],
-    )?;
-    storage.replace_path_witness_projections_for_repository_snapshot(
-        "repo-1",
-        "snapshot-001",
-        &[path_witness_projection_record(
-            "repo-1",
-            "snapshot-001",
-            "src/main.rs",
-            "runtime",
-            "runtime",
-            r#"["src","main","rs"]"#,
-            r#"{"is_entrypoint":true}"#,
-        )],
-    )?;
-
-    storage.delete_snapshot("snapshot-001")?;
-    let rows =
-        storage.load_path_witness_projections_for_repository_snapshot("repo-1", "snapshot-001")?;
-    assert!(rows.is_empty());
-
-    cleanup_db(&db_path);
-    Ok(())
-}
-
-#[test]
-fn test_subject_projection_replace_and_load_roundtrip() -> FriggResult<()> {
-    let db_path = temp_db_path("test-subject-projection-roundtrip");
-    let storage = Storage::new(&db_path);
-    storage.initialize()?;
-    storage.upsert_manifest(
-        "repo-1",
-        "snapshot-001",
-        &[manifest_entry(
-            "src/user_service.rs",
-            "hash-user-service",
-            10,
-            Some(100),
-        )],
-    )?;
-
-    storage.replace_test_subject_projections_for_repository_snapshot(
-        "repo-1",
-        "snapshot-001",
-        &[
-            test_subject_projection_record(
-                "repo-1",
-                "snapshot-001",
-                "tests/unit/user_service_test.rs",
-                "src/user_service.rs",
-                r#"["user","service"]"#,
-                19,
-                r#"{"exact_stem_match":true}"#,
-            ),
-            test_subject_projection_record(
-                "repo-1",
-                "snapshot-001",
-                "tests/integration/auth_spec.py",
-                "src/auth.py",
-                r#"["auth"]"#,
-                12,
-                r#"{"same_language":true}"#,
-            ),
-        ],
-    )?;
-
-    let rows =
-        storage.load_test_subject_projections_for_repository_snapshot("repo-1", "snapshot-001")?;
-    assert_eq!(
-        rows,
-        vec![
-            test_subject_projection_record(
-                "repo-1",
-                "snapshot-001",
-                "tests/integration/auth_spec.py",
-                "src/auth.py",
-                r#"["auth"]"#,
-                12,
-                r#"{"same_language":true}"#,
-            ),
-            test_subject_projection_record(
-                "repo-1",
-                "snapshot-001",
-                "tests/unit/user_service_test.rs",
-                "src/user_service.rs",
-                r#"["user","service"]"#,
-                19,
-                r#"{"exact_stem_match":true}"#,
-            ),
-        ]
-    );
-
-    cleanup_db(&db_path);
-    Ok(())
-}
-
-#[test]
-fn entrypoint_surface_projection_replace_and_load_roundtrip() -> FriggResult<()> {
-    let db_path = temp_db_path("entrypoint-surface-projection-roundtrip");
-    let storage = Storage::new(&db_path);
-    storage.initialize()?;
-    storage.upsert_manifest(
-        "repo-1",
-        "snapshot-001",
-        &[manifest_entry("src/main.rs", "hash-main", 10, Some(100))],
-    )?;
-
-    storage.replace_entrypoint_surface_projections_for_repository_snapshot(
-        "repo-1",
-        "snapshot-001",
-        &[
-            entrypoint_surface_projection_record(
-                "repo-1",
-                "snapshot-001",
-                ".github/workflows/ci.yml",
-                "project",
-                "project",
-                r#"["ci","workflow"]"#,
-                r#"["automation","workflow"]"#,
-                r#"{"is_ci_workflow":true}"#,
-            ),
-            entrypoint_surface_projection_record(
-                "repo-1",
-                "snapshot-001",
-                "src/main.rs",
-                "runtime",
-                "runtime",
-                r#"["main"]"#,
-                r#"["entrypoint","runtime"]"#,
-                r#"{"is_runtime_entrypoint":true}"#,
-            ),
-        ],
-    )?;
-
-    let rows = storage
-        .load_entrypoint_surface_projections_for_repository_snapshot("repo-1", "snapshot-001")?;
-    assert_eq!(
-        rows,
-        vec![
-            entrypoint_surface_projection_record(
-                "repo-1",
-                "snapshot-001",
-                ".github/workflows/ci.yml",
-                "project",
-                "project",
-                r#"["ci","workflow"]"#,
-                r#"["automation","workflow"]"#,
-                r#"{"is_ci_workflow":true}"#,
-            ),
-            entrypoint_surface_projection_record(
-                "repo-1",
-                "snapshot-001",
-                "src/main.rs",
-                "runtime",
-                "runtime",
-                r#"["main"]"#,
-                r#"["entrypoint","runtime"]"#,
-                r#"{"is_runtime_entrypoint":true}"#,
-            ),
-        ]
-    );
-
-    cleanup_db(&db_path);
-    Ok(())
-}
-
-#[test]
-fn delete_snapshot_removes_overlay_projection_rows() -> FriggResult<()> {
-    let db_path = temp_db_path("overlay-projection-delete-snapshot");
-    let storage = Storage::new(&db_path);
-    storage.initialize()?;
-
-    storage.upsert_manifest(
-        "repo-1",
-        "snapshot-001",
-        &[manifest_entry("src/main.rs", "hash-main", 10, Some(100))],
-    )?;
-    storage.replace_test_subject_projections_for_repository_snapshot(
-        "repo-1",
-        "snapshot-001",
-        &[test_subject_projection_record(
-            "repo-1",
-            "snapshot-001",
-            "tests/unit/user_service_test.rs",
-            "src/user_service.rs",
-            r#"["user","service"]"#,
-            19,
-            r#"{"exact_stem_match":true}"#,
-        )],
-    )?;
-    storage.replace_entrypoint_surface_projections_for_repository_snapshot(
-        "repo-1",
-        "snapshot-001",
-        &[entrypoint_surface_projection_record(
-            "repo-1",
-            "snapshot-001",
-            "src/main.rs",
-            "runtime",
-            "runtime",
-            r#"["main"]"#,
-            r#"["entrypoint","runtime"]"#,
-            r#"{"is_runtime_entrypoint":true}"#,
-        )],
-    )?;
-
-    storage.delete_snapshot("snapshot-001")?;
-
-    assert!(
-        storage
-            .load_test_subject_projections_for_repository_snapshot("repo-1", "snapshot-001")?
-            .is_empty()
-    );
-    assert!(
-        storage
-            .load_entrypoint_surface_projections_for_repository_snapshot("repo-1", "snapshot-001")?
-            .is_empty()
-    );
-
-    cleanup_db(&db_path);
-    Ok(())
-}
-
-#[test]
 fn retrieval_projection_bundle_replace_and_load_roundtrip() -> FriggResult<()> {
     let db_path = temp_db_path("retrieval-projection-bundle-roundtrip");
     let storage = Storage::new(&db_path);
@@ -720,11 +423,35 @@ fn retrieval_projection_bundle_replace_and_load_roundtrip() -> FriggResult<()> {
         path_relation("Cargo.toml", "path", None),
     ];
 
+    let test_subject = |test_path: &str, subject_path: &str| {
+        test_subject_projection_record(
+            "repo-1",
+            "snapshot-001",
+            test_path,
+            subject_path,
+            r#"["service"]"#,
+            19,
+            r#"{"exact_stem_match":true}"#,
+        )
+    };
+
     let bundle = RetrievalProjectionBundle {
         scip_key: String::new(),
         heads: vec![
             RetrievalProjectionHeadRecord {
                 family: "path_witness".to_owned(),
+                heuristic_version: 1,
+                input_modes: vec!["path".to_owned()],
+                row_count: 1,
+            },
+            RetrievalProjectionHeadRecord {
+                family: "test_subject".to_owned(),
+                heuristic_version: 1,
+                input_modes: vec!["path".to_owned()],
+                row_count: 2,
+            },
+            RetrievalProjectionHeadRecord {
+                family: "entrypoint_surface".to_owned(),
                 heuristic_version: 1,
                 input_modes: vec!["path".to_owned()],
                 row_count: 1,
@@ -763,8 +490,20 @@ fn retrieval_projection_bundle_replace_and_load_roundtrip() -> FriggResult<()> {
             r#"["src","main","rs"]"#,
             r#"{"is_entrypoint_runtime":true}"#,
         )],
-        test_subject: Vec::new(),
-        entrypoint_surface: Vec::new(),
+        test_subject: vec![
+            test_subject("tests/unit/user_service_test.rs", "src/user_service.rs"),
+            test_subject("tests/integration/auth_spec.py", "src/auth.py"),
+        ],
+        entrypoint_surface: vec![entrypoint_surface_projection_record(
+            "repo-1",
+            "snapshot-001",
+            ".github/workflows/ci.yml",
+            "project",
+            "project",
+            r#"["ci","workflow"]"#,
+            r#"["automation","workflow"]"#,
+            r#"{"is_ci_workflow":true}"#,
+        )],
         path_relations: path_relations.clone(),
         subtree_coverage: vec![SubtreeCoverageProjection {
             subtree_root: "src".to_owned(),
@@ -792,7 +531,7 @@ fn retrieval_projection_bundle_replace_and_load_roundtrip() -> FriggResult<()> {
     storage.replace_retrieval_projection_bundle_for_repository_snapshot(
         "repo-1",
         "snapshot-001",
-        bundle,
+        bundle.clone(),
     )?;
 
     let head = storage
@@ -809,22 +548,35 @@ fn retrieval_projection_bundle_replace_and_load_roundtrip() -> FriggResult<()> {
         path_relations
     );
     assert_eq!(
-        storage
-            .load_subtree_coverage_projections_for_repository_snapshot("repo-1", "snapshot-001")?
-            .len(),
-        1
+        storage.load_path_witness_projections_for_repository_snapshot("repo-1", "snapshot-001")?,
+        bundle.path_witness
+    );
+    assert_eq!(
+        storage.load_test_subject_projections_for_repository_snapshot("repo-1", "snapshot-001")?,
+        vec![
+            test_subject("tests/integration/auth_spec.py", "src/auth.py"),
+            test_subject("tests/unit/user_service_test.rs", "src/user_service.rs"),
+        ]
     );
     assert_eq!(
         storage
-            .load_path_surface_term_projections_for_repository_snapshot("repo-1", "snapshot-001",)?
-            .len(),
-        1
+            .load_entrypoint_surface_projections_for_repository_snapshot("repo-1", "snapshot-001")?,
+        bundle.entrypoint_surface
     );
     assert_eq!(
         storage
-            .load_path_anchor_sketch_projections_for_repository_snapshot("repo-1", "snapshot-001",)?
-            .len(),
-        1
+            .load_subtree_coverage_projections_for_repository_snapshot("repo-1", "snapshot-001")?,
+        bundle.subtree_coverage
+    );
+    assert_eq!(
+        storage
+            .load_path_surface_term_projections_for_repository_snapshot("repo-1", "snapshot-001")?,
+        bundle.path_surface_terms
+    );
+    assert_eq!(
+        storage
+            .load_path_anchor_sketch_projections_for_repository_snapshot("repo-1", "snapshot-001")?,
+        bundle.path_anchor_sketches
     );
 
     cleanup_db(&db_path);

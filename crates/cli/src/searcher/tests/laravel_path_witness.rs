@@ -916,11 +916,11 @@ fn hybrid_path_witness_recall_uses_authoritative_current_snapshot_projection_row
         .first()
         .expect("expected manifest-backed repository");
     let projections = searcher
-        .load_or_build_path_witness_projections_for_repository(repository, "snapshot-001")
+        .load_read_only_path_witness_projections_for_repository(repository, "snapshot-001")
         .expect("expected authoritative path witness projections");
     assert_eq!(searcher.path_witness_projection_cache_len(), 1);
     let cached_projections = searcher
-        .load_or_build_path_witness_projections_for_repository(repository, "snapshot-001")
+        .load_read_only_path_witness_projections_for_repository(repository, "snapshot-001")
         .expect("expected cached authoritative path witness projections");
     assert!(std::sync::Arc::ptr_eq(&projections, &cached_projections));
     assert_eq!(searcher.path_witness_projection_cache_len(), 1);

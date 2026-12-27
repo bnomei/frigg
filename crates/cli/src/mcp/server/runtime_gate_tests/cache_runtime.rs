@@ -70,12 +70,16 @@ fn runtime_text_searchers_share_projection_store_service_across_requests() {
         "name: ci\non: push\n",
     )
     .expect("failed to write workflow fixture");
-    seed_manifest_snapshot(
-        &workspace_root,
+    let db_path = crate::storage::ensure_provenance_db_parent_dir(&workspace_root)
+        .expect("index storage path should work");
+    let snapshot_id = crate::indexer::index_repository(
         "repo-001",
-        "snapshot-001",
-        &["Cargo.toml", "src/main.rs", ".github/workflows/ci.yml"],
-    );
+        &workspace_root,
+        &db_path,
+        IndexMode::Full,
+    )
+    .expect("workspace should index")
+    .snapshot_id;
 
     let server = FriggMcpServer::new_with_runtime_options(
         FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
@@ -95,7 +99,7 @@ fn runtime_text_searchers_share_projection_store_service_across_requests() {
         .first_repository_candidate_universe()
         .expect("expected manifest-backed repository");
     let first = first_searcher
-        .load_or_build_entrypoint_surface_projections_for_repository(&repository, "snapshot-001")
+        .load_read_only_entrypoint_surface_projections_for_repository(&repository, &snapshot_id)
         .expect("first request should load entrypoint projections");
     assert!(
         !first.is_empty(),
@@ -114,9 +118,9 @@ fn runtime_text_searchers_share_projection_store_service_across_requests() {
         .first_repository_candidate_universe()
         .expect("expected manifest-backed repository");
     let second = second_searcher
-        .load_or_build_entrypoint_surface_projections_for_repository(
+        .load_read_only_entrypoint_surface_projections_for_repository(
             &second_repository,
-            "snapshot-001",
+            &snapshot_id,
         )
         .expect("second request should reuse entrypoint projections");
     assert_eq!(&*first, &*second);

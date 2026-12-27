@@ -116,12 +116,6 @@ pub(super) struct ProjectedGraphContext {
     pub adjacency_by_path: Arc<BTreeMap<String, Vec<ProjectedGraphAdjacentRelation>>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ProjectionLoadMode {
-    Retrieval,
-    Repairing,
-}
-
 impl ProjectionStoreService {
     pub(crate) fn new() -> Self {
         Self::default()

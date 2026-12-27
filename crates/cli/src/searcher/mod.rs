@@ -77,8 +77,6 @@ use lexical_recall::{build_hybrid_lexical_recall_regex, hybrid_lexical_recall_to
 use ordering::{sort_matches_deterministically, sort_search_diagnostics_deterministically};
 #[cfg(test)]
 use overlay_projection::StoredEntrypointSurfaceProjection;
-#[cfg(test)]
-use overlay_projection::StoredTestSubjectProjection;
 use path_witness_projection::StoredPathWitnessProjection;
 #[cfg(test)]
 pub(crate) use path_witness_projection::{
@@ -390,28 +388,13 @@ impl TextSearcher {
     }
 
     #[cfg(test)]
-    pub(crate) fn load_or_build_entrypoint_surface_projections_for_repository(
+    pub(crate) fn load_read_only_entrypoint_surface_projections_for_repository(
         &self,
         repository: &RepositoryCandidateUniverse,
         snapshot_id: &str,
     ) -> Option<Arc<Vec<StoredEntrypointSurfaceProjection>>> {
         self.projection_store_service
-            .load_or_build_entrypoint_surface_projections_for_repository(repository, snapshot_id)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn entrypoint_surface_projection_cache_len(&self) -> usize {
-        self.projection_store_service.entrypoint_surface_cache_len()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn load_or_build_test_subject_projections_for_repository(
-        &self,
-        repository: &RepositoryCandidateUniverse,
-        snapshot_id: &str,
-    ) -> Option<Arc<Vec<StoredTestSubjectProjection>>> {
-        self.projection_store_service
-            .load_or_build_test_subject_projections_for_repository(repository, snapshot_id)
+            .load_read_only_entrypoint_surface_projections_for_repository(repository, snapshot_id)
     }
 
     #[cfg(test)]
@@ -444,13 +427,13 @@ impl TextSearcher {
     }
 
     #[cfg(test)]
-    pub(crate) fn load_or_build_path_witness_projections_for_repository(
+    pub(crate) fn load_read_only_path_witness_projections_for_repository(
         &self,
         repository: &RepositoryCandidateUniverse,
         snapshot_id: &str,
     ) -> Option<Arc<Vec<StoredPathWitnessProjection>>> {
         self.projection_store_service
-            .load_or_build_path_witness_projections_for_repository(repository, snapshot_id)
+            .load_read_only_path_witness_projections_for_repository(repository, snapshot_id)
     }
 
     /// Runs literal substring search across configured repositories with default filters.
