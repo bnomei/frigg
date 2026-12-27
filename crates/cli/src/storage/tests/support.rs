@@ -42,20 +42,6 @@ pub(super) fn count_rows(conn: &Connection, table_name: &str) -> FriggResult<i64
     })
 }
 
-pub(super) fn index_exists(conn: &Connection, index_name: &str) -> FriggResult<bool> {
-    conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1)",
-        [index_name],
-        |row| row.get::<_, i64>(0),
-    )
-    .map(|exists| exists != 0)
-    .map_err(|err| {
-        FriggError::Internal(format!(
-            "failed to inspect sqlite index '{index_name}': {err}"
-        ))
-    })
-}
-
 pub(super) fn explain_query_plan(conn: &Connection, query: &str) -> FriggResult<Vec<String>> {
     let explain_sql = format!("EXPLAIN QUERY PLAN {query}");
     let mut statement = conn.prepare(&explain_sql).map_err(|err| {

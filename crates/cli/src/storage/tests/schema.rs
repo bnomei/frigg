@@ -378,21 +378,17 @@ fn initialize_creates_hotpath_indexes_for_snapshot_and_projection_queries() -> F
     storage.initialize()?;
 
     let conn = open_test_connection(&db_path)?;
-    for index_name in [
-        "idx_snapshot_repository_created_snapshot",
-        "idx_test_subject_projection_repo_snapshot_test",
-        "idx_test_subject_projection_repo_snapshot_subject",
-        "idx_entrypoint_surface_projection_repo_snapshot_path",
-        "idx_retrieval_projection_head_repo_snapshot_family",
-        "idx_path_relation_projection_repo_snapshot_src",
-        "idx_path_relation_projection_repo_snapshot_dst",
-        "idx_subtree_coverage_projection_repo_snapshot_subtree",
-        "idx_path_surface_term_projection_repo_snapshot_path",
-        "idx_path_anchor_sketch_projection_repo_snapshot_path",
-    ] {
+    for table in REQUIRED_TABLES
+        .iter()
+        .filter(|table| table.contains("projection"))
+    {
+        let prune_plan = explain_query_plan(
+            &conn,
+            &format!("DELETE FROM {table} WHERE snapshot_id = 'snapshot-001'"),
+        )?;
         assert!(
-            index_exists(&conn, index_name)?,
-            "expected index '{index_name}' to exist"
+            prune_plan.iter().any(|detail| detail.contains("SEARCH")),
+            "expected pruning {table} to use its key, got {prune_plan:?}"
         );
     }
 

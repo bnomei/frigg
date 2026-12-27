@@ -122,11 +122,8 @@ pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
       subtree_root TEXT,
       family_bits INTEGER NOT NULL DEFAULT 0,
       heuristic_version INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY (repository_id, snapshot_id, path)
+      PRIMARY KEY (snapshot_id, path)
     );
-
-    CREATE INDEX IF NOT EXISTS idx_path_witness_projection_repo_snapshot_path
-    ON path_witness_projection (repository_id, snapshot_id, path);
 
     CREATE TABLE IF NOT EXISTS test_subject_projection (
       repository_id TEXT NOT NULL REFERENCES repository(repository_id) ON DELETE CASCADE,
@@ -137,14 +134,8 @@ pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
       score_hint INTEGER NOT NULL,
       flags_json TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (repository_id, snapshot_id, test_path, subject_path)
+      PRIMARY KEY (snapshot_id, test_path, subject_path)
     );
-
-    CREATE INDEX IF NOT EXISTS idx_test_subject_projection_repo_snapshot_test
-    ON test_subject_projection (repository_id, snapshot_id, test_path, subject_path);
-
-    CREATE INDEX IF NOT EXISTS idx_test_subject_projection_repo_snapshot_subject
-    ON test_subject_projection (repository_id, snapshot_id, subject_path, test_path);
 
     CREATE TABLE IF NOT EXISTS entrypoint_surface_projection (
       repository_id TEXT NOT NULL REFERENCES repository(repository_id) ON DELETE CASCADE,
@@ -156,11 +147,8 @@ pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
       surface_terms_json TEXT NOT NULL,
       flags_json TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (repository_id, snapshot_id, path)
+      PRIMARY KEY (snapshot_id, path)
     );
-
-    CREATE INDEX IF NOT EXISTS idx_entrypoint_surface_projection_repo_snapshot_path
-    ON entrypoint_surface_projection (repository_id, snapshot_id, path);
 
     CREATE TABLE IF NOT EXISTS retrieval_projection_head (
       repository_id TEXT NOT NULL REFERENCES repository(repository_id) ON DELETE CASCADE,
@@ -171,11 +159,8 @@ pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
       row_count INTEGER NOT NULL,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (repository_id, snapshot_id, family)
+      PRIMARY KEY (snapshot_id, family)
     );
-
-    CREATE INDEX IF NOT EXISTS idx_retrieval_projection_head_repo_snapshot_family
-    ON retrieval_projection_head (repository_id, snapshot_id, family);
 
     CREATE TABLE IF NOT EXISTS path_relation_projection (
       repository_id TEXT NOT NULL REFERENCES repository(repository_id) ON DELETE CASCADE,
@@ -192,14 +177,8 @@ pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
       shared_terms_json TEXT NOT NULL,
       score_hint INTEGER NOT NULL,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (repository_id, snapshot_id, ordinal)
+      PRIMARY KEY (snapshot_id, ordinal)
     );
-
-    CREATE INDEX IF NOT EXISTS idx_path_relation_projection_repo_snapshot_src
-    ON path_relation_projection (repository_id, snapshot_id, src_path, relation_kind, dst_path);
-
-    CREATE INDEX IF NOT EXISTS idx_path_relation_projection_repo_snapshot_dst
-    ON path_relation_projection (repository_id, snapshot_id, dst_path, relation_kind, src_path);
 
     CREATE TABLE IF NOT EXISTS subtree_coverage_projection (
       repository_id TEXT NOT NULL REFERENCES repository(repository_id) ON DELETE CASCADE,
@@ -210,11 +189,8 @@ pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
       exemplar_path TEXT NOT NULL,
       exemplar_score_hint INTEGER NOT NULL,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (repository_id, snapshot_id, subtree_root, family)
+      PRIMARY KEY (snapshot_id, subtree_root, family)
     );
-
-    CREATE INDEX IF NOT EXISTS idx_subtree_coverage_projection_repo_snapshot_subtree
-    ON subtree_coverage_projection (repository_id, snapshot_id, subtree_root, family);
 
     CREATE TABLE IF NOT EXISTS path_surface_term_projection (
       repository_id TEXT NOT NULL REFERENCES repository(repository_id) ON DELETE CASCADE,
@@ -223,11 +199,8 @@ pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
       term_weights_json TEXT NOT NULL,
       exact_terms_json TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (repository_id, snapshot_id, path)
+      PRIMARY KEY (snapshot_id, path)
     );
-
-    CREATE INDEX IF NOT EXISTS idx_path_surface_term_projection_repo_snapshot_path
-    ON path_surface_term_projection (repository_id, snapshot_id, path);
 
     CREATE TABLE IF NOT EXISTS path_anchor_sketch_projection (
       repository_id TEXT NOT NULL REFERENCES repository(repository_id) ON DELETE CASCADE,
@@ -240,11 +213,8 @@ pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
       terms_json TEXT NOT NULL,
       score_hint INTEGER NOT NULL,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (repository_id, snapshot_id, path, anchor_rank)
+      PRIMARY KEY (snapshot_id, path, anchor_rank)
     );
-
-    CREATE INDEX IF NOT EXISTS idx_path_anchor_sketch_projection_repo_snapshot_path
-    ON path_anchor_sketch_projection (repository_id, snapshot_id, path, anchor_rank);
 "#;
 
 /// Tables that must exist before storage accepts an existing database file.
