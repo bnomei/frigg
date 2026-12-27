@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+Upgrading needs a new index: delete `.frigg/storage.sqlite3` in each repository and run
+`frigg index`. The storage schema is now version 13, and all embeddings are computed again.
+
+- Added Blood: symbols, dotted names, navigation, structural search, and ranking of entry points
+  and tests.
+- `frigg serve` uses far less memory under searches and edits. Requests share one symbol corpus per
+  repository, matched lines are copied only for the rows that are returned, file-open events stay
+  out of the watch queue, and on Linux with glibc freed memory goes back to the system.
+- `frigg index --changed` and the watcher parse only the files whose content changed. Per-file
+  parse results are stored in SQLite, and the first symbol request reads them too.
+- SCIP relations now count in `search_hybrid`, which changes the order of some answers in
+  repositories with a SCIP file of up to 2 MB. Stored relations never matched their row count
+  before, so Frigg ignored them and rebuilt all relations on many queries. Files are no longer
+  related through SCIP local symbols.
+- Go navigation works with indexes from scip-go 0.2.10, whose typed occurrence ranges Frigg
+  refused.
+- Blade templates are parsed by Frigg itself. In `search_structural`, a directive has one
+  `parameter`, directives inside a tag are directives, `@lang`, custom directives,
+  `@section … @stop` and `<x-slot:title>…</x-slot>` parse, and void elements end at their own tag.
+  Blade queries with fields, `MISSING`, supertypes or other predicates than `#eq?`, `#match?` and
+  `#any-of?` are now an error that names the unsupported part.
+- Semantic search scans embeddings in Rust instead of sqlite-vec. An embedding without a usable
+  length is refused when it is written. `frigg index --validate-embeddings` checks that every chunk
+  has a usable embedding, and the hidden `repair-storage` command is gone.
+- Removed sqlite-vec, the Blade grammar, aws-lc-sys, protobuf, the `scip` crate, petgraph and the
+  unused top-level `vendor/` directory. ring does all TLS.
+- Navigation tools and `search_batch` no longer block other requests while a symbol corpus builds,
+  and HTTP answers no longer wait for the client's delayed acknowledgement.
+- Attaching a workspace no longer waits for a precise generation that never started.
+- Added `scripts/proving_ground`, which compares the answers of two Frigg builds row by row on
+  pinned repositories and times them.
+
 ## 0.11.0 - 2026-10-05
 
 - Added `frigg cache make` and `frigg cache load` for release-seeded workspaces. The fixed
