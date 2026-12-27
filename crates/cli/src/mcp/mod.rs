@@ -31,4 +31,6 @@ pub use server::{
 pub(crate) use server::{
     search_work_cancellation_token, search_work_should_stop, with_search_work_cancellation,
 };
+pub(crate) use server_cache::ByteLruCache;
 pub use server_state::{RuntimeTaskGuard, RuntimeTaskRegistry};
+pub(crate) use server_state::{string_vec_map_bytes, symbol_vec_bytes};

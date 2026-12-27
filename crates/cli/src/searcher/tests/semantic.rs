@@ -1,7 +1,7 @@
 //! Regression tests for hybrid semantic-channel ranking across docs, runtime, test, and contract witness surfaces.
 
 use super::*;
-use crate::searcher::SearchRepositoryId;
+use crate::searcher::{ProjectionStoreService, SearchRepositoryId};
 
 #[test]
 fn hybrid_ranking_semantic_channel_surfaces_docs_runtime_and_tests_witnesses() -> FriggResult<()> {
@@ -1048,6 +1048,78 @@ fn graph_channel_falls_back_to_exact_stem_candidates_when_lexical_paths_have_no_
 }
 
 #[test]
+fn graph_channel_shares_a_graph_only_for_the_same_files() -> FriggResult<()> {
+    const HANDLER: &str = "<?php\nclass OrderHandler {}\n";
+    const LINKED: &str = "<?php\nclass OrderListener extends OrderHandler {}\n";
+    // As long as the linked version, so only the root or the modification time tells them apart.
+    const UNLINKED: &str = "<?php\nclass OrderListener extends OtherHandler {}\n";
+    let service = ProjectionStoreService::new();
+    let finds_listener = |root: &Path| -> FriggResult<bool> {
+        // A searcher per request, as in the server. Both repositories get the id `repo-001`.
+        let searcher = TextSearcher::with_runtime_projection_store_service(
+            FriggConfig::from_workspace_roots(vec![root.to_path_buf()])?,
+            Arc::new(RwLock::new(ValidatedManifestCandidateCache::default())),
+            service.clone(),
+        );
+        let universe = searcher.build_candidate_universe(
+            &SearchTextQuery {
+                query: String::new(),
+                path_regex: None,
+                limit: 5,
+            },
+            &normalize_search_filters(SearchFilters::default())?,
+        );
+        let hits = super::graph_channel::search_graph_channel_hits(
+            &searcher,
+            "OrderHandler",
+            &universe,
+            &[],
+            5,
+        )?;
+        assert!(
+            hits.iter()
+                .any(|hit| hit.document.path == "OrderHandler.php")
+        );
+        Ok(hits
+            .iter()
+            .any(|hit| hit.document.path == "OrderListener.php"))
+    };
+
+    let linked = temp_workspace_root("hybrid-graph-shared-linked");
+    let unlinked = temp_workspace_root("hybrid-graph-shared-unlinked");
+    let written = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    for (root, listener) in [(&linked, LINKED), (&unlinked, UNLINKED)] {
+        prepare_workspace(
+            root,
+            &[
+                ("OrderHandler.php", HANDLER),
+                ("OrderListener.php", listener),
+            ],
+        )?;
+        for file in ["OrderHandler.php", "OrderListener.php"] {
+            fs::File::options()
+                .write(true)
+                .open(root.join(file))
+                .and_then(|file| file.set_modified(written))
+                .map_err(FriggError::Io)?;
+        }
+    }
+    assert!(finds_listener(&linked)?);
+    assert!(finds_listener(&linked)?);
+    assert_eq!(service.hybrid_graphs.len(), 1, "the second request reuses");
+    assert!(!finds_listener(&unlinked)?, "another repository's graph");
+    assert!(finds_listener(&linked)?);
+    assert_eq!(service.hybrid_graphs.len(), 2);
+
+    fs::write(linked.join("OrderListener.php"), UNLINKED).map_err(FriggError::Io)?;
+    assert!(!finds_listener(&linked)?, "the graph from before the edit");
+
+    cleanup_workspace(&linked);
+    cleanup_workspace(&unlinked);
+    Ok(())
+}
+
+#[test]
 fn graph_channel_reuses_snapshot_scoped_projected_graph_adjacency() -> FriggResult<()> {
     let root = temp_workspace_root("hybrid-graph-artifact-cache-reuse");
     prepare_workspace(
@@ -1090,14 +1162,7 @@ fn graph_channel_reuses_snapshot_scoped_projected_graph_adjacency() -> FriggResu
     )?;
 
     let searcher = TextSearcher::new(FriggConfig::from_workspace_roots(vec![root.clone()])?);
-    assert_eq!(
-        searcher
-            .hybrid_graph_artifact_cache
-            .read()
-            .expect("hybrid graph artifact cache should not be poisoned")
-            .len(),
-        0
-    );
+    assert_eq!(searcher.projection_store_service.hybrid_graphs.len(), 0);
     assert_eq!(searcher.projected_graph_adjacency_cache_len(), 0);
 
     let first = searcher.search_hybrid(SearchHybridQuery {
@@ -1113,14 +1178,7 @@ fn graph_channel_reuses_snapshot_scoped_projected_graph_adjacency() -> FriggResu
         "initial graph query should surface projected graph evidence: {:?}",
         first.matches
     );
-    assert_eq!(
-        searcher
-            .hybrid_graph_artifact_cache
-            .read()
-            .expect("hybrid graph artifact cache should not be poisoned")
-            .len(),
-        0
-    );
+    assert_eq!(searcher.projection_store_service.hybrid_graphs.len(), 0);
     assert_eq!(searcher.projected_graph_adjacency_cache_len(), 1);
 
     let second = searcher.search_hybrid(SearchHybridQuery {
@@ -1130,14 +1188,7 @@ fn graph_channel_reuses_snapshot_scoped_projected_graph_adjacency() -> FriggResu
         semantic: Some(false),
     })?;
     assert_eq!(first.matches, second.matches);
-    assert_eq!(
-        searcher
-            .hybrid_graph_artifact_cache
-            .read()
-            .expect("hybrid graph artifact cache should not be poisoned")
-            .len(),
-        0
-    );
+    assert_eq!(searcher.projection_store_service.hybrid_graphs.len(), 0);
     assert_eq!(searcher.projected_graph_adjacency_cache_len(), 1);
 
     cleanup_workspace(&root);
@@ -1200,14 +1251,7 @@ fn graph_channel_rebuilds_projected_graph_adjacency_after_snapshot_change() -> F
         "baseline graph query should surface projected graph evidence: {:?}",
         first.matches
     );
-    assert_eq!(
-        searcher
-            .hybrid_graph_artifact_cache
-            .read()
-            .expect("hybrid graph artifact cache should not be poisoned")
-            .len(),
-        0
-    );
+    assert_eq!(searcher.projection_store_service.hybrid_graphs.len(), 0);
     assert_eq!(searcher.projected_graph_adjacency_cache_len(), 1);
 
     prepare_workspace(
@@ -1261,14 +1305,7 @@ fn graph_channel_rebuilds_projected_graph_adjacency_after_snapshot_change() -> F
         "rebuilt graph artifact should contribute graph evidence for new snapshot content: {:?}",
         second.matches
     );
-    assert_eq!(
-        searcher
-            .hybrid_graph_artifact_cache
-            .read()
-            .expect("hybrid graph artifact cache should not be poisoned")
-            .len(),
-        0
-    );
+    assert_eq!(searcher.projection_store_service.hybrid_graphs.len(), 0);
     assert_eq!(searcher.projected_graph_adjacency_cache_len(), 2);
 
     cleanup_workspace(&root);

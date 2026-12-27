@@ -6,10 +6,11 @@
 use super::*;
 
 impl StorageSession {
-    /// Loads the stored facts of every file in a repository, current or not.
+    /// Loads the stored facts, current or not, of the files whose path satisfies `wanted`.
     pub(crate) fn load_source_facts(
         &self,
         repository_id: &str,
+        wanted: impl Fn(&str) -> bool,
     ) -> FriggResult<Vec<SourceFactsRecord>> {
         let failed = |err: rusqlite::Error| {
             FriggError::Internal(format!(
@@ -20,14 +21,19 @@ impl StorageSession {
             .conn
             .prepare("SELECT path, content_key, facts FROM source_facts WHERE repository_id = ?1")
             .map_err(failed)?;
-        stmt.query_map([repository_id], |row| {
-            Ok(SourceFactsRecord {
-                path: row.get(0)?,
+        stmt.query_and_then([repository_id], |row| {
+            let path = row.get::<_, String>(0)?;
+            if !wanted(&path) {
+                return Ok(None);
+            }
+            Ok(Some(SourceFactsRecord {
+                path,
                 content_key: row.get(1)?,
                 facts: row.get(2)?,
-            })
+            }))
         })
         .map_err(failed)?
+        .filter_map(Result::transpose)
         .collect::<Result<_, _>>()
         .map_err(failed)
     }

@@ -1,20 +1,16 @@
-//! PHP declaration relations and graph source analysis for symbol extraction.
-//!
-//! Extracts declaration relations from PHP AST nodes and feeds graph ingest alongside symbol
-//! corpora during indexing.
+//! PHP declaration relations, such as class extension, and the graph edges they resolve to.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use tree_sitter::Node;
+use tree_sitter::{Node, Tree};
 
 use crate::domain::{FriggError, FriggResult};
 use crate::graph::RelationKind;
-use crate::indexer::{SymbolDefinition, SymbolKind, push_symbol_definition, source_span};
+use crate::indexer::{SymbolDefinition, SymbolKind, source_span};
 
 use super::super::registry::{SymbolLanguage, parser_for_language};
-use super::evidence::{PhpSourceEvidence, extract_source_evidence_from_source};
 use super::resolution::{
     PhpSymbolLookup, php_relation_targets_symbol_name, resolve_php_declaration_relation_indices,
 };
@@ -28,14 +24,6 @@ pub(crate) struct PhpDeclarationRelation {
     pub(crate) source_line: usize,
     pub(crate) target_name: String,
     pub(crate) relation: RelationKind,
-}
-
-/// Combined PHP symbol inventory, declaration relations, and evidence for one source file.
-#[derive(Debug, Clone)]
-pub(crate) struct PhpGraphSourceAnalysis {
-    pub(crate) symbols: Vec<SymbolDefinition>,
-    pub(crate) declaration_relations: Vec<PhpDeclarationRelation>,
-    pub(crate) source_evidence: PhpSourceEvidence,
 }
 
 pub(crate) fn symbol_indices_by_name(symbols: &[SymbolDefinition]) -> BTreeMap<String, Vec<usize>> {
@@ -78,11 +66,19 @@ pub(crate) fn extract_declaration_relations_from_source(
             path.display()
         ))
     })?;
+    Ok(extract_declaration_relations_from_tree(source, &tree))
+}
+
+/// Extracts the same relations from a tree the caller already has.
+pub(super) fn extract_declaration_relations_from_tree(
+    source: &str,
+    tree: &Tree,
+) -> Vec<PhpDeclarationRelation> {
     let mut relations = Vec::new();
     collect_declaration_relations(source, tree.root_node(), &mut relations);
     relations.sort();
     relations.dedup();
-    Ok(relations)
+    relations
 }
 
 pub(crate) fn declaration_relation_edges_for_file(
@@ -272,60 +268,6 @@ pub(crate) fn heuristic_implementation_candidates_for_target(
     matches
 }
 
-/// Builds the full PHP graph analysis bundle for one file, including symbols and evidence.
-pub(crate) fn extract_graph_analysis_from_source(
-    path: &Path,
-    source: &str,
-) -> FriggResult<PhpGraphSourceAnalysis> {
-    let mut parser = parser_for_language(SymbolLanguage::Php)?;
-    let tree = parser.parse(source, None).ok_or_else(|| {
-        FriggError::Internal(format!(
-            "failed to parse source for php graph analysis: {}",
-            path.display()
-        ))
-    })?;
-    let root = tree.root_node();
-
-    let mut symbols = Vec::new();
-    collect_symbols_from_root(path, source, root, &mut symbols);
-    symbols.sort_by(symbol_definition_order);
-
-    let mut declaration_relations = Vec::new();
-    collect_declaration_relations(source, root, &mut declaration_relations);
-    declaration_relations.sort();
-    declaration_relations.dedup();
-
-    let source_evidence = extract_source_evidence_from_source(path, source, &symbols)?;
-    Ok(PhpGraphSourceAnalysis {
-        symbols,
-        declaration_relations,
-        source_evidence,
-    })
-}
-
-fn collect_symbols_from_root(
-    path: &Path,
-    source: &str,
-    node: Node<'_>,
-    symbols: &mut Vec<SymbolDefinition>,
-) {
-    if let Some((kind, name)) = symbol_from_node(source, node) {
-        push_symbol_definition(
-            symbols,
-            SymbolLanguage::Php,
-            kind,
-            path,
-            &name,
-            source_span(node),
-        );
-    }
-
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        collect_symbols_from_root(path, source, child, symbols);
-    }
-}
-
 fn collect_declaration_relations(
     source: &str,
     node: Node<'_>,
@@ -379,17 +321,4 @@ fn collect_declaration_relations(
     for child in node.children(&mut cursor) {
         collect_declaration_relations(source, child, relations);
     }
-}
-
-fn symbol_definition_order(
-    left: &SymbolDefinition,
-    right: &SymbolDefinition,
-) -> std::cmp::Ordering {
-    left.path
-        .cmp(&right.path)
-        .then(left.span.start_byte.cmp(&right.span.start_byte))
-        .then(left.span.end_byte.cmp(&right.span.end_byte))
-        .then(left.kind.cmp(&right.kind))
-        .then(left.name.cmp(&right.name))
-        .then(left.stable_id.cmp(&right.stable_id))
 }

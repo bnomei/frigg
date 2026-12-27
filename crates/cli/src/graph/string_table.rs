@@ -69,6 +69,12 @@ impl Interner {
         self.table.len()
     }
 
+    pub(super) fn heap_bytes(&self) -> usize {
+        self.table.text.capacity()
+            + self.table.spans.capacity() * size_of::<(u32, u32)>()
+            + self.slots.capacity() * size_of::<u32>()
+    }
+
     pub(super) fn get(&self, id: u32) -> &str {
         self.table.get(id)
     }

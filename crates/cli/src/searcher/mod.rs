@@ -51,7 +51,7 @@ use crate::storage::{DEFAULT_VECTOR_DIMENSIONS, latest_storage_schema_version};
 use aho_corasick::AhoCorasick;
 /// Stage timing and cardinality samples for hybrid search profiling.
 pub use attribution::{SearchStageAttribution, SearchStageSample};
-use graph_channel::{HybridGraphArtifact, HybridGraphArtifactCacheKey, search_graph_channel_hits};
+use graph_channel::search_graph_channel_hits;
 pub(crate) use hybrid_match::{
     hybrid_match_definition_navigation_supported, hybrid_match_document_symbols_supported,
     hybrid_match_is_live_navigation_pivot, hybrid_match_source_class,
@@ -142,9 +142,8 @@ pub use types::{
     SearchLexicalBackend, SearchTextExecutionOptions, SearchTextQuery, SearchTextRowMode,
 };
 pub(crate) use types::{
-    HybridGraphFileAnalysis, HybridGraphFileAnalysisCacheKey, ManifestCandidateFilesBuild,
-    NormalizedSearchFilters, RepositoryCandidateUniverse, SearchCandidateFile,
-    SearchCandidateUniverse, SearchCandidateUniverseBuild, SearchRepositoryId,
+    ManifestCandidateFilesBuild, NormalizedSearchFilters, RepositoryCandidateUniverse,
+    SearchCandidateFile, SearchCandidateUniverse, SearchCandidateUniverseBuild, SearchRepositoryId,
     empty_channel_result, hybrid_execution_note_from_channel_results, hybrid_lexical_only_mode,
     match_count_for_hits, search_diagnostics_to_channel_diagnostics,
 };
@@ -280,10 +279,6 @@ pub struct TextSearcher {
     repository_ids: Vec<SearchRepositoryId>,
     validated_manifest_candidate_cache: Arc<RwLock<ValidatedManifestCandidateCache>>,
     projection_store_service: ProjectionStoreService,
-    hybrid_graph_file_analysis_cache:
-        Arc<RwLock<BTreeMap<HybridGraphFileAnalysisCacheKey, Arc<HybridGraphFileAnalysis>>>>,
-    hybrid_graph_artifact_cache:
-        Arc<RwLock<BTreeMap<HybridGraphArtifactCacheKey, Arc<HybridGraphArtifact>>>>,
 }
 
 /// Maximum byte length accepted for a user-supplied regex search pattern.
@@ -304,6 +299,8 @@ const HYBRID_GRAPH_MAX_ANCHORS: usize = 8;
 const HYBRID_GRAPH_MAX_NEIGHBORS_PER_ANCHOR: usize = 12;
 const HYBRID_GRAPH_CANDIDATE_POOL_MULTIPLIER: usize = 4;
 const HYBRID_GRAPH_CANDIDATE_POOL_MIN: usize = 16;
+/// Heap budget for the graphs kept between requests. The latest graph stays even when it is larger.
+pub(crate) const HYBRID_GRAPH_CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
 const HYBRID_SEMANTIC_CANDIDATE_POOL_MULTIPLIER: usize = 6;
 const HYBRID_SEMANTIC_CANDIDATE_POOL_MIN: usize = 24;
 const HYBRID_SEMANTIC_RETAINED_DOCUMENT_MULTIPLIER: usize = 8;
@@ -365,8 +362,6 @@ impl TextSearcher {
             repository_ids: Vec::new(),
             validated_manifest_candidate_cache,
             projection_store_service,
-            hybrid_graph_file_analysis_cache: Arc::new(RwLock::new(BTreeMap::new())),
-            hybrid_graph_artifact_cache: Arc::new(RwLock::new(BTreeMap::new())),
         }
     }
 

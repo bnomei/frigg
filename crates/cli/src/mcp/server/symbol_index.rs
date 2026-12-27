@@ -8,12 +8,11 @@ use std::sync::{MutexGuard, TryLockError};
 use rayon::prelude::*;
 
 use super::*;
-use crate::indexer::{SourceEvidence, SourceFacts, source_facts_key};
+use crate::indexer::{SourceEvidence, StoredSourceFacts};
 use crate::languages::{
     RustIndexedSourceAnalysis, analyze_rust_indexed_source, assign_blood_containers,
     blood_symbol_names,
 };
-use crate::storage::SourceFactsRecord;
 
 /// Manifest state that identifies one symbol corpus and lists the files it covers.
 struct SymbolCorpusManifest {
@@ -277,7 +276,7 @@ impl FriggMcpServer {
         source_paths.sort();
         drop(file_digests);
 
-        let stored_facts = Self::stored_source_facts(&root, &runtime_repository_id);
+        let stored_facts = StoredSourceFacts::load(&root, &runtime_repository_id, |_| true);
         let mut symbols = Vec::new();
         let mut php_evidence_by_relative_path = BTreeMap::new();
         let mut blade_evidence_by_relative_path = BTreeMap::new();
@@ -288,7 +287,7 @@ impl FriggMcpServer {
             let batch = paths
                 .par_iter()
                 .with_max_len(8)
-                .map(|path| Self::current_source_facts(&root, path, &stored_facts))
+                .map(|path| stored_facts.current(path, &Self::relative_display_path(&root, path)))
                 .collect::<Vec<_>>();
             for (path, facts) in paths.iter().zip(batch) {
                 let Some(mut facts) = facts else {
@@ -425,42 +424,6 @@ impl FriggMcpServer {
         }
 
         Ok(corpus)
-    }
-
-    /// Parse results that the last index run stored, by repository-relative path. They only save
-    /// parsing, so a database that cannot be read is the same as one without them.
-    fn stored_source_facts(
-        root: &Path,
-        repository_id: &str,
-    ) -> BTreeMap<String, SourceFactsRecord> {
-        resolve_provenance_db_path(root)
-            .ok()
-            .filter(|db_path| db_path.exists())
-            .and_then(|db_path| Storage::new(db_path).open_session().ok())
-            .and_then(|session| session.load_source_facts(repository_id).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|record| (record.path.clone(), record))
-            .collect()
-    }
-
-    /// Symbols and evidence of a file as it is on disk now. A stored result is used only when it
-    /// came from the same bytes. Returns `None` when the file cannot be read or parsed.
-    fn current_source_facts(
-        root: &Path,
-        path: &Path,
-        stored_facts: &BTreeMap<String, SourceFactsRecord>,
-    ) -> Option<SourceFacts> {
-        let language = SymbolLanguage::from_path(path)?;
-        let identity_path = path.strip_prefix(root).ok()?;
-        let source = fs::read_to_string(path).ok()?;
-        stored_facts
-            .get(&Self::relative_display_path(root, path))
-            .filter(|record| {
-                record.content_key == source_facts_key(&blake3::hash(source.as_bytes()).to_hex())
-            })
-            .and_then(|record| SourceFacts::decode(&record.facts, language, path, identity_path))
-            .or_else(|| SourceFacts::extract(language, path, identity_path, &source).ok())
     }
 
     pub(super) fn load_latest_manifest_snapshot(

@@ -9,9 +9,13 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 
 - Added Blood: symbols, dotted names, navigation, structural search, and ranking of entry points
   and tests.
-- `frigg serve` uses far less memory under searches and edits. Requests share one symbol corpus per
-  repository, matched lines are copied only for the rows that are returned, file-open events stay
-  out of the watch queue, and on Linux with glibc freed memory goes back to the system.
+- `frigg serve` uses far less memory under searches and edits. Requests share one symbol corpus and
+  one PHP and Blade graph per repository, matched lines are copied only for the rows that are
+  returned, file-open events stay out of the watch queue, and on Linux with glibc freed memory goes
+  back to the system.
+- `search_hybrid` in PHP repositories answers much faster while files differ from the last index
+  run, and so do `find_implementations` and the first `find_references`. They parsed every PHP file
+  again; now they read the stored parse results.
 - `frigg index --changed` and the watcher parse only the files whose content changed. Per-file
   parse results are stored in SQLite, and the first symbol request reads them too.
 - The index no longer depends on how the root is written. After `frigg index` inside a repository, a

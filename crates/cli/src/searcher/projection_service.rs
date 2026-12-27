@@ -13,6 +13,7 @@ use crate::storage::{
     SubtreeCoverageProjection,
 };
 
+use super::graph_channel::HybridGraphStore;
 use super::overlay_projection::StoredEntrypointSurfaceProjection;
 use super::overlay_projection::StoredTestSubjectProjection;
 use super::path_witness_projection::StoredPathWitnessProjection;
@@ -78,6 +79,8 @@ pub(crate) struct ProjectionStoreService {
     >,
     projected_graph_adjacency_cache:
         Arc<RwLock<BTreeMap<HybridPathWitnessProjectionCacheKey, Arc<ProjectedGraphRelations>>>>,
+    /// Graphs for queries that stored relations cannot answer because files changed.
+    pub(super) hybrid_graphs: Arc<HybridGraphStore>,
     projection_cache_epoch: Arc<AtomicU64>,
     /// SCIP key of the stored rows per repository, as the last query read it.
     observed_scip_keys: Arc<Mutex<BTreeMap<String, String>>>,
@@ -162,6 +165,7 @@ impl ProjectionStoreService {
 
     pub(crate) fn invalidate_repository(&self, repository_id: &str) {
         self.projection_cache_epoch.fetch_add(1, Ordering::Relaxed);
+        self.hybrid_graphs.invalidate_repository(repository_id);
         let retain_repository =
             |key: &HybridPathWitnessProjectionCacheKey| key.repository_id != repository_id;
 

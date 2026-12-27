@@ -87,7 +87,7 @@ fn path_vec_bytes(paths: &[PathBuf]) -> usize {
     size_of_val(paths) + paths.iter().map(|path| path_bytes(path)).sum::<usize>()
 }
 
-fn symbol_vec_bytes(symbols: &[SymbolDefinition]) -> usize {
+pub(crate) fn symbol_vec_bytes(symbols: &[SymbolDefinition]) -> usize {
     size_of_val(symbols)
         + symbols
             .iter()
@@ -95,7 +95,7 @@ fn symbol_vec_bytes(symbols: &[SymbolDefinition]) -> usize {
             .sum::<usize>()
 }
 
-fn string_vec_map_bytes(map: &BTreeMap<String, Vec<usize>>) -> usize {
+pub(crate) fn string_vec_map_bytes(map: &BTreeMap<String, Vec<usize>>) -> usize {
     map.len() * map_slot_bytes::<String, Vec<usize>>()
         + map
             .iter()
@@ -141,6 +141,13 @@ fn php_evidence_map_bytes(map: &BTreeMap<String, PhpSourceEvidence>) -> usize {
 
 fn php_evidence_bytes(evidence: &PhpSourceEvidence) -> usize {
     string_string_map_bytes(&evidence.canonical_names_by_stable_id)
+        + evidence.declaration_relations.capacity()
+            * size_of::<crate::languages::PhpDeclarationRelation>()
+        + evidence
+            .declaration_relations
+            .iter()
+            .map(|item| item.source_name.len() + item.target_name.len())
+            .sum::<usize>()
         + evidence.type_evidence.capacity() * size_of::<crate::languages::PhpTypeEvidence>()
         + evidence
             .type_evidence

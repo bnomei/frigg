@@ -1,10 +1,11 @@
 //! What parsing one source file yields, in a form that can be stored and read back.
 //!
 //! Extraction depends only on the file's path, its bytes and the extractor code. Stored facts carry
-//! all three in their key, so an index run parses only files whose content changed and can never
-//! pick up the result of an older version of a file.
+//! all three in their key, so index runs and requests parse only files whose content changed and can
+//! never pick up the result of an older version of a file.
 
 use std::collections::{BTreeMap, HashMap};
+use std::fs;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -14,16 +15,20 @@ use super::{
     extract_blade_source_evidence_from_source, extract_symbols_and_tree,
 };
 use crate::domain::{FriggError, FriggResult};
+use crate::graph::RelationKind;
 use crate::languages::{
     BladeRelationEvidence, BladeRelationKind, BladeSourceEvidence, FluxComponentHint,
-    PhpLiteralEvidence, PhpSourceEvidence, PhpTargetEvidence, PhpTargetEvidenceKind,
-    PhpTypeEvidence, PhpTypeEvidenceKind, SymbolLanguage, extract_php_source_evidence_from_tree,
+    PhpDeclarationRelation, PhpLiteralEvidence, PhpSourceEvidence, PhpTargetEvidence,
+    PhpTargetEvidenceKind, PhpTypeEvidence, PhpTypeEvidenceKind, SymbolLanguage,
+    extract_php_source_evidence_from_tree,
 };
+use crate::storage::{SourceFactsRecord, Storage, resolve_provenance_db_path};
 
 /// Raise this when symbol or evidence extraction, a grammar, or the encoding changes what a file
 /// yields. The crate version is part of the key too, so a release never reads older facts.
-const SOURCE_FACTS_VERSION: u32 = 1;
+const SOURCE_FACTS_VERSION: u32 = 2;
 
+const PHP_DECLARATION_KINDS: [RelationKind; 2] = [RelationKind::Extends, RelationKind::Implements];
 const PHP_TYPE_KINDS: [PhpTypeEvidenceKind; 5] = [
     PhpTypeEvidenceKind::Parameter,
     PhpTypeEvidenceKind::Return,
@@ -67,6 +72,8 @@ struct EncodedFacts<S> {
     evidence: Option<EncodedEvidence<S>>,
 }
 
+/// Kind, name and line of the declaration, position in [`PHP_DECLARATION_KINDS`], target name.
+type EncodedDeclaration<S> = (SymbolKind, S, usize, usize, S);
 /// Owner position, position in [`PHP_TYPE_KINDS`], target name, line.
 type EncodedType<S> = (Option<usize>, usize, S, usize);
 /// Owner position, position in [`PHP_TARGET_KINDS`], target name, member name, line.
@@ -80,6 +87,7 @@ type EncodedRelation<S> = (Option<usize>, usize, S, SymbolKind, usize);
 enum EncodedEvidence<S> {
     Php {
         canonical_names: Vec<(usize, S)>,
+        declarations: Vec<EncodedDeclaration<S>>,
         types: Vec<EncodedType<S>>,
         targets: Vec<EncodedTarget<S>>,
         literals: Vec<EncodedLiteral<S>>,
@@ -156,6 +164,19 @@ impl SourceFacts {
                         .canonical_names_by_stable_id
                         .iter()
                         .map(|(id, name)| (index_by_id[id.as_str()], name.as_str()))
+                        .collect(),
+                    declarations: evidence
+                        .declaration_relations
+                        .iter()
+                        .map(|row| {
+                            (
+                                row.source_kind,
+                                row.source_name.as_str(),
+                                row.source_line,
+                                position(&PHP_DECLARATION_KINDS, &row.relation),
+                                row.target_name.as_str(),
+                            )
+                        })
                         .collect(),
                     types: evidence
                         .type_evidence
@@ -270,6 +291,7 @@ impl SourceFacts {
             None => None,
             Some(EncodedEvidence::Php {
                 canonical_names,
+                declarations,
                 types,
                 targets,
                 literals,
@@ -277,6 +299,20 @@ impl SourceFacts {
                 canonical_names_by_stable_id: canonical_names
                     .into_iter()
                     .map(|(index, name)| Some((id(index)?, name)))
+                    .collect::<Option<_>>()?,
+                declaration_relations: declarations
+                    .into_iter()
+                    .map(
+                        |(source_kind, source_name, source_line, relation, target_name)| {
+                            Some(PhpDeclarationRelation {
+                                source_kind,
+                                source_name,
+                                source_line,
+                                target_name,
+                                relation: *PHP_DECLARATION_KINDS.get(relation)?,
+                            })
+                        },
+                    )
                     .collect::<Option<_>>()?,
                 type_evidence: types
                     .into_iter()
@@ -344,6 +380,43 @@ impl SourceFacts {
     }
 }
 
+/// Parse results that the last index run stored, by repository-relative path. They only save
+/// parsing, so a database that cannot be read is the same as one without them.
+pub(crate) struct StoredSourceFacts(HashMap<String, SourceFactsRecord>);
+
+impl StoredSourceFacts {
+    /// Loads the stored facts of the files whose path satisfies `wanted`.
+    pub(crate) fn load(root: &Path, repository_id: &str, wanted: impl Fn(&str) -> bool) -> Self {
+        let records = resolve_provenance_db_path(root)
+            .ok()
+            .filter(|db_path| db_path.exists())
+            .and_then(|db_path| Storage::new(db_path).open_session().ok())
+            .and_then(|session| session.load_source_facts(repository_id, wanted).ok())
+            .unwrap_or_default();
+        Self(
+            records
+                .into_iter()
+                .map(|record| (record.path.clone(), record))
+                .collect(),
+        )
+    }
+
+    /// Facts of a file as it is on disk now. A stored result is used only when it came from the
+    /// same bytes. Returns `None` when the file cannot be read or parsed.
+    pub(crate) fn current(&self, path: &Path, relative_path: &str) -> Option<SourceFacts> {
+        let language = SymbolLanguage::from_path(path)?;
+        let identity_path = Path::new(relative_path);
+        let source = fs::read_to_string(path).ok()?;
+        self.0
+            .get(relative_path)
+            .filter(|record| {
+                record.content_key == source_facts_key(&blake3::hash(source.as_bytes()).to_hex())
+            })
+            .and_then(|record| SourceFacts::decode(&record.facts, language, path, identity_path))
+            .or_else(|| SourceFacts::extract(language, path, identity_path, &source).ok())
+    }
+}
+
 fn position<T: PartialEq>(kinds: &[T], kind: &T) -> usize {
     kinds
         .iter()
@@ -381,7 +454,7 @@ mod tests {
             r#"<?php
 namespace App;
 #[Attribute]
-class Report {
+class Report extends Document implements Sendable, \Countable {
     private Clock $clock;
     public function __construct(private Mailer $mailer) {}
     public function send(User $user): Result {
@@ -410,6 +483,17 @@ class Report {
         target_kinds.sort();
         target_kinds.dedup();
         assert_eq!(target_kinds, PHP_TARGET_KINDS);
+        let mut declaration_kinds = evidence
+            .declaration_relations
+            .iter()
+            .map(|row| row.relation)
+            .collect::<Vec<_>>();
+        declaration_kinds.sort();
+        declaration_kinds.dedup();
+        assert_eq!(
+            declaration_kinds,
+            [RelationKind::Implements, RelationKind::Extends]
+        );
         assert!(!evidence.canonical_names_by_stable_id.is_empty());
         assert!(!evidence.literal_evidence.is_empty());
         assert_eq!(read_back.as_ref(), Some(&extracted));

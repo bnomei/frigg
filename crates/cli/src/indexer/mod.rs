@@ -13,10 +13,9 @@ use crate::embeddings::{EmbeddingPurpose, EmbeddingRequest};
 use crate::languages::semantic_chunk_language_for_path;
 #[allow(unused_imports)]
 pub(crate) use crate::languages::{
-    BladeRelationKind, PhpDeclarationRelation, PhpGraphSourceAnalysis, PhpLiteralEvidence,
-    PhpSourceEvidence, PhpTargetEvidence, PhpTargetEvidenceKind, PhpTypeEvidence,
-    PhpTypeEvidenceKind, SymbolLanguage, extract_blade_source_evidence_from_source,
-    extract_php_declaration_relations_from_source, extract_php_graph_analysis_from_source,
+    BladeRelationKind, PhpDeclarationRelation, PhpLiteralEvidence, PhpSourceEvidence,
+    PhpTargetEvidence, PhpTargetEvidenceKind, PhpTypeEvidence, PhpTypeEvidenceKind, SymbolLanguage,
+    extract_blade_source_evidence_from_source, extract_php_declaration_relations_from_source,
     extract_php_source_evidence_from_source, mark_local_flux_overlays,
     php_declaration_relation_edges_for_file, php_declaration_relation_edges_for_relations,
     php_declaration_relation_edges_for_source, php_heuristic_implementation_candidates_for_target,
@@ -55,7 +54,7 @@ use manifest::file_digest_order;
 #[cfg(test)]
 use semantic::{RuntimeSemanticEmbeddingExecutor, SemanticRuntimeEmbeddingExecutor};
 use semantic::{build_file_semantic_chunks, build_semantic_chunk_candidates};
-pub(crate) use source_facts::{SourceEvidence, SourceFacts, source_facts_key};
+pub(crate) use source_facts::{SourceEvidence, SourceFacts, StoredSourceFacts, source_facts_key};
 pub use symbols::{
     HeuristicReference, HeuristicReferenceConfidence, HeuristicReferenceEvidence,
     HeuristicReferenceResolver, STABLE_SYMBOL_ID_ALGORITHM_VERSION, SourceSpan,

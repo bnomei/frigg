@@ -22,6 +22,7 @@ use crate::mcp::types::{
     ExploreAnchor, ExploreCursor, ExploreLineWindow, ResultUnit, WorkspacePreciseGenerationSummary,
     WorkspacePreciseGeneratorState,
 };
+use crate::searcher::HYBRID_GRAPH_CACHE_MAX_BYTES;
 
 /// Byte-bounded cache that evicts the least recently used entry first.
 ///
@@ -113,22 +114,20 @@ pub(crate) enum RuntimeCacheFamily {
     HeuristicReference,
     CompiledSafeRegex,
     SearcherProjectionStore,
-    SearcherHybridGraphFileAnalysis,
-    SearcherHybridGraphArtifact,
+    SearcherHybridGraph,
     SearchCandidateUniverse,
 }
 
 impl RuntimeCacheFamily {
     /// Closed set of process-tracked runtime cache families.
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 8] = [
         Self::ValidatedManifestCandidate,
         Self::ProjectionFamily,
         Self::ProjectedGraphContext,
         Self::HeuristicReference,
         Self::CompiledSafeRegex,
         Self::SearcherProjectionStore,
-        Self::SearcherHybridGraphFileAnalysis,
-        Self::SearcherHybridGraphArtifact,
+        Self::SearcherHybridGraph,
         Self::SearchCandidateUniverse,
     ];
 
@@ -141,8 +140,7 @@ impl RuntimeCacheFamily {
             Self::HeuristicReference => "heuristic_reference",
             Self::CompiledSafeRegex => "compiled_safe_regex",
             Self::SearcherProjectionStore => "searcher_projection_store",
-            Self::SearcherHybridGraphFileAnalysis => "searcher_hybrid_graph_file_analysis",
-            Self::SearcherHybridGraphArtifact => "searcher_hybrid_graph_artifact",
+            Self::SearcherHybridGraph => "searcher_hybrid_graph",
             Self::SearchCandidateUniverse => "search_candidate_universe",
         }
     }
@@ -338,16 +336,22 @@ const fn runtime_cache_family_policy(family: RuntimeCacheFamily) -> RuntimeCache
             budget: RuntimeCacheBudget::entry_and_byte_bound(128, 1024 * 1024),
             dirty_root_bypass: false,
         },
-        Family::SearcherProjectionStore
-        | Family::SearcherHybridGraphFileAnalysis
-        | Family::SearcherHybridGraphArtifact
-        | Family::SearchCandidateUniverse => RuntimeCacheFamilyPolicy {
-            residency: Residency::RequestLocal,
-            reuse_class: Reuse::RequestLocalOnly,
-            freshness_contract: Freshness::RequestLocal,
-            budget: RuntimeCacheBudget::new(None, None),
+        Family::SearcherHybridGraph => RuntimeCacheFamilyPolicy {
+            residency: Residency::ProcessWide,
+            reuse_class: Reuse::ProcessMetadata,
+            freshness_contract: Freshness::ExactInput,
+            budget: RuntimeCacheBudget::new(None, Some(HYBRID_GRAPH_CACHE_MAX_BYTES)),
             dirty_root_bypass: false,
         },
+        Family::SearcherProjectionStore | Family::SearchCandidateUniverse => {
+            RuntimeCacheFamilyPolicy {
+                residency: Residency::RequestLocal,
+                reuse_class: Reuse::RequestLocalOnly,
+                freshness_contract: Freshness::RequestLocal,
+                budget: RuntimeCacheBudget::new(None, None),
+                dirty_root_bypass: false,
+            }
+        }
     }
 }
 

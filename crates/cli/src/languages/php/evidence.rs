@@ -13,6 +13,7 @@ use crate::graph::RelationKind;
 use crate::indexer::{SourceSpan, SymbolDefinition, SymbolKind, source_span};
 
 use super::super::registry::{SymbolLanguage, parser_for_language};
+use super::declarations::{PhpDeclarationRelation, extract_declaration_relations_from_tree};
 use super::resolution::PhpNameResolutionContext;
 use super::symbol_from_node;
 
@@ -58,10 +59,11 @@ pub(crate) struct PhpLiteralEvidence {
     pub(crate) line: usize,
 }
 
-/// Aggregated PHP type, target, and literal evidence extracted from one parsed source file.
+/// Aggregated PHP declaration, type, target, and literal evidence of one parsed source file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PhpSourceEvidence {
     pub(crate) canonical_names_by_stable_id: BTreeMap<String, String>,
+    pub(crate) declaration_relations: Vec<PhpDeclarationRelation>,
     pub(crate) type_evidence: Vec<PhpTypeEvidence>,
     pub(crate) target_evidence: Vec<PhpTargetEvidence>,
     pub(crate) literal_evidence: Vec<PhpLiteralEvidence>,
@@ -94,7 +96,10 @@ pub(crate) fn extract_source_evidence_from_tree(
     file_symbols: &[SymbolDefinition],
 ) -> PhpSourceEvidence {
     let context = super::php_name_resolution_context_from_root(source, tree.root_node());
-    let mut evidence = PhpSourceEvidence::default();
+    let mut evidence = PhpSourceEvidence {
+        declaration_relations: extract_declaration_relations_from_tree(source, tree),
+        ..PhpSourceEvidence::default()
+    };
     collect_source_evidence(
         source,
         tree.root_node(),

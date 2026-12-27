@@ -6,34 +6,35 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::UNIX_EPOCH;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::time::{Duration, UNIX_EPOCH};
+
+use rayon::prelude::*;
 
 use crate::domain::{
-    EvidenceAnchor, EvidenceAnchorKind, EvidenceChannel, FriggResult, model::TextMatch,
+    EvidenceAnchor, EvidenceAnchorKind, EvidenceChannel, FriggError, FriggResult, model::TextMatch,
 };
-use crate::graph::{HeuristicConfidence, RelationKind, SymbolGraph};
+use crate::graph::{AdjacentSymbol, HeuristicConfidence, RelationKind, SymbolGraph};
 use crate::indexer::{
-    PhpDeclarationRelation, SymbolDefinition, extract_php_graph_analysis_from_source,
-    extract_php_source_evidence_from_source, extract_symbols_from_source_with_identity_path,
-    php_declaration_relation_edges_for_relations,
-    php_heuristic_implementation_candidates_for_target, register_symbol_definitions,
+    SourceEvidence, StoredSourceFacts, SymbolDefinition,
+    php_declaration_relation_edges_for_relations, register_symbol_definitions,
     resolve_php_target_evidence_edges,
 };
 use crate::languages::{
-    BladeSourceEvidence, PhpSourceEvidence, SymbolLanguage,
-    extract_blade_source_evidence_from_source, php_symbol_indices_by_lower_name,
+    BladeSourceEvidence, PhpSourceEvidence, SymbolLanguage, php_symbol_indices_by_lower_name,
     php_symbol_indices_by_name, resolve_blade_relation_evidence_edges,
 };
+use crate::mcp::{ByteLruCache, search_work_should_stop, string_vec_map_bytes, symbol_vec_bytes};
 use crate::storage::PathRelationProjection;
 use blake3::Hasher as SignatureHasher;
 
 use super::ProjectedGraphContext;
 use super::{
-    HYBRID_GRAPH_CANDIDATE_POOL_MIN, HYBRID_GRAPH_CANDIDATE_POOL_MULTIPLIER,
-    HYBRID_GRAPH_MAX_ANCHORS, HYBRID_GRAPH_MAX_NEIGHBORS_PER_ANCHOR, HybridChannelHit,
-    HybridDocumentRef, HybridGraphFileAnalysis, HybridGraphFileAnalysisCacheKey,
-    SearchCandidateUniverse, TextSearcher, hybrid_path_has_exact_stem_match,
+    HYBRID_GRAPH_CACHE_MAX_BYTES, HYBRID_GRAPH_CANDIDATE_POOL_MIN,
+    HYBRID_GRAPH_CANDIDATE_POOL_MULTIPLIER, HYBRID_GRAPH_MAX_ANCHORS,
+    HYBRID_GRAPH_MAX_NEIGHBORS_PER_ANCHOR, HybridChannelHit, HybridDocumentRef,
+    SearchCandidateFile, SearchCandidateUniverse, TextSearcher, hybrid_path_has_exact_stem_match,
     hybrid_query_exact_terms,
 };
 use crate::searcher::candidates::normalize_repository_relative_path;
@@ -64,36 +65,138 @@ struct ProjectedGraphAnchor {
     term: String,
 }
 
-#[derive(Debug, Clone, Default)]
-struct HybridGraphSymbolIndex {
-    symbols_by_relative_path: BTreeMap<String, Vec<usize>>,
-    symbol_index_by_stable_id: BTreeMap<String, usize>,
-}
+const HYBRID_GRAPH_BATCH_FILES: usize = 256;
+const HYBRID_GRAPH_WAIT_POLL: Duration = Duration::from_millis(10);
 
-#[derive(Debug, Default)]
-struct HybridGraphCandidateExtraction {
-    symbols: Vec<SymbolDefinition>,
-    php_declaration_relations_by_relative_path: BTreeMap<String, Vec<PhpDeclarationRelation>>,
-    php_evidence_by_relative_path: BTreeMap<String, PhpSourceEvidence>,
-    blade_evidence_by_relative_path: BTreeMap<String, BladeSourceEvidence>,
-}
-
-pub(in crate::searcher) const HYBRID_GRAPH_ARTIFACT_VERSION: u32 = 2;
-
+/// Names the exact files a graph was built from. Repositories indexed on their own all have the
+/// same id, so the root is part of the key.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(in crate::searcher) struct HybridGraphArtifactCacheKey {
-    pub(in crate::searcher) repository_id: String,
-    pub(in crate::searcher) snapshot_id: Option<String>,
-    candidate_signature: String,
-    artifact_version: u32,
+struct HybridGraphKey {
+    repository_id: String,
+    root: PathBuf,
+    /// Hash of the path, modification time and size of every file.
+    files: [u8; 32],
 }
 
-#[derive(Debug, Clone)]
-pub(in crate::searcher) struct HybridGraphArtifact {
-    graph: Arc<SymbolGraph>,
-    candidate_files: Vec<(String, PathBuf)>,
+/// Symbols of the PHP and Blade files of one repository and the relations between them.
+#[derive(Default)]
+struct HybridGraph {
+    graph: SymbolGraph,
     symbols: Vec<SymbolDefinition>,
-    symbol_index: HybridGraphSymbolIndex,
+    symbols_by_relative_path: BTreeMap<String, Vec<usize>>,
+}
+
+impl HybridGraph {
+    fn estimated_heap_bytes(&self) -> usize {
+        self.graph.estimated_heap_bytes()
+            + symbol_vec_bytes(&self.symbols)
+            + string_vec_map_bytes(&self.symbols_by_relative_path)
+    }
+}
+
+/// Graphs shared by all requests of the process, for queries that stored relations cannot answer
+/// because files changed since the last index run.
+pub(in crate::searcher) struct HybridGraphStore {
+    graphs: Mutex<ByteLruCache<HybridGraphKey, Arc<HybridGraph>>>,
+    builds: Mutex<BTreeMap<PathBuf, Arc<HybridGraphBuilds>>>,
+}
+
+/// Admits one build at a time per repository, so that memory for builds does not grow with the
+/// number of requests.
+#[derive(Default)]
+struct HybridGraphBuilds {
+    running: Mutex<()>,
+    waiting: AtomicUsize,
+}
+
+impl Default for HybridGraphStore {
+    fn default() -> Self {
+        Self {
+            graphs: Mutex::new(ByteLruCache::new(HYBRID_GRAPH_CACHE_MAX_BYTES)),
+            builds: Mutex::default(),
+        }
+    }
+}
+
+impl HybridGraphStore {
+    pub(in crate::searcher) fn invalidate_repository(&self, repository_id: &str) {
+        lock(&self.graphs).retain(|key| key.repository_id != repository_id);
+    }
+
+    #[cfg(test)]
+    pub(in crate::searcher) fn len(&self) -> usize {
+        lock(&self.graphs).keys().count()
+    }
+
+    /// Returns the graph of the repository's files as they are now, from the cache if possible.
+    fn graph(
+        &self,
+        repository: &super::RepositoryCandidateUniverse,
+    ) -> FriggResult<Arc<HybridGraph>> {
+        let files = repository
+            .candidates
+            .iter()
+            .filter(|file| {
+                SymbolLanguage::from_path(&file.absolute_path)
+                    .is_some_and(language_supports_relation_evidence)
+            })
+            .collect::<Vec<_>>();
+        if files.is_empty() {
+            return Ok(Arc::default());
+        }
+        let key = hybrid_graph_key(repository, &files);
+        if let Some(graph) = lock(&self.graphs).get(&key) {
+            return Ok(graph);
+        }
+
+        let builds = Arc::clone(lock(&self.builds).entry(key.root).or_default());
+        let _running = builds.wait_for_turn()?;
+        // Files may have changed during the wait, and the build that just ended may have made
+        // exactly the graph this request needs.
+        let key = hybrid_graph_key(repository, &files);
+        if let Some(graph) = lock(&self.graphs).get(&key) {
+            return Ok(graph);
+        }
+        let graph = Arc::new(build_hybrid_graph(repository, &files, &builds)?);
+        let bytes = graph.estimated_heap_bytes();
+        lock(&self.graphs).insert(key, Arc::clone(&graph), bytes);
+        Ok(graph)
+    }
+}
+
+impl HybridGraphBuilds {
+    /// Waits until no other request builds a graph of this repository, or this request ends.
+    fn wait_for_turn(&self) -> FriggResult<MutexGuard<'_, ()>> {
+        self.waiting.fetch_add(1, Ordering::Relaxed);
+        let turn = loop {
+            match self.running.try_lock() {
+                Ok(turn) => break Ok(turn),
+                Err(TryLockError::Poisoned(poisoned)) => break Ok(poisoned.into_inner()),
+                Err(TryLockError::WouldBlock) if search_work_should_stop() => {
+                    break Err(hybrid_graph_cancelled());
+                }
+                Err(TryLockError::WouldBlock) => std::thread::sleep(HYBRID_GRAPH_WAIT_POLL),
+            }
+        };
+        self.waiting.fetch_sub(1, Ordering::Relaxed);
+        turn
+    }
+
+    /// Fails when the request that builds has ended and no other request waits for the result.
+    fn ensure_wanted(&self) -> FriggResult<()> {
+        if search_work_should_stop() && self.waiting.load(Ordering::Relaxed) == 0 {
+            return Err(hybrid_graph_cancelled());
+        }
+        Ok(())
+    }
+}
+
+fn hybrid_graph_cancelled() -> FriggError {
+    FriggError::Internal("hybrid graph construction was cancelled".to_owned())
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub(in crate::searcher) fn search_graph_channel_hits(
@@ -138,13 +241,14 @@ pub(in crate::searcher) fn search_graph_channel_hits(
             continue;
         }
 
-        let Some(artifact) = hybrid_graph_artifact(searcher, repository) else {
-            continue;
-        };
+        let artifact = searcher
+            .projection_store_service
+            .hybrid_graphs
+            .graph(repository)?;
 
         let anchors = select_hybrid_graph_anchors(
             &artifact.symbols,
-            &artifact.symbol_index.symbols_by_relative_path,
+            &artifact.symbols_by_relative_path,
             &allowed_paths,
             &exact_terms,
             &non_exact_seed_paths,
@@ -154,31 +258,15 @@ pub(in crate::searcher) fn search_graph_channel_hits(
         }
         let emittable_paths = expand_artifact_graph_emittable_paths(
             repository.root.as_path(),
-            artifact.graph.as_ref(),
+            &artifact.graph,
             &anchors,
-            &artifact.candidate_files,
-            &artifact.symbols,
-            &artifact.symbol_index,
             &allowed_paths,
         );
-        let selected_candidate_files = artifact
-            .candidate_files
-            .iter()
-            .filter(|(relative_path, _)| emittable_paths.contains(relative_path))
-            .cloned()
-            .collect::<Vec<_>>();
-        if selected_candidate_files.is_empty() {
-            continue;
-        }
-
         graph_hits.extend(build_hybrid_graph_channel_hits(
             &repository.repository_id,
             repository.root.as_path(),
-            artifact.graph.as_ref(),
+            &artifact.graph,
             &anchors,
-            &selected_candidate_files,
-            &artifact.symbols,
-            &artifact.symbol_index,
             graph_candidate_limit,
             Some(&emittable_paths),
         ));
@@ -191,16 +279,9 @@ fn expand_artifact_graph_emittable_paths(
     root: &Path,
     graph: &SymbolGraph,
     anchors: &[HybridGraphAnchor],
-    candidate_files: &[(String, PathBuf)],
-    symbols: &[SymbolDefinition],
-    symbol_index: &HybridGraphSymbolIndex,
     seed_paths: &BTreeSet<String>,
 ) -> BTreeSet<String> {
     let mut expanded = seed_paths.clone();
-    let candidate_paths = candidate_files
-        .iter()
-        .map(|(relative_path, _)| relative_path.as_str())
-        .collect::<BTreeSet<_>>();
 
     for anchor in anchors.iter().take(HYBRID_GRAPH_MAX_ANCHORS) {
         let mut adjacency = graph
@@ -218,40 +299,15 @@ fn expand_artifact_graph_emittable_paths(
             hybrid_graph_neighbor_order((*left_direction, left), (*right_direction, right))
         });
         adjacency.truncate(HYBRID_GRAPH_MAX_NEIGHBORS_PER_ANCHOR);
-        for (_, adjacent) in adjacency {
-            let relative_path =
-                normalize_repository_relative_path(root, Path::new(&adjacent.symbol.path));
-            if candidate_paths.contains(relative_path.as_str()) {
-                expanded.insert(relative_path);
-            }
-        }
-
-        if anchor.kind != HybridGraphAnchorKind::SymbolNameExact {
-            continue;
-        }
-        let Some(target_symbol_index) = symbol_index
-            .symbol_index_by_stable_id
-            .get(&anchor.symbol_id)
-            .copied()
-        else {
-            continue;
-        };
-        let target_symbol = &symbols[target_symbol_index];
-        for (source_symbol_index, _) in php_heuristic_implementation_candidates_for_target(
-            target_symbol,
-            candidate_files,
-            symbols,
-            &symbol_index.symbols_by_relative_path,
-            None,
-            None,
-        ) {
-            let Some(symbol) = symbols.get(source_symbol_index) else {
-                continue;
-            };
-            let relative_path = normalize_repository_relative_path(root, &symbol.path);
-            if candidate_paths.contains(relative_path.as_str()) {
-                expanded.insert(relative_path);
-            }
+        for adjacent in adjacency
+            .into_iter()
+            .map(|(_, adjacent)| adjacent)
+            .chain(php_implementations_of_anchor(graph, anchor))
+        {
+            expanded.insert(normalize_repository_relative_path(
+                root,
+                Path::new(&adjacent.symbol.path),
+            ));
         }
     }
 
@@ -679,15 +735,11 @@ fn hybrid_graph_anchor_kind_rank(kind: HybridGraphAnchorKind) -> u8 {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_hybrid_graph_channel_hits(
     repository_id: &str,
     root: &Path,
     graph: &SymbolGraph,
     anchors: &[HybridGraphAnchor],
-    candidate_files: &[(String, PathBuf)],
-    symbols: &[SymbolDefinition],
-    symbol_index: &HybridGraphSymbolIndex,
     limit: usize,
     allowed_paths: Option<&BTreeSet<String>>,
 ) -> Vec<HybridChannelHit> {
@@ -781,10 +833,8 @@ fn build_hybrid_graph_channel_hits(
         hits.extend(build_hybrid_graph_heuristic_implementation_hits(
             repository_id,
             root,
+            graph,
             anchor,
-            candidate_files,
-            symbols,
-            symbol_index,
             allowed_paths,
         ));
     }
@@ -824,44 +874,36 @@ fn expand_graph_emittable_paths(
     expanded
 }
 
-fn build_hybrid_graph_heuristic_implementation_hits(
-    repository_id: &str,
-    root: &Path,
+/// Classes and interfaces that extend or implement an anchor which the query names. Only PHP
+/// declarations add these relations.
+fn php_implementations_of_anchor(
+    graph: &SymbolGraph,
     anchor: &HybridGraphAnchor,
-    candidate_files: &[(String, PathBuf)],
-    symbols: &[SymbolDefinition],
-    symbol_index: &HybridGraphSymbolIndex,
-    allowed_paths: Option<&BTreeSet<String>>,
-) -> Vec<HybridChannelHit> {
+) -> Vec<AdjacentSymbol> {
     if anchor.kind != HybridGraphAnchorKind::SymbolNameExact {
         return Vec::new();
     }
+    let mut implementations = graph.incoming_adjacency(&anchor.symbol_id);
+    implementations.retain(|adjacent| {
+        matches!(
+            adjacent.relation,
+            RelationKind::Extends | RelationKind::Implements
+        )
+    });
+    implementations
+}
 
-    let Some(target_symbol_index) = symbol_index
-        .symbol_index_by_stable_id
-        .get(&anchor.symbol_id)
-        .copied()
-    else {
-        return Vec::new();
-    };
-    let target_symbol = &symbols[target_symbol_index];
-    let implementation_candidates = php_heuristic_implementation_candidates_for_target(
-        target_symbol,
-        candidate_files,
-        symbols,
-        &symbol_index.symbols_by_relative_path,
-        None,
-        None,
-    );
-    if implementation_candidates.is_empty() {
-        return Vec::new();
-    }
-
-    implementation_candidates
+fn build_hybrid_graph_heuristic_implementation_hits(
+    repository_id: &str,
+    root: &Path,
+    graph: &SymbolGraph,
+    anchor: &HybridGraphAnchor,
+    allowed_paths: Option<&BTreeSet<String>>,
+) -> Vec<HybridChannelHit> {
+    php_implementations_of_anchor(graph, anchor)
         .into_iter()
-        .filter_map(|(source_symbol_index, relation)| {
-            let symbol = symbols.get(source_symbol_index)?;
-            let relative_path = normalize_repository_relative_path(root, &symbol.path);
+        .filter_map(|AdjacentSymbol { symbol, relation }| {
+            let relative_path = normalize_repository_relative_path(root, Path::new(&symbol.path));
             if allowed_paths.is_some_and(|paths| !paths.contains(&relative_path)) {
                 return None;
             }
@@ -880,11 +922,11 @@ fn build_hybrid_graph_heuristic_implementation_hits(
                     symbol.line,
                     1,
                 )
-                .with_detail(symbol.name.clone()),
+                .with_detail(symbol.display_name.clone()),
                 raw_score: hybrid_graph_anchor_kind_score(anchor.kind)
                     * hybrid_graph_relation_score(relation)
                     * 0.92,
-                excerpt: symbol.name.as_str().into(),
+                excerpt: symbol.display_name.as_str().into(),
                 provenance_ids: vec![format!(
                     "graph:{}:heuristic:{}:{}:{}",
                     anchor.term,
@@ -898,8 +940,8 @@ fn build_hybrid_graph_heuristic_implementation_hits(
 }
 
 fn hybrid_graph_neighbor_order(
-    left: (u8, &crate::graph::AdjacentSymbol),
-    right: (u8, &crate::graph::AdjacentSymbol),
+    left: (u8, &AdjacentSymbol),
+    right: (u8, &AdjacentSymbol),
 ) -> std::cmp::Ordering {
     hybrid_graph_relation_rank(right.1.relation)
         .cmp(&hybrid_graph_relation_rank(left.1.relation))
@@ -931,32 +973,6 @@ fn hybrid_graph_relation_rank(relation: RelationKind) -> u8 {
         HeuristicConfidence::Medium => 2,
         HeuristicConfidence::Low => 1,
     }
-}
-
-fn build_hybrid_graph_symbol_index(
-    candidate_files: &[(String, PathBuf)],
-    symbols: &[SymbolDefinition],
-) -> HybridGraphSymbolIndex {
-    let relative_path_by_absolute_path = candidate_files
-        .iter()
-        .map(|(relative_path, absolute_path)| (absolute_path.clone(), relative_path.clone()))
-        .collect::<BTreeMap<_, _>>();
-    let mut index = HybridGraphSymbolIndex::default();
-
-    for (symbol_index, symbol) in symbols.iter().enumerate() {
-        if let Some(relative_path) = relative_path_by_absolute_path.get(&symbol.path) {
-            index
-                .symbols_by_relative_path
-                .entry(relative_path.clone())
-                .or_default()
-                .push(symbol_index);
-        }
-        index
-            .symbol_index_by_stable_id
-            .insert(symbol.stable_id.clone(), symbol_index);
-    }
-
-    index
 }
 
 fn select_hybrid_graph_candidate_paths(
@@ -1060,288 +1076,114 @@ fn select_non_exact_graph_seed_paths(
     seed_paths
 }
 
-fn hybrid_graph_artifact(
-    searcher: &TextSearcher,
+fn hybrid_graph_key(
     repository: &super::RepositoryCandidateUniverse,
-) -> Option<Arc<HybridGraphArtifact>> {
-    let (cache_key, candidate_files) = hybrid_graph_artifact_cache_material(repository)?;
-    let cache = match searcher.hybrid_graph_artifact_cache.read() {
-        Ok(cache) => cache,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    if let Some(cached) = cache.get(&cache_key).cloned() {
-        return Some(cached);
+    files: &[&SearchCandidateFile],
+) -> HybridGraphKey {
+    let mut hasher = SignatureHasher::new();
+    for file in files {
+        hasher.update(file.relative_path.as_bytes());
+        hasher.update(&[0]);
+        // A file that disappeared has no symbols, so it only needs to differ from existing ones.
+        if let Ok(metadata) = fs::metadata(&file.absolute_path) {
+            let modified_unix_nanos = metadata
+                .modified()
+                .ok()
+                .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |modified| modified.as_nanos());
+            hasher.update(&modified_unix_nanos.to_le_bytes());
+            hasher.update(&metadata.len().to_le_bytes());
+        }
+        hasher.update(&[0xff]);
     }
-    drop(cache);
+    HybridGraphKey {
+        repository_id: repository.repository_id.clone(),
+        root: repository.root.clone(),
+        files: hasher.finalize().into(),
+    }
+}
 
-    let extracted = extract_graph_candidate_data(searcher, &candidate_files);
-    if extracted.symbols.is_empty() {
-        return None;
+fn build_hybrid_graph(
+    repository: &super::RepositoryCandidateUniverse,
+    files: &[&SearchCandidateFile],
+    builds: &HybridGraphBuilds,
+) -> FriggResult<HybridGraph> {
+    let stored_facts = StoredSourceFacts::load(
+        &repository.root,
+        &repository.storage_repository_id,
+        |path| {
+            SymbolLanguage::from_path(Path::new(path))
+                .is_some_and(language_supports_relation_evidence)
+        },
+    );
+    let mut symbols = Vec::new();
+    let mut php_evidence_by_relative_path = BTreeMap::new();
+    let mut blade_evidence_by_relative_path = BTreeMap::new();
+    for files in files.chunks(HYBRID_GRAPH_BATCH_FILES) {
+        builds.ensure_wanted()?;
+        let batch = files
+            .par_iter()
+            .with_max_len(8)
+            .map(|file| stored_facts.current(&file.absolute_path, &file.relative_path))
+            .collect::<Vec<_>>();
+        for (file, facts) in files.iter().zip(batch) {
+            let Some(facts) = facts else {
+                continue;
+            };
+            symbols.extend(facts.symbols);
+            match facts.evidence {
+                Some(SourceEvidence::Php(evidence)) => {
+                    php_evidence_by_relative_path.insert(file.relative_path.clone(), evidence);
+                }
+                Some(SourceEvidence::Blade(evidence)) => {
+                    blade_evidence_by_relative_path.insert(file.relative_path.clone(), evidence);
+                }
+                None => {}
+            }
+        }
     }
-    let symbol_index = build_hybrid_graph_symbol_index(&candidate_files, &extracted.symbols);
+    drop(stored_facts);
+    builds.ensure_wanted()?;
+    symbols.sort_by(symbol_definition_order_in_graph_search);
+
+    let mut symbols_by_relative_path = BTreeMap::<String, Vec<usize>>::new();
+    let mut symbol_index_by_stable_id = BTreeMap::new();
+    for (index, symbol) in symbols.iter().enumerate() {
+        symbols_by_relative_path
+            .entry(normalize_repository_relative_path(
+                &repository.root,
+                &symbol.path,
+            ))
+            .or_default()
+            .push(index);
+        symbol_index_by_stable_id.insert(symbol.stable_id.clone(), index);
+    }
 
     let mut graph = SymbolGraph::default();
-    register_symbol_definitions(&mut graph, &repository.repository_id, &extracted.symbols);
+    register_symbol_definitions(&mut graph, &repository.repository_id, &symbols);
     register_search_php_declaration_relations(
         &mut graph,
-        &extracted.php_declaration_relations_by_relative_path,
-        &extracted.symbols,
-        &symbol_index.symbols_by_relative_path,
+        &php_evidence_by_relative_path,
+        &symbols,
+        &symbols_by_relative_path,
     );
     register_search_php_target_evidence_relations(
         &mut graph,
-        &extracted.symbols,
-        &symbol_index,
-        &extracted.php_evidence_by_relative_path,
+        &symbols,
+        &symbol_index_by_stable_id,
+        &php_evidence_by_relative_path,
     );
     register_search_blade_relation_evidence(
         &mut graph,
-        &extracted.symbols,
-        &symbol_index.symbols_by_relative_path,
-        &extracted.blade_evidence_by_relative_path,
+        &symbols,
+        &symbol_index_by_stable_id,
+        &blade_evidence_by_relative_path,
     );
-
-    let artifact = Arc::new(HybridGraphArtifact {
-        graph: Arc::new(graph),
-        candidate_files,
-        symbols: extracted.symbols,
-        symbol_index,
-    });
-    let mut cache = match searcher.hybrid_graph_artifact_cache.write() {
-        Ok(cache) => cache,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    cache.retain(|existing_key, _| {
-        if existing_key.repository_id != cache_key.repository_id {
-            return true;
-        }
-        match (&existing_key.snapshot_id, &cache_key.snapshot_id) {
-            (Some(existing_snapshot), Some(current_snapshot)) => {
-                existing_snapshot == current_snapshot
-            }
-            (None, None) => existing_key.candidate_signature == cache_key.candidate_signature,
-            _ => false,
-        }
-    });
-    cache.insert(cache_key, artifact.clone());
-    Some(artifact)
-}
-
-fn hybrid_graph_artifact_cache_material(
-    repository: &super::RepositoryCandidateUniverse,
-) -> Option<(HybridGraphArtifactCacheKey, Vec<(String, PathBuf)>)> {
-    let candidate_files = repository
-        .candidates
-        .iter()
-        .filter_map(|candidate| {
-            let language = SymbolLanguage::from_path(&candidate.absolute_path)?;
-            if !language_supports_relation_evidence(language) {
-                return None;
-            }
-            Some((
-                candidate.relative_path.clone(),
-                candidate.absolute_path.clone(),
-            ))
-        })
-        .collect::<Vec<_>>();
-    if candidate_files.is_empty() {
-        return None;
-    }
-
-    let candidate_signature =
-        hybrid_graph_candidate_signature(repository.snapshot_id.as_deref(), &candidate_files)?;
-    Some((
-        HybridGraphArtifactCacheKey {
-            repository_id: repository.repository_id.clone(),
-            snapshot_id: repository.snapshot_id.clone(),
-            candidate_signature,
-            artifact_version: HYBRID_GRAPH_ARTIFACT_VERSION,
-        },
-        candidate_files,
-    ))
-}
-
-fn hybrid_graph_candidate_signature(
-    snapshot_id: Option<&str>,
-    candidate_files: &[(String, PathBuf)],
-) -> Option<String> {
-    let mut hasher = SignatureHasher::new();
-    hasher.update(&HYBRID_GRAPH_ARTIFACT_VERSION.to_le_bytes());
-    if let Some(snapshot_id) = snapshot_id {
-        hasher.update(snapshot_id.as_bytes());
-        hasher.update(&[0xff]);
-    }
-    for (relative_path, absolute_path) in candidate_files {
-        hasher.update(relative_path.as_bytes());
-        hasher.update(&[0x00]);
-        if snapshot_id.is_none() {
-            let metadata = hybrid_graph_file_analysis_cache_key(relative_path, absolute_path)?;
-            hasher.update(relative_path.as_bytes());
-            hasher.update(&[0x01]);
-            hasher.update(&metadata.modified_unix_nanos.to_le_bytes());
-            hasher.update(&metadata.size_bytes.to_le_bytes());
-        }
-        hasher.update(&[0xfe]);
-    }
-    Some(hasher.finalize().to_hex().to_string())
-}
-
-fn extract_graph_candidate_data(
-    searcher: &TextSearcher,
-    candidate_files: &[(String, PathBuf)],
-) -> HybridGraphCandidateExtraction {
-    let mut extraction = HybridGraphCandidateExtraction::default();
-
-    for (relative_path, absolute_path) in candidate_files {
-        let Some(file_analysis) =
-            hybrid_graph_file_analysis(searcher, relative_path, absolute_path)
-        else {
-            continue;
-        };
-        extraction
-            .symbols
-            .extend(file_analysis.symbols.iter().cloned());
-        if let Some(relations) = file_analysis.php_declaration_relations.as_ref() {
-            extraction
-                .php_declaration_relations_by_relative_path
-                .insert(relative_path.clone(), relations.clone());
-        }
-        if let Some(evidence) = file_analysis.php_evidence.as_ref() {
-            extraction
-                .php_evidence_by_relative_path
-                .insert(relative_path.clone(), evidence.clone());
-        }
-        if let Some(evidence) = file_analysis.blade_evidence.as_ref() {
-            extraction
-                .blade_evidence_by_relative_path
-                .insert(relative_path.clone(), evidence.clone());
-        }
-    }
-
-    extraction
-        .symbols
-        .sort_by(symbol_definition_order_in_graph_search);
-    extraction
-}
-
-fn hybrid_graph_file_analysis(
-    searcher: &TextSearcher,
-    relative_path: &str,
-    absolute_path: &Path,
-) -> Option<std::sync::Arc<HybridGraphFileAnalysis>> {
-    let cache_key = hybrid_graph_file_analysis_cache_key(relative_path, absolute_path);
-    if let Some(key) = cache_key.as_ref()
-        && let Some(cached) = searcher
-            .hybrid_graph_file_analysis_cache
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(key)
-            .cloned()
-    {
-        return Some(cached);
-    }
-
-    let analysis = std::sync::Arc::new(build_hybrid_graph_file_analysis(
-        relative_path,
-        absolute_path,
-    )?);
-    if let Some(key) = cache_key {
-        let mut cache = searcher
-            .hybrid_graph_file_analysis_cache
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        cache.retain(|existing_key, _| existing_key.path != key.path || *existing_key == key);
-        cache.insert(key, analysis.clone());
-    }
-    Some(analysis)
-}
-
-fn hybrid_graph_file_analysis_cache_key(
-    relative_path: &str,
-    absolute_path: &Path,
-) -> Option<HybridGraphFileAnalysisCacheKey> {
-    let metadata = fs::metadata(absolute_path).ok()?;
-    let modified_unix_nanos = metadata
-        .modified()
-        .ok()?
-        .duration_since(UNIX_EPOCH)
-        .ok()?
-        .as_nanos();
-    let mut identity_hasher = SignatureHasher::new();
-    identity_hasher.update(absolute_path.to_string_lossy().as_bytes());
-    identity_hasher.update(&[0]);
-    identity_hasher.update(relative_path.as_bytes());
-    let cache_identity_path = PathBuf::from(format!(
-        "{}#frigg-identity-{}",
-        absolute_path.display(),
-        identity_hasher.finalize().to_hex()
-    ));
-    Some(HybridGraphFileAnalysisCacheKey {
-        path: cache_identity_path,
-        modified_unix_nanos,
-        size_bytes: metadata.len(),
+    Ok(HybridGraph {
+        graph,
+        symbols,
+        symbols_by_relative_path,
     })
-}
-
-fn build_hybrid_graph_file_analysis(
-    relative_path: &str,
-    absolute_path: &Path,
-) -> Option<HybridGraphFileAnalysis> {
-    match SymbolLanguage::from_path(absolute_path) {
-        Some(SymbolLanguage::Php) => {
-            let source = fs::read_to_string(absolute_path).ok()?;
-            let mut analysis =
-                extract_php_graph_analysis_from_source(absolute_path, &source).ok()?;
-            crate::indexer::assign_symbol_identity_path(
-                &mut analysis.symbols,
-                Path::new(relative_path),
-            );
-            analysis.source_evidence =
-                extract_php_source_evidence_from_source(absolute_path, &source, &analysis.symbols)
-                    .ok()?;
-            Some(HybridGraphFileAnalysis {
-                symbols: analysis.symbols,
-                php_declaration_relations: Some(analysis.declaration_relations),
-                php_evidence: Some(analysis.source_evidence),
-                blade_evidence: None,
-            })
-        }
-        Some(SymbolLanguage::Blade) => {
-            let source = fs::read_to_string(absolute_path).ok()?;
-            let symbols = extract_symbols_from_source_with_identity_path(
-                SymbolLanguage::Blade,
-                absolute_path,
-                Path::new(relative_path),
-                &source,
-            )
-            .ok()?;
-            let blade_evidence = extract_blade_source_evidence_from_source(&source, &symbols);
-            Some(HybridGraphFileAnalysis {
-                symbols,
-                php_declaration_relations: None,
-                php_evidence: None,
-                blade_evidence: Some(blade_evidence),
-            })
-        }
-        Some(language) => fs::read_to_string(absolute_path)
-            .ok()
-            .and_then(|source| {
-                extract_symbols_from_source_with_identity_path(
-                    language,
-                    absolute_path,
-                    Path::new(relative_path),
-                    &source,
-                )
-                .ok()
-            })
-            .map(|symbols| HybridGraphFileAnalysis {
-                symbols,
-                php_declaration_relations: None,
-                php_evidence: None,
-                blade_evidence: None,
-            }),
-        None => None,
-    }
 }
 
 fn symbol_definition_order_in_graph_search(
@@ -1357,40 +1199,23 @@ fn symbol_definition_order_in_graph_search(
         .then(left.stable_id.cmp(&right.stable_id))
 }
 
-fn clone_file_symbols(
-    relative_path: &str,
-    symbols: &[SymbolDefinition],
-    symbols_by_relative_path: &BTreeMap<String, Vec<usize>>,
-) -> Vec<SymbolDefinition> {
-    symbols_by_relative_path
-        .get(relative_path)
-        .into_iter()
-        .flatten()
-        .map(|index| symbols[*index].clone())
-        .collect()
-}
-
 fn register_search_php_declaration_relations(
     graph: &mut SymbolGraph,
-    php_declaration_relations_by_relative_path: &BTreeMap<String, Vec<PhpDeclarationRelation>>,
+    php_evidence_by_relative_path: &BTreeMap<String, PhpSourceEvidence>,
     symbols: &[SymbolDefinition],
     symbols_by_relative_path: &BTreeMap<String, Vec<usize>>,
 ) {
     let symbol_indices_by_name = php_symbol_indices_by_name(symbols);
     let symbol_indices_by_lower_name = php_symbol_indices_by_lower_name(symbols);
-    for (relative_path, relations) in php_declaration_relations_by_relative_path {
+    for (relative_path, evidence) in php_evidence_by_relative_path {
         let edges = php_declaration_relation_edges_for_relations(
             relative_path,
             symbols,
             symbols_by_relative_path,
             Some(&symbol_indices_by_name),
             Some(&symbol_indices_by_lower_name),
-            relations,
+            &evidence.declaration_relations,
         );
-        if edges.is_empty() {
-            continue;
-        }
-
         for (source_symbol_index, target_symbol_index, relation) in edges {
             let source_symbol = &symbols[source_symbol_index];
             let target_symbol = &symbols[target_symbol_index];
@@ -1406,7 +1231,7 @@ fn register_search_php_declaration_relations(
 fn register_search_php_target_evidence_relations(
     graph: &mut SymbolGraph,
     symbols: &[SymbolDefinition],
-    symbol_index: &HybridGraphSymbolIndex,
+    symbol_index_by_stable_id: &BTreeMap<String, usize>,
     php_evidence_by_relative_path: &BTreeMap<String, PhpSourceEvidence>,
 ) {
     let mut canonical_symbol_name_by_stable_id = BTreeMap::new();
@@ -1418,11 +1243,7 @@ fn register_search_php_target_evidence_relations(
     let mut symbol_indices_by_canonical_name = BTreeMap::<String, Vec<usize>>::new();
     let mut symbol_indices_by_lower_canonical_name = BTreeMap::<String, Vec<usize>>::new();
     for (stable_id, canonical_name) in &canonical_symbol_name_by_stable_id {
-        let Some(symbol_index) = symbol_index
-            .symbol_index_by_stable_id
-            .get(stable_id)
-            .copied()
-        else {
+        let Some(symbol_index) = symbol_index_by_stable_id.get(stable_id).copied() else {
             continue;
         };
         symbol_indices_by_canonical_name
@@ -1439,7 +1260,7 @@ fn register_search_php_target_evidence_relations(
         for (source_symbol_index, target_symbol_index, relation) in
             resolve_php_target_evidence_edges(
                 symbols,
-                &symbol_index.symbol_index_by_stable_id,
+                symbol_index_by_stable_id,
                 &symbol_indices_by_canonical_name,
                 &symbol_indices_by_lower_canonical_name,
                 evidence,
@@ -1459,14 +1280,12 @@ fn register_search_php_target_evidence_relations(
 fn register_search_blade_relation_evidence(
     graph: &mut SymbolGraph,
     symbols: &[SymbolDefinition],
-    symbols_by_relative_path: &BTreeMap<String, Vec<usize>>,
+    symbol_index_by_stable_id: &BTreeMap<String, usize>,
     blade_evidence_by_relative_path: &BTreeMap<String, BladeSourceEvidence>,
 ) {
-    let mut symbol_index_by_stable_id = BTreeMap::<String, usize>::new();
     let mut symbol_indices_by_name = BTreeMap::<String, Vec<usize>>::new();
     let mut symbol_indices_by_lower_name = BTreeMap::<String, Vec<usize>>::new();
     for (index, symbol) in symbols.iter().enumerate() {
-        symbol_index_by_stable_id.insert(symbol.stable_id.clone(), index);
         symbol_indices_by_name
             .entry(symbol.name.clone())
             .or_default()
@@ -1477,14 +1296,11 @@ fn register_search_blade_relation_evidence(
             .push(index);
     }
 
-    for (relative_path, evidence) in blade_evidence_by_relative_path {
-        if clone_file_symbols(relative_path, symbols, symbols_by_relative_path).is_empty() {
-            continue;
-        }
+    for evidence in blade_evidence_by_relative_path.values() {
         for (source_symbol_index, target_symbol_index, relation) in
             resolve_blade_relation_evidence_edges(
                 symbols,
-                &symbol_index_by_stable_id,
+                symbol_index_by_stable_id,
                 &symbol_indices_by_name,
                 &symbol_indices_by_lower_name,
                 evidence,
@@ -1502,32 +1318,37 @@ fn register_search_blade_relation_evidence(
 }
 
 #[cfg(test)]
-mod stable_identity_tests {
+mod tests {
     use super::*;
+    use crate::mcp::with_search_work_cancellation;
+    use std::sync::atomic::AtomicBool;
 
     #[test]
-    fn hybrid_file_cache_identity_includes_repository_relative_path() {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("system clock after epoch")
-            .as_nanos();
-        let temp = std::env::temp_dir().join(format!(
-            "frigg-hybrid-cache-identity-{}-{nonce}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&temp).expect("create temporary graph cache fixture");
-        let absolute_path = temp.join("shared.rs");
-        fs::write(&absolute_path, "pub fn shared() {}\n").expect("write graph cache fixture");
+    fn graph_builds_end_with_the_last_request_that_wants_them() {
+        let builds = HybridGraphBuilds::default();
+        let deadline_passed = Arc::new(AtomicBool::new(false));
+        let running = builds.wait_for_turn().expect("no build runs");
 
-        let root_key = hybrid_graph_file_analysis_cache_key("shared.rs", &absolute_path)
-            .expect("root-relative cache key");
-        let nested_key = hybrid_graph_file_analysis_cache_key("nested/shared.rs", &absolute_path)
-            .expect("nested-relative cache key");
-
-        assert_ne!(root_key.path, nested_key.path);
-        assert_eq!(root_key.modified_unix_nanos, nested_key.modified_unix_nanos);
-        assert_eq!(root_key.size_bytes, nested_key.size_bytes);
-
-        fs::remove_dir_all(temp).expect("remove temporary graph cache fixture");
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| {
+                with_search_work_cancellation(Some(Arc::clone(&deadline_passed)), || {
+                    builds.wait_for_turn().is_err()
+                })
+            });
+            while builds.waiting.load(Ordering::Relaxed) == 0 {
+                std::thread::yield_now();
+            }
+            with_search_work_cancellation(Some(Arc::new(AtomicBool::new(true))), || {
+                assert!(builds.ensure_wanted().is_ok(), "another request waits");
+                deadline_passed.store(true, Ordering::Relaxed);
+                assert!(waiting.join().expect("waiting request"), "it stops waiting");
+                assert!(builds.ensure_wanted().is_err(), "nobody waits");
+            });
+        });
+        assert!(
+            builds.ensure_wanted().is_ok(),
+            "the request is still active"
+        );
+        drop(running);
     }
 }

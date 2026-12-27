@@ -11,8 +11,7 @@ use crate::domain::{
     EvidenceAnchor, EvidenceChannel, EvidenceDocumentRef, EvidenceHit, FriggError, FriggResult,
     model::TextMatch,
 };
-use crate::indexer::PhpDeclarationRelation;
-use crate::languages::{BladeSourceEvidence, PhpSourceEvidence, SymbolLanguage};
+use crate::languages::SymbolLanguage;
 
 use super::attribution::SearchStageAttribution;
 use super::policy::PostSelectionTrace;
@@ -440,23 +439,6 @@ pub(crate) struct HybridPathWitnessProjectionCacheKey {
     pub(crate) root: PathBuf,
     pub(crate) snapshot_id: String,
     pub(crate) heuristic_version: i64,
-}
-
-/// Cache key for per-file hybrid graph analysis invalidated on mtime or size change.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct HybridGraphFileAnalysisCacheKey {
-    pub(crate) path: PathBuf,
-    pub(crate) modified_unix_nanos: u128,
-    pub(crate) size_bytes: u64,
-}
-
-/// Cached language-specific graph facts reused while expanding hybrid graph neighbors.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct HybridGraphFileAnalysis {
-    pub(crate) symbols: Vec<crate::indexer::SymbolDefinition>,
-    pub(crate) php_declaration_relations: Option<Vec<PhpDeclarationRelation>>,
-    pub(crate) php_evidence: Option<PhpSourceEvidence>,
-    pub(crate) blade_evidence: Option<BladeSourceEvidence>,
 }
 
 pub(crate) fn search_diagnostics_to_channel_diagnostics(

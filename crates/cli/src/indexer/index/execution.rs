@@ -430,7 +430,7 @@ fn build_snapshot_projections(
         .collect::<HashMap<_, _>>();
     let mut unchanged_facts = HashMap::new();
     let mut outdated_paths = Vec::new();
-    for record in storage_session.load_source_facts(repository_id)? {
+    for record in storage_session.load_source_facts(repository_id, |_| true)? {
         if reuse_facts && content_keys.get(record.path.as_str()) == Some(&record.content_key) {
             unchanged_facts.insert(record.path, record.facts);
         } else {
