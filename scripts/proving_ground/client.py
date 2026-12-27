@@ -19,6 +19,12 @@ class ToolTimeout(RuntimeError):
     pass
 
 
+class CommandFailed(RuntimeError):
+    def __init__(self, message: str, output: str):
+        super().__init__(message)
+        self.output = output
+
+
 def sealed_environment(home: pathlib.Path) -> dict[str, str]:
     """Expose only `rg` and `git`.
 
@@ -71,8 +77,9 @@ def run_cli(binary, root, env, *command: str, extra=(), timeout=3600) -> dict:
     process.returncode = os.waitstatus_to_exitcode(status)
     if process.returncode != 0:
         detail = b"".join(errors).decode("utf-8", "replace")
-        raise RuntimeError(
-            f"{' '.join(command)} exited {process.returncode} for {root}\n{output}\n{detail}"
+        raise CommandFailed(
+            f"{' '.join(command)} exited {process.returncode} for {root}\n{output}\n{detail}",
+            output + detail,
         )
     fields = dict(part.split("=", 1) for part in output.split() if "=" in part)
     return {"wall_s": wall, "rss_kb": usage.ru_maxrss, "fields": fields}

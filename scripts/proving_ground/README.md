@@ -30,7 +30,7 @@ uv run $P compare ~/frigg-corpora/recordings/base ~/frigg-corpora/recordings/pat
 | `--tier large` | Django, Symfony, VS Code and n8n, with at most four questions per tool. Use `--jobs 1`. |
 | `--tier full` | Every repository in `corpora.json`. |
 | `--fresh-only` | Run only the first of the phases below. |
-| `--semantic` | Run only the fresh and semantic phases. Downloads the local model on first use. |
+| `--semantic` | Add the semantic phases. Combine it with `--fresh-only` to skip the others. |
 | `--jobs 3` | Corpora recorded at once. |
 | `--drift` | Also print work counters, which may change without failing the comparison. |
 
@@ -53,7 +53,7 @@ continuation pages, filters, zero-hit queries and targets passed from one tool t
 | precise | Do navigation, impact, hybrid and batch answers match when the repository was indexed with SCIP files? Run `proving.py scip` once to create them for the corpora listed in `scip.py`. |
 | native | Do answers match without the ripgrep backend? |
 | edited, restored | Do answers match after `index --changed`, and after undoing the edit? |
-| semantic | Do hybrid and batch answers match with the local embedding model? Only with `--semantic`. |
+| semantic, semantic-edited, semantic-restored | Do hybrid and batch answers match with the local embedding model, on a fresh index, after an edit and after undoing it? Only with `--semantic`. |
 
 Excluded: result handles, match ids, continuation tokens, snapshot ids, durations, modification
 times and cache budgets. Stage counters are reported as drift.
@@ -70,6 +70,27 @@ only typed ranges, which Frigg 0.11.0 cannot read.
 
 Frigg runs with only `rg` and `git` on PATH and its own HOME. Installed SCIP generators such as
 rust-analyzer would otherwise change navigation answers from one machine to the next.
+
+### Semantic search
+
+`--semantic` is off by default. The first run downloads the ONNX runtime (8 MB) and Frigg downloads
+the MiniLM model (87 MB), both into `~/frigg-corpora/semantic`.
+The phases ask every hybrid and batch question three more times. On 0.11.0 and a busy 8-CPU machine
+that added 11 s for roc-pg, 24 s for Cachet, 40 s for gson and 200 s for frp.
+
+Frigg scans the 4,096 nearest chunks, then filters them and sorts by distance and chunk id. Only that
+first cut depends on the order in which chunks were stored, and edits change that order. After an
+edit, a swap at the cut is therefore listed as `tie` and does not fail when
+
+- the index holds more than 4,096 chunks,
+- each chunk that left was replaced by one with the identical vector, and
+- every other row is the same.
+
+A tied chunk that disappears without a visible replacement still fails, and so does any swap on a
+fresh index. Frigg embeds the path with the text, so only equal text within one file ties. The edit
+adds such a file.
+
+A repository that Frigg cannot embed is recorded with its error, so it must keep failing the same way.
 
 ## Time a patch
 

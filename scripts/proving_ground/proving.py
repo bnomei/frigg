@@ -152,9 +152,8 @@ def record(args) -> int:
 
 
 def phases_of(args) -> tuple[str, ...]:
-    if args.semantic:
-        return ("semantic",)
-    return () if args.fresh_only else ALL_PHASES
+    phases = () if args.fresh_only else ALL_PHASES
+    return (*phases, "semantic") if args.semantic else phases
 
 
 def compare_directories(old_dir: pathlib.Path, new_dir: pathlib.Path, show_drift: bool) -> int:
@@ -212,12 +211,18 @@ def compare_directories(old_dir: pathlib.Path, new_dir: pathlib.Path, show_drift
                     {
                         "kind": "missing",
                         "where": "answer",
-                        "detail": "the new binary hit its search deadline, the old one answered",
+                        "detail": "the new binary hit its search deadline, the old one answered; "
+                        "a busy machine can cause this, so repeat it on an idle one",
                         "diagnostic": False,
                     }
                 ]
             else:
                 found = golden.diff(before["pages"], after["pages"])
+                if query.startswith(golden.EDITED_SEMANTIC) and found:
+                    found, ties = golden.split_ties(before["pages"], after["pages"], old["vectors"])
+                    totals["ties"] += bool(ties)
+                    for swap in ties:
+                        print(f"{slug}  {query}\n    tie      {swap}")
             strict = [entry for entry in found if not entry["diagnostic"]]
             drift = [entry for entry in found if entry["diagnostic"]]
             table[tool]["differ"] += bool(strict)
@@ -257,6 +262,8 @@ def compare_directories(old_dir: pathlib.Path, new_dir: pathlib.Path, show_drift
     )
     if totals["unstable_old"]:
         print(f"The old recording contradicts itself on {totals['unstable_old']} repeated answers.")
+    if totals["ties"]:
+        print(f"Accepted: {totals['ties']} answers swap chunks that tie exactly at the cut-off.")
     if totals["both_timed_out"]:
         print(f"Both binaries time out on {totals['both_timed_out']} questions.")
     if totals["failed"]:
@@ -393,7 +400,7 @@ def main() -> int:
             sub.add_argument("--fresh-only", action="store_true",
                              help="run only the fresh phase")
             sub.add_argument("--semantic", action="store_true",
-                             help="run only the fresh phase and hybrid search with the local model")
+                             help="also run hybrid search with the local embedding model")
         return sub
 
     command("prepare", prepare, "clone the pinned corpora")

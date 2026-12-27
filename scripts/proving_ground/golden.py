@@ -1,5 +1,6 @@
 """Record normalized Frigg answers for one corpus, and diff two recordings row by row."""
 
+import collections
 import concurrent.futures
 import contextlib
 import fcntl
@@ -11,7 +12,9 @@ import pathlib
 import platform
 import re
 import shutil
+import sqlite3
 import subprocess
+import time
 
 import client
 import plan
@@ -49,6 +52,10 @@ ROW_IDENTITY = (
     "anchor_capture_name",
 )
 CONCURRENT_SESSIONS = 6
+# Frigg scans this many nearest chunks, then filters them and sorts by distance and chunk id. Only
+# this first cut depends on the order in which chunks were stored, which edits change.
+SEMANTIC_SCAN_LIMIT = 4096
+EDITED_SEMANTIC = ("semantic-edited:", "semantic-restored:")
 SEMANTIC = ("--semantic-runtime-enabled", "true", "--semantic-runtime-provider", "local")
 
 ADDED_SOURCE = {
@@ -167,6 +174,21 @@ def semantic_environment(env: dict, home: pathlib.Path) -> dict:
     return {**env, "ORT_DYLIB_PATH": library, "FRIGG_SEMANTIC_MODEL_CACHE": models}
 
 
+def stored_vectors(root: pathlib.Path) -> dict:
+    """Count the embedded chunks and group those whose vectors are identical: they always tie."""
+    database = next((root / ".frigg").rglob("storage.sqlite3"))
+    with contextlib.closing(sqlite3.connect(f"file:{database}?mode=ro", uri=True)) as connection:
+        rows = connection.execute("SELECT chunk_id, embedding_blob FROM semantic_chunk_embedding")
+        groups = collections.defaultdict(list)
+        for chunk, vector in rows:
+            groups[vector].append(chunk)
+    shared = [sorted(chunks) for chunks in groups.values() if len(chunks) > 1]
+    return {
+        "chunks": sum(map(len, groups.values())),
+        "group_of": {chunk: chunks[0] for chunks in shared for chunk in chunks},
+    }
+
+
 def apply_edits(root: pathlib.Path) -> None:
     """Change three files, delete one, rename one and add one, as an agent's edit would."""
     sources = plan._load(root)
@@ -182,6 +204,12 @@ def apply_edits(root: pathlib.Path) -> None:
     model = root / files[0]
     prefix = "<?php\n" if language == "php" else ""
     (model.parent / f"frigg_proving_new_{model.name}").write_text(prefix + ADDED_SOURCE[language])
+
+
+def add_tied_document(root: pathlib.Path) -> None:
+    """Add forty equal sections. Frigg embeds path and text, so only equal text in one file ties."""
+    section = "## Proving section\n\nEvery proving section carries the same words.\n\n"
+    (root / "frigg_proving_ties.md").write_text(section * 40)
 
 
 def timed_out(pages: list) -> bool:
@@ -202,25 +230,27 @@ def record(binary, root, slug, commit, queries, home, phases, fallback=None) -> 
     answers: dict[str, dict] = {}
     unstable: dict[str, list] = {}
     timeouts: list[str] = []
+    unanswered: list[tuple[str, dict]] = []
     stats: dict[str, dict] = {"tools": {}}
     rejected_scip = False
+    vectors: dict = {}
 
     def compare_with_cold(phase, query, pages):
         if timed_out(pages):
             timeouts.append(f"{phase}:{query['id']}")
             return
+        if timed_out(answers[query["id"]]["pages"]):
+            return
         found = [d for d in diff(answers[query["id"]]["pages"], pages) if not d["diagnostic"]]
         if found:
             unstable[f"{phase}:{query['id']}"] = found
 
-    def store(phase, query, pages, server_env=None, extra=()):
+    def store(phase, query, pages):
         name = query["id"] if phase == "fresh" else f"{phase}:{query['id']}"
         gave_up = timed_out(pages)
         if gave_up:
             timeouts.append(name)
-            if fallback:
-                with client.StdioServer(fallback, root, server_env or env, extra) as server:
-                    pages = ask(server, query, replacements)[0]
+            unanswered.append((name, query))
         answers[name] = {
             "tool": query["tool"],
             "args": query["args"],
@@ -228,6 +258,14 @@ def record(binary, root, slug, commit, queries, home, phases, fallback=None) -> 
             "timed_out": gave_up,
             **{k: query[k] for k in ("expected_any", "expected_should") if k in query},
         }
+
+    def answer_late(server_env=env, extra=()):
+        """Ask the fallback once the main server is gone: two would not fit for a large repository."""
+        if fallback and unanswered:
+            with client.StdioServer(fallback, root, server_env, extra) as server:
+                for name, query in unanswered:
+                    answers[name]["pages"] = ask(server, query, replacements)[0]
+        unanswered.clear()
 
     # Edits and restores need less than the full plan: one query in three, chosen by id.
     sampled = [q for q in queries if int(plan._order(q["id"])[:8], 16) % 3 == 0]
@@ -248,6 +286,7 @@ def record(binary, root, slug, commit, queries, home, phases, fallback=None) -> 
                     for query in queries:
                         compare_with_cold("warm", query, ask(server, query, replacements)[0])
                 stats["server"] = server.memory()
+            answer_late()
 
             if "concurrent" in phases:
                 with client.HttpServer(binary, root, env) as server:
@@ -278,6 +317,7 @@ def record(binary, root, slug, commit, queries, home, phases, fallback=None) -> 
                         if query["tool"] in related:
                             store("precise", query, ask(server, query, replacements)[0])
                     stats["precise_server"] = server.memory()
+                answer_late()
                 rejected_scip = any(
                     re.search(r'"artifacts_failed": [1-9]', json.dumps(answer["pages"]))
                     for name, answer in answers.items()
@@ -291,7 +331,8 @@ def record(binary, root, slug, commit, queries, home, phases, fallback=None) -> 
                     for query in sampled:
                         if query["tool"] in ("search_text", "search_hybrid", "search_batch"):
                             pages = ask(server, query, replacements)[0]
-                            store("native", query, pages, extra=extra)
+                            store("native", query, pages)
+                answer_late(extra=extra)
 
             if "edited" in phases:
                 added = "frigg_proving_added"
@@ -317,15 +358,42 @@ def record(binary, root, slug, commit, queries, home, phases, fallback=None) -> 
                     with client.StdioServer(binary, root, env) as server:
                         for query in probes + sampled:
                             store(phase, query, ask(server, query, replacements)[0])
+                    answer_late()
 
             if "semantic" in phases:
                 semantic_env = semantic_environment(env, home)
-                stats["semantic_index"] = full_index(binary, root, semantic_env, SEMANTIC)
-                with client.StdioServer(binary, root, semantic_env, SEMANTIC) as server:
-                    for query in queries:
-                        if query["tool"] in ("search_hybrid", "search_batch"):
+                started = time.monotonic()
+                asked = [q for q in queries if q["tool"] in ("search_hybrid", "search_batch")]
+                tied = {"query": "proving section with the same words", "limit": 30}
+                asked.append({"id": "search_hybrid/ties", "tool": "search_hybrid", "args": tied})
+                for phase in ("semantic", "semantic-edited", "semantic-restored"):
+                    if phase == "semantic-edited":
+                        apply_edits(root)
+                        add_tied_document(root)
+                    elif phase == "semantic-restored":
+                        restore(root)
+                    indexing = {"id": "index/semantic", "tool": "index", "args": {}}
+                    try:
+                        if phase == "semantic":
+                            result = full_index(binary, root, semantic_env, SEMANTIC)
+                        else:
+                            result = client.run_cli(
+                                binary, root, semantic_env, "index", "--changed", extra=SEMANTIC
+                            )
+                    except client.CommandFailed as failure:
+                        # A repository that cannot be embedded must keep failing the same way.
+                        store(phase, indexing, normalize([failure.output], replacements))
+                        break
+                    store(phase, indexing, index_answer(result))
+                    stats[f"{phase}_index"] = result
+                    if phase == "semantic-edited":
+                        vectors = stored_vectors(root)
+                    with client.StdioServer(binary, root, semantic_env, SEMANTIC) as server:
+                        for query in asked:
                             pages = ask(server, query, replacements)[0]
-                            store("semantic", query, pages, semantic_env, SEMANTIC)
+                            store(phase, query, pages)
+                    answer_late(semantic_env, SEMANTIC)
+                stats["semantic_s"] = time.monotonic() - started
         finally:
             restore(root)
 
@@ -343,6 +411,7 @@ def record(binary, root, slug, commit, queries, home, phases, fallback=None) -> 
         "unstable": unstable,
         "timeouts": timeouts,
         "rejected_scip": rejected_scip,
+        "vectors": vectors,
         "stats": stats,
     }
 
@@ -423,6 +492,50 @@ def diff(old, new, where: str = "", diagnostic: bool = False) -> list[dict]:
         same = next((i for i, (a, b) in enumerate(zip(old, new)) if a != b), min(len(old), len(new)))
         old, new = old[max(0, same - 40) :], new[max(0, same - 40) :]
     return [entry("changed", f"{_short(old)} -> {_short(new)}")]
+
+
+def split_ties(old: list, new: list, vectors: dict) -> tuple[list[dict], list[str]]:
+    """Separate swaps between tied chunks from real differences.
+
+    A swap is accepted only when the index is larger than the scan limit and every chunk that left
+    was replaced by one with the identical vector. Everything outside the swapped rows must match.
+    """
+    everything = diff(old, new)
+    if vectors["chunks"] <= SEMANTIC_SCAN_LIMIT:
+        return everything, []
+    before, after = _semantic_chunks(old), _semantic_chunks(new)
+    left, came = before - after, after - before
+    group = vectors["group_of"]
+    if not left or not (left | came) <= group.keys():
+        return everything, []
+    if sorted(group[chunk] for chunk in left) != sorted(group[chunk] for chunk in came):
+        return everything, []
+    swapped = left | came
+    remaining = diff(_without(old, swapped), _without(new, swapped))
+    pairs = zip(sorted(left, key=group.get), sorted(came, key=group.get))
+    return remaining, [f"{gone} -> {arrived}" for gone, arrived in pairs]
+
+
+def _semantic_chunks(value) -> set[str]:
+    if isinstance(value, dict):
+        found = set(value.get("semantic_sources") or [])
+        return found.union(*map(_semantic_chunks, value.values()))
+    if isinstance(value, list):
+        return set().union(*map(_semantic_chunks, value))
+    return set()
+
+
+def _without(value, chunks: set[str]):
+    """Drop the rows that rest on any of these chunks."""
+    if isinstance(value, dict):
+        return {key: _without(item, chunks) for key, item in value.items()}
+    if isinstance(value, list):
+        return [
+            _without(item, chunks)
+            for item in value
+            if not (isinstance(item, dict) and chunks & set(item.get("semantic_sources") or []))
+        ]
+    return value
 
 
 def _absent(kind: str, value, where: str, diagnostic: bool) -> list[dict]:
