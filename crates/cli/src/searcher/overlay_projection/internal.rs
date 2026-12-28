@@ -34,15 +34,13 @@ const MAX_TEST_SUBJECT_LINKS_PER_SUBJECT: usize = 6;
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(in crate::searcher) struct PathOverlayBoost {
     pub(in crate::searcher) bonus_millis: u32,
-    pub(in crate::searcher) provenance_ids: Vec<String>,
+    pub(in crate::searcher) provenance_ids: BTreeSet<String>,
 }
 
 impl PathOverlayBoost {
     pub(in crate::searcher) fn merge(&mut self, other: Self) {
         self.bonus_millis = self.bonus_millis.saturating_add(other.bonus_millis);
         self.provenance_ids.extend(other.provenance_ids);
-        self.provenance_ids.sort();
-        self.provenance_ids.dedup();
     }
 
     pub(in crate::searcher) fn bonus_score(&self) -> f32 {
@@ -331,7 +329,7 @@ pub(in crate::searcher) fn entrypoint_surface_overlay_boost(
         boost.bonus_millis = boost
             .bonus_millis
             .saturating_add(term_overlap.saturating_mul(140));
-        boost.provenance_ids.push(format!(
+        boost.provenance_ids.insert(format!(
             "overlay:entrypoint_surface:terms:{}",
             projection.path
         ));
@@ -340,14 +338,14 @@ pub(in crate::searcher) fn entrypoint_surface_overlay_boost(
         boost.bonus_millis = boost
             .bonus_millis
             .saturating_add(path_overlap.saturating_mul(80));
-        boost.provenance_ids.push(format!(
+        boost.provenance_ids.insert(format!(
             "overlay:entrypoint_surface:path:{}",
             projection.path
         ));
     }
     if exact_term_match {
         boost.bonus_millis = boost.bonus_millis.saturating_add(160);
-        boost.provenance_ids.push(format!(
+        boost.provenance_ids.insert(format!(
             "overlay:entrypoint_surface:exact:{}",
             projection.path
         ));
@@ -355,21 +353,21 @@ pub(in crate::searcher) fn entrypoint_surface_overlay_boost(
 
     if intent.wants_entrypoint_build_flow && projection.flags.is_runtime_entrypoint {
         boost.bonus_millis = boost.bonus_millis.saturating_add(420);
-        boost.provenance_ids.push(format!(
+        boost.provenance_ids.insert(format!(
             "overlay:entrypoint_surface:runtime:{}",
             projection.path
         ));
     }
     if intent.wants_entrypoint_build_flow && projection.flags.is_build_workflow {
         boost.bonus_millis = boost.bonus_millis.saturating_add(360);
-        boost.provenance_ids.push(format!(
+        boost.provenance_ids.insert(format!(
             "overlay:entrypoint_surface:build:{}",
             projection.path
         ));
     }
     if intent.wants_runtime_config_artifacts && projection.flags.is_runtime_config_artifact {
         boost.bonus_millis = boost.bonus_millis.saturating_add(380);
-        boost.provenance_ids.push(format!(
+        boost.provenance_ids.insert(format!(
             "overlay:entrypoint_surface:config:{}",
             projection.path
         ));
@@ -378,11 +376,11 @@ pub(in crate::searcher) fn entrypoint_surface_overlay_boost(
         boost.bonus_millis = boost.bonus_millis.saturating_add(320);
         boost
             .provenance_ids
-            .push(format!("overlay:entrypoint_surface:ci:{}", projection.path));
+            .insert(format!("overlay:entrypoint_surface:ci:{}", projection.path));
     }
     if intent.wants_scripts_ops_witnesses && projection.flags.is_scripts_ops {
         boost.bonus_millis = boost.bonus_millis.saturating_add(320);
-        boost.provenance_ids.push(format!(
+        boost.provenance_ids.insert(format!(
             "overlay:entrypoint_surface:scripts:{}",
             projection.path
         ));
@@ -420,10 +418,10 @@ pub(in crate::searcher) fn accumulate_test_subject_overlay_boosts(
             bonus_millis: shared_overlap
                 .saturating_mul(180)
                 .saturating_add(capped_score_hint.saturating_mul(10)),
-            provenance_ids: vec![format!(
+            provenance_ids: BTreeSet::from([format!(
                 "overlay:test_subject:test:{}:{}",
                 projection.test_path, projection.subject_path
-            )],
+            )]),
         };
         if exact_term_match {
             test_boost.bonus_millis = test_boost.bonus_millis.saturating_add(160);
@@ -449,10 +447,10 @@ pub(in crate::searcher) fn accumulate_test_subject_overlay_boosts(
             bonus_millis: shared_overlap
                 .saturating_mul(90)
                 .saturating_add(capped_score_hint.saturating_mul(6)),
-            provenance_ids: vec![format!(
+            provenance_ids: BTreeSet::from([format!(
                 "overlay:test_subject:subject:{}:{}",
                 projection.subject_path, projection.test_path
-            )],
+            )]),
         };
         if exact_term_match {
             subject_boost.bonus_millis = subject_boost.bonus_millis.saturating_add(80);
@@ -468,7 +466,7 @@ pub(in crate::searcher) fn accumulate_test_subject_overlay_boosts(
             && !intent.wants_entrypoint_build_flow
         {
             subject_boost.bonus_millis = subject_boost.bonus_millis.saturating_add(360);
-            subject_boost.provenance_ids.push(format!(
+            subject_boost.provenance_ids.insert(format!(
                 "overlay:test_subject:reverse_focus:{}:{}",
                 projection.subject_path, projection.test_path
             ));
@@ -544,30 +542,30 @@ pub(in crate::searcher) fn accumulate_companion_surface_overlay_boosts(
                 bonus_millis = bonus_millis.saturating_add(120);
             }
 
-            let mut provenance_ids = vec![format!(
+            let mut provenance_ids = BTreeSet::from([format!(
                 "overlay:companion_surface:subtree:{}:{}",
                 anchor.path, projection.path
-            )];
+            )]);
             if same_family {
-                provenance_ids.push(format!(
+                provenance_ids.insert(format!(
                     "overlay:companion_surface:family:{}:{}",
                     anchor.path, projection.path
                 ));
             } else {
-                provenance_ids.push(format!(
+                provenance_ids.insert(format!(
                     "overlay:companion_surface:companion:{}:{}",
                     anchor.path, projection.path
                 ));
             }
             if query_match.specific_witness_path_overlap > 0 || anchor.specific_witness_overlap > 0
             {
-                provenance_ids.push(format!(
+                provenance_ids.insert(format!(
                     "overlay:companion_surface:specific:{}:{}",
                     anchor.path, projection.path
                 ));
             }
             if query_match.has_exact_query_term_match || anchor.exact_term_match {
-                provenance_ids.push(format!(
+                provenance_ids.insert(format!(
                     "overlay:companion_surface:exact:{}:{}",
                     anchor.path, projection.path
                 ));
@@ -888,18 +886,18 @@ fn relation_overlay_boost(
         .saturating_add(surface_match.shared_overlap.saturating_mul(35))
         .saturating_add(u32::from(surface_match.exact_term_match).saturating_mul(90))
         .saturating_add((relation.score_hint.min(32) as u32).saturating_mul(4));
-    let mut provenance_ids = vec![format!(
+    let mut provenance_ids = BTreeSet::from([format!(
         "overlay:path_relation:{}:{}:{}",
         relation.relation_kind, direction, target_path
-    )];
+    )]);
     if surface_match.exact_term_match {
-        provenance_ids.push(format!(
+        provenance_ids.insert(format!(
             "overlay:path_relation:exact:{}:{}",
             relation.src_path, relation.dst_path
         ));
     }
     if surface_match.shared_overlap > 0 {
-        provenance_ids.push(format!(
+        provenance_ids.insert(format!(
             "overlay:path_relation:shared:{}:{}",
             relation.src_path, relation.dst_path
         ));

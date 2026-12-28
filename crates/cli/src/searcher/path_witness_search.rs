@@ -14,6 +14,7 @@ use super::lexical_channel::{
     HybridPathWitnessQueryContext, best_path_witness_anchor_in_file,
     hybrid_path_witness_recall_score,
 };
+use super::overlay_projection::PathOverlayBoost;
 use super::policy;
 use super::query_terms::{hybrid_excerpt_has_build_flow_anchor, hybrid_query_overlap_terms};
 use super::types::{
@@ -250,33 +251,29 @@ impl TextSearcher {
                     query_context,
                     false,
                 );
+            let no_boost = PathOverlayBoost::default();
             let mut scored = BoundedOverlaySeedFrontier::new(per_repository_limit);
             let mut overlay_scored = BoundedOverlaySeedFrontier::new(per_repository_limit);
             for candidate in &repository.candidates {
-                let Some(scored_candidate) = ({
-                    let base_score = hybrid_path_witness_recall_score(
-                        &candidate.relative_path,
-                        intent,
-                        query_context,
-                    );
-                    let overlay_boost = overlay_boosts_by_path
-                        .get(&candidate.relative_path)
-                        .cloned()
-                        .unwrap_or_default();
-                    match base_score
-                        .map(|score| score + overlay_boost.bonus_score())
-                        .or_else(|| {
-                            (overlay_boost.bonus_millis > 0).then_some(overlay_boost.bonus_score())
-                        }) {
-                        Some(score) => Some(OverlaySeedCandidateRef {
-                            score,
-                            has_overlay: overlay_boost.bonus_millis > 0,
-                            candidate,
-                        }),
-                        None => None,
-                    }
-                }) else {
+                let base_score = hybrid_path_witness_recall_score(
+                    &candidate.relative_path,
+                    intent,
+                    query_context,
+                );
+                let overlay_boost = overlay_boosts_by_path
+                    .get(&candidate.relative_path)
+                    .unwrap_or(&no_boost);
+                let has_overlay = overlay_boost.bonus_millis > 0;
+                let Some(score) = base_score
+                    .map(|score| score + overlay_boost.bonus_score())
+                    .or_else(|| has_overlay.then(|| overlay_boost.bonus_score()))
+                else {
                     continue;
+                };
+                let scored_candidate = OverlaySeedCandidateRef {
+                    score,
+                    has_overlay,
+                    candidate,
                 };
                 scored.offer(scored_candidate);
                 if scored_candidate.has_overlay {
