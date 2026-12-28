@@ -21,20 +21,26 @@ pub(crate) fn parse_blood_declarations(source: &str) -> FriggResult<Tree> {
             FriggError::Internal("the Blood parser returned no syntax tree".to_owned())
         })
     };
-    if let Some(bodies) = function_bodies(source.as_bytes()) {
-        let mut skeleton = source.as_bytes().to_vec();
-        for body in bodies {
-            let inside = skeleton[body].iter_mut();
-            inside
-                .filter(|byte| **byte != b'\n')
-                .for_each(|byte| *byte = b' ');
-        }
+    if let Some(skeleton) = skeleton(source.as_bytes()) {
         let tree = parse(&skeleton)?;
         if !tree.root_node().has_error() {
             return Ok(tree);
         }
     }
     parse(source.as_bytes())
+}
+
+/// `source` with blanks for everything in a function or test but its line breaks, or `None` when
+/// brackets or quotes do not pair up.
+fn skeleton(source: &[u8]) -> Option<Vec<u8>> {
+    let bodies = function_bodies(source)?;
+    let mut skeleton = source.to_vec();
+    for body in bodies {
+        for byte in &mut skeleton[body] {
+            *byte = if *byte == b'\n' { b'\n' } else { b' ' };
+        }
+    }
+    Some(skeleton)
 }
 
 /// Words that a braced list follows in the head of a function or test.
@@ -75,7 +81,9 @@ fn function_bodies(source: &[u8]) -> Option<Vec<Range<usize>>> {
         match (previous, token) {
             (Token::Word(b"fn"), Token::Word(_))
             | (Token::Word(b"test" | b"prop"), Token::Text) => is_in_head = true,
-            (_, Token::Word(word)) if DECLARATIONS.contains(&word) => is_in_head = false,
+            (_, Token::Word(word)) if is_in_head && DECLARATIONS.contains(&word) => {
+                is_in_head = false;
+            }
             (_, Token::Close) => is_in_head = false,
             (_, Token::Open(bracket)) if is_in_head => {
                 let start = scanner.at;
@@ -183,21 +191,74 @@ impl<'a> Scanner<'a> {
             if !self.source[self.at..].starts_with(b"//") {
                 return;
             }
-            self.at += self.count(|byte| byte != b'\n');
+            self.skip_line();
         }
     }
 
+    /// Moves to the end of the line.
+    fn skip_line(&mut self) {
+        let rest = &self.source[self.at..];
+        self.at += memchr::memchr(b'\n', rest).unwrap_or(rest.len());
+    }
+
     /// Moves behind the bracket that closes the one before the current position.
+    ///
+    /// Most of a file is read here, so this looks for marks in 64 bytes at a time, and does not read
+    /// the tokens between them.
     fn finish_group(&mut self) -> Option<()> {
         let mut depth = 1;
+        // The end of the last name such as `r#b`. Its letters do not belong to a quote after it.
+        let mut name_end = self.at;
+        let mut block = self.at & !63;
+        let mut marks = marks_in(&self.source[block..]);
         while depth > 0 {
-            match self.token()?? {
-                Token::Open(_) => depth += 1,
-                Token::Close => depth -= 1,
+            if self.at - block >= 64 {
+                block = self.at & !63;
+                marks = marks_in(self.source.get(block..)?);
+            }
+            let ahead = marks >> (self.at - block);
+            if ahead == 0 {
+                self.at = block + 64;
+                continue;
+            }
+            self.at += ahead.trailing_zeros() as usize;
+            let mark = self.source[self.at];
+            if mark == b'/' && self.source[self.at..].starts_with(b"//") {
+                self.skip_line();
+                continue;
+            }
+            let letter = match mark {
+                b'"' | b'#' => self.letter_after(name_end),
+                _ => None,
+            };
+            if letter == Some(b'r') && self.starts_raw_string() {
+                self.finish_raw_string()?;
+                continue;
+            }
+            self.at += 1;
+            match (mark, letter) {
+                (b'(' | b'[' | b'{', _) => depth += 1,
+                (b')' | b']' | b'}', _) => depth -= 1,
+                (b'"', Some(b'b' | b'c')) | (b'\'', _) => self.finish_quote(mark)?,
+                (b'"', _) => self.finish_string()?,
+                (b'#', Some(b'r')) => {
+                    self.at += self.count(is_word_byte);
+                    name_end = self.at;
+                }
                 _ => {}
             }
         }
         Some(())
+    }
+
+    /// The word that ends at the current position, if it is one letter and starts at `start` or
+    /// later.
+    fn letter_after(&self, start: usize) -> Option<u8> {
+        match self.source[start..self.at] {
+            [.., before, _] if is_word_byte(before) => None,
+            [.., letter] => Some(letter),
+            [] => None,
+        }
     }
 
     /// Moves behind a string whose first quote is before the current position. Only strings with
@@ -208,8 +269,8 @@ impl<'a> Scanner<'a> {
             return self.skip_to(b"\"\"\"");
         }
         loop {
-            self.at += self.count(|byte| !matches!(byte, b'"' | b'\\' | b'$'));
-            let stop = self.peek()?;
+            self.at += memchr::memchr3(b'"', b'\\', b'$', &self.source[self.at..])?;
+            let stop = self.source[self.at];
             self.at += 1;
             match stop {
                 b'"' => return Some(()),
@@ -268,6 +329,25 @@ impl<'a> Scanner<'a> {
     }
 }
 
+/// One bit for each of the first 64 bytes, which is set for brackets, quotes, `/` and `#`.
+fn marks_in(source: &[u8]) -> u64 {
+    let mut padded = [0; 64];
+    let block = source.first_chunk().unwrap_or_else(|| {
+        padded[..source.len()].copy_from_slice(source);
+        &padded
+    });
+    // Without branches, so that the compiler can compare many bytes at once.
+    let is_mark = block.map(|byte| {
+        let bracket = (byte | 1 == b')') | (byte | 0x20 == b'{') | (byte | 0x20 == b'}');
+        u8::from(bracket | (byte | 1 == b'#') | (byte | 8 == b'/'))
+    });
+    let (words, _) = is_mark.as_chunks::<8>();
+    words.iter().rev().fold(0, |bits, word| {
+        // The product has the lowest bit of each byte in its highest byte.
+        bits << 8 | u64::from_le_bytes(*word).wrapping_mul(0x0102_0408_1020_4080) >> 56
+    })
+}
+
 fn is_word_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
@@ -278,7 +358,7 @@ mod tests {
 
     #[test]
     fn only_bodies_are_left_out() {
-        let source = r##"namespace shop
+        let source = r###"namespace shop
 fn listed() -> u8 needs { Clock } fails { Bad } { let x = "}" }
 fn checked(n: u8 = { 1 }) -> u8 requires n > 0 ensures { r => r > 0 } { '}' }
 fn declared() -> fn(u8) -> u8
@@ -286,22 +366,28 @@ struct Kept { price: u8 }
 trait Priced { fn total(p: Self) -> u8; fn half(p: Self) -> u8 { p.price } }
 test "a { b" provide { Fixed } { check("${ "}" } \" {") // }
 }
-fn raw() { r#"}"# """ } " """ b"}" }
+fn raw() { r#"}"# """ } " """ b"${" r"\" r##"}"#"## }
 fn r#type() = match 1 { _ => 2 }
-"##;
-        let bodies = function_bodies(source.as_bytes()).expect("all brackets are closed");
-        let bodies = bodies.into_iter().map(|body| source[body].trim());
-        assert_eq!(
-            bodies.collect::<Vec<_>>(),
-            [
-                r#"let x = "}""#,
-                "'}'",
-                "p.price",
-                r#"check("${ "}" } \" {") // }"#,
-                r##"r#"}"# """ } " """ b"}""##,
-                "_ => 2",
-            ]
-        );
+fn names() { r#b"${ "}" }" r#r"\"}" bar"\"}" 1 / 2 }
+"###;
+        // The scanner looks at blocks of 64 bytes, so each token should be at the end of one once.
+        for shift in 0..64 {
+            let source = " ".repeat(shift) + source;
+            let bodies = function_bodies(source.as_bytes()).expect("all brackets are closed");
+            let bodies = bodies.into_iter().map(|body| source[body].trim());
+            assert_eq!(
+                bodies.collect::<Vec<_>>(),
+                [
+                    r#"let x = "}""#,
+                    "'}'",
+                    "p.price",
+                    r#"check("${ "}" } \" {") // }"#,
+                    r###"r#"}"# """ } " """ b"${" r"\" r##"}"#"##"###,
+                    "_ => 2",
+                    r##"r#b"${ "}" }" r#r"\"}" bar"\"}" 1 / 2"##,
+                ]
+            );
+        }
     }
 
     #[test]
