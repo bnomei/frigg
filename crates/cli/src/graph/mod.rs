@@ -190,6 +190,13 @@ pub struct PreciseRange {
     pub end_column: usize,
 }
 
+impl PreciseRange {
+    /// Whether a name can be there. Files are defined as well, at an empty range or over all lines.
+    pub(crate) fn is_name(&self) -> bool {
+        self.start_line == self.end_line && self.start_column < self.end_column
+    }
+}
+
 /// Precise symbol metadata keyed by repository and SCIP symbol identifier.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreciseSymbolRecord {

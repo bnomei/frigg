@@ -1842,6 +1842,135 @@ async fn navigation_keeps_references_and_calls_of_scip_local_symbols_in_their_ow
     cleanup_workspace_root(&workspace_root);
 }
 
+/// The answer is about the name at the place, and claims nothing if the index does not know it.
+#[tokio::test]
+async fn navigation_at_a_place_answers_for_the_name_that_is_there() {
+    let source = "\
+pub struct Circle { pub size: u32 }
+pub struct Square { pub size: u32 }
+pub use Square as Tile;
+pub fn area(area: &Square, side1: &Circle) -> u32 {
+    area.size * side1.size
+}
+pub fn edge(tile: &Tile) -> u32 { tile.size }
+";
+    // `size` has two owners, a parameter has the name of its function, `Tile` is another name for
+    // `Square`, and the last line reads a field that the index does not know. A module is defined by
+    // its whole file, one symbol has no name of its own, and scip-go names a package after its
+    // directory. scip-typescript puts a number after some names, here after `tile`.
+    let index = r#"{
+          "documents": [
+            {
+              "relative_path": "src/shapes.rs",
+              "occurrences": [
+                { "symbol": "ra . . . shapes/", "range": [0, 0, 7, 0], "symbol_roles": 1 },
+                { "symbol": "ra . . . package/", "range": [0, 0, 3], "symbol_roles": 1 },
+                { "symbol": "ra . . . shapes/Circle#", "range": [0, 11, 17], "symbol_roles": 1 },
+                { "symbol": "ra . . . shapes/Circle#size.", "range": [0, 24, 28], "symbol_roles": 1 },
+                { "symbol": "ra . . . shapes/Square#", "range": [1, 11, 17], "symbol_roles": 1 },
+                { "symbol": "ra . . . shapes/Square#size.", "range": [1, 24, 28], "symbol_roles": 1 },
+                { "symbol": "ra . . . shapes/Square#", "range": [2, 8, 14], "symbol_roles": 0 },
+                { "symbol": "ra . . . shapes/area().", "range": [3, 7, 11], "symbol_roles": 1 },
+                { "symbol": "local 0", "range": [3, 12, 16], "symbol_roles": 1 },
+                { "symbol": "ra . . . shapes/Square#", "range": [3, 19, 25], "symbol_roles": 0 },
+                { "symbol": "local 1", "range": [3, 27, 32], "symbol_roles": 1 },
+                { "symbol": "ra . . . shapes/Circle#", "range": [3, 35, 41], "symbol_roles": 0 },
+                { "symbol": "local 0", "range": [4, 4, 8], "symbol_roles": 0 },
+                { "symbol": "ra . . . shapes/Square#size.", "range": [4, 9, 13], "symbol_roles": 0 },
+                { "symbol": "local 1", "range": [4, 16, 21], "symbol_roles": 0 },
+                { "symbol": "ra . . . shapes/Circle#size.", "range": [4, 22, 26], "symbol_roles": 0 },
+                { "symbol": "ra . . . shapes/edge().", "range": [6, 7, 11], "symbol_roles": 1 },
+                { "symbol": "local 2", "range": [6, 12, 16], "symbol_roles": 1 },
+                { "symbol": "ra . . . shapes/Square#", "range": [6, 19, 23], "symbol_roles": 0 }
+              ],
+              "symbols": [
+                { "symbol": "ra . . . shapes/", "display_name": "shapes" },
+                { "symbol": "ra . . . package/", "display_name": "package" },
+                { "symbol": "ra . . . shapes/Circle#", "display_name": "Circle" },
+                { "symbol": "ra . . . shapes/Circle#size.", "display_name": "size" },
+                { "symbol": "ra . . . shapes/Square#", "display_name": "Square" },
+                { "symbol": "ra . . . shapes/Square#size." },
+                { "symbol": "ra . . . shapes/area().", "display_name": "area" },
+                { "symbol": "ra . . . shapes/edge().", "display_name": "edge" },
+                { "symbol": "local 0", "display_name": "area" },
+                { "symbol": "local 1", "display_name": "side1" },
+                { "symbol": "local 2", "display_name": "tile0" }
+              ]
+            }
+          ]
+        }"#;
+    let moved = format!("\n{source}");
+    let other_owner = source.replacen("pub size", "size", 1);
+    let other_number = source.replace("side1", "side2");
+    let cases = [
+        (source, (5, 10), vec![(2, 25), (5, 10)]),
+        (source, (5, 23), vec![(1, 25), (5, 23)]),
+        (source, (5, 6), vec![(4, 13), (5, 5)]),
+        (source, (7, 20), vec![(2, 12), (3, 9), (4, 20), (7, 20)]),
+        (source, (7, 41), vec![]),
+        // The index is about another state of the file, and `area` is where `size` was.
+        (&moved, (5, 10), vec![]),
+        // The same name still counts, but not another one.
+        (&other_owner, (5, 10), vec![(2, 25), (5, 10)]),
+        (&other_owner, (7, 20), vec![]),
+        (&other_number, (7, 20), vec![]),
+    ];
+    for (source, (line, column), expected) in cases {
+        let case = format!("{line}:{column} in {source}");
+        let workspace_root = temp_workspace_root("navigation-at-a-place");
+        fs::create_dir_all(workspace_root.join("src")).expect("failed to create fixture");
+        fs::write(workspace_root.join("src/shapes.rs"), source).expect("failed to seed source");
+        write_scip_fixture(&workspace_root, "shapes.json", index);
+        let server = server_for_workspace_root(&workspace_root).await;
+        let path = Some("src/shapes.rs".to_owned());
+        let references = server
+            .find_references(Parameters(FindReferencesParams {
+                path: path.clone(),
+                line: Some(line),
+                column: Some(column),
+                include_definition: Some(true),
+                ..Default::default()
+            }))
+            .await
+            .expect("find_references should answer")
+            .0;
+        let declarations = server
+            .find_declarations(Parameters(FindDeclarationsParams {
+                path,
+                line: Some(line),
+                column: Some(column),
+                ..Default::default()
+            }))
+            .await
+            .expect("find_declarations should answer")
+            .0;
+        let is_known = !expected.is_empty();
+        assert_eq!(references.completeness.complete, is_known, "{case}");
+        assert_eq!(
+            references.mode == NavigationMode::Precise,
+            is_known,
+            "{case}"
+        );
+        assert_eq!(
+            declarations.mode == NavigationMode::Precise,
+            is_known,
+            "{case}"
+        );
+        if is_known {
+            let rows = references.matches.iter();
+            let rows = rows.map(|found| (found.line, found.column));
+            assert_eq!(rows.collect::<Vec<_>>(), expected, "{case}");
+            let name = &source.lines().nth(expected[0].0 - 1).expect("a line")[expected[0].1 - 1..];
+            let symbol = &references.matches[0].symbol;
+            assert!(!symbol.is_empty() && name.starts_with(symbol), "{case}");
+            let rows = declarations.matches.iter();
+            let rows = rows.map(|found| (found.line, found.column));
+            assert_eq!(rows.collect::<Vec<_>>(), expected[..1], "{case}");
+        }
+        cleanup_workspace_root(&workspace_root);
+    }
+}
+
 #[tokio::test]
 async fn navigation_go_to_definition_uses_php_helper_literal_for_direct_precise_lookup() {
     let workspace_root = temp_workspace_root("go-to-definition-php-helper-precise");

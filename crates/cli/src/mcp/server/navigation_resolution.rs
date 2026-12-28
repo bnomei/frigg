@@ -53,8 +53,8 @@ impl FriggMcpServer {
         }
         let mut precise_graph = None;
         if let (None, Some(path), Some(line), Some(column)) = (symbol, path, line, column) {
-            let (loaded, own) = self.own_index_target_at(corpora, path, line, column);
-            if let Some((_, Some(resolved))) = own {
+            let (loaded, found) = self.precise_target_at(corpora, path, line, column);
+            if let Some((_, Some(resolved))) = found {
                 return Ok(resolved);
             }
             precise_graph = loaded;
@@ -1635,7 +1635,10 @@ impl FriggMcpServer {
         backslash_count % 2 == 1
     }
 
-    fn identifier_token_around_offset(source: &str, offset: usize) -> Option<String> {
+    pub(in crate::mcp::server) fn identifier_token_around_offset(
+        source: &str,
+        offset: usize,
+    ) -> Option<String> {
         fn is_identifier_byte(byte: u8) -> bool {
             byte.is_ascii_alphanumeric() || byte == b'_'
         }

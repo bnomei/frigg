@@ -240,6 +240,10 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   file, and Frigg mixed up the ones with the same number, often under the wrong name.
   `go_to_definition` and `find_references` also find local variables by name, if no other symbol has
   that name.
+- `find_references` and `find_declarations` at a place answer for the name there with any SCIP index.
+  They often took another symbol, such as the function around a variable or a field with the same
+  name, and called the answer complete. If a file changed since its index was made, only names that
+  are still in their place count, and any other answer says that it is a guess.
 - Blade templates are parsed by Frigg itself. In `search_structural`, a directive has one
   `parameter`, directives inside a tag are directives, `@lang`, custom directives,
   `@section … @stop` and `<x-slot:title>…</x-slot>` parse, and void elements end at their own tag.

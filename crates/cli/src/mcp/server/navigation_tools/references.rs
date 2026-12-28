@@ -554,9 +554,9 @@ impl FriggMcpServer {
                     );
                     match place {
                         (Some(path), Some(line), Some(column)) if params_for_blocking.target.is_none() => {
-                            let (precise_graph, own) =
-                                server.own_index_target_at(&corpora, path, line, column);
-                            match own {
+                            let (precise_graph, found) =
+                                server.precise_target_at(&corpora, path, line, column);
+                            match found {
                                 Some((_, Some(resolved_target))) => Ok(resolved_target),
                                 Some((direct_precise_target, None)) => {
                                     Err((direct_precise_target, "location_precise"))
@@ -664,7 +664,11 @@ impl FriggMcpServer {
                         .display_name
                         .is_empty()
                     {
-                        symbol_query.clone()
+                        // scip-go and scip-python leave names out.
+                        match symbol_query.is_empty() {
+                            true => Self::precise_symbol_label(&direct_precise_target.precise_target),
+                            false => symbol_query.clone(),
+                        }
                     } else {
                         direct_precise_target.precise_target.display_name.clone()
                     };
@@ -904,7 +908,7 @@ impl FriggMcpServer {
                 precise_artifacts_failed = target_precise_stats.artifacts_failed;
                 precise_artifacts_failed_bytes = target_precise_stats.artifacts_failed_bytes;
 
-                let is_guess = Self::is_guess_beside_own_index(
+                let is_guess = Self::is_guess_beside_precise_index(
                     graph.as_ref(),
                     target_corpus.as_ref(),
                     &target.symbol,

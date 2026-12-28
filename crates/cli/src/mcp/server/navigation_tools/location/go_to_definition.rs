@@ -596,7 +596,7 @@ impl FriggMcpServer {
                                     cached_precise_graph.ingest_stats.artifacts_ingested;
                                 precise_artifacts_failed =
                                     cached_precise_graph.ingest_stats.artifacts_failed;
-                                let is_guess = Self::is_guess_beside_own_index(
+                                let is_guess = Self::is_guess_beside_precise_index(
                                     graph.as_ref(),
                                     target_corpus.as_ref(),
                                     &target.symbol,
@@ -903,7 +903,7 @@ impl FriggMcpServer {
                                 cached_precise_graph.ingest_stats.artifacts_ingested;
                             precise_artifacts_failed =
                                 cached_precise_graph.ingest_stats.artifacts_failed;
-                            let is_guess = Self::is_guess_beside_own_index(
+                            let is_guess = Self::is_guess_beside_precise_index(
                                 graph.as_ref(),
                                 target_corpus.as_ref(),
                                 &target.symbol,
@@ -1842,7 +1842,7 @@ impl FriggMcpServer {
                     precise_artifacts_ingested =
                         cached_precise_graph.ingest_stats.artifacts_ingested;
                     precise_artifacts_failed = cached_precise_graph.ingest_stats.artifacts_failed;
-                    let is_guess = Self::is_guess_beside_own_index(
+                    let is_guess = Self::is_guess_beside_precise_index(
                         graph.as_ref(),
                         target_corpus.as_ref(),
                         &target.symbol,

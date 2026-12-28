@@ -21,9 +21,9 @@ pub(in crate::mcp::server) struct DirectPreciseNavigationTarget {
     pub source_files_discovered: usize,
 }
 
-/// A symbol of Frigg's own index, and the same for tools that need a symbol of the corpus, which has no
+/// A symbol of a precise index, and the same for tools that need a symbol of the corpus, which has no
 /// fields, variants, macros or variables of Rust code.
-pub(in crate::mcp::server) type OwnIndexTarget = (
+pub(in crate::mcp::server) type PreciseTarget = (
     DirectPreciseNavigationTarget,
     Option<ResolvedNavigationTarget>,
 );
@@ -235,6 +235,8 @@ impl FriggMcpServer {
         let relative_path = Self::canonicalize_navigation_path(&corpus.root, raw_path);
         let precise_graph = Self::precise_graph_for_file(precise_graph, &relative_path);
         let graph = precise_graph.graph;
+        // Another index can be older than the file, and then its names are elsewhere.
+        Self::precise_symbol_at(&graph, corpus, &relative_path, line, column)?;
         let targets =
             graph.precise_symbols_at_location(&corpus.repository_id, &relative_path, line, column);
         let mut precise_matches = Vec::new();
@@ -326,11 +328,65 @@ impl FriggMcpServer {
         ))
     }
 
+    /// What a precise index says about the name at a place.
+    ///
+    /// Frigg's own index always fits the files, but another one can come from a different state of
+    /// them. It counts if it has the name that is there now. Another name can be right too, such as
+    /// `Self` or one that an import gives, as long as all that the index defines in the file is still
+    /// in its place.
+    fn precise_symbol_at(
+        graph: &SymbolGraph,
+        corpus: &RepositorySymbolCorpus,
+        path: &str,
+        line: usize,
+        column: Option<usize>,
+    ) -> Option<crate::graph::PreciseSymbolRecord> {
+        let repository_id = &corpus.repository_id;
+        let found = graph.select_precise_symbol_for_location(repository_id, path, line, column)?;
+        let Some(column) = column.filter(|_| !graph.is_file_of_own_index(repository_id, path))
+        else {
+            return Some(found);
+        };
+        let source = read_text(&corpus.root.join(path))?;
+        let offset = byte_offset_for_line_column(&source, line, column)?;
+        let name = Self::identifier_token_around_offset(&source, offset);
+        if name.is_some_and(|name| name == Self::precise_symbol_label(&found)) {
+            return Some(found);
+        }
+
+        let source = OccurrenceSource::new(source, false);
+        let is_in_place = |definition: &crate::graph::PreciseOccurrenceRecord| {
+            let range = &definition.range;
+            let symbol = graph.precise_symbol(repository_id, &definition.symbol);
+            // scip-go names a package after its directory, also if the source says `main`.
+            let symbol = symbol.filter(|symbol| !symbol.symbol.ends_with('/'));
+            let name = symbol.map(|symbol| Self::precise_symbol_label(&symbol));
+            // Some symbols have no name.
+            let is_name = |name: &String| name.chars().all(|c| c == '_' || c.is_alphanumeric());
+            let Some(name) = name.filter(is_name).filter(|_| range.is_name()) else {
+                return true;
+            };
+            let text = source.line(range.start_line - 1).and_then(|line| {
+                let columns = range.start_column - 1..range.end_column - 1;
+                line.get(columns)
+            });
+            text.is_some_and(|text| {
+                // scip-typescript numbers the keys of objects: `retries0` for `retries`.
+                let number = name.strip_prefix(text.trim_matches(['"', '\'', '$']));
+                text.contains(&name)
+                    || number.is_some_and(|it| it.bytes().all(|byte| byte.is_ascii_digit()))
+            })
+        };
+        let occurrences = graph.precise_occurrences_for_file(repository_id, path);
+        let mut definitions = occurrences.iter().filter(|found| found.is_definition());
+        definitions.all(is_in_place).then_some(found)
+    }
+
     /// Whether a target only shares its name with the place in the request, or is around it,
-    /// although Frigg's own index covers that file. The name there is open then, or comes from
+    /// although a precise index covers that file. The name there is open then, or comes from
     /// outside of the repository, so nothing that is known precisely about the target answers the
     /// request. Without a column, and at the keywords before its name, the target itself is meant.
-    pub(in crate::mcp::server) fn is_guess_beside_own_index(
+    pub(in crate::mcp::server) fn is_guess_beside_precise_index(
         graph: &SymbolGraph,
         corpus: &RepositorySymbolCorpus,
         target: &SymbolDefinition,
@@ -344,7 +400,7 @@ impl FriggMcpServer {
         };
         let repository_id = &corpus.repository_id;
         let path = Self::canonicalize_navigation_path(&corpus.root, path);
-        if !graph.is_file_of_own_index(repository_id, &path) {
+        if !graph.has_precise_file(repository_id, &path) {
             return false;
         }
         match resolution_source {
@@ -356,64 +412,75 @@ impl FriggMcpServer {
                         && occurrence.range.start_column >= column
                         && graph
                             .precise_symbol(repository_id, &occurrence.symbol)
-                            .is_some_and(|symbol| symbol.display_name == target.name)
+                            .is_some_and(|symbol| {
+                                Self::precise_symbol_label(&symbol) == target.name
+                            })
                 })
             }
             source => source.is_some_and(|source| source.starts_with("location_token")),
         }
     }
 
-    /// Loads the precise data for a request about a place, and returns it with what Frigg's own index
-    /// says about the name there, unless that index leaves the name open.
-    pub(in crate::mcp::server) fn own_index_target_at(
+    /// Loads the precise data for a request about a place, and returns it with what a precise index
+    /// says about the name there, unless all of them leave the name open.
+    pub(in crate::mcp::server) fn precise_target_at(
         &self,
         corpora: &[Arc<RepositorySymbolCorpus>],
         path: &str,
         line: usize,
         column: usize,
-    ) -> (Option<CachedPreciseGraph>, Option<OwnIndexTarget>) {
+    ) -> (Option<CachedPreciseGraph>, Option<PreciseTarget>) {
         let [corpus] = corpora else {
             return (None, None);
         };
         let budgets = self.find_references_resource_budgets();
         let precise_graph = self.precise_graph_for_corpus(corpus, budgets).ok();
         let target = precise_graph.as_ref().and_then(|precise_graph| {
-            Self::target_in_own_index(corpus, precise_graph, path, line, column)
+            Self::target_in_precise_index(corpus, precise_graph, path, line, column)
         });
         (precise_graph, target)
     }
 
-    fn target_in_own_index(
+    fn target_in_precise_index(
         corpus: &Arc<RepositorySymbolCorpus>,
         precise_graph: &CachedPreciseGraph,
         raw_path: &str,
         line: usize,
         column: usize,
-    ) -> Option<OwnIndexTarget> {
+    ) -> Option<PreciseTarget> {
         let path = Self::canonicalize_navigation_path(&corpus.root, raw_path);
         let graph = Arc::clone(&precise_graph.graph);
+        let precise_target = Self::precise_symbol_at(&graph, corpus, &path, line, Some(column))?;
         let repository_id = &corpus.repository_id;
-        if !graph.is_file_of_own_index(repository_id, &path) {
-            return None;
-        }
-        let precise_target =
-            graph.select_precise_symbol_for_location(repository_id, &path, line, Some(column))?;
         let definitions =
             graph.precise_definitions_for_symbol(repository_id, &precise_target.symbol);
         let definition = definitions.first()?;
+        let name = Self::precise_symbol_label(&precise_target);
 
         let mut candidates = Vec::new();
         let symbols = corpus.symbols_by_relative_path.get(&definition.path);
         for index in symbols.into_iter().flatten() {
             let symbol = &corpus.symbols[*index];
-            if symbol.line == definition.range.start_line
-                && symbol.name == precise_target.display_name
-            {
+            if symbol.line == definition.range.start_line && symbol.name == name {
                 Self::push_symbol_candidate(&mut candidates, corpus, *index, 0);
             }
         }
-        let resolved = candidates.pop().map(|candidate| ResolvedNavigationTarget {
-            symbol_query: precise_target.display_name.clone(),
+        // A parameter can have the name of its function, and stand in the same line.
+        let is_first_in_line = || {
+            let others = graph.precise_occurrences_for_file(repository_id, &definition.path);
+            !others.iter().any(|other| {
+                other.is_definition()
+                    && other.range.is_name()
+                    && other.range.start_line == definition.range.start_line
+                    && other.range.start_column < definition.range.start_column
+                    && graph
+                        .precise_symbol(repository_id, &other.symbol)
+                        .is_some_and(|other| Self::precise_symbol_label(&other) == name)
+            })
+        };
+        let candidate = candidates.pop().filter(|_| is_first_in_line());
+        let resolved = candidate.map(|candidate| ResolvedNavigationTarget {
+            symbol_query: name,
             selection: NavigationTargetSelection::Resolved(ResolvedSymbolTarget {
                 candidate,
                 corpus: Arc::clone(corpus),

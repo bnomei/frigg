@@ -142,11 +142,10 @@ impl SymbolGraph {
             .collect()
     }
 
-    /// Picks the best precise symbol under a caret using containment, then nearest range start.
+    /// The precise symbol whose name is at a place, or right before it.
     ///
-    /// Prefers occurrences that fully contain `(line, column)`, then smallest line/column distance
-    /// among starts at or before the caret. Returns `None` when the file has no usable occurrences.
-    /// Frigg's own index has every name that the project declares, so there the caret must be on one.
+    /// Of several, the one that starts last wins. Returns `None` when there is no name: one nearby
+    /// says nothing about the place.
     pub fn select_precise_symbol_for_location(
         &self,
         repository_id: &str,
@@ -199,43 +198,26 @@ impl SymbolGraph {
         column: Option<usize>,
     ) -> Option<(&PreciseRepository, &StoredOccurrence)> {
         let precise = self.part_with_file(repository_id, path)?;
-        let must_contain = self.is_file_of_own_index(repository_id, path);
-        let selected = precise
-            .occurrences_in(path)
-            .iter()
-            .filter(|occurrence| is_selectable(precise, occurrence))
-            .filter_map(|occurrence| {
-                let one_based = |value: u32| value as usize + 1;
-                let start_line = one_based(occurrence.start_line);
-                let start_column = one_based(occurrence.start_column);
-                let end_line = one_based(occurrence.end_line);
-                let starts_after = |value| start_line == line && start_column > value;
-                if start_line > line || column.is_some_and(starts_after) {
-                    return None;
-                }
-                let is_past_end = line > end_line
-                    || (line == end_line
-                        && column.is_some_and(|value| value > one_based(occurrence.end_column)));
-                if is_past_end && must_contain {
-                    return None;
-                }
-                let line_distance = line - start_line;
-                let column_distance = match column {
-                    Some(value) if line_distance == 0 => value - start_column,
-                    _ => 0,
-                };
-                // Containing ranges first, then the nearest start; symbol order breaks ties.
-                let distance = (
-                    is_past_end,
-                    line_distance,
-                    column_distance,
-                    std::cmp::Reverse(start_column),
-                    occurrence.symbol,
-                );
-                Some((distance, occurrence))
-            })
-            .min_by_key(|(distance, _)| *distance)?;
-        Some((precise, selected.1))
+        let is_there = |occurrence: &&StoredOccurrence| {
+            let [start, end] = [occurrence.start_column, occurrence.end_column];
+            let columns = start as usize + 1..=end as usize + 1;
+            // Names are in one line. rust-analyzer has a whole file as the definition of its module.
+            occurrence.start_line == occurrence.end_line
+                && occurrence.start_line as usize + 1 == line
+                && column.is_none_or(|column| columns.contains(&column))
+        };
+        let occurrences = precise.occurrences_in(path).iter();
+        let found = occurrences.filter(is_there);
+        // Symbol order breaks ties.
+        let selected = found
+            .filter(|found| is_selectable(precise, found))
+            .min_by_key(|found| (std::cmp::Reverse(found.start_column), found.symbol))?;
+        Some((precise, selected))
+    }
+
+    /// Whether precise data says anything about a file.
+    pub(crate) fn has_precise_file(&self, repository_id: &str, path: &str) -> bool {
+        self.part_with_file(repository_id, path).is_some()
     }
 
     /// Whether a file is in an index that Frigg made itself.
