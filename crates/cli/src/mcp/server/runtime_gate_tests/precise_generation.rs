@@ -2776,6 +2776,23 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
         assert!(!Arc::ptr_eq(&second.parts[2], toy));
         assert_eq!(two(&second.graph, 4), answer);
 
+        let runs = || {
+            for _ in 0..400 {
+                let registry = server.runtime_state.runtime_task_registry.read();
+                let registry = registry.expect("runtime task registry should not be poisoned");
+                let kind = RuntimeTaskKind::PreciseGenerate;
+                if !registry.has_active_task_for_repository(kind, repository_id) {
+                    let mut tasks = registry.recent_tasks();
+                    tasks.retain(|task| task.kind == kind);
+                    let tasks = tasks.into_iter().map(|task| (task.task_id, task.status));
+                    return tasks.collect::<Vec<_>>();
+                }
+                drop(registry);
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            panic!("the run should have ended");
+        };
+
         // An index from the user wins, also where there is no tool that could have made it.
         let place = serde_json::json!({"symbol": "other . . . app/", "range": [0, 0, 3]});
         let document = serde_json::json!({"relative_path": "toys/app.toy", "occurrences": [place]});
@@ -2790,6 +2807,8 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
             }
             std::thread::sleep(Duration::from_millis(25));
         }
+        // One that still goes on looks at all sources again when it ends.
+        runs();
         assert!(generate(&[]).is_empty());
         fs::remove_file(workspace_root.join(".frigg/scip/other.json"))
             .expect("failed to remove an index");
@@ -2814,22 +2833,6 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
         assert!(fs::read(&toy_index).is_ok_and(|bytes| bytes == intact));
 
         // A run that failed is repeated after the next edit, and not for every request.
-        let runs = || {
-            for _ in 0..400 {
-                let registry = server.runtime_state.runtime_task_registry.read();
-                let registry = registry.expect("runtime task registry should not be poisoned");
-                let kind = RuntimeTaskKind::PreciseGenerate;
-                if !registry.has_active_task_for_repository(kind, repository_id) {
-                    let mut tasks = registry.recent_tasks();
-                    tasks.retain(|task| task.kind == kind);
-                    let tasks = tasks.into_iter().map(|task| (task.task_id, task.status));
-                    return tasks.collect::<Vec<_>>();
-                }
-                drop(registry);
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            panic!("the run should have ended");
-        };
         let in_the_way = workspace_root.join(".frigg/toy-index.scip.unfinished");
         fs::create_dir(&in_the_way).expect("failed to create a directory");
         std::thread::sleep(Duration::from_millis(20));
