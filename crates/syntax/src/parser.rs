@@ -833,11 +833,8 @@ impl Parse<'_> {
     /// the first one, if none merged into an existing version.
     fn reduce(&mut self, version: usize, reduction: Reduction, ends_extra: bool) -> Option<usize> {
         let initial_count = self.stack.version_count();
-        let mut slices = self
-            .stack
-            .pop_count(self.arena, version, reduction.count)
-            .into_iter()
-            .peekable();
+        let mut popped = self.stack.pop_count(self.arena, version, reduction.count);
+        let mut slices = popped.drain(..).peekable();
         let halted = self.stack.halted_version_count();
         let mut removed = 0;
         while let Some(slice) = slices.next() {
@@ -894,6 +891,8 @@ impl Parse<'_> {
                 }
             }
         }
+        drop(slices);
+        self.stack.recycle_slices(popped);
         (self.stack.version_count() > initial_count).then_some(initial_count)
     }
 
@@ -1121,8 +1120,8 @@ impl Parse<'_> {
         let current_cost = self.stack.error_cost(version);
         let symbol = self.arena.symbol(lookahead);
         if symbol != BUILTIN_SYM_ERROR {
-            let summary = self.stack.summary(version).to_vec();
-            for entry in summary {
+            let summary = self.stack.take_summary(version);
+            for entry in &summary {
                 if entry.state == ERROR_STATE || entry.position == position {
                     continue;
                 }
@@ -1147,6 +1146,7 @@ impl Parse<'_> {
                     break;
                 }
             }
+            self.stack.set_summary(version, summary);
         }
         let mut other = previous_count;
         while other < self.stack.version_count() {
@@ -1187,11 +1187,9 @@ impl Parse<'_> {
         let mut error = self.push_error_repeat(&[skipped], position);
         if node_count > 0 {
             // The tokens skipped before are at the top of the stack.
-            let mut slices = self.stack.pop_count(self.arena, version, 1).into_iter();
-            let first = slices.next().expect("the stack holds the skipped tokens");
-            for other in slices {
-                self.stack.recycle(other.trees);
-            }
+            let mut slices = self.stack.pop_count(self.arena, version, 1);
+            let first = slices.remove(0);
+            self.stack.recycle_slices(slices);
             while self.stack.version_count() > first.version + 1 {
                 self.stack.remove_version(first.version + 1);
             }
@@ -1211,9 +1209,9 @@ impl Parse<'_> {
     /// Creates versions that go on in `goal`, `depth` trees below the top. An error node holds these
     /// trees.
     fn recover_to_state(&mut self, version: usize, depth: u32, goal: StateId) -> bool {
-        let slices = self.stack.pop_count(self.arena, version, depth);
+        let mut slices = self.stack.pop_count(self.arena, version, depth);
         let mut previous = None;
-        for slice in slices {
+        for slice in slices.drain(..) {
             let Slice { version, mut trees } = slice;
             if previous == Some(version) {
                 self.stack.recycle(trees);
@@ -1226,11 +1224,13 @@ impl Parse<'_> {
             }
             // An error before this one becomes a part of it.
             if let Some(errors) = self.stack.pop_error(self.arena, version) {
-                let children = self.arena.children(errors[0]).to_vec();
+                let mut children = self.stack.spare_trees();
+                children.extend_from_slice(self.arena.children(errors[0]));
                 if !children.is_empty() {
                     let nested = self.push_error_repeat(&children, 0);
                     trees.insert(0, nested);
                 }
+                self.stack.recycle(children);
                 self.stack.recycle(errors);
             }
             self.take_trailing_extras(&mut trees, false);
@@ -1245,6 +1245,7 @@ impl Parse<'_> {
             }
             previous = Some(version);
         }
+        self.stack.recycle_slices(slices);
         previous.is_some()
     }
 

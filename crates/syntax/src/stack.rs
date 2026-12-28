@@ -100,6 +100,10 @@ pub(crate) struct Stack {
     iterators: Vec<Path>,
     /// Empty arrays for trees.
     spare: Vec<Vec<NodeId>>,
+    /// Empty arrays for slices.
+    spare_slices: Vec<Vec<Slice>>,
+    /// Empty arrays for summaries.
+    spare_summaries: Vec<Vec<SummaryEntry>>,
 }
 
 /// The nodes that a reduction takes off the end of the only version.
@@ -122,6 +126,8 @@ impl Stack {
             changed: Vec::new(),
             iterators: Vec::new(),
             spare: Vec::new(),
+            spare_slices: Vec::new(),
+            spare_summaries: Vec::new(),
         };
         stack.clear();
         stack
@@ -153,6 +159,8 @@ impl Stack {
         self.mark = 1;
         clear(&mut self.changed);
         clear(&mut self.spare);
+        clear(&mut self.spare_slices);
+        clear(&mut self.spare_summaries);
     }
 
     /// The memory that the nodes take, also those that no version uses any more.
@@ -470,7 +478,8 @@ impl Stack {
     }
 
     pub(crate) fn remove_version(&mut self, version: usize) {
-        self.heads.remove(version);
+        let head = self.heads.remove(version);
+        self.recycle_summary(head.summary);
         self.after_removal();
     }
 
@@ -484,8 +493,16 @@ impl Stack {
         if head.summary.is_empty() {
             head.summary = std::mem::take(&mut self.heads[to].summary);
         }
-        self.heads[to] = head;
+        let replaced = std::mem::replace(&mut self.heads[to], head);
+        self.recycle_summary(replaced.summary);
         self.after_removal();
+    }
+
+    fn recycle_summary(&mut self, mut summary: Vec<SummaryEntry>) {
+        if summary.capacity() > 0 {
+            summary.clear();
+            self.spare_summaries.push(summary);
+        }
     }
 
     pub(crate) fn swap_versions(&mut self, left: usize, right: usize) {
@@ -625,6 +642,14 @@ impl Stack {
         self.spare.push(trees);
     }
 
+    /// Takes back the array of slices that [`Stack::pop_count`] and others return.
+    pub(crate) fn recycle_slices(&mut self, mut slices: Vec<Slice>) {
+        for slice in slices.drain(..) {
+            self.recycle(slice.trees);
+        }
+        self.spare_slices.push(slices);
+    }
+
     /// Pops `count` trees. Extras do not count. Each path through the graph gives a slice, and a
     /// new version for each node that a path ends at. The slices of a version are neighbours.
     pub(crate) fn pop_count(&mut self, arena: &Arena, version: usize, count: u32) -> Vec<Slice> {
@@ -651,7 +676,9 @@ impl Stack {
         }
         trees.reverse();
         let version = self.add_version(version, node);
-        vec![Slice { version, trees }]
+        let mut slices = self.spare_slices.pop().unwrap_or_default();
+        slices.push(Slice { version, trees });
+        slices
     }
 
     /// Pops the error at the top, if there is one.
@@ -661,7 +688,7 @@ impl Stack {
         (0..usize::from(node.link_count))
             .find(|&index| is_error(self.link_at(&node, index).tree))?;
         let mut found = false;
-        let slices = self.iterate(arena, version, |_, _, trees| match trees {
+        let mut slices = self.iterate(arena, version, |_, _, trees| match trees {
             [] => Action::Continue,
             [tree, ..] if !found && is_error(*tree) => {
                 found = true;
@@ -669,7 +696,10 @@ impl Stack {
             }
             _ => Action::Stop,
         });
-        let slice = slices.into_iter().next()?;
+        // `is_error` holds for one link, so there is one slice.
+        let slice = slices.pop();
+        self.recycle_slices(slices);
+        let slice = slice?;
         self.renumber_version(slice.version, version);
         Some(slice.trees)
     }
@@ -697,8 +727,8 @@ impl Stack {
     }
 
     pub(crate) fn record_summary(&mut self, arena: &Arena, version: usize, max_depth: u32) {
-        let mut summary: Vec<SummaryEntry> = Vec::new();
-        self.iterate(arena, version, |node, depth, _| {
+        let mut summary = self.spare_summaries.pop().unwrap_or_default();
+        let slices = self.iterate(arena, version, |node, depth, _| {
             if depth > max_depth {
                 return Action::Stop;
             }
@@ -716,11 +746,18 @@ impl Stack {
             }
             Action::Continue
         });
-        self.heads[version].summary = summary;
+        self.recycle_slices(slices);
+        let replaced = std::mem::replace(&mut self.heads[version].summary, summary);
+        self.recycle_summary(replaced);
     }
 
-    pub(crate) fn summary(&self, version: usize) -> &[SummaryEntry] {
-        &self.heads[version].summary
+    /// Lends the summary of a version, which [`Stack::set_summary`] gives back.
+    pub(crate) fn take_summary(&mut self, version: usize) -> Vec<SummaryEntry> {
+        std::mem::take(&mut self.heads[version].summary)
+    }
+
+    pub(crate) fn set_summary(&mut self, version: usize, summary: Vec<SummaryEntry>) {
+        self.heads[version].summary = summary;
     }
 
     fn add_version(&mut self, original: usize, node: u32) -> usize {
@@ -744,7 +781,7 @@ impl Stack {
         version: usize,
         mut visit: impl FnMut(&StackNode, u32, &[NodeId]) -> Action,
     ) -> Vec<Slice> {
-        let mut slices: Vec<Slice> = Vec::new();
+        let mut slices = self.spare_slices.pop().unwrap_or_default();
         let mut iterators = std::mem::take(&mut self.iterators);
         iterators.push(Path {
             node: self.heads[version].node,

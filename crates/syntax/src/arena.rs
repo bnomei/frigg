@@ -92,6 +92,9 @@ pub(crate) struct Arena {
     /// The numbers of children that callers see of hidden nodes, as far as an error asked for them.
     /// Each error can ask for the same nodes again.
     visible_child_counts: HashMap<NodeId, u32>,
+    /// The hidden nodes of a walk, empty between two walks. Each comes with its count so far and
+    /// the place of its parent, which comes first.
+    hidden: Vec<(NodeId, u32, usize)>,
     pub(crate) scanner_states: ScannerStates,
 }
 
@@ -144,6 +147,7 @@ impl Arena {
         Self {
             words: vec![0],
             visible_child_counts: HashMap::new(),
+            hidden: Vec::new(),
             scanner_states: ScannerStates::new(),
         }
     }
@@ -153,6 +157,7 @@ impl Arena {
         clear(&mut self.words);
         self.words.push(0);
         self.visible_child_counts = HashMap::new();
+        self.hidden = Vec::new();
         self.scanner_states.clear();
     }
 
@@ -481,8 +486,8 @@ impl Arena {
         if let Some(&count) = self.visible_child_counts.get(&node) {
             return count;
         }
-        // Each hidden node with its count so far and the place of its parent, which comes first.
-        let mut hidden = vec![(node, 0, 0)];
+        let mut hidden = std::mem::take(&mut self.hidden);
+        hidden.push((node, 0, 0));
         let mut next = 0;
         while let Some(&(node, mut count, _)) = hidden.get(next) {
             let aliases = alias_sequence(language, self.production(node));
@@ -513,6 +518,7 @@ impl Arena {
                 None => total = count,
             }
         }
+        self.hidden = hidden;
         total
     }
 
