@@ -2,7 +2,7 @@
 
 mod support;
 
-use frigg_scip::check;
+use frigg_scip::{File, OPEN_PREFIX, check, update};
 use frigg_scip_php::Php;
 use support::expect;
 
@@ -179,6 +179,44 @@ foreach (['Later' => 1, 'no name' => 2] as $name => $_) { class_alias('B', $name
         ("two/A.php", "namespace Two; class A {}"),
         ("two/use.php", "new \\Two\\A; //= a?"),
     ]);
+}
+
+/// Frigg knows that the file is there, but not what it declares.
+#[test]
+fn names_are_open_when_a_file_cannot_be_read() {
+    let code = "<?php class Known {} new Known; new Other; f(); echo C; $a->run(); Other::make();";
+    let files = ["a.php", "Other.php"].map(|path| File {
+        path: path.to_owned(),
+        bytes: code.len() as u64,
+        signature: 1,
+    });
+    let mut symbols = Vec::new();
+    let updated = update(
+        &Php,
+        1,
+        &files,
+        |path| (path == "a.php").then(|| code.to_owned()),
+        None,
+        |document| document,
+        |_, document| {
+            symbols.extend(document.into_iter().flat_map(|document| document.symbols));
+            Ok(())
+        },
+    );
+    updated.expect("nothing here can fail");
+    let open = symbols
+        .iter()
+        .filter_map(|symbol| symbol.strip_prefix(OPEN_PREFIX))
+        .collect::<Vec<_>>();
+    let wanted = [
+        "php . other.",
+        "php . f.",
+        "php . c.",
+        "php . run.",
+        "php . make.",
+        "php . a.",
+    ];
+    assert_eq!(open, wanted);
 }
 
 #[test]
