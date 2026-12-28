@@ -76,6 +76,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - Blade templates are parsed by Frigg itself. In `search_structural`, a directive has one
   `parameter`, directives inside a tag are directives, `@lang`, custom directives,
   `@section … @stop` and `<x-slot:title>…</x-slot>` parse, and void elements end at their own tag.
+  A custom directive such as `@icon(…)` is a `directive`, so a query for `directive_start` no longer
+  finds it, and an `@` inside a word, as in `dropdown@toggle`, is text.
   Blade queries with fields, `MISSING`, supertypes or other predicates than `#eq?`, `#match?` and
   `#any-of?` are now an error that names the unsupported part.
 - Semantic search scans embeddings in Rust instead of sqlite-vec. An embedding without a usable
