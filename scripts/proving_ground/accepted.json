@@ -7801,5 +7801,425 @@
     "answer": "semantic:search_batch/php:mixed",
     "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
     "differences": "91ff074412ad778f"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "search_hybrid/named:python:runtime:Hailuo03RegenerationRequest",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "a1beff9e8f20f728"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "search_hybrid/named:python:tests:apply_tags",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "2451ff9deb957f7d"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "edited:search_hybrid/named:php:runtime:currentlyActive",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "a068112cae785278"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "native:search_hybrid/named:php:runtime:currentlyActive",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "a068112cae785278"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "restored:search_hybrid/named:php:runtime:currentlyActive",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "a068112cae785278"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "search_hybrid/named:php:runtime:currentlyActive",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "a068112cae785278"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "search_hybrid/named:php:tests:withOfferings",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "152267003b521995"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "edited:search_hybrid/named:kotlin:runtime:getActiveTaskFromRepositoryAndLoadIntoView",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "a4c5a6d72c8c4048"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "edited:search_hybrid/named:kotlin:tests:navigateToTaskDetail",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "d7f6c389987a0419"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "native:search_hybrid/named:kotlin:runtime:getActiveTaskFromRepositoryAndLoadIntoView",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "a4c5a6d72c8c4048"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "native:search_hybrid/named:kotlin:tests:navigateToTaskDetail",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "d7f6c389987a0419"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "restored:search_hybrid/named:kotlin:runtime:getActiveTaskFromRepositoryAndLoadIntoView",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "a4c5a6d72c8c4048"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "restored:search_hybrid/named:kotlin:tests:navigateToTaskDetail",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "d7f6c389987a0419"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "search_hybrid/named:kotlin:runtime:getActiveTaskFromRepositoryAndLoadIntoView",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "a4c5a6d72c8c4048"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "search_hybrid/named:kotlin:tests:navigateToTaskDetail",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "d7f6c389987a0419"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "document_symbols/nim:nested:largest",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "ff127c67b4f5b554"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "document_symbols/nim:nested:median",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "f81b62eeb0fda0c4"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "document_symbols/nim:nested:sampled",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "0ccabb1fb3e0e9b3"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "edited:search_hybrid/named:nim:runtime:requireSep",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "8312234d5a0efeb9"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "edited:search_hybrid/named:nim:tests:toHashSet",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "26d1605c5677cc92"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "native:search_hybrid/named:nim:runtime:requireSep",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "8312234d5a0efeb9"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "native:search_hybrid/named:nim:tests:toHashSet",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "26d1605c5677cc92"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:search_hybrid/named:nim:runtime:requireSep",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "8312234d5a0efeb9"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:search_hybrid/named:nim:tests:toHashSet",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "26d1605c5677cc92"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "search_hybrid/named:nim:runtime:requireSep",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "8312234d5a0efeb9"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "search_hybrid/named:nim:tests:toHashSet",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "26d1605c5677cc92"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:search_hybrid/named:go:tests:GetProxiesByTypeAndName",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "5ee70fdb87e11a3a"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "native:search_hybrid/named:go:tests:GetProxiesByTypeAndName",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "5ee70fdb87e11a3a"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:search_hybrid/named:go:runtime:startCommonTCPListenersHandler",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "3fb3a1c7f6684528"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:search_hybrid/named:go:tests:GetProxiesByTypeAndName",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "5ee70fdb87e11a3a"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:search_hybrid/named:typescript:runtime:TrafficPoint",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "d85601a1e1b54361"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:search_hybrid/named:typescript:tests:ProxyStatus",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "1b57dd97eb479583"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:search_hybrid/named:go:tests:GetProxiesByTypeAndName",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "5ee70fdb87e11a3a"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "search_hybrid/named:go:runtime:startCommonTCPListenersHandler",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "3fb3a1c7f6684528"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "search_hybrid/named:go:tests:GetProxiesByTypeAndName",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "5ee70fdb87e11a3a"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "search_hybrid/named:typescript:runtime:TrafficPoint",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "d85601a1e1b54361"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "search_hybrid/named:typescript:tests:ProxyStatus",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "1b57dd97eb479583"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "search_hybrid/named:java:runtime:isExcludedByStrategy",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "c267822f22a5850a"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "search_hybrid/named:java:tests:MyEnum",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "636860722c93eb86"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "edited:search_hybrid/named:rust:runtime:to_ansi_color",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "0d491d2488e02fc6"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "native:search_hybrid/named:rust:runtime:to_ansi_color",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "0d491d2488e02fc6"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:search_hybrid/named:rust:runtime:to_ansi_color",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "fa814192a02b341d"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:search_hybrid/named:rust:tests:OutputType",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "12e51acafec2a747"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "restored:search_hybrid/named:rust:runtime:to_ansi_color",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "0d491d2488e02fc6"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "search_hybrid/named:rust:runtime:to_ansi_color",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "0d491d2488e02fc6"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "search_hybrid/named:rust:tests:OutputType",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "3947f85b7e4469ce"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "semantic-edited:search_hybrid/named:nim:runtime:requireSep",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "e20748eeefe312b9"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "semantic-edited:search_hybrid/named:nim:tests:toHashSet",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "55d01f4da9a20b62"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "semantic-restored:search_hybrid/named:nim:runtime:requireSep",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "e20748eeefe312b9"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "semantic-restored:search_hybrid/named:nim:tests:toHashSet",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "55d01f4da9a20b62"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "semantic:search_hybrid/named:nim:runtime:requireSep",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "e20748eeefe312b9"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "semantic:search_hybrid/named:nim:tests:toHashSet",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "55d01f4da9a20b62"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "semantic-edited:search_hybrid/named:go:runtime:startCommonTCPListenersHandler",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "1649f2f66d99342a"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "semantic-edited:search_hybrid/named:go:tests:GetProxiesByTypeAndName",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "d93350b2c55216a5"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "semantic-edited:search_hybrid/named:typescript:runtime:TrafficPoint",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "c64d30e9f94b6438"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "semantic-edited:search_hybrid/named:typescript:tests:ProxyStatus",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "e3473fd343bae29c"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "semantic-restored:search_hybrid/named:go:runtime:startCommonTCPListenersHandler",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "1649f2f66d99342a"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "semantic-restored:search_hybrid/named:go:tests:GetProxiesByTypeAndName",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "d93350b2c55216a5"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "semantic-restored:search_hybrid/named:typescript:runtime:TrafficPoint",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "c64d30e9f94b6438"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "semantic-restored:search_hybrid/named:typescript:tests:ProxyStatus",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "e3473fd343bae29c"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "semantic:search_hybrid/named:go:runtime:startCommonTCPListenersHandler",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "1649f2f66d99342a"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "semantic:search_hybrid/named:go:tests:GetProxiesByTypeAndName",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "d93350b2c55216a5"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "semantic:search_hybrid/named:typescript:runtime:TrafficPoint",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "c64d30e9f94b6438"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "semantic:search_hybrid/named:typescript:tests:ProxyStatus",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "e3473fd343bae29c"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "semantic-edited:search_hybrid/named:java:runtime:isExcludedByStrategy",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "8be477d4a3b2c191"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "semantic-edited:search_hybrid/named:java:tests:MyEnum",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "a09f45978ab2fc6c"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "semantic-restored:search_hybrid/named:java:runtime:isExcludedByStrategy",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "abf6f576d72e9a08"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "semantic-restored:search_hybrid/named:java:tests:MyEnum",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "a09f45978ab2fc6c"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "semantic:search_hybrid/named:java:runtime:isExcludedByStrategy",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "abf6f576d72e9a08"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "semantic:search_hybrid/named:java:tests:MyEnum",
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
+    "differences": "a09f45978ab2fc6c"
   }
 ]
