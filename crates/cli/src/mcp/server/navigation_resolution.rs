@@ -480,29 +480,6 @@ impl FriggMcpServer {
         }
     }
 
-    pub(in crate::mcp::server) fn symbol_name_match_rank(
-        symbol_name: &str,
-        query: &str,
-        query_lower: &str,
-    ) -> Option<u8> {
-        if symbol_name == query {
-            return Some(0);
-        }
-
-        let symbol_lower = symbol_name.to_ascii_lowercase();
-        if symbol_lower == query_lower {
-            return Some(1);
-        }
-        if symbol_lower.starts_with(query_lower) {
-            return Some(2);
-        }
-        if symbol_lower.contains(query_lower) {
-            return Some(3);
-        }
-
-        None
-    }
-
     fn push_symbol_candidate(
         candidates: &mut Vec<SymbolCandidate>,
         corpus: &RepositorySymbolCorpus,

@@ -400,17 +400,29 @@ impl FriggMcpServer {
                 }
             }
         }
+        // Names that only contain the query. The index has each lowercase name once.
+        let contains_query = memchr::memmem::Finder::new(&query_lower);
         for corpus in corpora {
-            for (symbol_index, symbol) in corpus.symbols.iter().enumerate() {
-                if symbol_index % 256 == 0 && crate::mcp::search_work_should_stop() {
+            let mut containing = Vec::new();
+            for (name_index, (lower_name, symbol_indices)) in
+                corpus.symbol_indices_by_lower_name.iter().enumerate()
+            {
+                if name_index % 256 == 0 && crate::mcp::search_work_should_stop() {
                     return Err(Self::timeout(
                         "search_symbol was cancelled",
                         Some(json!({ "operation": "search_symbol" })),
                     ));
                 }
-                if Self::symbol_name_match_rank(&symbol.name, query, &query_lower) != Some(3) {
-                    continue;
+                if contains_query
+                    .find(lower_name.as_bytes())
+                    .is_some_and(|at| at > 0)
+                {
+                    containing.extend_from_slice(symbol_indices);
                 }
+            }
+            // Of two symbols that make the same row, the first in the corpus stays.
+            containing.sort_unstable();
+            for symbol_index in containing {
                 if let Some(candidate) = Self::build_ranked_symbol_match(
                     corpus,
                     symbol_index,
