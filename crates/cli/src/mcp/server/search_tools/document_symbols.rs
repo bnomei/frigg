@@ -9,6 +9,11 @@ use crate::mcp::types::{ResultCompleteness, ResultUnit};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
+/// Levels of nested symbols in an outline. Deeper symbols are listed on the last level, and their
+/// `container` still names the symbol around them. A level takes two levels of the JSON answer,
+/// of which serde_json reads at most 128, and thousands of levels would overflow the stack here.
+const MAX_OUTLINE_DEPTH: usize = 50;
+
 impl FriggMcpServer {
     pub(crate) async fn document_symbols_impl(
         &self,
@@ -331,7 +336,8 @@ impl FriggMcpServer {
                 children: Vec::new(),
             });
 
-            if let Some(parent_index) = stack.last().copied() {
+            let listed_under = &stack[..stack.len().min(MAX_OUTLINE_DEPTH - 1)];
+            if let Some(parent_index) = listed_under.last().copied() {
                 nodes[parent_index].children.push(node_index);
             } else {
                 root_indices.push(node_index);

@@ -80,6 +80,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   `frigg index` leaves it out, counts it in `diagnostics_read` and names it with `--verbose`.
 - PHP files with thousands of nested brackets, joined strings or `if` blocks no longer end
   `frigg index` or a running server with a stack overflow.
+- `document_symbols` no longer ends the server on a file with thousands of nested functions or
+  classes. It nests at most 50 levels and lists deeper symbols on the last one.
 - SCIP relations now count in `search_hybrid`, which changes the order of some answers. Frigg reads
   SCIP files of up to 8 MB in total for this, and one file may use all of it, where 2 MB was the
   limit for one file. Only the strongest SCIP relation of a file counts, so a file with many

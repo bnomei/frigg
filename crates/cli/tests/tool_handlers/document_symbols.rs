@@ -586,6 +586,45 @@ async fn document_symbols_returns_hierarchy_for_nested_symbols() {
 }
 
 #[tokio::test]
+async fn document_symbols_lists_deeply_nested_symbols_under_the_last_outline_level() {
+    let workspace_root = temp_workspace_root("document-symbols-deep");
+    fs::create_dir_all(&workspace_root).expect("failed to create temporary fixture");
+    let nested = (0..3_000)
+        .map(|level| format!("function f{level}() {{\n"))
+        .collect::<String>();
+    fs::write(
+        workspace_root.join("deep.ts"),
+        nested + &"}\n".repeat(3_000),
+    )
+    .expect("failed to seed temporary fixture source");
+    let server = server_for_workspace_root(&workspace_root).await;
+
+    let response = server
+        .document_symbols(Parameters(DocumentSymbolsParams {
+            path: "deep.ts".to_owned(),
+            top_level_only: Some(false),
+            ..Default::default()
+        }))
+        .await
+        .expect("document_symbols should return the nested outline")
+        .0;
+
+    let mut outline = &response.symbols;
+    for level in 0..49 {
+        assert_eq!(outline.len(), 1);
+        assert_eq!(outline[0].symbol, format!("f{level}"));
+        outline = &outline[0].children;
+    }
+    assert_eq!(outline.len(), 2_951);
+    let last = &outline[2_950];
+    assert_eq!(last.symbol, "f2999");
+    assert_eq!(last.container.as_deref(), Some("f2998"));
+    assert!(outline.iter().all(|symbol| symbol.children.is_empty()));
+
+    cleanup_workspace_root(&workspace_root);
+}
+
+#[tokio::test]
 async fn document_symbols_top_level_only_defaults_to_compact_and_clears_children() {
     let workspace_root = temp_workspace_root("document-symbols-top-level-only");
     let src_root = workspace_root.join("src");
