@@ -394,6 +394,10 @@ impl<'v, 'p> FileResolver<'v, 'p> {
     }
 
     fn is_declared(&mut self, name: &str) -> bool {
+        // `const _` declares nothing that code can name.
+        if name == "_" {
+            return false;
+        }
         let name = self.names.intern(name.strip_prefix("r#").unwrap_or(name));
         self.view.declares(name)
     }
@@ -407,7 +411,8 @@ impl<'v, 'p> FileResolver<'v, 'p> {
     ) {
         if node.k().is_name() {
             let span = node.place();
-            if !seen.contains(&span) && self.is_declared(node.text(text)) {
+            let is_lifetime = text[..span.start as usize].ends_with('\'');
+            if !is_lifetime && !seen.contains(&span) && self.is_declared(node.text(text)) {
                 references.push((span, Target::Open));
             }
             return;

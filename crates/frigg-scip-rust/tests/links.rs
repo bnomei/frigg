@@ -351,6 +351,22 @@ fn keys_and_values_of_json_are_expressions() {
 }
 
 #[test]
+fn lifetimes_labels_and_underscores_are_not_open() {
+    let found = links(&[(
+        "src/lib.rs",
+        "struct Data { db: u8 }
+        const _: () = ();
+        fn run<'<<db>>>(one: &'<<db>> Data, two: outside::Of<'<<_>>, <<_>>>) {
+            '<<db>>: loop { break '<<db>>; }
+            outside::call!('<<db>> <<_>> <<db>>);
+        }\n",
+    )]);
+    let last = found.len() - 1;
+    assert_eq!(found[..last], ["nothing"; 8]);
+    assert_eq!(found[last], "open");
+}
+
+#[test]
 fn a_type_that_is_not_known_proves_nothing() {
     let found = links_of(
         "trait P { fn p(&self) {} } impl P for Vec<A> { fn p(&self) {} } impl P for [B] { fn p(&self) {} }\n\
