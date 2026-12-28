@@ -217,80 +217,78 @@ impl RepositorySymbolCorpus {
                 ),
             }
         };
-        // Rayon starts work from other requests only when its workers run dry, so small batches let
-        // a search in another repository in between them.
-        let mut updates = Vec::with_capacity(files.len());
-        for files in files.chunks(CORPUS_BATCH_FILES) {
-            updates.par_extend(files.par_iter().with_max_len(8).map(compare));
-        }
-        drop(stored_facts);
-
-        let mut kept = vec![false; old_files.len()];
-        let mut symbol_count = 0;
-        for update in &updates {
-            match update {
-                SourceFileUpdate::Kept(old) => {
-                    kept[*old] = true;
-                    symbol_count += old_files[*old].symbol_count;
-                }
-                SourceFileUpdate::Read(_, facts) => {
-                    symbol_count += facts.as_ref().map_or(0, |facts| facts.symbols.len());
-                }
-            }
-        }
-        for (path, _) in old_paths.iter().zip(kept).filter(|(_, kept)| !kept) {
-            let relative_path = FriggMcpServer::relative_display_path(&root, path);
-            self.php_evidence_by_relative_path.remove(&relative_path);
-            self.blade_evidence_by_relative_path.remove(&relative_path);
-            self.goose_imports.by_file.remove(path);
-        }
-
-        let mut old_symbols = std::mem::take(&mut self.symbols)
+        let old_symbols = std::mem::take(&mut self.symbols);
+        let old_symbol_count = old_symbols.len();
+        let mut old_symbols = old_symbols
             .into_iter()
             .zip(std::mem::take(&mut self.canonical_symbol_names))
             .zip(std::mem::take(&mut self.rust_symbol_context_by_index));
-        let mut new_positions = Vec::with_capacity(old_symbols.len());
-        self.symbols.reserve_exact(symbol_count);
-        self.canonical_symbol_names.reserve_exact(symbol_count);
+        let mut new_positions = Vec::with_capacity(old_symbol_count);
+        self.symbols.reserve_exact(old_symbol_count);
+        self.canonical_symbol_names.reserve_exact(old_symbol_count);
         self.rust_symbol_context_by_index
-            .reserve_exact(symbol_count);
+            .reserve_exact(old_symbol_count);
         let mut read_files = Vec::new();
-        for (file, update) in files.iter().zip(updates) {
-            let first_symbol = self.symbols.len();
-            let (hash, parsed) = match update {
-                SourceFileUpdate::Kept(old) => {
-                    let old = old_files[old];
-                    while new_positions.len() < old.first_symbol {
-                        old_symbols.next();
-                        new_positions.push(REMOVED);
+        let mut gone = vec![true; old_files.len()];
+        // Rayon starts work from other requests only when its workers run dry, so small batches let
+        // a search in another repository in between them. Each batch is merged at once, because the
+        // buffers of all files together would leave holes between the strings that stay.
+        for files in files.chunks(CORPUS_BATCH_FILES) {
+            let updates = files
+                .par_iter()
+                .with_max_len(8)
+                .map(compare)
+                .collect::<Vec<_>>();
+            for (file, update) in files.iter().zip(updates) {
+                let first_symbol = self.symbols.len();
+                let (hash, parsed) = match update {
+                    SourceFileUpdate::Kept(old) => {
+                        gone[old] = false;
+                        let old = old_files[old];
+                        while new_positions.len() < old.first_symbol {
+                            old_symbols.next();
+                            new_positions.push(REMOVED);
+                        }
+                        for ((symbol, name), context) in old_symbols.by_ref().take(old.symbol_count)
+                        {
+                            new_positions.push(self.symbols.len());
+                            self.symbols.push(symbol);
+                            self.canonical_symbol_names.push(name);
+                            self.rust_symbol_context_by_index.push(context);
+                        }
+                        (old.hash, old.parsed)
                     }
-                    for ((symbol, name), context) in old_symbols.by_ref().take(old.symbol_count) {
-                        new_positions.push(self.symbols.len());
-                        self.symbols.push(symbol);
-                        self.canonical_symbol_names.push(name);
-                        self.rust_symbol_context_by_index.push(context);
+                    SourceFileUpdate::Read(hash, facts) => {
+                        if let Some(old) = old_position(file) {
+                            gone[old] = false;
+                            self.remove_evidence(&file.path);
+                        }
+                        let parsed = facts.is_some();
+                        if let Some(facts) = facts {
+                            self.append_facts(&file.path, facts);
+                        }
+                        read_files.push(self.source_files.len());
+                        (hash, parsed)
                     }
-                    (old.hash, old.parsed)
-                }
-                SourceFileUpdate::Read(hash, facts) => {
-                    let parsed = facts.is_some();
-                    if let Some(facts) = facts {
-                        self.append_facts(&file.path, facts);
-                    }
-                    read_files.push(self.source_files.len());
-                    (hash, parsed)
-                }
-            };
-            self.source_paths.push(file.path.clone());
-            self.source_files.push(CorpusSourceFile {
-                size_bytes: file.size_bytes,
-                mtime_ns: file.mtime_ns,
-                hash,
-                parsed,
-                first_symbol,
-                symbol_count: self.symbols.len() - first_symbol,
-            });
+                };
+                self.source_paths.push(file.path.clone());
+                self.source_files.push(CorpusSourceFile {
+                    size_bytes: file.size_bytes,
+                    mtime_ns: file.mtime_ns,
+                    hash,
+                    parsed,
+                    first_symbol,
+                    symbol_count: self.symbols.len() - first_symbol,
+                });
+            }
         }
+        drop(stored_facts);
+        for (path, _) in old_paths.iter().zip(gone).filter(|(_, gone)| *gone) {
+            self.remove_evidence(path);
+        }
+        self.symbols.shrink_to_fit();
+        self.canonical_symbol_names.shrink_to_fit();
+        self.rust_symbol_context_by_index.shrink_to_fit();
         new_positions.resize(new_positions.len() + old_symbols.count(), REMOVED);
         self.diagnostics.symbol_extraction_count =
             self.source_files.iter().filter(|file| !file.parsed).count();
@@ -314,6 +312,13 @@ impl RepositorySymbolCorpus {
             &self.canonical_symbol_names,
             &mut self.container_symbol_index_by_index,
         );
+    }
+
+    fn remove_evidence(&mut self, path: &Path) {
+        let relative_path = FriggMcpServer::relative_display_path(&self.root, path);
+        self.php_evidence_by_relative_path.remove(&relative_path);
+        self.blade_evidence_by_relative_path.remove(&relative_path);
+        self.goose_imports.by_file.remove(path);
     }
 
     fn append_facts(&mut self, path: &Path, facts: SourceFacts) {
