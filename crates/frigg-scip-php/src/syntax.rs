@@ -62,6 +62,8 @@ node_kinds! {
     ConstElement = "const_element",
     Continue = "continue_statement",
     DeclarationList = "declaration_list",
+    Declare = "declare_statement",
+    DeclareDirective = "declare_directive",
     Default = "default_statement",
     Do = "do_statement",
     DynamicVariable = "dynamic_variable_name",

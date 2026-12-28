@@ -39,6 +39,16 @@ impl Targets<'_> {
     }
 }
 
+/// What a call gives to a parameter.
+pub(crate) enum Passed {
+    Value(Ty),
+    /// The call leaves it out, and it is `null` then.
+    Null,
+    /// The call leaves it out, and it is something else then.
+    Default(Ty),
+    Unknown,
+}
+
 /// Bounds of the type parameters around some code.
 pub(crate) type Bounds = Vec<((Scope, Name), Option<Ty>)>;
 
@@ -488,7 +498,7 @@ impl<'v, 'c> Infer<'v, 'c> {
         receiver: &Ty,
         solution: &Solution,
         bounds: &Bounds,
-        argument: &dyn Fn(Name) -> Option<Ty>,
+        argument: &dyn Fn(Name) -> Passed,
     ) -> Ty {
         if !self.view.budget.spend(ty.work()) {
             return Ty::Unknown;
@@ -525,11 +535,14 @@ impl<'v, 'c> Infer<'v, 'c> {
                 let mut solution = solution.clone();
                 let holds = match subject {
                     Subject::Argument(name) => match argument(*name) {
-                        Some(ty) => self.holds(&ty, test, &mut solution),
-                        // An argument that is left out is usually `null`.
-                        None if *is_null => Some(true),
-                        None if matches!(test, Ty::Class(_) | Ty::ClassName(_)) => Some(false),
-                        None => None,
+                        Passed::Value(ty) => self.holds(&ty, test, &mut solution),
+                        Passed::Null if *is_null => Some(true),
+                        Passed::Null if matches!(test, Ty::Class(_) | Ty::ClassName(_)) => {
+                            Some(false)
+                        }
+                        Passed::Default(ty) if *is_null && !ty.is_unknown() => Some(false),
+                        Passed::Default(ty) => self.holds(&ty, test, &mut solution),
+                        Passed::Null | Passed::Unknown => None,
                     },
                     Subject::Type(ty) => {
                         let ty = self.settle(ty, receiver, &solution, bounds, argument);
@@ -569,9 +582,22 @@ impl<'v, 'c> Infer<'v, 'c> {
     fn holds(&self, ty: &Ty, test: &Ty, solution: &mut Solution) -> Option<bool> {
         match (ty, test) {
             (Ty::Unknown | Ty::Parameter(..) | Ty::Union(_) | Ty::Intersection(_), _) => None,
+            (Ty::ClassName(class), Ty::ClassName(wanted)) if matches!(**wanted, Ty::Class(_)) => {
+                match (&**class, &**wanted) {
+                    (Ty::Class((name, _)), Ty::Class((other, _))) => self.is_a(*name, *other),
+                    _ => None,
+                }
+            }
             (Ty::ClassName(_), Ty::ClassName(_)) => {
                 self.solve(test, ty, solution, 0);
                 Some(true)
+            }
+            (Ty::Text(text), Ty::ClassName(wanted)) if matches!(**wanted, Ty::Class(_)) => {
+                match (self.view.class(text.class), &**wanted) {
+                    (Choice::One(_), Ty::Class((other, _))) => self.is_a(text.class, *other),
+                    (Choice::Nothing, _) if !text.is_qualified => Some(false),
+                    _ => None,
+                }
             }
             (Ty::Text(text), Ty::ClassName(_)) => {
                 let is_class =
@@ -647,13 +673,20 @@ impl<'v, 'c> Infer<'v, 'c> {
             }
         }
         // Without type parameters, the methods tell.
-        for (method, is_iterator) in [("getiterator", true), ("current", false)] {
+        for (method, interface) in [
+            ("getiterator", "iteratoraggregate"),
+            ("current", "iterator"),
+        ] {
+            // Without the interface, `foreach` goes through the properties.
+            if self.is_a(name, class_name(interface)) != Some(true) {
+                continue;
+            }
             if let Lookup::Found(found) =
                 self.view
                     .member(&instance, Space::Method, class_name(method), None)
                 && let Some(ty) = self.member_type(&found)
             {
-                if !is_iterator {
+                if method == "current" {
                     return Some((Ty::Unknown, ty));
                 }
                 if let Ty::Class((inner, arguments)) = &ty
@@ -707,7 +740,9 @@ impl<'v, 'c> Infer<'v, 'c> {
                 {
                     Lookup::Found(found) => {
                         let ty = self.member_type(&found).unwrap_or(Ty::Unknown);
-                        self.settle(&ty, &Ty::Unknown, &Vec::new(), &Vec::new(), &|_| None)
+                        self.settle(&ty, &Ty::Unknown, &Vec::new(), &Vec::new(), &|_| {
+                            Passed::Unknown
+                        })
                     }
                     _ => Ty::Unknown,
                 }

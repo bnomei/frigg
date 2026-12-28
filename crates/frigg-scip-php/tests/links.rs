@@ -127,7 +127,9 @@ fn names_are_open_when_the_repository_does_not_settle_them() {
         ),
         (
             "alias.php",
-            "class_alias('B', 'Old'); function g() { class_alias('B', 'Fake'); } new Old; new Fake; //= B#",
+            r#"class_alias('B', 'Old'); class_alias("App\\B", "Lib\\Old"); new Old; new \Lib\Old; //= B# old?
+function g() { class_alias('B', 'Maybe'); } new Maybe; //= maybe?
+foreach (['Later' => 1, 'no name' => 2] as $name => $_) { class_alias('B', $name); } new Later; //= later?"#,
         ),
         ("one/A.php", "namespace Two; class A {}"),
         ("two/A.php", "namespace Two; class A {}"),
@@ -227,6 +229,64 @@ function c($name) {
     $four = new Child; try { extract($name); f(); } catch (Error $e) { $four->look(); } //= Child# look?
 }
 function d(Child &$one) { change(); $one->look(); $one = new Other; change(); $one->run(); } //= Child# change(). Sees#look(). Other# change(). Base#run().|Child#run().
+",
+        ),
+    ]);
+}
+
+/// The key decides what is behind it, as PHP reads the key.
+#[test]
+fn keys_mean_what_they_mean_in_php() {
+    expect(&[
+        ("classes.php", CLASSES),
+        (
+            "use.php",
+            r#"const K = 'real';
+function f() {
+    $all = ['K' => new Child, 'real' => new Other]; //= Child# Other#
+    $all[K]->run(); $all['K']->run(); echo "$all[K]"; //= K. Base#run().|Child#run(). Child#run().
+    echo "{$all[K]->run()} $all[K] {$all['K']->run()}"; //= K. Base#run().|Child#run(). Child#run().
+    $all = ['k' => new Child, 'k' => new Other]; $all['k']->other(); //= Child# Other# Other#other().
+    $all = [2 => new Child, new Other, 0 => new Child]; //= Child# Other# Child#
+    $all[3]->other(); $all[0]->look(); $all[2]->look(); //= Other#other(). Sees#look(). Sees#look().
+    $all = [new Child, '0' => new Other]; $all[0]->other(); //= Child# Other# Other#other().
+    $all = [7 => new Child]; $all[07] = new Other; $all[7]->run(); //= Child# Other# Base#run().|Child#run().
+}
+"#,
+        ),
+    ]);
+}
+
+/// Something that is not certain is said along with what is.
+#[test]
+fn names_can_mean_more_than_what_is_known() {
+    expect(&[
+        ("classes.php", CLASSES),
+        (
+            "functions.php",
+            r"namespace App;
+if (X) { function twice() {} function both() {} const NO = 1; }
+if (Y) { function twice() {} }
+/** @return ($all is null ? \Child : \Other) */ function no($all = null) {} //= Child# Other#
+/** @return ($all is null ? \Child : \Other) */ function other($all = 5) {} //= Child# Other#
+",
+        ),
+        ("global.php", "function both() {} const NO = 2;"),
+        (
+            "use.php",
+            r"namespace App;
+both(); echo NO; twice();                    //= both? no? twice?
+array_map('App\both', []); array_map('App\twice', []); //= App/both(). twice?
+no()->look(); no(1)->run(); other()->other(); //= App/no(). Sees#look(). App/no(). Base#run().|Child#run(). App/other(). Other#other().
+function f(\Child|\Vendor\Some $one, $any) { //= Child#
+    $one->look();                            //= Sees#look().|look?
+    declare(ticks=1) { $one = new \Child; if ($any) { $one = new \Other; } } //= Child# Other#
+    $one->run();                             //= Base#run().|Child#run().
+    assert($one instanceof \Child, new \Other); $one->look(); //= Child# Other# Sees#look().
+}
+class NoIterator { public $own; function current(): \Child {} } //= Child#
+class IsIterator implements \Iterator { function current(): \Child {} } //= Child#
+foreach (new NoIterator as $a) { $a->look(); } foreach (new IsIterator as $b) { $b->look(); } //= App/NoIterator# look? App/IsIterator# Sees#look().
 ",
         ),
     ]);
@@ -415,7 +475,7 @@ class Below extends Hides { function f() { $this->a(); $this->b(); $this->e(); }
 class Shows { use Hidden { a as public; } } //= Hidden# Hidden#a().
 trait Hidden { private function a() {} }
 class Asks extends Base { use Two; }         //= Base# Two#
-(new Hides)->a(); (new Hides)->b(); (new Below)->c(); //= Hides# a? Hides# One#b(). Below# c?
+(new Hides)->a(); (new Hides)->b(); (new Hides)->e(); (new Below)->c(); //= Hides# a? Hides# One#b(). Hides# e? Below# c?
 (new Shows)->a(); (new Asks)->d();           //= Shows# Hidden#a(). Asks# Base#d().
 ",
         ),

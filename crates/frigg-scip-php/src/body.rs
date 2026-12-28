@@ -761,6 +761,9 @@ impl<'v, 'c> Body<'v, 'c, '_> {
                 });
             }
             Kind::Foreach => self.foreach(node),
+            // `declare(ticks=1) { ... }`
+            Kind::Declare => self.statements(node),
+            Kind::DeclareDirective => {}
             Kind::Switch => self.switch(node),
             Kind::Try => self.try_statement(node),
             Kind::Return => {
@@ -1689,6 +1692,7 @@ fn is_statement(kind: Kind) -> bool {
                 | Kind::Compound
                 | Kind::ConstDeclaration
                 | Kind::Continue
+                | Kind::Declare
                 | Kind::Do
                 | Kind::Exit
                 | Kind::ExpressionStatement

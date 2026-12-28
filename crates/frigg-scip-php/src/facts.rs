@@ -20,8 +20,9 @@ stored! {
         pub classes: Vec<Class>,
         pub functions: Vec<Function>,
         pub constants: Vec<Constant>,
-        /// Second names of classes, from `class_alias`.
-        pub aliases: Vec<(Name, Name)>,
+        /// Second names of classes, from `class_alias`. If it is not certain that a class gets the
+        /// name, or which one it is, it is missing.
+        pub aliases: Vec<(Name, Option<Name>)>,
         /// Classes and functions of which only the beginning could be read.
         pub broken: Vec<(Global, Name)>,
         /// What it says about the names of templates.
@@ -131,6 +132,8 @@ stored! {
         pub doc: Option<Ty>,
         /// The type of the default value.
         pub default: Option<Ty>,
+        /// Whether that is `null`.
+        pub is_null: bool,
         pub closure_this: Option<Ty>,
         pub is_variadic: bool,
         pub is_reference: bool,

@@ -175,9 +175,9 @@ pub struct Project {
     functions: Vec<FunctionEntry>,
     constants: Vec<ConstantEntry>,
     globals: FxHashMap<(Global, Name), Candidates>,
-    /// What only code declares that never runs. Something else has to have it, because the code is
-    /// there for tools that do not find it.
-    never: FxHashSet<(Global, Name)>,
+    /// What nobody knows if no other code declares it. Either the code that does never runs, and is
+    /// there for tools that do not find the real one, or it is a `class_alias` that may not run.
+    uncertain: FxHashSet<(Global, Name)>,
     /// What a file declares that nobody can read completely.
     broken: FxHashSet<(Global, Name)>,
     by_key: FxHashMap<Key, u32>,
@@ -278,7 +278,7 @@ impl Project {
         (candidate, declares): (Candidate, Declares),
     ) -> Option<u32> {
         if declares == Declares::Never {
-            self.never.insert((of, name));
+            self.uncertain.insert((of, name));
             return None;
         }
         let candidates = self.globals.entry((of, name)).or_default();
@@ -320,6 +320,7 @@ impl Project {
         for class in code.classes {
             // Every symbol has its name, and a namespace has parts.
             let count = class.members.len() * 2 + class.header.traits.len();
+            let count = count + class.header.rules.len();
             if !budget.spend(4 + class.text.len() / 4 + count) {
                 break;
             }
@@ -372,6 +373,9 @@ impl Project {
                 self.classes[first as usize].entry.others.push(key);
             }
             self.by_key.insert(key, number as u32);
+            let aliases = header.rules.iter().filter_map(|rule| rule.alias);
+            let aliases = aliases.map(|alias| (Space::Method, alias));
+            self.declared.extend(aliases);
             for used in &header.traits {
                 if let Ty::Class((used, _)) = used {
                     self.users.entry(*used).or_default().push(number as u32);
@@ -448,6 +452,10 @@ impl Project {
             if !budget.spend(1) {
                 break;
             }
+            let Some(class) = class else {
+                self.uncertain.insert((Global::Class, alias));
+                continue;
+            };
             let classes = self.aliases.entry(alias).or_default();
             if !classes.contains(&class) && classes.len() < 2 {
                 classes.push(class);
@@ -492,7 +500,7 @@ impl Project {
             [] => match aliases.map(|aliases| &aliases[..]) {
                 Some([class]) => Some(Answer::Alias(*class)),
                 Some(_) => Some(Answer::Unclear),
-                None if self.never.contains(&(of, name)) => Some(Answer::Unclear),
+                None if self.uncertain.contains(&(of, name)) => Some(Answer::Unclear),
                 None => (!self.unknown.is_empty()).then_some(Answer::Unclear),
             },
         }

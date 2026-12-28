@@ -84,16 +84,24 @@ pub(crate) fn literal(node: Node<'_>, source: &str) -> Option<String> {
         // `'App\\Name'` has an escape in the middle.
         _ => {
             let text = node.text(source);
-            let has_values = node
-                .named_children()
-                .any(|part| !matches!(part.k(), Kind::StringContent | Kind::Other));
-            if has_values || node.k() == Kind::Encapsed {
-                return None;
-            }
-            text.get(1..text.len().checked_sub(1)?)?
+            let is_plain = node.named_children().all(|part| match part.k() {
+                Kind::StringContent => true,
+                Kind::Other => node.k() == Kind::String || part.text(source) == "\\\\",
+                _ => false,
+            });
+            text.get(1..text.len().checked_sub(1)?)
+                .filter(|_| is_plain)?
         }
     };
     (text.len() <= MAX_TEXT).then(|| text.replace("\\\\", "\\"))
+}
+
+/// Whether a text could be the name of something in PHP.
+fn is_identifier(text: &str) -> bool {
+    let is_part = |letter: char| letter.is_alphanumeric() || letter == '_' || !letter.is_ascii();
+    text.chars().all(is_part)
+        && !text.starts_with(|first: char| first.is_ascii_digit())
+        && !text.is_empty()
 }
 
 /// Where the text of a [`literal`] is, without the quotes.
@@ -141,6 +149,8 @@ struct Lowering<'c> {
     budget: &'c Budget,
     /// Whether some of the file could not be read.
     has_error: bool,
+    /// Whether a class gets a second name that the code does not spell out.
+    has_unknown_alias: bool,
     out: Lowered,
 }
 
@@ -151,9 +161,13 @@ pub(crate) fn lower(path: &str, tree: &Tree, source: &str, budget: &Budget) -> L
         source,
         budget,
         has_error: tree.root_node().has_error(),
+        has_unknown_alias: false,
         out: Lowered::default(),
     };
     lowering.file(tree);
+    if lowering.has_unknown_alias {
+        lowering.possible_aliases(tree.root_node());
+    }
     let mut lowered = lowering.out;
     let members = lowered
         .class_places
@@ -266,7 +280,7 @@ impl<'c> Lowering<'c> {
                     } else if node.start_byte() < aliases_end
                         && let Some(class) = self.class_value(value, &context)
                     {
-                        self.out.code.aliases.push((class_name(&key), class));
+                        self.out.code.aliases.push((class_name(&key), Some(class)));
                     }
                 }
                 Kind::ConstDeclaration => {
@@ -468,13 +482,26 @@ impl<'c> Lowering<'c> {
             return;
         }
         // A function gives the name only when something calls it, as a test does for its own use.
-        if self.is_in_function(node) {
-            return;
-        }
         let class = self.class_value(first, context);
-        let alias = self.class_value(second, context);
-        if let (Some(class), Some(alias)) = (class, alias) {
-            self.out.code.aliases.push((alias, class));
+        let class = class.filter(|_| !self.is_in_function(node));
+        match self.class_value(second, context) {
+            Some(alias) => self.out.code.aliases.push((alias, class)),
+            None => self.has_unknown_alias = true,
+        }
+    }
+
+    /// Any text of the file can be the name that a class gets with a variable in `class_alias`.
+    fn possible_aliases(&mut self, root: Node<'_>) {
+        for node in root.descendants() {
+            if !self.budget.spend(1) {
+                return;
+            }
+            if let Some(text) = literal(node, self.source)
+                && let name = text.trim_start_matches('\\')
+                && name.split('\\').all(is_identifier)
+            {
+                self.out.code.aliases.push((class_name(name), None));
+            }
         }
     }
 
@@ -605,6 +632,7 @@ impl<'c> Lowering<'c> {
                         doc: docs.remove(name).or(own),
                         default: default
                             .map(|value| self.value_type(value, context).unwrap_or(Ty::Unknown)),
+                        is_null: default.is_some_and(|value| value.k() == Kind::Null),
                         closure_this: closures.remove(name),
                         name: Name::of(name),
                         is_variadic: kind == Kind::VariadicParameter,

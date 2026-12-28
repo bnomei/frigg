@@ -7,9 +7,9 @@ use frigg_syntax::Node;
 use smallvec::SmallVec;
 
 use crate::body::Body;
-use crate::facts::{Parameter, Space};
+use crate::facts::{Declares, Parameter, Space};
 use crate::flow::{ANY_PROPERTY, Flow};
-use crate::infer::{Bounds, Solution, Targets, has_object};
+use crate::infer::{Bounds, Passed, Solution, Targets, has_object};
 use crate::inherit::Found;
 use crate::lower::{literal, literal_place, variable};
 use crate::names::{last_part, name_text};
@@ -250,12 +250,25 @@ impl<'v> Body<'v, '_, '_> {
                     || !text.starts_with('0') && text.bytes().all(|byte| byte.is_ascii_digit());
                 is_plain.then(|| text.to_owned())
             }
-            // `"$array[key]"` has no quotes around the key.
-            Kind::Name => Some(node.text(self.source).to_owned()),
+            _ if self.is_bare_key(node) => Some(node.text(self.source).to_owned()),
             _ => literal(node, self.source),
         };
         // Every element around this one reads the key again.
         text.filter(|text| self.view.budget.spend(text.len() / 16))
+    }
+
+    /// Whether a name is a text, as in `"$array[key]"`. In `"{$array[key]}"` it is a constant.
+    fn is_bare_key(&self, name: Node<'_>) -> bool {
+        let subscript = name.parent().filter(|_| name.k() == Kind::Name);
+        let Some(subscript) = subscript.filter(|node| node.k() == Kind::Subscript) else {
+            return false;
+        };
+        let is_text = |node: Node<'_>| {
+            node.k() == Kind::Encapsed
+                || matches!(node.kind(), "heredoc_body" | "shell_command_expression")
+        };
+        let before = self.source.get(..subscript.start_byte()).unwrap_or("");
+        subscript.parent().is_some_and(is_text) && !before.ends_with('{')
     }
 
     fn each(&mut self, node: Node<'_>) {
@@ -1035,10 +1048,10 @@ impl<'v> Body<'v, '_, '_> {
 
     fn array(&mut self, node: Node<'_>) -> Ty {
         let elements = node.parts();
-        let mut shape = Some(Vec::new());
+        let mut shape = Some(Vec::<(Name, Ty)>::new());
         let mut keys = Vec::new();
         let mut values = Vec::new();
-        let mut position = 0;
+        let mut position = 0_u64;
         for element in &elements {
             let parts = element.parts();
             if element.k() == Kind::VariadicUnpacking
@@ -1067,11 +1080,17 @@ impl<'v> Body<'v, '_, '_> {
                 Some(key) => {
                     self.expr(key);
                     keys.push(Ty::AnyText);
-                    self.key(key)
+                    let text = self.key_text(key);
+                    // What comes next without a key has the next number.
+                    if let Some(Ok(number)) = text.as_ref().map(|text| text.parse::<u64>()) {
+                        position = position.max(number.saturating_add(1));
+                    }
+                    text.map(|text| Name::of(&text))
                 }
                 None => {
-                    position += 1;
-                    Some(Name::of(&(position - 1).to_string()))
+                    let text = position.to_string();
+                    position = position.saturating_add(1);
+                    Some(Name::of(&text))
                 }
             };
             let ty = match value.k() {
@@ -1080,6 +1099,8 @@ impl<'v> Body<'v, '_, '_> {
             };
             match (&mut shape, name) {
                 (Some(shape), Some(name)) if shape.len() < MAX_KEYS => {
+                    // The last value counts.
+                    shape.retain(|(known, _)| *known != name);
                     shape.push((name, ty.clone()));
                 }
                 (shape, _) => *shape = None,
@@ -1145,8 +1166,7 @@ impl<'v> Body<'v, '_, '_> {
         let mut key = None;
         for node in keys {
             key = self.key(*node);
-            // `"$array[key]"` is no constant.
-            if node.k() != Kind::Name {
+            if !self.is_bare_key(*node) {
                 self.expr(*node);
             }
         }
@@ -1247,6 +1267,9 @@ impl<'v> Body<'v, '_, '_> {
         for (found, _) in &targets.found {
             self.link_member(place, found);
         }
+        if targets.is_open && self.view.is_declared(space, space.name(name)) {
+            self.link_open(place);
+        }
     }
 
     /// The type that all of the members have together.
@@ -1259,7 +1282,7 @@ impl<'v> Body<'v, '_, '_> {
             let no_bounds = Vec::new();
             let solution = self.own_solution();
             self.infer
-                .settle(&ty, receiver, &solution, &no_bounds, &|_| None)
+                .settle(&ty, receiver, &solution, &no_bounds, &|_| Passed::Unknown)
         });
         Ty::union(types)
     }
@@ -1341,8 +1364,18 @@ impl<'v> Body<'v, '_, '_> {
             return Ty::Unknown;
         };
         let mut full = name.name;
-        if let (Choice::Nothing, Some(fallback)) = (self.view.constant(full), name.fallback) {
-            full = fallback;
+        if let Some(fallback) = name.fallback {
+            match self.view.constant(full) {
+                Choice::Nothing => full = fallback,
+                Choice::One(constant)
+                    if constant.facts.declares != Declares::Always
+                        && !matches!(self.view.constant(fallback), Choice::Nothing) =>
+                {
+                    self.link_open(last_part(node).place());
+                    return Ty::Unknown;
+                }
+                _ => {}
+            }
         }
         self.link_constant(last_part(node).place(), full);
         match self.view.constant(full) {
@@ -1585,41 +1618,58 @@ impl<'v> Body<'v, '_, '_> {
             None => Vec::new(),
         };
         self.infer
-            .settle(&open, &Ty::Unknown, &solution, &Vec::new(), &|_| None)
+            .settle(&open, &Ty::Unknown, &solution, &Vec::new(), &|_| {
+                Passed::Unknown
+            })
     }
 
     fn function_call(&mut self, node: Node<'_>) -> Ty {
         let arguments = node.field("arguments");
-        let Some(function) = node.field("function") else {
+        let Some(function_node) = node.field("function") else {
             return Ty::Unknown;
         };
-        if !is_name(function.k()) {
-            let ty = self.expr(function);
+        if !is_name(function_node.k()) {
+            let ty = self.expr(function_node);
             return self.call_value(&ty, arguments);
         }
-        let text = name_text(function, self.source);
+        let text = name_text(function_node, self.source);
         if self.directive(&text, arguments) {
             return Ty::Unknown;
         }
         let Some(name) = self.imports.function(&text) else {
-            self.link_open(last_part(function).place());
+            self.link_open(last_part(function_node).place());
             self.arguments(arguments, &[]);
             return Ty::Unknown;
         };
         let mut full = name.name;
-        if let (Choice::Nothing, Some(fallback)) = (self.view.function(full), name.fallback) {
-            full = fallback;
+        if let Some(fallback) = name.fallback {
+            match self.view.function(full) {
+                Choice::Nothing => full = fallback,
+                // The other one is called if this one is not there.
+                Choice::One(function)
+                    if function.facts.declares != Declares::Always
+                        && !matches!(self.view.function(fallback), Choice::Nothing) =>
+                {
+                    self.link_open(last_part(function_node).place());
+                    self.arguments(arguments, &[]);
+                    return Ty::Unknown;
+                }
+                _ => {}
+            }
         }
-        self.link_function(last_part(function).place(), full);
+        self.link_function(last_part(function_node).place(), full);
         let short = text.trim_start_matches('\\').to_ascii_lowercase();
         self.view_function(&short, arguments);
         match &*short {
             "compact" => self.compact(arguments),
             "eval" => self.forget_variables(),
             "assert" => {
-                let argument = arguments.and_then(|all| all.parts().into_iter().next());
-                if let Some(condition) = argument.and_then(|a| a.parts().into_iter().last()) {
-                    let (holds, _) = self.condition(condition);
+                let mut arguments = arguments.into_iter().flat_map(NodeExt::parts);
+                let first = arguments.next();
+                if let Some(condition) = first.and_then(|first| first.parts().into_iter().last()) {
+                    let (holds, otherwise) = self.condition(condition);
+                    self.flow = otherwise;
+                    arguments.for_each(|other| self.each(other));
                     self.flow = holds;
                 }
                 return Ty::Scalar;
@@ -1870,7 +1920,9 @@ impl<'v> Body<'v, '_, '_> {
     ) -> (Vec<Ty>, Option<Ty>) {
         let settle = |ty: &Ty| {
             self.infer
-                .settle(ty, &callee.receiver, solution, &callee.bounds, &|_| None)
+                .settle(ty, &callee.receiver, solution, &callee.bounds, &|_| {
+                    Passed::Unknown
+                })
         };
         let mut callables = callee.types.get(at).into_iter().flat_map(Ty::alternatives);
         let mut callables = callables.by_ref().filter_map(|part| match part {
@@ -1929,14 +1981,10 @@ impl<'v> Body<'v, '_, '_> {
             return;
         };
         let full = class_name(name.trim_start_matches('\\'));
-        if let Choice::One(function) = self.view.function(full)
-            && !function.is_php
-        {
-            let end = literal_place(node).end;
-            let length = name.rsplit('\\').next().map_or(0, str::len) as u32;
-            let start = end.saturating_sub(length);
-            self.link(Span { start, end }, function.key);
-        }
+        let end = literal_place(node).end;
+        let length = name.rsplit('\\').next().map_or(0, str::len) as u32;
+        let start = end.saturating_sub(length);
+        self.link_function(Span { start, end }, full);
     }
 
     /// What the type parameters of a function stand for in a call.
@@ -1993,15 +2041,23 @@ impl<'v> Body<'v, '_, '_> {
         let mut solution = self.solution(callee, arguments);
         self.add_own(&mut solution);
         let argument = |name: Name| {
-            if arguments.iter().any(|argument| argument.is_unpacked) {
-                return Some(Ty::Unknown);
+            let is_unpacked = arguments.iter().any(|argument| argument.is_unpacked);
+            let mut parameters = callee.parameters.iter();
+            let at = parameters.position(|parameter| parameter.name == name);
+            let Some(at) = at.filter(|_| !is_unpacked) else {
+                return Passed::Unknown;
+            };
+            match (
+                self.argument_for(callee, arguments, at),
+                &callee.parameters[at],
+            ) {
+                (Some(argument), _) => Passed::Value(argument.ty.clone()),
+                (None, parameter) if parameter.is_null => Passed::Null,
+                (None, parameter) => match &parameter.default {
+                    Some(ty) => Passed::Default(ty.clone()),
+                    None => Passed::Unknown,
+                },
             }
-            let at = callee
-                .parameters
-                .iter()
-                .position(|parameter| parameter.name == name)?;
-            let argument = self.argument_for(callee, arguments, at);
-            argument.map(|argument| argument.ty.clone())
         };
         let result = &callee.result;
         self.infer.settle(
