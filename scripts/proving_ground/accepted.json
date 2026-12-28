@@ -6455,14 +6455,14 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "edited:incoming_calls/rust:location:StripAnsiMode",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
-    "differences": "ca1470b87db8d5fd"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed.",
+    "differences": "c7893561383e8814"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "edited:incoming_calls/rust:location:to_ansi_color",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
-    "differences": "0668b433104631d6"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed.",
+    "differences": "9682186d6f44bdcd"
   },
   {
     "corpus": "sharkdp/bat",
@@ -6497,14 +6497,14 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "find_references/rust:location:StripAnsiMode",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
-    "differences": "dde3080fef0629db"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed.",
+    "differences": "ae9beb9ddf9ed8ab"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "find_references/rust:location:to_ansi_color",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
-    "differences": "93b1a0cf0c1b6216"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed.",
+    "differences": "28aa8defb9822c89"
   },
   {
     "corpus": "sharkdp/bat",
@@ -6539,14 +6539,14 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "go_to_definition/rust:location:StripAnsiMode",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
-    "differences": "35b9fa2c713b8cbd"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed.",
+    "differences": "6e581b6fae49836b"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "go_to_definition/rust:location:to_ansi_color",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
-    "differences": "b5b87df589c0d068"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed.",
+    "differences": "b1c6217017d0c69f"
   },
   {
     "corpus": "sharkdp/bat",
@@ -6587,14 +6587,14 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "incoming_calls/rust:location:StripAnsiMode",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
-    "differences": "eb6cfc23ab7e40c9"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed.",
+    "differences": "5cdaa90a35b31eb3"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "incoming_calls/rust:location:to_ansi_color",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
-    "differences": "133e4f7c4e0b31a2"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed.",
+    "differences": "af57e6f0015b11ef"
   },
   {
     "corpus": "sharkdp/bat",
@@ -6617,14 +6617,14 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "outgoing_calls/rust:location:StripAnsiMode",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
-    "differences": "1ab9fb5e449fc7ae"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed.",
+    "differences": "66345705fde5c882"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "outgoing_calls/rust:location:to_ansi_color",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
-    "differences": "1ab9fb5e449fc7ae"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed.",
+    "differences": "66345705fde5c882"
   },
   {
     "corpus": "sharkdp/bat",
@@ -6695,14 +6695,14 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "restored:incoming_calls/rust:location:StripAnsiMode",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
-    "differences": "eb6cfc23ab7e40c9"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed.",
+    "differences": "5cdaa90a35b31eb3"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "restored:incoming_calls/rust:location:to_ansi_color",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
-    "differences": "133e4f7c4e0b31a2"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed.",
+    "differences": "af57e6f0015b11ef"
   },
   {
     "corpus": "sharkdp/bat",
