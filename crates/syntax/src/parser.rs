@@ -59,13 +59,18 @@ const MIN_BYTES_TO_CHECK: usize = if cfg!(debug_assertions) {
 /// errors, each item of a list makes a new copy of the list before it, so that 12 KB need 600 MB. In
 /// other files, the lexer reads to the end of the file for each `/*`, because nothing closes it.
 ///
-/// Other work counts as the bytes that take about as long.
+/// Other work counts as the bytes that take about as long. A node of the stack that a walk visits
+/// counts as one byte.
 const MAX_WORK: usize = 3 << 29;
 /// How many versions the parser compares in the time that one byte of [`MAX_WORK`] takes. After an
 /// error it can have hundreds, and it compares each with all others.
 const COMPARISONS_PER_BYTE: usize = 2;
 /// What the comparison of two nodes counts as.
 const BYTES_PER_COMPARED_PAIR: usize = 4;
+/// What a token counts as that can follow in a state, when the parser tries them all.
+const BYTES_PER_VALID_TOKEN: usize = 2;
+/// What a state counts as that the parser could go back to after an error.
+const BYTES_PER_SUMMARY_ENTRY: usize = 8;
 
 /// How often all versions may go on without one that gets further in the file. For some texts of a
 /// few bytes, C goes on without end. Others need many rounds: 800 classes after an open quote in Java
@@ -144,6 +149,9 @@ struct Parse<'a> {
     stack: &'a mut Stack,
     scratch: &'a mut Scratch,
     cached: CachedToken,
+    /// The next token of the version that the parser works on. [`Parse::make_room`] keeps and
+    /// renames it.
+    lookahead: NodeId,
     finished: Option<NodeId>,
     accept_count: usize,
     /// The memory that the arena and the stack may take. 0 if the parser has to give up.
@@ -218,6 +226,7 @@ impl Parser {
                 scanner_state: 0,
                 parse_state: 0,
             },
+            lookahead: NodeId::NONE,
             finished: None,
             accept_count: 0,
             max_bytes: max_bytes(source.len()),
@@ -253,7 +262,7 @@ impl Parse<'_> {
             let mut version = 0;
             while version < self.stack.version_count() {
                 while self.stack.is_active(version) {
-                    if self.bytes() >= self.next_check && !self.free_unused() {
+                    if !self.make_room() {
                         return None;
                     }
                     self.advance(version);
@@ -289,13 +298,25 @@ impl Parse<'_> {
         self.arena.bytes() + self.stack.bytes()
     }
 
+    /// Frees unused nodes if all nodes take much memory. Returns `false` if the parser gives the file
+    /// up. [`Parse::lookahead`] has to hold the token of a version that is between two reductions.
+    #[inline]
+    fn make_room(&mut self) -> bool {
+        if self.bytes() >= self.next_check && !self.free_unused() {
+            self.give_up();
+            return false;
+        }
+        true
+    }
+
     /// Frees the nodes that only versions had that the parser gave up. Returns `false` if the file
     /// takes too much memory or time.
     #[cold]
     fn free_unused(&mut self) -> bool {
         let before = self.bytes();
         self.stack.free_unused();
-        let trees = self.stack.trees().chain([self.cached.token]);
+        let held = [self.cached.token, self.lookahead];
+        let trees = self.stack.trees().chain(held);
         let states = self.stack.scanner_states();
         let renames = self.arena.free_unused(
             trees.chain(self.finished),
@@ -303,6 +324,7 @@ impl Parse<'_> {
         );
         self.stack.rename(&renames);
         self.cached.token = renames.node(self.cached.token);
+        self.lookahead = renames.node(self.lookahead);
         self.cached.scanner_state = renames.scanner_state(self.cached.scanner_state);
         self.finished = self.finished.map(|tree| renames.node(tree));
         let bytes = self.bytes();
@@ -310,6 +332,13 @@ impl Parse<'_> {
         self.next_check = (2 * bytes).max(MIN_BYTES_TO_CHECK).min(self.max_bytes);
         // With less space left, the parser would have to look for unused nodes again and again.
         bytes < self.max_bytes / 8 * 7 && self.work < MAX_WORK
+    }
+
+    /// Adds the walks over the stack since the last call to the work.
+    #[cold]
+    fn count_steps(&mut self) {
+        let steps = self.stack.take_steps();
+        self.count_work(steps);
     }
 
     fn count_work(&mut self, count: usize) {
@@ -383,6 +412,7 @@ impl Parse<'_> {
             self.stack.node_count_since_error(0);
             return 0;
         }
+        self.count_steps();
         let mut min_error_cost = u32::MAX;
         let mut i = 0;
         while i < self.stack.version_count() {
@@ -711,6 +741,16 @@ impl Parse<'_> {
                 if reduction != version {
                     self.stack.renumber_version(reduction, version);
                     self.stack.compact();
+                    // The reduction pushed the extras at the end again, and a file can have thousands
+                    // in a row.
+                    if !self.scratch.extras.is_empty() {
+                        self.count_steps();
+                        self.lookahead = lookahead;
+                        if !self.make_room() {
+                            return;
+                        }
+                        lookahead = self.lookahead;
+                    }
                 }
                 state = self.stack.state(version);
                 if lookahead.is_none() {
@@ -831,6 +871,7 @@ impl Parse<'_> {
             self.scratch
                 .extras
                 .extend(extras.iter().map(|node| node.tree));
+            self.count_work(self.scratch.extras.len());
         }
         self.stack.truncate(run.base);
         self.stack.push(self.arena, 0, parent, state);
@@ -1011,6 +1052,9 @@ impl Parse<'_> {
         let mut version = starting_version;
         let mut iteration = 0;
         while version < self.stack.version_count() {
+            if !self.make_room() {
+                return false;
+            }
             let count = self.stack.version_count();
             iteration += 1;
             self.count_work(version.saturating_sub(initial_count) / COMPARISONS_PER_BYTE);
@@ -1025,6 +1069,7 @@ impl Parse<'_> {
                 tokens.clear();
                 tokens.push((lookahead, lookup(self.language, state, lookahead)));
             }
+            self.count_work(tokens.len() * BYTES_PER_VALID_TOKEN);
             // Most tokens have the same actions as others.
             tokens.dedup_by_key(|&mut (_, entry)| entry);
             let mut reductions = std::mem::take(&mut self.scratch.reductions);
@@ -1091,10 +1136,14 @@ impl Parse<'_> {
     fn handle_error(&mut self, version: usize, lookahead: NodeId) {
         let previous_count = self.stack.version_count();
         // After skipped tokens, a token may come that a reduction makes valid.
+        self.lookahead = lookahead;
         self.do_all_potential_reductions(version, 0);
+        if self.gave_up() {
+            return;
+        }
         let count = self.stack.version_count();
         let position = self.stack.position(version);
-        let symbol = self.arena.symbol(lookahead);
+        let symbol = self.arena.symbol(self.lookahead);
         let mut did_insert = false;
         let mut current = version;
         while current < count {
@@ -1115,7 +1164,7 @@ impl Parse<'_> {
         }
         self.stack
             .record_summary(self.arena, version, MAX_SUMMARY_DEPTH);
-        self.recover(version, lookahead);
+        self.recover(version, self.lookahead);
     }
 
     /// Tries to go on with one more token before the lookahead, in a new version.
@@ -1123,6 +1172,7 @@ impl Parse<'_> {
         let state = self.stack.state(version);
         let mut tokens = std::mem::take(&mut self.scratch.tokens);
         valid_tokens(self.language, state, &mut tokens);
+        self.count_work(tokens.len() * BYTES_PER_VALID_TOKEN);
         let did_insert = tokens.iter().any(|&(missing, entry)| {
             let actions = self.language.action_list(usize::from(entry)).1;
             let after = state_after(state, actions);
@@ -1153,6 +1203,7 @@ impl Parse<'_> {
         let symbol = self.arena.symbol(lookahead);
         if symbol != BUILTIN_SYM_ERROR {
             let summary = self.stack.take_summary(version);
+            self.count_work(summary.len() * BYTES_PER_SUMMARY_ENTRY);
             for entry in &summary {
                 if entry.state == ERROR_STATE || entry.position == position {
                     continue;
@@ -1180,6 +1231,7 @@ impl Parse<'_> {
             }
             self.stack.set_summary(version, summary);
         }
+        self.count_steps();
         let mut other = previous_count;
         while other < self.stack.version_count() {
             if self.stack.is_active(other) {

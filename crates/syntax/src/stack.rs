@@ -17,6 +17,10 @@ use crate::moves::Moves;
 
 const MAX_LINK_COUNT: usize = 8;
 const MAX_ITERATOR_COUNT: usize = 64;
+/// The trees that a walk copies in the time that it takes to visit a node.
+const TREES_PER_STEP: usize = 16;
+/// The entries of a summary that it compares in this time.
+const ENTRIES_PER_STEP: usize = 8;
 
 /// The first node, which has no link.
 const BASE: u32 = 0;
@@ -106,6 +110,8 @@ pub(crate) struct Stack {
     spare_slices: Vec<Vec<Slice>>,
     /// Empty arrays for summaries.
     spare_summaries: Vec<Vec<SummaryEntry>>,
+    /// See [`Stack::take_steps`].
+    steps: usize,
 }
 
 /// A link that [`Stack::add_link`] does not add, because the nodes below merge.
@@ -152,6 +158,7 @@ impl Stack {
             spare: Vec::new(),
             spare_slices: Vec::new(),
             spare_summaries: Vec::new(),
+            steps: 0,
         };
         stack.clear();
         stack
@@ -186,6 +193,7 @@ impl Stack {
         clear(&mut self.spare);
         clear(&mut self.spare_slices);
         clear(&mut self.spare_summaries);
+        self.steps = 0;
     }
 
     /// The memory that the nodes take, also those that no version uses any more.
@@ -603,6 +611,7 @@ impl Stack {
     /// Adds a link to `target`, or returns the node below a link of `target` that the node below
     /// `link` has to merge into.
     fn add_or_find_link(&mut self, arena: &Arena, target: u32, link: Link) -> Option<u32> {
+        self.steps += 1;
         if link.node == target {
             return None;
         }
@@ -680,6 +689,12 @@ impl Stack {
 
     // ---- Popping
 
+    /// The number of nodes that walks down the stack visited since the last call. A walk also visits
+    /// all extras, and a file can have thousands in a row.
+    pub(crate) fn take_steps(&mut self) -> usize {
+        std::mem::take(&mut self.steps)
+    }
+
     pub(crate) fn spare_trees(&mut self) -> Vec<NodeId> {
         self.spare.pop().unwrap_or_default()
     }
@@ -708,7 +723,7 @@ impl Stack {
             let entry = &self.nodes[node as usize];
             if entry.link_count != 1 {
                 self.recycle(trees);
-                return self.iterate(arena, version, |_, popped, _| {
+                return self.iterate(arena, version, true, |_, popped, _| {
                     if popped == count {
                         Action::PopAndStop
                     } else {
@@ -736,7 +751,7 @@ impl Stack {
         (0..usize::from(node.link_count))
             .find(|&index| is_error(self.link_at(&node, index).tree))?;
         let mut found = false;
-        let mut slices = self.iterate(arena, version, |_, _, trees| match trees {
+        let mut slices = self.iterate(arena, version, true, |_, _, trees| match trees {
             [] => Action::Continue,
             [tree, ..] if !found && is_error(*tree) => {
                 found = true;
@@ -761,7 +776,7 @@ impl Stack {
         max_bytes: usize,
     ) -> Option<Vec<Slice>> {
         let mut bytes = 0;
-        let slices = self.iterate(arena, version, |node, _, trees| {
+        let slices = self.iterate(arena, version, true, |node, _, trees| {
             if bytes > max_bytes {
                 Action::Stop
             } else if node.link_count == 0 {
@@ -776,7 +791,8 @@ impl Stack {
 
     pub(crate) fn record_summary(&mut self, arena: &Arena, version: usize, max_depth: u32) {
         let mut summary = self.spare_summaries.pop().unwrap_or_default();
-        let slices = self.iterate(arena, version, |node, depth, _| {
+        let mut compared = 0;
+        let slices = self.iterate(arena, version, false, |node, depth, _| {
             if depth > max_depth {
                 return Action::Stop;
             }
@@ -784,6 +800,7 @@ impl Stack {
                 .iter()
                 .rev()
                 .take_while(|entry| entry.depth >= depth)
+                .inspect(|_| compared += 1)
                 .any(|entry| entry.depth == depth && entry.state == node.state);
             if !is_known {
                 summary.push(SummaryEntry {
@@ -795,6 +812,7 @@ impl Stack {
             Action::Continue
         });
         self.recycle_slices(slices);
+        self.steps += compared / ENTRIES_PER_STEP;
         let replaced = std::mem::replace(&mut self.heads[version].summary, summary);
         self.recycle_summary(replaced);
     }
@@ -822,11 +840,13 @@ impl Stack {
     }
 
     /// Follows all paths down from a version. `visit` gets each node, with the number of trees
-    /// above it that are not extras, and these trees from the highest to the lowest.
+    /// above it that are not extras, and with `keep_trees` all trees above it from the highest to the
+    /// lowest.
     fn iterate(
         &mut self,
         arena: &Arena,
         version: usize,
+        keep_trees: bool,
         mut visit: impl FnMut(&StackNode, u32, &[NodeId]) -> Action,
     ) -> Vec<Slice> {
         let mut slices = self.spare_slices.pop().unwrap_or_default();
@@ -836,6 +856,7 @@ impl Stack {
             trees: self.spare_trees(),
             count: 0,
         });
+        let mut steps = 0;
         while !iterators.is_empty() {
             let (mut index, mut size) = (0, iterators.len());
             while index < size {
@@ -843,12 +864,14 @@ impl Stack {
                 let node_id = iterator.node;
                 let node = self.nodes[node_id as usize];
                 let action = visit(&node, iterator.count, &iterator.trees);
+                steps += 1;
                 let should_pop = matches!(action, Action::Pop | Action::PopAndStop);
                 let should_stop =
                     matches!(action, Action::Stop | Action::PopAndStop) || node.link_count == 0;
                 if should_pop {
                     let mut trees = self.spare_trees();
                     trees.extend(iterator.trees.iter().rev());
+                    steps += trees.len() / TREES_PER_STEP;
                     // Slices that end at the same node share a version.
                     let same = |slice: &Slice| self.heads[slice.version].node == node_id;
                     if let Some(place) = slices.iter().rposition(same) {
@@ -874,6 +897,7 @@ impl Stack {
                         }
                         let mut trees = self.spare_trees();
                         trees.extend_from_slice(&iterators[index].trees);
+                        steps += trees.len() / TREES_PER_STEP;
                         let count = iterators[index].count;
                         iterators.push(Path {
                             node: node_id,
@@ -887,7 +911,9 @@ impl Stack {
                     if link.tree.is_none() {
                         next.count += 1;
                     } else {
-                        next.trees.push(link.tree);
+                        if keep_trees {
+                            next.trees.push(link.tree);
+                        }
                         next.count += u32::from(!arena.is_extra(link.tree));
                     }
                 }
@@ -895,6 +921,7 @@ impl Stack {
             }
         }
         self.iterators = iterators;
+        self.steps += steps;
         slices
     }
 }
