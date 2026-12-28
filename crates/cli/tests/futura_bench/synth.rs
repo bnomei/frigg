@@ -267,11 +267,12 @@ async fn run_post_edit_dirty_gate(report: &Mutex<harness::BenchReport>, fixture:
         server.test_mark_workspace_dirty_root(&root);
         server.test_record_gate_dirty_paths(&repository_id, &[String::from("src/lib.rs")], &[]);
 
+        // Without a path, because a call with one indexes the edit before it answers.
         let response = server
             .workspace(Parameters(WorkspaceParams {
-                path: Some(root.display().to_string()),
+                path: None,
                 repository_id: None,
-                set_default: Some(true),
+                set_default: None,
                 resolve_mode: None,
             }))
             .await
