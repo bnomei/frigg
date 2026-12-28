@@ -940,8 +940,8 @@ fn hybrid_search_finds_the_same_text_with_and_without_scip_files() -> FriggResul
             &root,
             &paths.map(str::to_owned),
             &Default::default(),
-        )?
-        .0;
+            |_| (),
+        )?;
         Storage::new(resolve_provenance_db_path(&root)?)
             .replace_retrieval_projection_bundle_for_repository_snapshot(
                 "repo-001",
@@ -1243,8 +1243,8 @@ fn path_relations_include_scip_rows_whether_stored_or_rebuilt() -> FriggResult<(
         &root,
         &paths.map(str::to_owned),
         &Default::default(),
+        |_| (),
     )?
-    .0
     .path_relations;
     // Two symbols link two of the files, and still they share one row. `local 0`, a symbol with two
     // defining files and a Go package link none.

@@ -137,6 +137,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - An index run stores only the search rows that changed. It used to copy the rows of all files for
   every snapshot. After one edit in Symfony, `frigg index --changed` takes 2.6 seconds instead of
   4.4, and with eight snapshots the database takes 160 MB instead of 1.2 GB.
+- `frigg index` parses files, reads their lines and stores results at the same time. A full index of
+  Kubernetes takes 3.6 seconds instead of 4.3 and 470 MB of memory instead of 590.
 - A server keeps the search rows of unchanged files after an index run. The first `search_hybrid`
   after it takes half the time or less, and the server holds that memory while it is idle.
 - `frigg serve` keeps up with a branch switch that changes thousands of files, and indexes once

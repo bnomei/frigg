@@ -5,19 +5,16 @@ use std::path::Path;
 
 use regex::bytes::{Regex, RegexBuilder};
 
-use crate::indexer::extract_symbols_from_source_with_identity_path;
+use crate::indexer::{SymbolDefinition, extract_symbols_from_source_with_identity_path};
 use crate::languages::SymbolLanguage;
 use crate::storage::{PathAnchorSketchProjection, PathSurfaceTermProjection};
 
 use super::super::overlay_projection::StoredEntrypointSurfaceProjection;
 use super::super::path_witness_projection::StoredPathWitnessProjection;
-use super::builders::{
-    build_path_anchor_sketch_projection_records_for_path,
-    build_path_surface_term_projection_records,
-};
+use super::builders::{line_anchors, surface_terms_of_path};
 use super::normalize::normalize_anchor_sketches_of_one_file;
 
-/// What an index run would store about the content of one file, relations to other files aside.
+/// What an index run stores about the content of one file, relations to other files aside.
 #[derive(Debug)]
 pub(crate) struct FileRows {
     pub(crate) surface_terms: PathSurfaceTermProjection,
@@ -42,7 +39,7 @@ pub(crate) fn file_may_have_terms(
     // The view of a Blade file has a name that follows from its path, with words that are too common
     // for the terms of the path.
     pattern.is_match(path.as_bytes())
-        || terms_of_path(&StoredPathWitnessProjection::from_path(path)).is_some_and(has_word)
+        || has_word(terms_of_path(&StoredPathWitnessProjection::from_path(path)))
         || SymbolLanguage::from_path(&absolute_path).is_some()
             && (words.iter().any(|word| super::ast::is_kind_term(word))
                 || fs::read(&absolute_path).is_ok_and(|source| pattern.is_match(&source)))
@@ -59,13 +56,9 @@ pub(crate) fn words_in_any_case(words: &[&str]) -> Option<Regex> {
         .ok()
 }
 
-fn terms_of_path(path_witness: &StoredPathWitnessProjection) -> Option<PathSurfaceTermProjection> {
+fn terms_of_path(path_witness: &StoredPathWitnessProjection) -> PathSurfaceTermProjection {
     let entrypoint = StoredEntrypointSurfaceProjection::from_path(&path_witness.path);
-    build_path_surface_term_projection_records(
-        std::slice::from_ref(path_witness),
-        entrypoint.as_slice(),
-    )
-    .pop()
+    surface_terms_of_path(path_witness, entrypoint.as_ref())
 }
 
 /// Reads and parses a file on the calling thread.
@@ -76,36 +69,46 @@ pub(crate) fn read_file_rows(
     workspace_root: &Path,
     path: &str,
     scip_anchors: &[PathAnchorSketchProjection],
-) -> Option<FileRows> {
-    let path_witness = StoredPathWitnessProjection::from_path(path);
-    let mut surface_terms = terms_of_path(&path_witness)?;
-    let mut anchors = build_path_anchor_sketch_projection_records_for_path(
-        workspace_root,
-        &path_witness,
-        &surface_terms,
-    )
-    .unwrap_or_default();
-
+) -> FileRows {
     let absolute_path = workspace_root.join(path);
-    if let Some(language) = SymbolLanguage::from_path(&absolute_path)
-        && let Ok(source) = fs::read_to_string(&absolute_path)
-        && let Ok(symbols) = extract_symbols_from_source_with_identity_path(
-            language,
-            &absolute_path,
-            Path::new(path),
-            &source,
-        )
-    {
-        anchors.extend(super::ast::apply_symbol_terms(
-            &symbols,
-            &path_witness,
-            &mut surface_terms,
-        ));
-    }
+    let source = fs::read_to_string(&absolute_path).ok();
+    let symbols = source
+        .as_deref()
+        .zip(SymbolLanguage::from_path(&absolute_path))
+        .and_then(|(source, language)| {
+            extract_symbols_from_source_with_identity_path(
+                language,
+                &absolute_path,
+                Path::new(path),
+                source,
+            )
+            .ok()
+        })
+        .unwrap_or_default();
+    build_file_rows(path, source.as_deref(), &symbols, scip_anchors)
+}
+
+/// Builds the rows of a file. Without `source` they follow from the path alone.
+pub(super) fn build_file_rows(
+    path: &str,
+    source: Option<&str>,
+    symbols: &[SymbolDefinition],
+    scip_anchors: &[PathAnchorSketchProjection],
+) -> FileRows {
+    let path_witness = StoredPathWitnessProjection::from_path(path);
+    let mut surface_terms = terms_of_path(&path_witness);
+    let mut anchors = source
+        .map(|source| line_anchors(&path_witness, &surface_terms, source))
+        .unwrap_or_default();
+    anchors.extend(super::ast::apply_symbol_terms(
+        symbols,
+        &path_witness,
+        &mut surface_terms,
+    ));
     anchors.extend_from_slice(scip_anchors);
     normalize_anchor_sketches_of_one_file(&mut anchors);
-    Some(FileRows {
+    FileRows {
         surface_terms,
         anchors,
-    })
+    }
 }

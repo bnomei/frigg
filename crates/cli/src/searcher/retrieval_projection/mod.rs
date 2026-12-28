@@ -78,9 +78,8 @@ pub(crate) use builders::{
 };
 pub(crate) use bundle::build_retrieval_projection_bundle;
 pub(crate) use file_rows::{FileRows, file_may_have_terms, read_file_rows, words_in_any_case};
-pub(crate) use normalize::{
-    normalize_path_anchor_sketch_projection_records, normalize_path_relation_projection_records,
-};
+use normalize::normalize_path_anchor_sketch_projection_records;
+pub(crate) use normalize::normalize_path_relation_projection_records;
 pub(crate) use scip::{
     augment_path_relation_projection_records_with_scip_evidence, current_scip_key,
     scip_anchors_by_path,

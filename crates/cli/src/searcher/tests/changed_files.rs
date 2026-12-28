@@ -354,8 +354,8 @@ fn reading_one_file_gives_the_rows_that_an_index_run_stores() -> FriggResult<()>
         .filter(|path| !path.starts_with(".frigg/"))
         .collect::<Vec<_>>();
 
-    let (stored, _) =
-        build_retrieval_projection_bundle("repo-001", &root, &paths, &Default::default())?;
+    let stored =
+        build_retrieval_projection_bundle("repo-001", &root, &paths, &Default::default(), |_| ())?;
     let scip_anchors = scip_anchors_by_path("repo-001", &root, paths.iter().map(String::as_str));
     assert!(
         stored
@@ -365,7 +365,7 @@ fn reading_one_file_gives_the_rows_that_an_index_run_stores() -> FriggResult<()>
     );
     for path in &paths {
         let of_scip = scip_anchors.get(path).map_or(&[][..], Vec::as_slice);
-        let read = read_file_rows(&root, path, of_scip).expect("every path has rows");
+        let read = read_file_rows(&root, path, of_scip);
         let terms = stored
             .path_surface_terms
             .iter()

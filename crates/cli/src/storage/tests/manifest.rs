@@ -2,8 +2,8 @@
 
 use super::support::*;
 use crate::context_efficiency::clear_manifest_metadata_cache_for_tests;
-use crate::storage::ProjectionRows;
-use std::collections::BTreeMap;
+use crate::storage::{ProjectionRows, SourceFactsRecord};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
@@ -909,5 +909,56 @@ fn snapshots_share_projection_blocks_until_the_last_one_is_deleted() -> FriggRes
     assert_eq!(blocks()?, 0);
 
     cleanup_db(&db_path);
+    Ok(())
+}
+
+#[test]
+fn parse_results_can_be_read_while_an_index_run_stores_the_rest() -> FriggResult<()> {
+    let db_path = temp_db_path("source-facts-batches");
+    let storage = Storage::new(&db_path);
+    storage.initialize()?;
+    let record = |path: &str, content_key: &str| SourceFactsRecord {
+        path: path.to_owned(),
+        content_key: content_key.to_owned(),
+        facts: Vec::new(),
+    };
+    let stored = || -> FriggResult<Vec<(String, String)>> {
+        let mut rows = Storage::new(&db_path)
+            .open_session()?
+            .load_source_facts("repo-001", |_| true)?
+            .into_iter()
+            .map(|row| (row.path, row.content_key))
+            .collect::<Vec<_>>();
+        rows.sort();
+        Ok(rows)
+    };
+    let expect_rows = |step: &str, expected: &[(&str, &str)]| {
+        let expected = expected
+            .iter()
+            .map(|(path, key)| ((*path).to_owned(), (*key).to_owned()))
+            .collect::<Vec<_>>();
+        assert_eq!(stored().expect("read stored facts"), expected, "{step}");
+    };
+
+    let mut session = storage.open_session()?;
+    session.upsert_repository("repo-001", Path::new("/repo"), "repo")?;
+    let first_run = ["a.rs", "b.rs", "removed.rs"].map(|path| record(path, "old"));
+    session.update_source_facts("repo-001", HashSet::new(), [first_run.to_vec()])?;
+
+    let old_rows = [("a.rs", "old"), ("b.rs", "old"), ("removed.rs", "old")];
+    let after_first_batch = [("a.rs", "new"), ("b.rs", "old"), ("removed.rs", "old")];
+    let batches = ["a.rs", "b.rs"].into_iter().map(|path| {
+        // The run asks for a batch once the one before it is stored.
+        match path {
+            "a.rs" => expect_rows("before the first batch", &old_rows),
+            _ => expect_rows("after the first batch", &after_first_batch),
+        }
+        vec![record(path, "new")]
+    });
+    let outdated = first_run.iter().map(|row| row.path.clone()).collect();
+    session.update_source_facts("repo-001", outdated, batches)?;
+    expect_rows("after the run", &[("a.rs", "new"), ("b.rs", "new")]);
+
+    let _ = fs::remove_file(&db_path);
     Ok(())
 }

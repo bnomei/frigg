@@ -3,7 +3,6 @@
 //! They come from the cache or from SQLite. When the snapshot has none, they are built from the
 //! files, which is not cached.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::{FamilyCache, ProjectionStoreService};
@@ -160,8 +159,8 @@ impl ProjectionStoreService {
                 let source_paths = repository
                     .candidates
                     .iter()
-                    .map(|candidate| repository.root.join(&candidate.relative_path))
-                    .collect::<Vec<PathBuf>>();
+                    .map(|candidate| candidate.relative_path.clone())
+                    .collect::<Vec<_>>();
                 augment_path_relation_projection_records_with_ast_relation_evidence(
                     &repository.root,
                     &source_paths,

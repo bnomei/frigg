@@ -58,7 +58,7 @@ pub(crate) struct ChangedFiles {
     root: PathBuf,
     changes: FileChanges,
     /// Rows of each changed file, once a question needed them.
-    files: BTreeMap<String, OnceLock<Option<FileRows>>>,
+    files: BTreeMap<String, OnceLock<FileRows>>,
     scip_anchors: OnceLock<BTreeMap<String, Vec<PathAnchorSketchProjection>>>,
     links: OnceLock<Option<FileLinks>>,
 }
@@ -137,7 +137,7 @@ impl ChangedFiles {
         others.into_iter().map(|(path, _)| path.clone()).collect()
     }
 
-    fn read_files(&self, files: Vec<(&String, &OnceLock<Option<FileRows>>)>) {
+    fn read_files(&self, files: Vec<(&String, &OnceLock<FileRows>)>) {
         let mut large = Vec::new();
         let mut others = Vec::new();
         for (path, rows) in files {
@@ -193,13 +193,12 @@ impl ChangedFiles {
         self.files.keys().map(String::as_str)
     }
 
-    fn read<'a>(&self, path: &str, rows: &'a OnceLock<Option<FileRows>>) -> Option<&'a FileRows> {
+    fn read<'a>(&self, path: &str, rows: &'a OnceLock<FileRows>) -> &'a FileRows {
         rows.get_or_init(|| {
             let scip_anchors = self.scip_anchors().get(path);
             let scip_anchors = scip_anchors.map_or(&[][..], Vec::as_slice);
             read_file_rows(&self.root, path, scip_anchors)
         })
-        .as_ref()
     }
 
     fn scip_anchors(&self) -> &BTreeMap<String, Vec<PathAnchorSketchProjection>> {
@@ -288,7 +287,7 @@ impl<T: FileRow> RowsByPath<T> {
     /// Reads a changed file on first use.
     pub(in crate::searcher) fn get(&self, path: &str) -> Option<&T> {
         match self.changed.files.get(path) {
-            Some(rows) => self.changed.read(path, rows).map(self.row_of_file),
+            Some(rows) => Some((self.row_of_file)(self.changed.read(path, rows))),
             None => self.stored.of_file(path),
         }
     }

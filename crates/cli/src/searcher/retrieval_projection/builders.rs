@@ -252,45 +252,53 @@ pub(crate) fn build_path_surface_term_projection_records(
         .iter()
         .map(|projection| (projection.path.as_str(), projection))
         .collect::<BTreeMap<_, _>>();
-    let mut rows = Vec::new();
-
-    for projection in path_witness {
-        let mut term_weights = BTreeMap::<String, u16>::new();
-        for term in &projection.path_terms {
-            push_weighted_term(&mut term_weights, term, 3);
-        }
-        if !projection.file_stem.is_empty() {
-            push_weighted_term(&mut term_weights, &projection.file_stem, 4);
-        }
-        for alias in family_aliases(projection) {
-            push_weighted_term(&mut term_weights, alias, 2);
-        }
-        if let Some(entrypoint) = entrypoint_by_path.get(projection.path.as_str()) {
-            for term in &entrypoint.surface_terms {
-                push_weighted_term(&mut term_weights, term, 3);
-            }
-        }
-
-        while term_weights.len() > MAX_SURFACE_TERMS_PER_PATH {
-            let Some(weakest_key) = term_weights
-                .iter()
-                .min_by(|left, right| left.1.cmp(right.1).then_with(|| right.0.cmp(left.0)))
-                .map(|(term, _)| term.clone())
-            else {
-                break;
-            };
-            term_weights.remove(&weakest_key);
-        }
-
-        rows.push(PathSurfaceTermProjection {
-            path: projection.path.clone(),
-            exact_terms: term_weights.keys().cloned().collect(),
-            term_weights,
-        });
-    }
-
+    let mut rows = path_witness
+        .iter()
+        .map(|projection| {
+            let entrypoint = entrypoint_by_path.get(projection.path.as_str()).copied();
+            surface_terms_of_path(projection, entrypoint)
+        })
+        .collect::<Vec<_>>();
     rows.sort_by(|left, right| left.path.cmp(&right.path));
     rows
+}
+
+pub(super) fn surface_terms_of_path(
+    projection: &StoredPathWitnessProjection,
+    entrypoint: Option<&StoredEntrypointSurfaceProjection>,
+) -> PathSurfaceTermProjection {
+    let mut term_weights = BTreeMap::<String, u16>::new();
+    for term in &projection.path_terms {
+        push_weighted_term(&mut term_weights, term, 3);
+    }
+    if !projection.file_stem.is_empty() {
+        push_weighted_term(&mut term_weights, &projection.file_stem, 4);
+    }
+    for alias in family_aliases(projection) {
+        push_weighted_term(&mut term_weights, alias, 2);
+    }
+    if let Some(entrypoint) = entrypoint {
+        for term in &entrypoint.surface_terms {
+            push_weighted_term(&mut term_weights, term, 3);
+        }
+    }
+
+    while term_weights.len() > MAX_SURFACE_TERMS_PER_PATH {
+        let Some(weakest_key) = term_weights
+            .iter()
+            .min_by(|left, right| left.1.cmp(right.1).then_with(|| right.0.cmp(left.0)))
+            .map(|(term, _)| term.clone())
+        else {
+            break;
+        };
+        term_weights.remove(&weakest_key);
+    }
+
+    PathSurfaceTermProjection {
+        path: projection.path.clone(),
+        exact_terms: term_weights.keys().cloned().collect(),
+        term_weights,
+    }
 }
 
 pub(crate) fn build_path_anchor_sketch_projection_records(
@@ -306,11 +314,8 @@ pub(crate) fn build_path_anchor_sketch_projection_records(
         .par_iter()
         .filter_map(|projection| {
             let surface_terms = surface_terms_by_path.get(projection.path.as_str())?;
-            build_path_anchor_sketch_projection_records_for_path(
-                workspace_root,
-                projection,
-                surface_terms,
-            )
+            let source = fs::read_to_string(workspace_root.join(&projection.path)).ok()?;
+            Some(line_anchors(projection, surface_terms, &source))
         })
         .flatten()
         .collect::<Vec<_>>();
@@ -323,38 +328,33 @@ pub(crate) fn build_path_anchor_sketch_projection_records(
     rows
 }
 
-pub(super) fn build_path_anchor_sketch_projection_records_for_path(
-    workspace_root: &Path,
+/// The lines of a file that contain most of its terms.
+pub(super) fn line_anchors(
     projection: &StoredPathWitnessProjection,
     surface_terms: &PathSurfaceTermProjection,
-) -> Option<Vec<PathAnchorSketchProjection>> {
-    let file_path = workspace_root.join(&projection.path);
-    let Ok(contents) = fs::read_to_string(&file_path) else {
-        return None;
-    };
-    let contents = super::super::content_scrub::scrub_search_content(&projection.path, &contents);
+    source: &str,
+) -> Vec<PathAnchorSketchProjection> {
+    let contents = super::super::content_scrub::scrub_search_content(&projection.path, source);
     let strongest = strongest_lines(&contents, &surface_terms.exact_terms, &projection.file_stem);
 
-    Some(
-        strongest
-            .into_iter()
-            .enumerate()
-            .map(|(anchor_rank, (Reverse(score_hint), start, trimmed))| {
-                let lines_before = memchr::memchr_iter(b'\n', &contents.as_bytes()[..start]);
-                PathAnchorSketchProjection {
-                    path: projection.path.clone(),
-                    anchor_rank,
-                    line: lines_before.count() + 1,
-                    anchor_kind: "line_excerpt".to_owned(),
-                    excerpt: trim_excerpt(trimmed),
-                    terms: terms_in_line(&surface_terms.exact_terms, &trimmed.to_ascii_lowercase())
-                        .cloned()
-                        .collect(),
-                    score_hint,
-                }
-            })
-            .collect(),
-    )
+    strongest
+        .into_iter()
+        .enumerate()
+        .map(|(anchor_rank, (Reverse(score_hint), start, trimmed))| {
+            let lines_before = memchr::memchr_iter(b'\n', &contents.as_bytes()[..start]);
+            PathAnchorSketchProjection {
+                path: projection.path.clone(),
+                anchor_rank,
+                line: lines_before.count() + 1,
+                anchor_kind: "line_excerpt".to_owned(),
+                excerpt: trim_excerpt(trimmed),
+                terms: terms_in_line(&surface_terms.exact_terms, &trimmed.to_ascii_lowercase())
+                    .cloned()
+                    .collect(),
+                score_hint,
+            }
+        })
+        .collect()
 }
 
 /// The lines with the best scores, best first and then in the order of the file, as score, offset and

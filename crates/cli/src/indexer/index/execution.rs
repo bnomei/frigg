@@ -3,9 +3,9 @@
 //! Runs manifest snapshot writes, projection bundle rebuilds, and semantic refresh in a fixed
 //! phase order with rollback hooks so partial failures leave stored snapshots consistent.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, mpsc};
 use std::time::Instant;
 
 use crate::domain::{FriggError, FriggResult};
@@ -26,6 +26,9 @@ use super::plan::{
     ManifestSnapshotPlan, SemanticRefreshMode,
 };
 use super::semantic::execute_semantic_refresh_plan;
+
+/// Batches of parsed files that wait for SQLite before parsing waits for it.
+const PARSED_BATCHES_IN_QUEUE: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum IndexExecutionPhase {
@@ -438,23 +441,37 @@ fn build_snapshot_projections(
         .map(|(path, file)| (path.as_str(), source_facts_key(&file.hash_blake3_hex)))
         .collect::<HashMap<_, _>>();
     let mut unchanged_facts = HashMap::new();
-    let mut outdated_paths = Vec::new();
+    let mut outdated_paths = HashSet::new();
     for record in storage_session.load_source_facts(repository_id, |_| true)? {
         if reuse_facts && content_keys.get(record.path.as_str()) == Some(&record.content_key) {
             unchanged_facts.insert(record.path, record.facts);
         } else {
-            outdated_paths.push(record.path);
+            outdated_paths.insert(record.path);
         }
     }
 
-    let (bundle, parsed_facts) = build_retrieval_projection_bundle(
-        repository_id,
-        workspace_root,
-        &manifest_paths,
-        &unchanged_facts,
-    )?;
-    storage_session.update_source_facts(repository_id, &outdated_paths, &parsed_facts)?;
-    Ok(bundle)
+    // SQLite writes with one thread, so it starts while the other threads still parse.
+    let (parsed, to_store) = mpsc::sync_channel(PARSED_BATCHES_IN_QUEUE);
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(move || {
+            storage_session.update_source_facts(repository_id, outdated_paths, to_store)
+        });
+        let bundle = build_retrieval_projection_bundle(
+            repository_id,
+            workspace_root,
+            &manifest_paths,
+            &unchanged_facts,
+            // Sending fails once writing has failed, and that error is returned below.
+            |facts| _ = parsed.send(facts),
+        );
+        drop(parsed);
+        let stored = writer
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        let bundle = bundle?;
+        stored?;
+        Ok(bundle)
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

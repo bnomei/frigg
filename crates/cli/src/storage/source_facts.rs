@@ -3,6 +3,8 @@
 //! A row belongs to a path and carries the key of the content and extractor that produced it, so
 //! readers compare that key with the current file and never depend on which snapshot wrote the row.
 
+use std::collections::HashSet;
+
 use rusqlite::OptionalExtension;
 
 use super::*;
@@ -85,44 +87,56 @@ impl StorageSession {
             })
     }
 
-    /// Removes the facts of `outdated_paths`, then stores `records`, in one transaction.
+    /// Stores each of `batches` when it comes in, then removes the facts of those `outdated_paths`
+    /// that got no new ones.
+    ///
+    /// Every row is right on its own, so other connections can use a batch at once, and a run that
+    /// is stopped keeps what it has stored.
     pub(crate) fn update_source_facts(
         &mut self,
         repository_id: &str,
-        outdated_paths: &[String],
-        records: &[SourceFactsRecord],
+        mut outdated_paths: HashSet<String>,
+        batches: impl IntoIterator<Item = Vec<SourceFactsRecord>>,
     ) -> FriggResult<()> {
-        if outdated_paths.is_empty() && records.is_empty() {
-            return Ok(());
-        }
         let failed = |err: rusqlite::Error| {
             FriggError::Internal(format!(
                 "failed to update source facts for repository '{repository_id}': {err}"
             ))
         };
+        for batch in batches {
+            let tx = self.conn.transaction().map_err(failed)?;
+            {
+                let mut insert = tx
+                    .prepare(
+                        "INSERT OR REPLACE INTO source_facts
+                           (repository_id, path, content_key, facts)
+                         VALUES (?1, ?2, ?3, ?4)",
+                    )
+                    .map_err(failed)?;
+                for record in &batch {
+                    insert
+                        .execute((
+                            repository_id,
+                            &record.path,
+                            &record.content_key,
+                            &record.facts,
+                        ))
+                        .map_err(failed)?;
+                    outdated_paths.remove(&record.path);
+                }
+            }
+            tx.commit().map_err(failed)?;
+        }
+        if outdated_paths.is_empty() {
+            return Ok(());
+        }
         let tx = self.conn.transaction().map_err(failed)?;
         {
             let mut delete = tx
                 .prepare("DELETE FROM source_facts WHERE repository_id = ?1 AND path = ?2")
                 .map_err(failed)?;
-            for path in outdated_paths {
+            for path in &outdated_paths {
                 delete.execute((repository_id, path)).map_err(failed)?;
-            }
-            let mut insert = tx
-                .prepare(
-                    "INSERT OR REPLACE INTO source_facts (repository_id, path, content_key, facts)
-                     VALUES (?1, ?2, ?3, ?4)",
-                )
-                .map_err(failed)?;
-            for record in records {
-                insert
-                    .execute((
-                        repository_id,
-                        &record.path,
-                        &record.content_key,
-                        &record.facts,
-                    ))
-                    .map_err(failed)?;
             }
         }
         tx.commit().map_err(failed)
