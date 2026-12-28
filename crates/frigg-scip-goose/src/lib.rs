@@ -21,7 +21,7 @@ mod scopes;
 mod syntax;
 mod types;
 
-use frigg_scip::{Budget, Language, Role, Source, Symbols, View, Writer};
+use frigg_scip::{Budget, Guess, Language, Role, Source, Symbols, View, Writer};
 
 use facts::Facts;
 use project::{Answer, Project, Question};
@@ -48,7 +48,7 @@ impl Language for Goose {
     }
 
     /// In eight repositories 293 of 347 such places mean the symbol.
-    fn can_guess(&self, _name: &str, _before: &str) -> bool {
+    fn can_guess(&self, _guess: &Guess<'_>) -> bool {
         true
     }
 

@@ -71,7 +71,7 @@ use std::hash::Hash;
 
 pub use budget::Budget;
 pub use document::{
-    Declaration, Definition, Document, Occurrence, Place, SymbolKind, Target, Writer,
+    Declaration, Definition, Document, Guess, Occurrence, Place, SymbolKind, Target, Writer,
 };
 pub use state::{File, Summary, update, version};
 pub use stored::{In, Mixer, Name, Out, Stored, Written};
@@ -117,11 +117,11 @@ pub trait Language: Sync + Sized {
 
     /// Whether an open place most likely means the only symbol of the project that has its name, if
     /// their files have to do with each other. Frigg then lists the place among the references of
-    /// the symbol, as a guess. `before` is the line up to the name.
+    /// the symbol, as a guess.
     ///
     /// Measure this first. In Python, Lua and Goose three of four such places or more are right, but
     /// in Rust most of them mean something from outside of the project.
-    fn can_guess(&self, _name: &str, _before: &str) -> bool {
+    fn can_guess(&self, _guess: &Guess<'_>) -> bool {
         false
     }
 

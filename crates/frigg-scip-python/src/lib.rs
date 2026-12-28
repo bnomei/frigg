@@ -29,7 +29,7 @@ mod syntax;
 mod types;
 mod view;
 
-use frigg_scip::{Budget, Language, Role, Source, Symbols, View, Writer};
+use frigg_scip::{Budget, Guess, Language, Role, Source, Symbols, View, Writer};
 
 /// Python, as [`frigg_scip::update`] needs it.
 #[derive(Debug, Clone, Copy, Default)]
@@ -106,9 +106,13 @@ impl Language for Python {
         LIBRARY
     }
 
-    fn can_guess(&self, name: &str, before: &str) -> bool {
+    fn can_guess(&self, guess: &Guess<'_>) -> bool {
+        let before = guess.before;
         let is_attribute = before.ends_with('.') && !before.trim_start().starts_with("from ");
-        is_attribute && !COMMON_ATTRIBUTES.split(' ').any(|common| common == name)
+        is_attribute
+            && !COMMON_ATTRIBUTES
+                .split(' ')
+                .any(|common| common == guess.name)
     }
 
     fn declare(&self, path: &str, text: &str, budget: &Budget) -> Option<code::FileCode> {

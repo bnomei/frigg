@@ -14,7 +14,7 @@ use std::iter::repeat;
 use std::path::Path;
 use std::sync::Arc;
 
-use frigg_scip::{File, OPEN_PREFIX, Role, SYMBOL_PREFIX, Summary};
+use frigg_scip::{File, Guess, OPEN_PREFIX, Role, SYMBOL_PREFIX, Summary};
 use rayon::ThreadPoolBuilder;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -84,7 +84,7 @@ impl Resolver for Blood {
 
     /// Open names hid none of the 9,098 references that Blood's language server knows in three
     /// projects, so a guess could only be wrong.
-    fn can_guess(&self, _name: &str, _before: &str) -> bool {
+    fn can_guess(&self, _guess: &Guess<'_>) -> bool {
         false
     }
 

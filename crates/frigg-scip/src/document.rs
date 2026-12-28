@@ -84,6 +84,18 @@ pub enum SymbolKind {
     TypeParameter,
 }
 
+/// An open place, and the only symbol of the project that has its name.
+#[derive(Debug, Clone, Copy)]
+pub struct Guess<'g> {
+    /// The symbol as documents have it. Its end says what it is, see [`Suffix`](crate::Suffix).
+    pub symbol: &'g str,
+    pub name: &'g str,
+    /// The line of the place: what comes first, the place itself, and the rest.
+    pub before: &'g str,
+    pub written: &'g str,
+    pub after: &'g str,
+}
+
 /// What a name refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Target {

@@ -7,7 +7,7 @@
 
 use std::io;
 
-use frigg_scip::{Document, Language, Role, SYMBOL_PREFIX, Summary, SymbolKind};
+use frigg_scip::{Document, Guess, Language, Role, SYMBOL_PREFIX, Summary, SymbolKind};
 
 use super::SymbolLanguage;
 use crate::graph::scip::{
@@ -51,7 +51,7 @@ pub(crate) trait Resolver: Sync {
     /// The symbol of all places where a name is left open.
     fn open_symbol(&self, name: &str) -> String;
     /// See [`Language::can_guess`].
-    fn can_guess(&self, name: &str, before: &str) -> bool;
+    fn can_guess(&self, guess: &Guess<'_>) -> bool;
     /// Does what [`frigg_scip::update`] does, with documents as a SCIP file has them.
     fn update(
         &self,
@@ -80,8 +80,8 @@ impl<L: Language> Resolver for L {
         frigg_scip::open_symbol(self, name)
     }
 
-    fn can_guess(&self, name: &str, before: &str) -> bool {
-        Language::can_guess(self, name, before)
+    fn can_guess(&self, guess: &Guess<'_>) -> bool {
+        Language::can_guess(self, guess)
     }
 
     fn update(

@@ -28,7 +28,7 @@ mod world;
 
 use std::sync::Arc;
 
-use frigg_scip::{Budget, Language, Name, Role, Source, Symbols, View, Writer, stored};
+use frigg_scip::{Budget, Guess, Language, Name, Role, Source, Symbols, View, Writer, stored};
 
 use facts::Facts;
 use links::Links;
@@ -67,8 +67,8 @@ impl Language for Lua {
         is_manifest.then_some(Role::Manifest)
     }
 
-    fn can_guess(&self, name: &str, _before: &str) -> bool {
-        !library::tables().any(|(_, names)| names.contains(&name))
+    fn can_guess(&self, guess: &Guess<'_>) -> bool {
+        !library::tables().any(|(_, names)| names.contains(&guess.name))
     }
 
     fn declare(&self, path: &str, text: &str, budget: &Budget) -> Option<Facts> {

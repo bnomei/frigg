@@ -3,6 +3,8 @@
 //! Selects precise-graph symbol coverage when SCIP artifacts are fresh; falls back to heuristic
 //! corpora when precise partial coverage applies.
 
+use frigg_scip::Guess;
+
 use super::*;
 use crate::graph::{PreciseRange, is_symbol_of_own_index};
 use crate::languages::{lua_is_called, resolver_of_symbol};
@@ -1273,11 +1275,29 @@ impl FriggMcpServer {
         let mut sources = OccurrenceSources::default();
         let mut places = graph.open_places_near(repository_id, target);
         places.retain(|place| {
-            let before = sources.of(root, place).and_then(|source| {
-                let line = source.line(place.range.start_line.saturating_sub(1))?;
-                line.get(..place.range.start_column.saturating_sub(1))
+            let PreciseRange {
+                start_line,
+                start_column,
+                end_line,
+                end_column,
+            } = place.range;
+            let line = sources.of(root, place).filter(|_| start_line == end_line);
+            let line = line.and_then(|source| source.line(start_line.saturating_sub(1)));
+            let (start, end) = (start_column.saturating_sub(1), end_column.saturating_sub(1));
+            let parts = line.and_then(|line| {
+                let (before, rest) = line.split_at_checked(start)?;
+                let (written, after) = rest.split_at_checked(end.checked_sub(start)?)?;
+                Some((before, written, after))
             });
-            before.is_some_and(|before| resolver.can_guess(&target.display_name, before))
+            parts.is_some_and(|(before, written, after)| {
+                resolver.can_guess(&Guess {
+                    symbol: &target.symbol,
+                    name: &target.display_name,
+                    before,
+                    written,
+                    after,
+                })
+            })
         });
         places
     }
