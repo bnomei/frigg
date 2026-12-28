@@ -455,16 +455,17 @@ impl ProjectionStoreService {
             let Some(snapshot_id) = repository.snapshot_id.as_deref() else {
                 continue;
             };
-            let found_paths = found_files
+            // Each found file with the families that its relations add.
+            let mut found_paths = found_files
                 .iter()
                 .filter(|document| document.repository_id == repository.repository_id)
-                .map(|document| document.path.as_str())
-                .collect::<HashSet<_>>();
+                .map(|document| (document.path.as_str(), 0))
+                .collect::<HashMap<_, _>>();
             let Some(rows) = self.subtree_coverage(repository, snapshot_id) else {
                 continue;
             };
             for row in rows.iter() {
-                if !found_paths.contains(row.exemplar_path.as_str()) {
+                if !found_paths.contains_key(row.exemplar_path.as_str()) {
                     continue;
                 }
                 let Some(family) = generic_surface_family_from_name(&row.family) else {
@@ -487,19 +488,21 @@ impl ProjectionStoreService {
                         (&row.src_path, row.dst_family_bits),
                         (&row.dst_path, row.src_family_bits),
                     ] {
-                        if !found_paths.contains(path.as_str()) {
-                            continue;
-                        }
-                        let Some(subtree_root) = coverage_subtree_root(path) else {
-                            continue;
-                        };
-                        for family in generic_surface_families_from_bits(other_family_bits) {
-                            hints
-                                .entry((repository.repository_id.clone(), path.clone()))
-                                .or_default()
-                                .push((family, subtree_root.clone()));
+                        if let Some(family_bits) = found_paths.get_mut(path.as_str()) {
+                            *family_bits |= other_family_bits;
                         }
                     }
+                }
+            }
+            for (path, family_bits) in found_paths {
+                let Some(subtree_root) = coverage_subtree_root(path) else {
+                    continue;
+                };
+                for family in generic_surface_families_from_bits(family_bits) {
+                    hints
+                        .entry((repository.repository_id.clone(), path.to_owned()))
+                        .or_default()
+                        .push((family, subtree_root.clone()));
                 }
             }
         }
