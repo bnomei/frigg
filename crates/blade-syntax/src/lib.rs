@@ -15,7 +15,7 @@ use std::ops::Range;
 /// After this many argument lists without an end, later ones may only be [`SHORT_ARGUMENTS`] long.
 /// Without it, a file of `@if(@if(@if(` would be read to its end once per directive.
 const MAX_UNCLOSED_ARGUMENTS: usize = 64;
-const SHORT_ARGUMENTS: usize = 4096;
+const SHORT_ARGUMENTS: usize = 512;
 
 /// Every node type a tree can have, so a query can name an unknown one instead of finding nothing.
 pub const NAMED_KINDS: &[&str] = &[
@@ -598,6 +598,7 @@ impl Lexer<'_> {
         };
         let mut depth = 0;
         let mut at = open;
+        let mut units = PhpUnits::default();
         while at < end {
             match self.bytes[at] {
                 b'(' => depth += 1,
@@ -609,7 +610,7 @@ impl Lexer<'_> {
                 }
                 _ => {}
             }
-            at = after_php_unit(&self.bytes[..end], at);
+            at = units.after(&self.bytes[..end], at);
         }
         self.unclosed_arguments.set(unclosed + 1);
         None
@@ -946,43 +947,58 @@ fn section_has_content(source: &str, directive: &Directive) -> bool {
         .is_some_and(|arguments| split_arguments(source, arguments).len() > 1)
 }
 
-/// Position after the PHP string, the PHP comment or the single byte at `at`. Parentheses, commas
-/// and quotes inside strings and comments mean nothing.
-fn after_php_unit(bytes: &[u8], at: usize) -> usize {
-    let rest = &bytes[at..];
-    let length = match rest[0] {
-        quote @ (b'\'' | b'"') => {
-            let mut length = 1;
-            while length < rest.len() && rest[length] != quote {
-                length += if rest[length] == b'\\' { 2 } else { 1 };
-            }
-            length + 1
-        }
-        b'#' => line_comment(rest),
-        b'/' if rest.starts_with(b"//") => line_comment(rest),
-        b'/' if rest.starts_with(b"/*") => rest[2..]
-            .windows(2)
-            .position(|pair| pair == b"*/")
-            .map_or(rest.len(), |end| end + 4),
-        _ => 1,
-    };
-    at + length
+/// Goes through PHP code. Parentheses, commas and quotes inside strings and comments mean nothing.
+#[derive(Default)]
+struct PhpUnits {
+    /// No comment up to the end of a line begins before this position.
+    no_comment_before: usize,
 }
 
-/// Length of a comment up to the end of its line. A line that closes a parenthesis it did not open
-/// is no comment: in `@color(#fff)` and `@link(//host)` the directive ends there.
-fn line_comment(rest: &[u8]) -> usize {
-    let mut depth = 0;
-    for (length, byte) in rest.iter().enumerate() {
-        match byte {
-            b'\n' => return length,
-            b'(' => depth += 1,
-            b')' if depth == 0 => return 1,
-            b')' => depth -= 1,
-            _ => {}
-        }
+impl PhpUnits {
+    /// Position after the PHP string, the PHP comment or the single byte at `at`.
+    fn after(&mut self, bytes: &[u8], at: usize) -> usize {
+        let rest = &bytes[at..];
+        let length = match rest[0] {
+            quote @ (b'\'' | b'"') => {
+                let mut length = 1;
+                while length < rest.len() && rest[length] != quote {
+                    length += if rest[length] == b'\\' { 2 } else { 1 };
+                }
+                length + 1
+            }
+            b'#' => self.line_comment(rest, at),
+            b'/' if rest.starts_with(b"//") => self.line_comment(rest, at),
+            b'/' if rest.starts_with(b"/*") => rest[2..]
+                .windows(2)
+                .position(|pair| pair == b"*/")
+                .map_or(rest.len(), |end| end + 4),
+            _ => 1,
+        };
+        at + length
     }
-    rest.len()
+
+    /// Length of a comment up to the end of its line. A line that closes a parenthesis it did not
+    /// open is no comment: in `@color(#fff)` and `@link(//host)` the directive ends there.
+    fn line_comment(&mut self, rest: &[u8], at: usize) -> usize {
+        if at < self.no_comment_before {
+            return 1;
+        }
+        let mut depth = 0;
+        for (length, byte) in rest.iter().enumerate() {
+            match byte {
+                b'\n' => return length,
+                b'(' => depth += 1,
+                b')' if depth == 0 => {
+                    // It is also one that a later part of the line did not open.
+                    self.no_comment_before = at + length;
+                    return 1;
+                }
+                b')' => depth -= 1,
+                _ => {}
+            }
+        }
+        rest.len()
+    }
 }
 
 /// Splits `(a, b)` at its outer commas.
@@ -990,6 +1006,7 @@ fn split_arguments(source: &str, arguments: &Range<usize>) -> Vec<Range<usize>> 
     let bytes = source.as_bytes();
     let mut parts = Vec::new();
     let (mut start, mut at, mut depth) = (arguments.start + 1, arguments.start + 1, 0);
+    let mut units = PhpUnits::default();
     while at < arguments.end - 1 {
         match bytes[at] {
             b'(' | b'[' | b'{' => depth += 1,
@@ -1000,7 +1017,7 @@ fn split_arguments(source: &str, arguments: &Range<usize>) -> Vec<Range<usize>> 
             }
             _ => {}
         }
-        at = after_php_unit(bytes, at);
+        at = units.after(bytes, at);
     }
     parts.push(start..arguments.end - 1);
     parts
@@ -1468,10 +1485,10 @@ mod tests {
     #[test]
     fn php_comments_in_arguments_do_not_open_strings_or_parentheses() {
         assert_eq!(
-            outline("@props(['a', // Don't (\n /* ) */ 'b'])@color(#fff)"),
+            outline("@props(['a', // Don't (\n /* ) */ 'b'])@color(#fff // #(#)#)"),
             concat!(
                 r#"(document (directive "@props") (parameter "['a', // Don't (\n /* ) */ 'b']") "#,
-                r##"(directive "@color") (parameter "#fff"))"##
+                r##"(directive "@color") (parameter "#fff // #(#)#"))"##
             )
         );
     }
