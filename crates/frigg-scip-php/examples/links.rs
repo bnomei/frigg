@@ -45,7 +45,11 @@ fn main() {
         .and_then(|path| std::fs::read(path).ok());
     let read = |path: &str| {
         let bytes = std::fs::read(format!("{root}/{path}")).ok()?;
-        String::from_utf8(bytes).ok()
+        // As Frigg reads them, but for files that are only partly UTF-8.
+        Some(
+            String::from_utf8(bytes)
+                .unwrap_or_else(|error| error.into_bytes().into_iter().map(char::from).collect()),
+        )
     };
     let encode = |document: Document| {
         let mut text = String::new();

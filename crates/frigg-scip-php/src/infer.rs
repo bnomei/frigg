@@ -28,6 +28,8 @@ pub(crate) struct Targets<'v> {
     pub is_open: bool,
     /// Whether the code names the class, so that it cannot be one below it.
     pub is_exact: bool,
+    /// How many classes outside of the project can have the member.
+    outside: usize,
     /// Whether the search ended early, so that nothing is certain.
     is_cut: bool,
 }
@@ -128,8 +130,9 @@ impl<'v, 'c> Infer<'v, 'c> {
             Ty::Class((class, arguments)) => {
                 let instance = match self.view.instance(*class, arguments) {
                     Choice::One(instance) => instance,
-                    Choice::Unclear | Choice::Nothing => {
+                    choice @ (Choice::Unclear | Choice::Nothing) => {
                         targets.is_open = true;
+                        targets.outside += usize::from(matches!(choice, Choice::Nothing));
                         return;
                     }
                 };
@@ -148,7 +151,27 @@ impl<'v, 'c> Infer<'v, 'c> {
             }
             Ty::Callable(..) => inner(&Ty::of_php("closure"), targets),
             Ty::Union(parts) => {
-                parts.iter().for_each(|part| inner(part, targets));
+                let mut own = Vec::with_capacity(parts.len());
+                for part in parts {
+                    let (start, outside) = (targets.found.len(), targets.outside);
+                    inner(part, targets);
+                    let end = targets.found.len();
+                    own.push((start..end, end > start || targets.outside > outside));
+                }
+                // `$value instanceof Child` says nothing any more where the check is over.
+                for (at, (members, _)) in own.iter().enumerate().rev() {
+                    let is_covered = |other: usize| {
+                        let (part, other_part) = (&parts[at], &parts[other]);
+                        own[other].1
+                            && self.has_all_of(other_part, part)
+                            && (other < at || !self.has_all_of(part, other_part))
+                    };
+                    if !members.is_empty()
+                        && (0..own.len()).any(|other| other != at && is_covered(other))
+                    {
+                        targets.found.drain(members.clone());
+                    }
+                }
                 self.keep(&mut targets.found, |one, other| self.is_a(one, other));
             }
             Ty::Intersection(parts) => {
@@ -158,6 +181,7 @@ impl<'v, 'c> Infer<'v, 'c> {
                 self.keep(&mut own.found, |one, other| self.is_a(other, one));
                 targets.is_open |= own.is_open && own.found.is_empty();
                 targets.is_cut |= own.is_cut;
+                targets.outside += own.outside;
                 targets.found.append(&mut own.found);
             }
             Ty::Parameter((scope, name)) => {
@@ -180,6 +204,21 @@ impl<'v, 'c> Infer<'v, 'c> {
             | Ty::Shape(_)
             | Ty::ClassName(_) => {}
         }
+    }
+
+    /// Whether every object of another type has this type too.
+    fn has_all_of(&self, ty: &Ty, other: &Ty) -> bool {
+        self.view.budget.spend(1)
+            && match (ty, other) {
+                (Ty::Intersection(parts), other) => {
+                    parts.iter().all(|part| self.has_all_of(part, other))
+                }
+                (ty, Ty::Intersection(parts)) => parts.iter().any(|part| self.has_all_of(ty, part)),
+                (Ty::Class((name, _)), Ty::Class((other, _))) => {
+                    self.is_a(*other, *name) == Some(true)
+                }
+                (ty, other) => ty == other,
+            }
     }
 
     /// Removes members of a class if those of another class say the same about the object.

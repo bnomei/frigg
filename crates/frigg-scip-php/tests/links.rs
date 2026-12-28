@@ -214,6 +214,17 @@ function h(Child $a, Child $b) {
     while (1) { while (2) { while (3) { while (4) { $b->run(); $a->run(); $b = new Other; } } } } //= run? Child#run(). Other#
     return $b->run(); while (1) { $a->run(); } //= run? Child#run().
 }
+interface Known extends Vendor\Container { function get(); } interface Gets { function get(); } interface Has { function get(); }
+function i(Vendor\Container $a, Gets $b) {
+    if ($a instanceof Known) { $a->get(); }  //= Known# Known#get().
+    $a->get();                               //= get?
+    $a instanceof Gets && $a->get(); $a->get(); //= Gets# Gets#get(). get?
+    if ($b instanceof Has) { $b->get(); }    //= Has# Gets#get().|Has#get().
+    $b->get();                               //= Gets#get().
+    if ($b instanceof Child) { $b->run(); }  //= Child# Child#run().
+    $b->run();                               //= Child#run().
+    $any = $b ? $a : new Child; $any->get(); $any->run(); //= Child# get? Child#run().|run?
+}
 ",
         ),
     ]);
