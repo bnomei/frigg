@@ -15,6 +15,7 @@ use crate::languages::SymbolLanguage;
 
 use super::attribution::SearchStageAttribution;
 use super::policy::PostSelectionTrace;
+use super::projection_service::ChangedFiles;
 
 #[derive(Debug, Clone)]
 /// Input for direct lexical search when callers want raw text recall without the hybrid ranking
@@ -255,6 +256,8 @@ pub(crate) struct RepositoryCandidateUniverse {
     pub(crate) storage_repository_id: String,
     pub(crate) root: PathBuf,
     pub(crate) snapshot_id: Option<String>,
+    /// Files that differ from that snapshot.
+    pub(crate) changed_files: Arc<ChangedFiles>,
     pub(crate) candidates: Vec<SearchCandidateFile>,
 }
 
@@ -289,6 +292,7 @@ pub(crate) struct SearchCandidateUniverseBuild {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ManifestCandidateFilesBuild {
     pub(crate) snapshot_id: String,
+    pub(crate) changed_files: Arc<ChangedFiles>,
     pub(crate) candidates: Vec<(String, PathBuf)>,
     pub(crate) candidate_intake_elapsed_us: u64,
     pub(crate) freshness_validation_elapsed_us: u64,

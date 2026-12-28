@@ -1,0 +1,250 @@
+//! Rows of files that changed since the last index run, read from the files themselves.
+//!
+//! What a file contributes on its own (terms, anchors, path classes) depends only on its path and
+//! bytes, so it can be read at query time and is the same as an index run would store. A file is
+//! read when a question first needs it, because a branch switch can change thousands. Relations
+//! that follow from file names are rebuilt when files were added or removed. Relations that follow
+//! from the content of files stay as the last index run stored them.
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+
+use rayon::prelude::*;
+
+use crate::domain::FriggResult;
+use crate::storage::{
+    PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection,
+    SubtreeCoverageProjection,
+};
+
+use super::super::overlay_projection::{
+    StoredTestSubjectProjection, build_entrypoint_surface_projection_records_from_paths,
+    build_test_subject_projection_records, decode_entrypoint_surface_projection_records,
+    decode_test_subject_projection_records,
+};
+use super::super::path_witness_projection::{
+    build_path_witness_projection_records_from_paths, decode_path_witness_projection_records,
+};
+use super::super::retrieval_projection::{
+    FileRows, RETRIEVAL_PROJECTION_INPUT_MODE_PATH, build_path_relation_projection_records,
+    build_subtree_coverage_projection_records, normalize_path_relation_projection_records,
+    read_file_rows, scip_anchors_by_path,
+};
+use super::{ProjectedGraphRelations, ProjectionStoreService};
+
+/// How the files of a repository differ from the snapshot in use.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct FileChanges {
+    pub(crate) snapshot_id: String,
+    /// New files and files with other content, with the hash of what they contain now.
+    pub(crate) changed: Vec<(String, String)>,
+    /// Every file of the repository, when files were added or removed.
+    pub(crate) all_paths: Option<Vec<String>>,
+}
+
+/// Changes to the files of a repository and the rows that follow from them.
+#[derive(Debug, Default)]
+pub(crate) struct ChangedFiles {
+    repository_id: String,
+    root: PathBuf,
+    changes: FileChanges,
+    /// Rows of each changed file, once a question needed them.
+    files: BTreeMap<String, OnceLock<Option<FileRows>>>,
+    scip_anchors: OnceLock<BTreeMap<String, Vec<PathAnchorSketchProjection>>>,
+    links: OnceLock<Option<FileLinks>>,
+}
+
+/// The rows follow from the changes.
+impl PartialEq for ChangedFiles {
+    fn eq(&self, other: &Self) -> bool {
+        self.changes == other.changes
+    }
+}
+
+impl Eq for ChangedFiles {}
+
+/// Rows about several files, for the files that exist now.
+#[derive(Debug)]
+pub(super) struct FileLinks {
+    pub(super) test_subjects: Arc<Vec<StoredTestSubjectProjection>>,
+    pub(super) coverage: Arc<Vec<SubtreeCoverageProjection>>,
+    pub(super) graph: Arc<ProjectedGraphRelations>,
+}
+
+impl ChangedFiles {
+    fn new(repository_id: &str, root: &Path, changes: FileChanges) -> Self {
+        Self {
+            repository_id: repository_id.to_owned(),
+            root: root.to_path_buf(),
+            files: changes
+                .changed
+                .iter()
+                .map(|(path, _)| (path.clone(), OnceLock::new()))
+                .collect(),
+            changes,
+            ..Self::default()
+        }
+    }
+
+    /// Whether files were added or removed and nobody has rebuilt the links yet.
+    pub(super) fn needs_links(&self) -> bool {
+        self.changes.all_paths.is_some() && self.links.get().is_none()
+    }
+
+    /// Returns `None` when the snapshot has the same files, so its own rows are right.
+    pub(super) fn links(
+        &self,
+        stored_relations: impl FnOnce() -> Option<Arc<Vec<PathRelationProjection>>>,
+    ) -> Option<&FileLinks> {
+        let all_paths = self.changes.all_paths.as_ref()?;
+        if self.links.get().is_none() {
+            // Later questions try again when the relations cannot be loaded.
+            let stored_relations = stored_relations()?;
+            self.links
+                .get_or_init(|| build_file_links(all_paths, &stored_relations).ok());
+        }
+        self.links.get()?.as_ref()
+    }
+
+    /// Reads all changed files, on all threads.
+    pub(super) fn read_all(&self) {
+        let files = self.files.iter().collect::<Vec<_>>();
+        files
+            .par_iter()
+            .with_max_len(8)
+            .for_each(|(path, rows)| _ = self.read(path, rows));
+    }
+
+    /// The rows of all changed files.
+    pub(super) fn all_rows(&self) -> impl Iterator<Item = &FileRows> {
+        self.read_all();
+        self.files.values().filter_map(|rows| rows.get()?.as_ref())
+    }
+
+    fn read<'a>(&self, path: &str, rows: &'a OnceLock<Option<FileRows>>) -> Option<&'a FileRows> {
+        rows.get_or_init(|| {
+            let scip_anchors = self.scip_anchors.get_or_init(|| {
+                let paths = self.files.keys().map(String::as_str);
+                scip_anchors_by_path(&self.repository_id, &self.root, paths)
+            });
+            let scip_anchors = scip_anchors.get(path).map_or(&[][..], Vec::as_slice);
+            read_file_rows(&self.root, path, scip_anchors)
+        })
+        .as_ref()
+    }
+}
+
+impl ProjectionStoreService {
+    /// Returns `changes` with the rows that earlier questions read, if nothing changed since.
+    ///
+    /// A branch switch can change thousands of files, and reading them takes seconds.
+    pub(crate) fn share_changed_files(
+        &self,
+        repository_id: &str,
+        storage_repository_id: &str,
+        root: &Path,
+        changes: FileChanges,
+    ) -> Arc<ChangedFiles> {
+        let mut shared = lock(&self.changed_files);
+        if let Some(earlier) = shared.get(repository_id)
+            && earlier.changes == changes
+        {
+            return Arc::clone(earlier);
+        }
+        let current = Arc::new(ChangedFiles::new(storage_repository_id, root, changes));
+        shared.insert(repository_id.to_owned(), Arc::clone(&current));
+        current
+    }
+
+    /// Whether files had changed when the last question looked.
+    pub(crate) fn has_changed_files(&self, repository_id: &str) -> bool {
+        lock(&self.changed_files).contains_key(repository_id)
+    }
+
+    /// Frees the rows of changed files, for a repository whose files are all indexed.
+    pub(crate) fn forget_changed_files(&self, repository_id: &str) {
+        lock(&self.changed_files).remove(repository_id);
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn build_file_links(
+    paths: &[String],
+    stored_relations: &[PathRelationProjection],
+) -> FriggResult<FileLinks> {
+    let path_witness = decode_path_witness_projection_records(
+        &build_path_witness_projection_records_from_paths(paths)?,
+    )?;
+    let test_subjects =
+        decode_test_subject_projection_records(&build_test_subject_projection_records(paths)?)?;
+    let entrypoints = decode_entrypoint_surface_projection_records(
+        &build_entrypoint_surface_projection_records_from_paths(paths)?,
+    )?;
+    let mut relations =
+        build_path_relation_projection_records(&path_witness, &test_subjects, &entrypoints);
+    let existing = paths.iter().map(String::as_str).collect::<HashSet<_>>();
+    relations.extend(
+        stored_relations
+            .iter()
+            .filter(|relation| {
+                relation.evidence_source != RETRIEVAL_PROJECTION_INPUT_MODE_PATH
+                    && existing.contains(relation.src_path.as_str())
+                    && existing.contains(relation.dst_path.as_str())
+            })
+            .cloned(),
+    );
+    normalize_path_relation_projection_records(&mut relations);
+    Ok(FileLinks {
+        test_subjects: Arc::new(test_subjects),
+        coverage: Arc::new(build_subtree_coverage_projection_records(&path_witness)),
+        graph: Arc::new(ProjectedGraphRelations::new(Arc::new(relations))),
+    })
+}
+
+/// Stored rows by path, with those of changed files in front.
+#[derive(Clone)]
+pub(in crate::searcher) struct RowsByPath<T> {
+    changed: Arc<ChangedFiles>,
+    row_of_file: fn(&FileRows) -> &T,
+    stored: Arc<BTreeMap<String, T>>,
+}
+
+impl<T> RowsByPath<T> {
+    /// Reads a changed file on first use. For many files, call [`ChangedFiles::read_all`] before.
+    pub(in crate::searcher) fn get(&self, path: &str) -> Option<&T> {
+        match self.changed.files.get(path) {
+            Some(rows) => self.changed.read(path, rows).map(self.row_of_file),
+            None => self.stored.get(path),
+        }
+    }
+}
+
+impl RowsByPath<PathSurfaceTermProjection> {
+    pub(in crate::searcher) fn surface_terms(
+        changed: Arc<ChangedFiles>,
+        stored: Arc<BTreeMap<String, PathSurfaceTermProjection>>,
+    ) -> Self {
+        Self {
+            changed,
+            row_of_file: |rows| &rows.surface_terms,
+            stored,
+        }
+    }
+}
+
+impl RowsByPath<Vec<PathAnchorSketchProjection>> {
+    pub(super) fn anchors(
+        changed: Arc<ChangedFiles>,
+        stored: Arc<BTreeMap<String, Vec<PathAnchorSketchProjection>>>,
+    ) -> Self {
+        Self {
+            changed,
+            row_of_file: |rows| &rows.anchors,
+            stored,
+        }
+    }
+}

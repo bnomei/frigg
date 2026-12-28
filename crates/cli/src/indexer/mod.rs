@@ -50,6 +50,7 @@ use index::{
 use manifest::diff;
 #[cfg(test)]
 use manifest::file_digest_order;
+pub(crate) use manifest::stream_file_blake3_digest;
 #[cfg(test)]
 use semantic::{RuntimeSemanticEmbeddingExecutor, SemanticRuntimeEmbeddingExecutor};
 use semantic::{build_file_semantic_chunks, build_semantic_chunk_candidates};

@@ -19,8 +19,12 @@ use super::overlay_projection::StoredTestSubjectProjection;
 use super::path_witness_projection::StoredPathWitnessProjection;
 use super::types::HybridPathWitnessProjectionCacheKey;
 
+mod changed_files;
 mod loaders;
 mod query;
+
+pub(super) use changed_files::RowsByPath;
+pub(crate) use changed_files::{ChangedFiles, FileChanges};
 
 const PROJECTION_SERVICE_CACHE_MAX_ENTRIES: usize = 16;
 
@@ -79,7 +83,9 @@ pub(crate) struct ProjectionStoreService {
     >,
     projected_graph_adjacency_cache:
         Arc<RwLock<BTreeMap<HybridPathWitnessProjectionCacheKey, Arc<ProjectedGraphRelations>>>>,
-    /// Graphs for queries that stored relations cannot answer because files changed.
+    /// Changed files per repository, as the last question found them.
+    changed_files: Arc<Mutex<BTreeMap<String, Arc<ChangedFiles>>>>,
+    /// Graphs for queries that stored relations cannot answer.
     pub(super) hybrid_graphs: Arc<HybridGraphStore>,
     projection_cache_epoch: Arc<AtomicU64>,
     /// SCIP key of the stored rows per repository, as the last query read it.
@@ -95,6 +101,7 @@ pub(super) struct ProjectedGraphAdjacentRelation {
 
 /// Relations of a snapshot with the positions that touch each path. They are cached as one value,
 /// because a snapshot's rows can be rebuilt and positions into other rows are wrong.
+#[derive(Debug)]
 struct ProjectedGraphRelations {
     relations: Arc<Vec<PathRelationProjection>>,
     adjacency_by_path: Arc<BTreeMap<String, Vec<ProjectedGraphAdjacentRelation>>>,
@@ -104,8 +111,8 @@ struct ProjectedGraphRelations {
 /// Read-only projected graph view assembled from snapshot-scoped relation and surface families.
 pub(super) struct ProjectedGraphContext {
     pub relations: Arc<Vec<PathRelationProjection>>,
-    pub surface_terms_by_path: Arc<BTreeMap<String, PathSurfaceTermProjection>>,
-    pub anchors_by_path: Arc<BTreeMap<String, Vec<PathAnchorSketchProjection>>>,
+    pub surface_terms_by_path: RowsByPath<PathSurfaceTermProjection>,
+    pub anchors_by_path: RowsByPath<Vec<PathAnchorSketchProjection>>,
     pub adjacency_by_path: Arc<BTreeMap<String, Vec<ProjectedGraphAdjacentRelation>>>,
 }
 
@@ -166,6 +173,7 @@ impl ProjectionStoreService {
     pub(crate) fn invalidate_repository(&self, repository_id: &str) {
         self.projection_cache_epoch.fetch_add(1, Ordering::Relaxed);
         self.hybrid_graphs.invalidate_repository(repository_id);
+        self.forget_changed_files(repository_id);
         let retain_repository =
             |key: &HybridPathWitnessProjectionCacheKey| key.repository_id != repository_id;
 

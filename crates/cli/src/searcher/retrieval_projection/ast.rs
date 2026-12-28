@@ -300,7 +300,8 @@ fn apply_ast_projection_contributions_prepared(
         .par_iter_mut()
         .filter_map(|projection| {
             let source = source_by_path.get(projection.path.as_str())?;
-            Some(apply_symbol_terms(prepared, source, projection))
+            let symbols = &prepared.symbols[source.symbols.clone()];
+            Some(apply_symbol_terms(symbols, source.witness, projection))
         })
         .flatten_iter()
         .collect::<Vec<_>>();
@@ -316,15 +317,15 @@ fn apply_ast_projection_contributions_prepared(
 }
 
 /// Adds one file's symbol terms to its surface row and returns its strongest symbol anchors.
-fn apply_symbol_terms(
-    prepared: &PreparedAstProjectionContext<'_>,
-    source: &AstSourceSymbols<'_>,
+pub(super) fn apply_symbol_terms(
+    symbols: &[SymbolDefinition],
+    witness: &StoredPathWitnessProjection,
     projection: &mut PathSurfaceTermProjection,
 ) -> Vec<PathAnchorSketchProjection> {
     let mut anchor_sketches = Vec::new();
-    for symbol in &prepared.symbols[source.symbols.clone()] {
+    for symbol in symbols {
         let mut symbol_terms = symbol_projection_terms(&symbol.name);
-        symbol_terms.extend(symbol_kind_projection_terms(symbol, source.witness));
+        symbol_terms.extend(symbol_kind_projection_terms(symbol, witness));
         symbol_terms.sort();
         symbol_terms.dedup();
         if symbol_terms.is_empty() {
@@ -348,7 +349,7 @@ fn apply_symbol_terms(
             path: projection.path.clone(),
             anchor_rank: 0,
             line: symbol.line.max(1),
-            anchor_kind: ast_anchor_kind(symbol, source.witness).to_owned(),
+            anchor_kind: ast_anchor_kind(symbol, witness).to_owned(),
             excerpt: super::builders::trim_excerpt(&format!(
                 "{} {}",
                 symbol.kind.as_str(),
@@ -359,7 +360,7 @@ fn apply_symbol_terms(
         });
     }
     // Applying the per-path cap here keeps one anchor per symbol from outliving its file.
-    super::normalize_path_anchor_sketch_projection_records(&mut anchor_sketches);
+    super::normalize::normalize_anchor_sketches_of_one_file(&mut anchor_sketches);
     anchor_sketches
 }
 

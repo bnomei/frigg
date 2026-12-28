@@ -19,6 +19,7 @@ use super::super::path_witness_projection::{
 };
 use super::RETRIEVAL_PROJECTION_INPUT_MODE_SCIP;
 use super::builders::trim_excerpt;
+use super::normalize::normalize_anchor_sketches_of_one_file;
 
 const MAX_SCIP_ARTIFACTS: usize = 16;
 const MAX_SCIP_ARTIFACT_BYTES: usize = MAX_SCIP_TOTAL_BYTES;
@@ -268,29 +269,64 @@ pub(super) fn apply_scip_projection_contributions(
             },
         );
 
-    for (symbol, definition, _) in prepared.definitions_by_symbol.values() {
-        let symbol_terms = symbol_projection_terms(&symbol.display_name);
-        if symbol_terms.is_empty() {
-            continue;
-        }
+    for anchor in definition_anchors(&prepared) {
         anchor_candidates
-            .entry(definition.path.clone())
+            .entry(anchor.path.clone())
             .or_default()
-            .push(PathAnchorSketchProjection {
-                path: definition.path.clone(),
-                anchor_rank: 0,
-                line: definition.range.start_line.max(1),
-                anchor_kind: "scip_definition".to_owned(),
-                excerpt: trim_excerpt(&format!("{} {}", symbol.kind, symbol.display_name)),
-                terms: symbol_terms,
-                score_hint: 64,
-            });
+            .push(anchor);
         input_modes
             .path_anchor_sketch
             .insert(RETRIEVAL_PROJECTION_INPUT_MODE_SCIP.to_owned());
     }
 
     *path_anchor_sketches = anchor_candidates.into_values().flatten().collect();
+}
+
+/// The strongest anchors that the SCIP files of a workspace give each of `paths`.
+pub(crate) fn scip_anchors_by_path<'a>(
+    repository_id: &str,
+    workspace_root: &Path,
+    paths: impl Iterator<Item = &'a str>,
+) -> BTreeMap<String, Vec<PathAnchorSketchProjection>> {
+    let scip_artifacts = read_scip_artifact_inputs(workspace_root);
+    if scip_artifacts.is_empty() {
+        return BTreeMap::new();
+    }
+    let path_witness = paths
+        .map(StoredPathWitnessProjection::from_path)
+        .collect::<Vec<_>>();
+    let mut anchors = BTreeMap::<_, Vec<_>>::new();
+    if let Some(prepared) =
+        prepare_scip_projection_context(repository_id, scip_artifacts, &path_witness)
+    {
+        for anchor in definition_anchors(&prepared) {
+            anchors.entry(anchor.path.clone()).or_default().push(anchor);
+        }
+    }
+    for rows in anchors.values_mut() {
+        normalize_anchor_sketches_of_one_file(rows);
+    }
+    anchors
+}
+
+fn definition_anchors(
+    prepared: &PreparedScipProjectionContext<'_>,
+) -> impl Iterator<Item = PathAnchorSketchProjection> {
+    prepared
+        .definitions_by_symbol
+        .values()
+        .filter_map(|(symbol, definition, _)| {
+            let terms = symbol_projection_terms(&symbol.display_name);
+            (!terms.is_empty()).then(|| PathAnchorSketchProjection {
+                path: definition.path.clone(),
+                anchor_rank: 0,
+                line: definition.range.start_line.max(1),
+                anchor_kind: "scip_definition".to_owned(),
+                excerpt: trim_excerpt(&format!("{} {}", symbol.kind, symbol.display_name)),
+                terms,
+                score_hint: 64,
+            })
+        })
 }
 
 fn symbol_projection_terms(name: &str) -> Vec<String> {

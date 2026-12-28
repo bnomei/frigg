@@ -877,6 +877,7 @@ fn partition_candidate_universe_for_ripgrep(
                 storage_repository_id: repository.storage_repository_id.clone(),
                 root: repository.root.clone(),
                 snapshot_id: repository.snapshot_id.clone(),
+                changed_files: Arc::clone(&repository.changed_files),
                 candidates: ripgrep_candidates,
             });
         }
@@ -886,6 +887,7 @@ fn partition_candidate_universe_for_ripgrep(
                 storage_repository_id: repository.storage_repository_id.clone(),
                 root: repository.root.clone(),
                 snapshot_id: repository.snapshot_id.clone(),
+                changed_files: Arc::clone(&repository.changed_files),
                 candidates: native_candidates,
             });
         }

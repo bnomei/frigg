@@ -9,7 +9,10 @@ use std::sync::Arc;
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
 use crate::domain::EvidenceDocumentRef;
-use crate::storage::{PathRelationProjection, PathSurfaceTermProjection};
+use crate::storage::{
+    PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection,
+    SubtreeCoverageProjection,
+};
 
 use super::super::intent::HybridRankingIntent;
 use super::super::lexical_channel::{
@@ -17,7 +20,7 @@ use super::super::lexical_channel::{
     hybrid_path_witness_recall_score_for_projection,
 };
 use super::super::overlay_projection::{
-    PathOverlayBoost, StoredEntrypointSurfaceProjection,
+    PathOverlayBoost, StoredEntrypointSurfaceProjection, StoredTestSubjectProjection,
     accumulate_companion_surface_overlay_boosts, accumulate_relation_overlay_boosts,
     accumulate_test_subject_overlay_boosts, entrypoint_surface_overlay_boost,
 };
@@ -30,6 +33,7 @@ use super::super::retrieval_projection::PATH_RELATION_PROJECTION_HEURISTIC_VERSI
 use super::super::surfaces::coverage_subtree_root;
 use super::super::types::{HybridPathWitnessProjectionCacheKey, RepositoryCandidateUniverse};
 
+use super::changed_files::{FileLinks, RowsByPath};
 use super::{
     ProjectedGraphAdjacentRelation, ProjectedGraphContext, ProjectedGraphRelations,
     ProjectionStoreService,
@@ -41,20 +45,112 @@ impl ProjectionStoreService {
         repository: &RepositoryCandidateUniverse,
     ) -> Option<ProjectedGraphContext> {
         let snapshot_id = repository.snapshot_id.as_deref()?;
-        let graph = self.load_projected_graph_relations(repository, snapshot_id, || {
-            self.load_read_only_path_relation_projections_for_repository(repository, snapshot_id)
-        })?;
+        let graph = match self.file_links(repository, snapshot_id) {
+            Some(links) => Arc::clone(&links.graph),
+            None => self.load_projected_graph_relations(repository, snapshot_id, || {
+                self.load_read_only_path_relation_projections_for_repository(
+                    repository,
+                    snapshot_id,
+                )
+            })?,
+        };
         Some(ProjectedGraphContext {
             relations: Arc::clone(&graph.relations),
             adjacency_by_path: Arc::clone(&graph.adjacency_by_path),
-            surface_terms_by_path: self
-                .load_read_only_path_surface_term_projections_for_repository(
-                    repository,
-                    snapshot_id,
-                )?,
-            anchors_by_path: self
-                .load_read_only_path_anchor_sketches_for_repository(repository, snapshot_id)?,
+            surface_terms_by_path: self.surface_terms_by_path(repository, snapshot_id)?,
+            anchors_by_path: self.anchors_by_path(repository, snapshot_id)?,
         })
+    }
+
+    /// Starts to rebuild the links between files, if files were added or removed.
+    ///
+    /// Ranking needs them after the text search, which is long enough to build them beside it.
+    pub(in crate::searcher) fn start_file_links(&self, repository: &RepositoryCandidateUniverse) {
+        let Some(snapshot_id) = repository.snapshot_id.clone() else {
+            return;
+        };
+        if !repository.changed_files.needs_links() {
+            return;
+        }
+        let (service, repository) = (self.clone(), repository.clone());
+        // Not on rayon's workers, because questions wait for each other here. Workers that wait
+        // cannot do the work that the first question needs.
+        std::thread::spawn(move || _ = service.file_links(&repository, &snapshot_id));
+    }
+
+    fn file_links<'a>(
+        &self,
+        repository: &'a RepositoryCandidateUniverse,
+        snapshot_id: &str,
+    ) -> Option<&'a FileLinks> {
+        repository.changed_files.links(|| {
+            self.load_read_only_path_relation_projections_for_repository(repository, snapshot_id)
+        })
+    }
+
+    fn test_subjects(
+        &self,
+        repository: &RepositoryCandidateUniverse,
+        snapshot_id: &str,
+    ) -> Option<Arc<Vec<StoredTestSubjectProjection>>> {
+        match self.file_links(repository, snapshot_id) {
+            Some(links) => Some(Arc::clone(&links.test_subjects)),
+            None => {
+                self.load_read_only_test_subject_projections_for_repository(repository, snapshot_id)
+            }
+        }
+    }
+
+    fn path_relations(
+        &self,
+        repository: &RepositoryCandidateUniverse,
+        snapshot_id: &str,
+    ) -> Option<Arc<Vec<PathRelationProjection>>> {
+        match self.file_links(repository, snapshot_id) {
+            Some(links) => Some(Arc::clone(&links.graph.relations)),
+            None => self
+                .load_read_only_path_relation_projections_for_repository(repository, snapshot_id),
+        }
+    }
+
+    fn subtree_coverage(
+        &self,
+        repository: &RepositoryCandidateUniverse,
+        snapshot_id: &str,
+    ) -> Option<Arc<Vec<SubtreeCoverageProjection>>> {
+        match self.file_links(repository, snapshot_id) {
+            Some(links) => Some(Arc::clone(&links.coverage)),
+            None => self.load_read_only_subtree_coverage_projections_for_repository(
+                repository,
+                snapshot_id,
+            ),
+        }
+    }
+
+    fn surface_terms_by_path(
+        &self,
+        repository: &RepositoryCandidateUniverse,
+        snapshot_id: &str,
+    ) -> Option<RowsByPath<PathSurfaceTermProjection>> {
+        let stored = self
+            .load_read_only_path_surface_term_projections_for_repository(repository, snapshot_id)?;
+        Some(RowsByPath::surface_terms(
+            Arc::clone(&repository.changed_files),
+            stored,
+        ))
+    }
+
+    fn anchors_by_path(
+        &self,
+        repository: &RepositoryCandidateUniverse,
+        snapshot_id: &str,
+    ) -> Option<RowsByPath<Vec<PathAnchorSketchProjection>>> {
+        let stored =
+            self.load_read_only_path_anchor_sketches_for_repository(repository, snapshot_id)?;
+        Some(RowsByPath::anchors(
+            Arc::clone(&repository.changed_files),
+            stored,
+        ))
     }
 
     fn load_projected_graph_relations(
@@ -81,10 +177,7 @@ impl ProjectionStoreService {
 
         let load_epoch = self.capture_projection_cache_epoch();
         let relations = load_relations()?;
-        let graph = Arc::new(ProjectedGraphRelations {
-            adjacency_by_path: Arc::new(build_projected_graph_adjacency_index(&relations)),
-            relations,
-        });
+        let graph = Arc::new(ProjectedGraphRelations::new(relations));
         self.insert_cached_projection_entry(
             &self.projected_graph_adjacency_cache,
             cache_key,
@@ -158,8 +251,10 @@ impl ProjectionStoreService {
                 base_repository,
                 snapshot_id,
             )?;
+            let changed_files = &base_repository.changed_files;
             let projected_paths = projections
                 .iter()
+                .chain(changed_files.all_rows().map(|rows| &rows.path_witness))
                 .map(|projection| projection.path.as_str())
                 .collect::<HashSet<_>>();
             if base_repository
@@ -169,11 +264,7 @@ impl ProjectionStoreService {
             {
                 return None;
             }
-            surface_terms_by_path = self
-                .load_read_only_path_surface_term_projections_for_repository(
-                    base_repository,
-                    snapshot_id,
-                );
+            surface_terms_by_path = self.surface_terms_by_path(base_repository, snapshot_id);
         }
 
         let mut scored = Vec::new();
@@ -217,14 +308,12 @@ impl ProjectionStoreService {
         query_context: &HybridPathWitnessQueryContext,
     ) -> BTreeMap<String, PathOverlayBoost> {
         let mut overlay_boosts_by_path = BTreeMap::<String, PathOverlayBoost>::new();
+        // The relations below touch most files.
+        base_repository.changed_files.read_all();
 
         if (intent.wants_tests || intent.wants_test_witness_recall)
             && let Some(snapshot_id) = base_repository.snapshot_id.as_deref()
-            && let Some(test_subject_projections) = self
-                .load_read_only_test_subject_projections_for_repository(
-                    base_repository,
-                    snapshot_id,
-                )
+            && let Some(test_subject_projections) = self.test_subjects(base_repository, snapshot_id)
         {
             for (path, boost) in accumulate_test_subject_overlay_boosts(
                 test_subject_projections.as_ref(),
@@ -237,19 +326,13 @@ impl ProjectionStoreService {
 
         if let Some(snapshot_id) = base_repository.snapshot_id.as_deref() {
             let relation_overlay_applied = match (
-                self.load_read_only_path_relation_projections_for_repository(
-                    base_repository,
-                    snapshot_id,
-                ),
-                self.load_read_only_path_surface_term_projections_for_repository(
-                    base_repository,
-                    snapshot_id,
-                ),
+                self.path_relations(base_repository, snapshot_id),
+                self.surface_terms_by_path(base_repository, snapshot_id),
             ) {
                 (Some(path_relations), Some(path_surface_terms)) => {
                     for (path, boost) in accumulate_relation_overlay_boosts(
                         path_relations.as_ref(),
-                        path_surface_terms.as_ref(),
+                        &path_surface_terms,
                         intent,
                         query_context,
                     ) {
@@ -355,10 +438,7 @@ impl ProjectionStoreService {
                 .filter(|document| document.repository_id == repository.repository_id)
                 .map(|document| document.path.as_str())
                 .collect::<HashSet<_>>();
-            let Some(rows) = self.load_read_only_subtree_coverage_projections_for_repository(
-                repository,
-                snapshot_id,
-            ) else {
+            let Some(rows) = self.subtree_coverage(repository, snapshot_id) else {
                 continue;
             };
             for row in rows.iter() {
@@ -374,9 +454,7 @@ impl ProjectionStoreService {
                     .push((family, row.subtree_root.clone()));
             }
 
-            if let Some(rows) = self
-                .load_read_only_path_relation_projections_for_repository(repository, snapshot_id)
-            {
+            if let Some(rows) = self.path_relations(repository, snapshot_id) {
                 for row in rows.iter() {
                     if !coverage_row_relevant_relation_kind(&row.relation_kind) {
                         continue;
@@ -418,8 +496,7 @@ impl ProjectionStoreService {
         query_context: &HybridPathWitnessQueryContext,
     ) -> Option<(usize, String)> {
         let snapshot_id = repository.snapshot_id.as_deref()?;
-        let sketches =
-            self.load_read_only_path_anchor_sketches_for_repository(repository, snapshot_id)?;
+        let sketches = self.anchors_by_path(repository, snapshot_id)?;
         let anchors = sketches.get(rel_path)?;
         anchors
             .iter()
@@ -456,6 +533,15 @@ impl ProjectionStoreService {
                     .then_with(|| right.3.cmp(&left.3))
             })
             .map(|(_, line, excerpt, _)| (line, excerpt))
+    }
+}
+
+impl ProjectedGraphRelations {
+    pub(super) fn new(relations: Arc<Vec<PathRelationProjection>>) -> Self {
+        Self {
+            adjacency_by_path: Arc::new(build_projected_graph_adjacency_index(&relations)),
+            relations,
+        }
     }
 }
 
@@ -597,6 +683,7 @@ mod tests {
             storage_repository_id: "repo-001".to_owned(),
             root: "/tmp/repo-001".into(),
             snapshot_id: Some("snapshot-001".to_owned()),
+            changed_files: Arc::default(),
             candidates: Vec::new(),
         };
 

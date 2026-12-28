@@ -3,17 +3,19 @@
 //! Rebuilds lightweight metadata digests for candidate paths and caches validated snapshots so
 //! hybrid search can trust manifest-backed universes without repeating full content walks.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 #[cfg(test)]
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rayon::prelude::*;
+
 use crate::domain::{FriggError, FriggResult};
 use crate::embeddings::provider_factory::canonical_provider_model;
 use crate::indexer::{
     FileDigest, FileMetadataDigest, ManifestBuildDiagnostic, ManifestBuildOutput, ManifestBuilder,
-    ManifestMetadataBuildOutput,
+    ManifestMetadataBuildOutput, stream_file_blake3_digest,
 };
 use crate::languages::semantic_chunk_language_for_path;
 use crate::settings::SemanticRuntimeConfig;
@@ -403,6 +405,71 @@ pub(crate) fn latest_validated_manifest_snapshot_shared(
     Ok(Some(SharedValidatedManifestSnapshot {
         snapshot_id,
         digests: validated_digests,
+    }))
+}
+
+/// The files of a repository as they are now and how they differ from a snapshot.
+pub(crate) struct ChangesSinceSnapshot {
+    /// Every file of the repository as it is now.
+    pub files: Vec<PathBuf>,
+    /// New files and files with other content, with the hash of what they contain now. A file with
+    /// a new date but the same bytes is not one.
+    pub changed: Vec<(PathBuf, String)>,
+    /// Whether files were added or removed.
+    pub other_files: bool,
+}
+
+impl ChangesSinceSnapshot {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.changed.is_empty() && !self.other_files
+    }
+}
+
+/// Compare a snapshot with the files on disk. Returns `None` when the files cannot all be listed, or
+/// the snapshot has none, as after another process deleted it.
+pub(crate) fn changes_since_snapshot(
+    storage: &Storage,
+    snapshot_id: &str,
+    root: &Path,
+) -> FriggResult<Option<ChangesSinceSnapshot>> {
+    let indexed = storage
+        .load_manifest_for_snapshot(snapshot_id)?
+        .into_iter()
+        .filter_map(|entry| {
+            let path = normalize_manifest_path_for_root(root, Path::new(&entry.path))?;
+            Some((path, entry))
+        })
+        .collect::<HashMap<_, _>>();
+    let live = ManifestBuilder::default().build_metadata_with_diagnostics(root)?;
+    if indexed.is_empty() || !live.diagnostics.is_empty() {
+        return Ok(None);
+    }
+    let changed = live
+        .entries
+        .par_iter()
+        .filter_map(|file| {
+            let entry = indexed.get(&file.path);
+            if entry.is_some_and(|entry| {
+                (entry.size_bytes, entry.mtime_ns) == (file.size_bytes, file.mtime_ns)
+            }) {
+                return None;
+            }
+            // A file that cannot be read has no hash, so it counts as changed.
+            let hash = stream_file_blake3_digest(&file.path)
+                .map(|(_, hash)| hash)
+                .unwrap_or_default();
+            (entry.map(|entry| &entry.sha256) != Some(&hash)).then(|| (file.path.clone(), hash))
+        })
+        .collect();
+    let other_files = live.entries.len() != indexed.len()
+        || live
+            .entries
+            .iter()
+            .any(|file| !indexed.contains_key(&file.path));
+    Ok(Some(ChangesSinceSnapshot {
+        other_files,
+        files: live.entries.into_iter().map(|file| file.path).collect(),
+        changed,
     }))
 }
 

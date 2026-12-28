@@ -1,0 +1,276 @@
+use super::*;
+use crate::indexer::{IndexMode, index_repository_with_runtime_config};
+use crate::searcher::projection_service::{ChangedFiles, ProjectionStoreService};
+
+const HANDLER: &str = "<?php\nnamespace App\\Handlers;\nclass OrderHandler\n{\n    public function handle(): void {}\n}\n";
+const LISTENER: &str = "<?php\nnamespace App\\Listeners;\nuse App\\Handlers\\OrderHandler;\nclass OrderListener\n{\n    public function handlers(): array\n    {\n        return [[OrderHandler::class, 'handle']];\n    }\n}\n";
+const FILES: &[(&str, &str)] = &[
+    ("composer.json", "{\"name\": \"app/orders\"}\n"),
+    (
+        "docs/handlers.md",
+        "# Handlers\nHow an order handler is called.\n",
+    ),
+    ("src/Handlers/OrderHandler.php", HANDLER),
+    (
+        "src/Handlers/RefundHandler.php",
+        "<?php\nnamespace App\\Handlers;\nclass RefundHandler extends OrderHandler {}\n",
+    ),
+    ("src/Listeners/OrderListener.php", LISTENER),
+    (
+        "src/Listeners/RefundListener.php",
+        "<?php\nnamespace App\\Listeners;\nclass RefundListener extends OrderListener {}\n",
+    ),
+    (
+        "tests/Handlers/OrderHandlerTest.php",
+        "<?php\nnamespace Tests\\Handlers;\nuse App\\Handlers\\OrderHandler;\nclass OrderHandlerTest\n{\n    public function testHandle(): void { new OrderHandler(); }\n}\n",
+    ),
+    (
+        "tests/Listeners/OrderListenerTest.php",
+        "<?php\nnamespace Tests\\Listeners;\nuse App\\Listeners\\OrderListener;\nclass OrderListenerTest\n{\n    public function testHandlers(): void { new OrderListener(); }\n}\n",
+    ),
+];
+const QUESTIONS: &[&str] = &[
+    "OrderHandler",
+    "where is an order handled",
+    "tests for the order handler",
+    "command line entry point of the application",
+];
+
+fn index(root: &Path, mode: IndexMode) -> FriggResult<()> {
+    let db_path = ensure_provenance_db_parent_dir(root)?;
+    Storage::new(&db_path).initialize()?;
+    index_repository_with_runtime_config(
+        "repo-001",
+        root,
+        &db_path,
+        mode,
+        &SemanticRuntimeConfig::default(),
+        &SemanticRuntimeCredentials::default(),
+    )?;
+    Ok(())
+}
+
+/// Every row of the answers, with its scores.
+fn answers(searcher: &TextSearcher) -> FriggResult<Vec<String>> {
+    let mut rows = Vec::new();
+    for question in QUESTIONS {
+        let output = searcher.search_hybrid(SearchHybridQuery {
+            query: (*question).to_owned(),
+            limit: 10,
+            weights: HybridChannelWeights::default(),
+            semantic: Some(false),
+        })?;
+        rows.extend(output.matches.iter().map(|row| {
+            format!(
+                "{question}: {}:{} {} {} {} {} {}",
+                row.document.path,
+                row.document.line,
+                row.blended_score,
+                row.lexical_score,
+                row.witness_score,
+                row.graph_score,
+                row.excerpt
+            )
+        }));
+    }
+    Ok(rows)
+}
+
+#[test]
+fn hybrid_search_answers_like_the_finished_index_before_changes_are_indexed() -> FriggResult<()> {
+    type Change = fn(&Path) -> FriggResult<()>;
+    let changes: &[(&str, Change)] = &[
+        ("same content, new date", |root| {
+            rewrite_file_with_new_mtime(&root.join("src/Handlers/OrderHandler.php"), HANDLER)
+        }),
+        ("edited", |root| {
+            let edited =
+                format!("{HANDLER}\nfunction order_handler_options(): array {{ return []; }}\n");
+            fs::write(root.join("src/Handlers/OrderHandler.php"), edited).map_err(FriggError::Io)
+        }),
+        ("added", |root| {
+            let added = "<?php\nnamespace App\\Handlers;\nclass OrderHandlerOptions {}\n";
+            fs::write(root.join("src/Handlers/OrderHandlerOptions.php"), added)
+                .and_then(|()| {
+                    fs::write(
+                        root.join("tests/Handlers/OrderHandlerOptionsTest.php"),
+                        "<?php\nclass OrderHandlerOptionsTest {}\n",
+                    )
+                })
+                .map_err(FriggError::Io)
+        }),
+        ("deleted", |root| {
+            fs::remove_file(root.join("tests/Listeners/OrderListenerTest.php"))
+                .map_err(FriggError::Io)
+        }),
+        (
+            "edited, and an index run stopped before it stored rows",
+            |root| {
+                let edited = format!(
+                    "{HANDLER}\nfunction order_handler_options(): array {{ return []; }}\n"
+                );
+                fs::write(root.join("src/Handlers/OrderHandler.php"), edited)
+                    .map_err(FriggError::Io)?;
+                let paths = FILES.iter().map(|(path, _)| *path).collect::<Vec<_>>();
+                seed_manifest_snapshot(root, "repo-001", "snapshot-without-rows", &paths)
+            },
+        ),
+    ];
+    for (name, change) in changes {
+        let root = temp_workspace_root("changed-files-answers");
+        prepare_workspace(&root, FILES)?;
+        index(&root, IndexMode::Full)?;
+        let config = FriggConfig::from_workspace_roots(vec![root.clone()])?;
+        change(&root)?;
+        let before_indexing = answers(&TextSearcher::new(config.clone()))?;
+        index(&root, IndexMode::ChangedOnly)?;
+        let indexed = answers(&TextSearcher::new(config))?;
+        assert_eq!(before_indexing, indexed, "{name}");
+        cleanup_workspace(&root);
+    }
+    Ok(())
+}
+
+#[test]
+fn hybrid_search_reads_changed_files_once_per_change() -> FriggResult<()> {
+    let root = temp_workspace_root("changed-files-shared");
+    prepare_workspace(&root, FILES)?;
+    index(&root, IndexMode::Full)?;
+    let service = ProjectionStoreService::new();
+    // A searcher per request, as in the server.
+    let ask = || -> FriggResult<(Arc<ChangedFiles>, String)> {
+        let searcher = TextSearcher::with_runtime_projection_store_service(
+            FriggConfig::from_workspace_roots(vec![root.clone()])?,
+            Arc::new(RwLock::new(ValidatedManifestCandidateCache::default())),
+            service.clone(),
+        );
+        let repository = searcher
+            .first_repository_candidate_universe()
+            .expect("the repository is listed");
+        let anchors = service
+            .load_projected_graph_context_for_repository(&repository)
+            .expect("the index has rows")
+            .anchors_by_path;
+        let excerpts = anchors
+            .get("src/Handlers/OrderHandler.php")
+            .into_iter()
+            .flatten()
+            .map(|anchor| anchor.excerpt.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        Ok((repository.changed_files, excerpts))
+    };
+    // Both edits have the same length and date, so only their content tells them apart.
+    let edited_at = SystemTime::now() + Duration::from_secs(60);
+    let edit = |name: &str| {
+        let path = root.join("src/Handlers/OrderHandler.php");
+        fs::write(&path, format!("<?php\nclass {name} {{}}\n"))
+            .and_then(|()| {
+                fs::File::options()
+                    .write(true)
+                    .open(&path)?
+                    .set_modified(edited_at)
+            })
+            .map_err(FriggError::Io)
+    };
+
+    edit("FirstName")?;
+    let (first, excerpts) = ask()?;
+    assert!(excerpts.contains("FirstName"), "{excerpts}");
+    let (again, _) = ask()?;
+    assert!(Arc::ptr_eq(&first, &again), "nothing changed in between");
+
+    edit("OtherName")?;
+    let (second, excerpts) = ask()?;
+    assert!(excerpts.contains("OtherName"), "{excerpts}");
+    assert!(!Arc::ptr_eq(&first, &second));
+
+    index(&root, IndexMode::ChangedOnly)?;
+    let (_, excerpts) = ask()?;
+    assert!(excerpts.contains("OtherName"), "{excerpts}");
+    assert_eq!(Arc::strong_count(&second), 1, "indexing frees the rows");
+
+    cleanup_workspace(&root);
+    Ok(())
+}
+
+#[test]
+fn reading_one_file_gives_the_rows_that_an_index_run_stores() -> FriggResult<()> {
+    use crate::searcher::retrieval_projection::{
+        build_retrieval_projection_bundle, read_file_rows, scip_anchors_by_path,
+    };
+
+    let root = temp_workspace_root("changed-files-one-file");
+    // More symbols than the limits for terms and anchors keep.
+    let many_symbols = (0..40)
+        .map(|n| format!("pub fn order_step_{n}() {{}}\npub struct OrderStep{n};\n"))
+        .collect::<String>();
+    let mut files = FILES.to_vec();
+    files.extend([
+        ("src/main.rs", "mod steps;\nfn main() { steps::order_step_1(); }\n"),
+        ("src/steps.rs", many_symbols.as_str()),
+        (".github/workflows/release.yml", "name: release\njobs:\n  build:\n"),
+        (
+            "resources/views/orders.blade.php",
+            "<x-layout>\n@include('orders.list')\n</x-layout>\n",
+        ),
+        ("notes/empty.txt", ""),
+        (
+            ".frigg/scip/fixture.json",
+            r#"{"documents": [{
+                "relative_path": "src/steps.rs",
+                "occurrences": [
+                    {"symbol": "pkg steps/order_step_7().", "range": [14, 7, 19], "symbol_roles": 1},
+                    {"symbol": "pkg steps/OrderStep7#", "range": [15, 11, 21], "symbol_roles": 1}
+                ],
+                "symbols": [
+                    {"symbol": "pkg steps/order_step_7().", "display_name": "order_step_7", "kind": "function"},
+                    {"symbol": "pkg steps/OrderStep7#", "display_name": "OrderStep7", "kind": "struct"}
+                ]
+            }]}"#,
+        ),
+    ]);
+    prepare_workspace(&root, &files)?;
+    fs::write(
+        root.join("notes/latin1.php"),
+        b"<?php // caf\xe9\nclass Caf {}\n",
+    )
+    .map_err(FriggError::Io)?;
+    let paths = files
+        .iter()
+        .map(|(path, _)| (*path).to_owned())
+        .chain(["notes/latin1.php".to_owned()])
+        .filter(|path| !path.starts_with(".frigg/"))
+        .collect::<Vec<_>>();
+
+    let (stored, _) =
+        build_retrieval_projection_bundle("repo-001", &root, &paths, &Default::default())?;
+    let scip_anchors = scip_anchors_by_path("repo-001", &root, paths.iter().map(String::as_str));
+    assert!(
+        stored
+            .path_anchor_sketches
+            .iter()
+            .any(|row| row.anchor_kind == "scip_definition")
+    );
+    for path in &paths {
+        let of_scip = scip_anchors.get(path).map_or(&[][..], Vec::as_slice);
+        let read = read_file_rows(&root, path, of_scip).expect("every path has rows");
+        let terms = stored
+            .path_surface_terms
+            .iter()
+            .find(|row| row.path == *path);
+        assert_eq!(Some(&read.surface_terms), terms, "{path}");
+        let anchors = stored
+            .path_anchor_sketches
+            .iter()
+            .filter(|row| row.path == *path);
+        assert!(
+            read.anchors.iter().eq(anchors),
+            "{path}: {:?}",
+            read.anchors
+        );
+    }
+
+    cleanup_workspace(&root);
+    Ok(())
+}

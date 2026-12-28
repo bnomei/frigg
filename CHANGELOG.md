@@ -53,6 +53,10 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - `search_hybrid` in PHP repositories answers much faster while files differ from the last index
   run, and so do `find_implementations` and the first `find_references`. They parsed every PHP file
   again; now they read the stored parse results.
+- `search_hybrid` ranks changed files before they are indexed. It uses the last index and reads only
+  the files that changed, so answers right after an edit or a branch switch are those of the
+  finished index. Only relations that come from the content of a file, such as a PHP class and its
+  listener, stay as they were until the file is indexed.
 - `frigg index --changed` and the watcher parse only the files whose content changed. Per-file
   parse results are stored in SQLite, and the first symbol request reads them too.
 - The index no longer depends on how the root is written. After `frigg index` inside a repository, a

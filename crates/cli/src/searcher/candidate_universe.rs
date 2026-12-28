@@ -7,11 +7,12 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use rayon::prelude::*;
 
-use crate::manifest_validation::latest_validated_manifest_snapshot;
+use crate::manifest_validation::{changes_since_snapshot, latest_validated_manifest_snapshot};
 use crate::storage::{Storage, resolve_provenance_db_path};
 use crate::workspace_ignores::{build_root_ignore_matcher, should_ignore_runtime_path};
 
@@ -24,6 +25,8 @@ use super::candidates::{
     walk_candidate_files_for_repository,
 };
 use super::ordering::sort_search_diagnostics_deterministically;
+use super::projection_service::FileChanges;
+use super::retrieval_projection::required_retrieval_projection_versions;
 use super::{
     HybridRankingIntent, ManifestCandidateFilesBuild, NormalizedSearchFilters,
     RepositoryCandidateUniverse, SearchCandidateFile, SearchCandidateUniverse,
@@ -37,8 +40,7 @@ impl TextSearcher {
         query: &SearchTextQuery,
         filters: &NormalizedSearchFilters,
     ) -> SearchCandidateUniverse {
-        self.build_candidate_universe_with_attribution(query, filters)
-            .universe
+        self.list_candidate_universe(query, filters, false).universe
     }
 
     /// Applies lexical-only path policy after manifest or walk intake but before any content
@@ -57,10 +59,21 @@ impl TextSearcher {
         universe
     }
 
+    /// Candidates for ranked search. When files changed since the last index run, they come with
+    /// the newest indexed snapshot and the changes to it.
     pub(super) fn build_candidate_universe_with_attribution(
         &self,
         query: &SearchTextQuery,
         filters: &NormalizedSearchFilters,
+    ) -> SearchCandidateUniverseBuild {
+        self.list_candidate_universe(query, filters, true)
+    }
+
+    fn list_candidate_universe(
+        &self,
+        query: &SearchTextQuery,
+        filters: &NormalizedSearchFilters,
+        ranked: bool,
     ) -> SearchCandidateUniverseBuild {
         let mut diagnostics = SearchExecutionDiagnostics::default();
         let mut repositories = self
@@ -94,7 +107,9 @@ impl TextSearcher {
                         &root,
                         query,
                         filters,
+                        ranked,
                     );
+                let mut changed_files = Arc::default();
                 let (snapshot_id, mut candidates) = match manifest_candidates {
                     Ok(Some(manifest)) => {
                         candidate_intake_elapsed_us = candidate_intake_elapsed_us
@@ -103,6 +118,7 @@ impl TextSearcher {
                             .saturating_add(manifest.freshness_validation_elapsed_us);
                         manifest_backed_repository_count =
                             manifest_backed_repository_count.saturating_add(1);
+                        changed_files = manifest.changed_files;
                         (Some(manifest.snapshot_id), manifest.candidates)
                     }
                     Ok(None) => {
@@ -170,6 +186,7 @@ impl TextSearcher {
                     storage_repository_id,
                     root,
                     snapshot_id,
+                    changed_files,
                     candidates,
                 }
             })
@@ -254,6 +271,7 @@ impl TextSearcher {
         root: &Path,
         query: &SearchTextQuery,
         filters: &NormalizedSearchFilters,
+        ranked: bool,
     ) -> crate::domain::FriggResult<Option<ManifestCandidateFilesBuild>> {
         let db_path = match resolve_provenance_db_path(root) {
             Ok(db_path) => db_path,
@@ -265,38 +283,100 @@ impl TextSearcher {
 
         let storage = Storage::new(db_path);
         let freshness_started_at = Instant::now();
-        let Some(validated_snapshot) = latest_validated_manifest_snapshot(
-            &storage,
-            storage_repository_id,
-            root,
-            Some(&self.validated_manifest_candidate_cache),
-        )?
-        else {
-            return Ok(None);
+        // An index run stores the files of a snapshot before its rows. Until it is done, and after a
+        // run that was stopped, ranked search uses the snapshot before it.
+        let mut indexed_id = if ranked {
+            storage.load_newest_searchable_snapshot_id(
+                storage_repository_id,
+                &required_retrieval_projection_versions(),
+            )?
+        } else {
+            None
         };
+        // Files that had changed at the last question most likely still differ. Validating the
+        // latest snapshot then only finds that out after it read every file.
+        let mut since_index = match &indexed_id {
+            Some(id)
+                if self
+                    .projection_store_service
+                    .has_changed_files(repository_id) =>
+            {
+                changes_since_snapshot(&storage, id, root)?
+            }
+            _ => None,
+        };
+        let validated = if since_index
+            .as_ref()
+            .is_some_and(|changes| !changes.is_empty())
+        {
+            None
+        } else {
+            latest_validated_manifest_snapshot(
+                &storage,
+                storage_repository_id,
+                root,
+                Some(&self.validated_manifest_candidate_cache),
+            )?
+        };
+        if indexed_id.as_ref() == validated.as_ref().map(|latest| &latest.snapshot_id) {
+            (indexed_id, since_index) = (None, None);
+        } else if let (Some(id), None) = (&indexed_id, &since_index) {
+            since_index = changes_since_snapshot(&storage, id, root)?;
+        }
+        let (snapshot_id, files, changes) =
+            if let (Some(snapshot_id), Some(since_index)) = (indexed_id, since_index) {
+                // These files were listed just now, with the current ignore rules.
+                let relative = |path: &PathBuf| normalize_repository_relative_path(root, path);
+                let changes = FileChanges {
+                    snapshot_id: snapshot_id.clone(),
+                    changed: since_index
+                        .changed
+                        .into_iter()
+                        .map(|(path, hash)| (relative(&path), hash))
+                        .collect(),
+                    all_paths: since_index
+                        .other_files
+                        .then(|| since_index.files.iter().map(relative).collect()),
+                };
+                (snapshot_id, since_index.files, Some(changes))
+            } else if let Some(snapshot) = validated {
+                let files = snapshot.digests.into_iter().map(|digest| digest.path);
+                let mut files = files.collect::<Vec<_>>();
+                let root_is_dirty = self
+                    .validated_manifest_candidate_cache
+                    .read()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .is_dirty_root(root);
+                if root_is_dirty {
+                    let matcher = build_root_ignore_matcher(root);
+                    files.retain(|path| !should_ignore_runtime_path(root, path, Some(&matcher)));
+                }
+                self.projection_store_service
+                    .forget_changed_files(repository_id);
+                (snapshot.snapshot_id, files, None)
+            } else {
+                return Ok(None);
+            };
         // Without a readable key the cached rows stay, which is better than failing the search.
         if let Ok(Some(scip_key)) =
-            storage.load_projection_scip_key(storage_repository_id, &validated_snapshot.snapshot_id)
+            storage.load_projection_scip_key(storage_repository_id, &snapshot_id)
         {
             self.projection_store_service
                 .observe_scip_key(repository_id, scip_key);
         }
+        // A new SCIP key drops the shared rows, so they are looked up after it.
+        let changed_files = changes.map_or_else(Arc::default, |changes| {
+            self.projection_store_service.share_changed_files(
+                repository_id,
+                storage_repository_id,
+                root,
+                changes,
+            )
+        });
         let freshness_validation_elapsed_us = elapsed_us(freshness_started_at);
         let candidate_intake_started_at = Instant::now();
-        let root_is_dirty = self
-            .validated_manifest_candidate_cache
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .is_dirty_root(root);
-        let root_ignore_matcher = root_is_dirty.then(|| build_root_ignore_matcher(root));
         let mut candidates = Vec::new();
-        for digest in validated_snapshot.digests {
-            let path = digest.path;
-            if let Some(matcher) = root_ignore_matcher.as_ref()
-                && should_ignore_runtime_path(root, &path, Some(matcher))
-            {
-                continue;
-            }
+        for path in files {
             let rel_path = normalize_repository_relative_path(root, &path);
 
             if let Some(language) = filters.language
@@ -318,7 +398,8 @@ impl TextSearcher {
         candidates.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
         candidates.dedup_by(|left, right| left.0 == right.0 && left.1 == right.1);
         Ok(Some(ManifestCandidateFilesBuild {
-            snapshot_id: validated_snapshot.snapshot_id,
+            snapshot_id,
+            changed_files,
             candidates,
             candidate_intake_elapsed_us: elapsed_us(candidate_intake_started_at),
             freshness_validation_elapsed_us,

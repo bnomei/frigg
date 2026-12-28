@@ -6,6 +6,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::domain::{FriggResult, model::TextMatch};
 
@@ -356,6 +357,7 @@ impl TextSearcher {
                 storage_repository_id: repository.storage_repository_id.clone(),
                 root: repository.root.clone(),
                 snapshot_id: repository.snapshot_id.clone(),
+                changed_files: Arc::clone(&repository.changed_files),
                 candidates,
             });
         }

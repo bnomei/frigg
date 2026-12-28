@@ -59,37 +59,54 @@ pub(crate) fn normalize_path_relation_projection_records(rows: &mut Vec<PathRela
 pub(crate) fn normalize_path_surface_term_projection_records(
     rows: &mut Vec<PathSurfaceTermProjection>,
 ) {
-    rows.par_iter_mut().for_each(|row| {
-        while row.term_weights.len() > MAX_SURFACE_TERMS_PER_PATH {
-            let Some(weakest_key) = row
-                .term_weights
-                .iter()
-                .min_by(|left, right| left.1.cmp(right.1).then_with(|| right.0.cmp(left.0)))
-                .map(|(term, _)| term.clone())
-            else {
-                break;
-            };
-            row.term_weights.remove(&weakest_key);
-        }
-        row.exact_terms.sort();
-        row.exact_terms.dedup();
-        row.exact_terms
-            .retain(|term| row.term_weights.contains_key(term) || !term.is_empty());
-    });
+    rows.par_iter_mut().for_each(normalize_surface_terms);
     rows.sort_by(|left, right| left.path.cmp(&right.path));
+}
+
+pub(super) fn normalize_surface_terms(row: &mut PathSurfaceTermProjection) {
+    while row.term_weights.len() > MAX_SURFACE_TERMS_PER_PATH {
+        let Some(weakest_key) = row
+            .term_weights
+            .iter()
+            .min_by(|left, right| left.1.cmp(right.1).then_with(|| right.0.cmp(left.0)))
+            .map(|(term, _)| term.clone())
+        else {
+            break;
+        };
+        row.term_weights.remove(&weakest_key);
+    }
+    row.exact_terms.sort();
+    row.exact_terms.dedup();
+    row.exact_terms
+        .retain(|term| row.term_weights.contains_key(term) || !term.is_empty());
 }
 
 pub(crate) fn normalize_path_anchor_sketch_projection_records(
     rows: &mut Vec<PathAnchorSketchProjection>,
 ) {
-    rows.par_sort_by(|left, right| {
-        left.path
-            .cmp(&right.path)
-            .then(right.score_hint.cmp(&left.score_hint))
-            .then(left.line.cmp(&right.line))
-            .then(left.anchor_kind.cmp(&right.anchor_kind))
-            .then(left.excerpt.cmp(&right.excerpt))
-    });
+    rows.par_sort_by(anchor_sketch_order);
+    cap_sorted_anchor_sketches(rows);
+}
+
+/// Like [`normalize_path_anchor_sketch_projection_records`] for the rows of one file, on one thread.
+pub(super) fn normalize_anchor_sketches_of_one_file(rows: &mut Vec<PathAnchorSketchProjection>) {
+    rows.sort_by(anchor_sketch_order);
+    cap_sorted_anchor_sketches(rows);
+}
+
+fn anchor_sketch_order(
+    left: &PathAnchorSketchProjection,
+    right: &PathAnchorSketchProjection,
+) -> std::cmp::Ordering {
+    left.path
+        .cmp(&right.path)
+        .then(right.score_hint.cmp(&left.score_hint))
+        .then(left.line.cmp(&right.line))
+        .then(left.anchor_kind.cmp(&right.anchor_kind))
+        .then(left.excerpt.cmp(&right.excerpt))
+}
+
+fn cap_sorted_anchor_sketches(rows: &mut Vec<PathAnchorSketchProjection>) {
     rows.dedup_by(|left, right| {
         left.path == right.path
             && left.line == right.line

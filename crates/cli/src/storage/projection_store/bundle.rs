@@ -120,6 +120,41 @@ impl Storage {
             })
     }
 
+    /// Returns the newest snapshot that has search rows of the expected versions. The files of a
+    /// snapshot are stored before its rows, so while an index run builds them this is the snapshot
+    /// before it. Rows of other versions do not count, because each query would build them again.
+    pub(crate) fn load_newest_searchable_snapshot_id(
+        &self,
+        repository_id: &str,
+        expected_versions: &[(&str, i64)],
+    ) -> FriggResult<Option<String>> {
+        let versions = expected_versions
+            .iter()
+            .map(|(family, version)| format!("('{family}', {version})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.open_current_schema_connection()?
+            .query_row(
+                &format!(
+                    "SELECT snapshot_id FROM snapshot
+                     WHERE repository_id = ?1 AND kind = 'manifest' AND ?2 = (
+                         SELECT COUNT(*) FROM retrieval_projection_head AS head
+                         WHERE head.repository_id = ?1 AND head.snapshot_id = snapshot.snapshot_id
+                             AND (family, heuristic_version) IN (VALUES {versions})
+                     )
+                     ORDER BY created_at DESC, rowid DESC LIMIT 1"
+                ),
+                (repository_id, usize_to_i64(expected_versions.len(), "family count")?),
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|err| {
+                FriggError::Internal(format!(
+                    "failed to find the newest searchable snapshot of repository '{repository_id}': {err}"
+                ))
+            })
+    }
+
     /// Lists required projection families that have no head row for the snapshot.
     pub fn missing_retrieval_projection_families_for_repository_snapshot(
         &self,

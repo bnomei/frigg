@@ -325,7 +325,7 @@ pub(crate) fn build_path_anchor_sketch_projection_records(
     rows
 }
 
-fn build_path_anchor_sketch_projection_records_for_path(
+pub(super) fn build_path_anchor_sketch_projection_records_for_path(
     workspace_root: &Path,
     projection: &StoredPathWitnessProjection,
     surface_terms: &PathSurfaceTermProjection,

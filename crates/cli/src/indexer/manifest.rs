@@ -410,7 +410,8 @@ fn frigg_walk_builder(root: &Path, follow_symlinks: bool) -> WalkBuilder {
     builder
 }
 
-fn stream_file_blake3_digest(path: &Path) -> std::io::Result<(u64, String)> {
+/// Size and content hash of a file, as a manifest records them.
+pub(crate) fn stream_file_blake3_digest(path: &Path) -> std::io::Result<(u64, String)> {
     let file = File::open(path)?;
     let mut reader = BufReader::new(file);
     let mut hasher = Hasher::new();

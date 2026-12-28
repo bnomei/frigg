@@ -11,6 +11,7 @@ use crate::domain::{FriggError, FriggResult, PathClass, SourceClass};
 use crate::languages::SymbolLanguage;
 use crate::path_class::classify_repository_path;
 use crate::searcher::lexical_channel::HybridPathWitnessQueryContext;
+use crate::searcher::projection_service::RowsByPath;
 use crate::searcher::retrieval_projection::{RETRIEVAL_PROJECTION_INPUT_MODE_SCIP, insert_bounded};
 use crate::storage::{
     EntrypointSurfaceProjection, PathRelationProjection, PathSurfaceTermProjection,
@@ -601,7 +602,7 @@ pub(in crate::searcher) fn accumulate_companion_surface_overlay_boosts(
 
 pub(in crate::searcher) fn accumulate_relation_overlay_boosts(
     relations: &[PathRelationProjection],
-    surface_terms_by_path: &BTreeMap<String, PathSurfaceTermProjection>,
+    surface_terms_by_path: &RowsByPath<PathSurfaceTermProjection>,
     intent: &HybridRankingIntent,
     query_context: &HybridPathWitnessQueryContext,
 ) -> BTreeMap<String, PathOverlayBoost> {
@@ -1247,6 +1248,8 @@ fn test_subject_languages_compatible(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     #[test]
@@ -1380,16 +1383,15 @@ mod tests {
     #[test]
     fn relation_overlay_boosts_add_up_except_for_scip() {
         let query = "editor ui runtime config main";
-        let surface_terms = ["src/a.rs", "src/b.rs"]
-            .map(|path| {
-                let terms = PathSurfaceTermProjection {
-                    path: path.to_owned(),
-                    term_weights: BTreeMap::from([("config".to_owned(), 3)]),
-                    exact_terms: Vec::new(),
-                };
-                (path.to_owned(), terms)
-            })
-            .into();
+        let surface_terms = BTreeMap::from(["src/a.rs", "src/b.rs"].map(|path| {
+            let terms = PathSurfaceTermProjection {
+                path: path.to_owned(),
+                term_weights: BTreeMap::from([("config".to_owned(), 3)]),
+                exact_terms: Vec::new(),
+            };
+            (path.to_owned(), terms)
+        }));
+        let surface_terms = RowsByPath::surface_terms(Arc::default(), Arc::new(surface_terms));
         let bonus = |evidence_source: &str, sources: &[(&str, usize)]| {
             let relations = sources
                 .iter()

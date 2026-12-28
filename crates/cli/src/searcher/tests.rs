@@ -45,6 +45,7 @@ use crate::searcher::{
 
 use super::graph_channel;
 
+mod changed_files;
 mod ecosystem_ranking;
 mod entrypoint_ranking;
 mod hard_pack_trace;

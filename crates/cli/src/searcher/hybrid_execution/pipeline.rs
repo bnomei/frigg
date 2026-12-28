@@ -119,6 +119,11 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
     let candidate_intake_elapsed_us = candidate_universe_build.candidate_intake_elapsed_us;
     let freshness_validation_elapsed_us = candidate_universe_build.freshness_validation_elapsed_us;
     let candidate_universe = candidate_universe_build.universe;
+    for repository in &candidate_universe.repositories {
+        searcher
+            .projection_store_service
+            .start_file_links(repository);
+    }
     let path_witness_inputs = path_witness_query_context.as_ref().map(|context| {
         searcher.path_witness_inputs(
             &candidate_universe,

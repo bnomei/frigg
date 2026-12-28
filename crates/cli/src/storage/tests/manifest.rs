@@ -1059,6 +1059,15 @@ fn stale_or_missing_retrieval_projection_families_flags_version_mismatch() -> Fr
         vec!["path_witness".to_owned()]
     );
 
+    for (version, searchable) in [(1, Some("snapshot-001")), (2, None)] {
+        assert_eq!(
+            storage
+                .load_newest_searchable_snapshot_id("repo-1", &[("path_anchor_sketch", version)])?
+                .as_deref(),
+            searchable
+        );
+    }
+
     cleanup_db(&db_path);
     Ok(())
 }
