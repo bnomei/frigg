@@ -624,22 +624,27 @@ pub(in crate::searcher) fn accumulate_relation_overlay_boosts(
             boosts.entry(path.to_owned()).or_default().merge(boost);
         }
     };
+    // A repository has many more relations than files.
+    let mut own_matches = HashMap::<&str, Option<SurfaceTermMatch>>::new();
     for relation in relations {
         let relation_bonus = relation_kind_bonus(relation, intent);
         if relation_bonus == 0 {
             continue;
         }
 
-        let src_match = surface_term_match_score(
-            surface_terms_by_path.get(&relation.src_path),
-            &relation.shared_terms,
-            query_context,
-        );
-        let dst_match = surface_term_match_score(
-            surface_terms_by_path.get(&relation.dst_path),
-            &relation.shared_terms,
-            query_context,
-        );
+        let shared_overlap =
+            hybrid_overlap_count(&relation.shared_terms, &query_context.query_overlap_terms).min(4)
+                as u32;
+        let [src_match, dst_match] = [&relation.src_path, &relation.dst_path].map(|path| {
+            own_matches
+                .entry(path)
+                .or_insert_with(|| {
+                    let projection = surface_terms_by_path.get(path)?;
+                    Some(surface_term_match_score(projection, query_context))
+                })
+                .map(|own_match| own_match.with_shared_overlap(shared_overlap))
+                .unwrap_or_default()
+        });
         if src_match.total == 0 && dst_match.total == 0 {
             continue;
         }
@@ -821,14 +826,21 @@ struct SurfaceTermMatch {
     exact_term_match: bool,
 }
 
+impl SurfaceTermMatch {
+    fn with_shared_overlap(self, shared_overlap: u32) -> Self {
+        Self {
+            total: self.total.saturating_add(shared_overlap.saturating_mul(3)),
+            shared_overlap,
+            ..self
+        }
+    }
+}
+
+/// How well the own terms of a file match, before the terms that a relation shares.
 fn surface_term_match_score(
-    projection: Option<&PathSurfaceTermProjection>,
-    shared_terms: &[String],
+    projection: &PathSurfaceTermProjection,
     query_context: &HybridPathWitnessQueryContext,
 ) -> SurfaceTermMatch {
-    let Some(projection) = projection else {
-        return SurfaceTermMatch::default();
-    };
     let weighted_overlap = query_context
         .query_overlap_terms
         .iter()
@@ -836,21 +848,16 @@ fn surface_term_match_score(
         .map(|weight| *weight as u32)
         .sum::<u32>()
         .min(20);
-    let shared_overlap =
-        hybrid_overlap_count(shared_terms, &query_context.query_overlap_terms).min(4) as u32;
     let exact_term_match = query_context.exact_terms.iter().any(|term| {
         projection
             .exact_terms
             .iter()
             .any(|candidate| candidate == term)
     });
-    let total = weighted_overlap
-        .saturating_add(shared_overlap.saturating_mul(3))
-        .saturating_add(u32::from(exact_term_match).saturating_mul(6));
     SurfaceTermMatch {
-        total,
+        total: weighted_overlap.saturating_add(u32::from(exact_term_match).saturating_mul(6)),
         weighted_overlap,
-        shared_overlap,
+        shared_overlap: 0,
         exact_term_match,
     }
 }
