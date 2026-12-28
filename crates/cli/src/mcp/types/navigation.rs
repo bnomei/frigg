@@ -560,7 +560,8 @@ pub struct ImpactBundleParams {
     /// required; both together are rejected so an issued target can never be overridden.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub symbol: String,
-    /// Path class for the initial symbol lookup. Defaults to `runtime`.
+    /// Path class for the initial symbol lookup. Omit it to look in runtime code first, and in all
+    /// files when the symbol is not there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path_class: Option<crate::mcp::types::SearchSymbolPathClass>,
     /// Optional repository scope.

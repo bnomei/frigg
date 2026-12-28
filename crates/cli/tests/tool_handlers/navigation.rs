@@ -2,10 +2,10 @@
 
 use super::*;
 use frigg::mcp::types::{
-    ImpactBundleParams, ImpactProofRowTarget, ImpactProofTarget, ImpactSection,
-    ImpactSectionExecution, ImpactSectionResult, ImpactSectionRows, ImpactSectionTrust,
-    MetadataObject, NavigationMode, NavigationResolutionSource, NavigationTargetSelectionStatus,
-    NextActionId, ResultCompleteness, ResultUnit, TargetRef,
+    ImpactBundleParams, ImpactBundleResponse, ImpactProofRowTarget, ImpactProofTarget,
+    ImpactSection, ImpactSectionExecution, ImpactSectionResult, ImpactSectionRows,
+    ImpactSectionTrust, MetadataObject, NavigationMode, NavigationResolutionSource,
+    NavigationTargetSelectionStatus, NextActionId, ResultCompleteness, ResultUnit, TargetRef,
 };
 use frigg::mcp::types::{NextActionOrigin, NextActionTarget, ReplayOriginTarget};
 
@@ -5594,6 +5594,69 @@ async fn impact_bundle_missing_symbol_returns_recovery() {
         Some("MISSING_SYMBOL")
     );
     assert!(!response.recovery.suggested_next.is_empty());
+}
+
+#[tokio::test]
+async fn impact_bundle_looks_everywhere_when_runtime_code_has_no_such_symbol() {
+    let workspace_root = temp_workspace_root("impact-bundle-everywhere");
+    for (path, source) in [
+        ("src/lib.rs", "pub fn run() {}\npub fn run_all() {}\n"),
+        ("tests/run.rs", "fn run() {}\n"),
+        (
+            "pkg/store.rs",
+            "pub fn open_store() {}\npub fn start() { open_store(); }\n",
+        ),
+    ] {
+        let path = workspace_root.join(path);
+        fs::create_dir_all(path.parent().expect("fixture should have a parent"))
+            .expect("failed to create temporary fixture");
+        fs::write(path, source).expect("failed to seed temporary fixture source");
+    }
+    let server = server_for_workspace_root(&workspace_root).await;
+    let impact = async |symbol: &str, path_class: Option<SearchSymbolPathClass>| {
+        let params = ImpactBundleParams {
+            target: None,
+            symbol: symbol.to_owned(),
+            path_class,
+            repository_id: None,
+            include_implementations: None,
+            include_test_mentions: None,
+            response_mode: None,
+        };
+        let response = server.impact_bundle(Parameters(params)).await;
+        response.expect("impact_bundle should answer").0
+    };
+    let paths = |response: &ImpactBundleResponse| {
+        let symbols = response.symbols.iter();
+        symbols
+            .map(|symbol| symbol.path.clone())
+            .collect::<Vec<_>>()
+    };
+
+    let found = impact("open_store", None).await;
+    assert_eq!(paths(&found), ["pkg/store.rs"]);
+    assert_eq!(found.path_class, "any");
+    assert!(found.target_selection.is_some());
+    assert!(!found.references.is_empty());
+
+    // Runtime code still comes first.
+    let runtime = impact("run", None).await;
+    assert_eq!(runtime.path_class, "runtime");
+    assert!(paths(&runtime).iter().all(|path| path == "src/lib.rs"));
+
+    // Who asks for runtime code gets nothing else.
+    let strict = impact("open_store", Some(SearchSymbolPathClass::Runtime)).await;
+    assert!(strict.symbols.is_empty());
+    assert_eq!(strict.path_class, "runtime");
+
+    // A name that is only similar selects nothing, but the answer lists what is similar.
+    let similar = impact("open_sto", None).await;
+    assert_eq!(paths(&similar), ["pkg/store.rs"]);
+    assert!(similar.target_selection.is_none());
+    assert!(similar.references.is_empty());
+    assert!(!similar.recovery.is_empty());
+
+    cleanup_workspace_root(&workspace_root);
 }
 
 #[tokio::test]

@@ -75,6 +75,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   `search_batch` does the same for its symbol searches. Only folders such as `src` count as runtime
   code, so in many Go and Python repositories most definitions were not found. With a class it
   still searches only there. Suggested next calls leave the class out.
+- `impact_bundle` without a `path_class` also looks in all files when runtime code does not have the
+  symbol. When no symbol has the name, it lists symbols with similar names instead of failing with
+  `symbol not found`.
 - Nim symbols no longer have the `*` that exports them in their name. `go_to_definition`,
   `find_references` and the other navigation tools found no exported Nim symbol by its name.
 - `search_hybrid` parses fewer files after a branch switch. For questions about tests, entry points or

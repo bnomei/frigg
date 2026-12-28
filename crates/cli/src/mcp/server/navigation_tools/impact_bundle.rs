@@ -117,7 +117,8 @@ impl FriggMcpServer {
                 error_code: Some("MISSING_SYMBOL".to_owned()),
                 message: Some("impact_bundle requires a non-empty symbol.".to_owned()),
                 correction_hint: Some(
-                    "Pass symbol=<name> (runtime path_class is the default).".to_owned(),
+                    "Pass symbol=<name> (runtime code comes first by default, then all files)."
+                        .to_owned(),
                 ),
                 related_tools: vec![
                     "search_symbol".to_owned(),
@@ -182,7 +183,40 @@ impl FriggMcpServer {
             ));
         }
 
-        let path_class = params.path_class.unwrap_or(SearchSymbolPathClass::Runtime);
+        let mut path_class = params.path_class.unwrap_or(SearchSymbolPathClass::Runtime);
+        let legacy_selection = if params.target.is_none() {
+            let server = self.clone();
+            let symbol = symbol.clone();
+            let repository_id = params.repository_id.clone();
+            let is_default = params.path_class.is_none();
+            let (used_path_class, selection, corpora) =
+                Self::run_blocking_task("impact_bundle", move || {
+                    let corpora =
+                        server.collect_repository_symbol_corpora(repository_id.as_deref())?;
+                    let select = |path_class| {
+                        Self::resolve_navigation_symbol_request_with_path_class(
+                            &corpora,
+                            &symbol,
+                            path_class,
+                            repository_id.as_deref(),
+                        )
+                    };
+                    let mut selection = select(path_class);
+                    // Many repositories keep their source in folders that no path class knows.
+                    if is_default && selection.is_err() {
+                        path_class = SearchSymbolPathClass::Any;
+                        selection = select(path_class);
+                    }
+                    // Selection fails only when no symbol has the name.
+                    Ok::<_, ErrorData>((path_class, selection.ok(), corpora))
+                })
+                .await??;
+            path_class = used_path_class;
+            selection.map(|selection| (selection, corpora))
+        } else {
+            None
+        };
+        let is_selected = resolved_target.is_some() || legacy_selection.is_some();
         let path_class_label = match path_class {
             SearchSymbolPathClass::Runtime => "runtime",
             SearchSymbolPathClass::Project => "project",
@@ -250,7 +284,11 @@ impl FriggMcpServer {
             self.search_symbol_impl(SearchSymbolParams {
                 query: symbol.clone(),
                 repository_id: params.repository_id.clone(),
-                path_class: Some(path_class),
+                path_class: if is_selected {
+                    Some(path_class)
+                } else {
+                    params.path_class
+                },
                 path_regex: None,
                 limit: None,
                 continuation: None,
@@ -260,7 +298,8 @@ impl FriggMcpServer {
             .0
         };
 
-        if symbols_response.matches.is_empty() {
+        // Without the symbol itself, the answer lists symbols with similar names.
+        if symbols_response.matches.is_empty() || !is_selected {
             let mut recovery = symbols_response.recovery;
             if recovery.is_empty() {
                 recovery = RecoveryFields::for_zero_hit(ZeroHitInput {
@@ -281,7 +320,7 @@ impl FriggMcpServer {
                         NextActionTarget::SearchSymbol(SearchSymbolParams {
                             query: symbol.clone(),
                             repository_id: params.repository_id.clone(),
-                            path_class: Some(path_class),
+                            path_class: params.path_class,
                             path_regex: None,
                             limit: None,
                             continuation: None,
@@ -313,7 +352,7 @@ impl FriggMcpServer {
                         "repository_id": execution_context.repository_hint,
                     }),
                     json!({
-                        "symbols_count": 0,
+                        "symbols_count": symbols_response.matches.len(),
                         "references_count": 0,
                         "incoming_calls_count": 0,
                         "implementations_included": false,
@@ -333,7 +372,7 @@ impl FriggMcpServer {
                 path_class: path_class_label,
                 target_selection: None,
                 summary: ImpactBundleResponse::compute_summary(
-                    &[],
+                    &symbols_response.matches,
                     &[],
                     &[],
                     &[],
@@ -344,8 +383,8 @@ impl FriggMcpServer {
                 ),
                 sections: unresolved_impact_sections(),
                 proof_targets: Vec::new(),
-                symbols: Vec::new(),
-                symbols_completeness: symbols_response.completeness.clone(),
+                symbols: symbols_response.matches,
+                symbols_completeness: symbols_response.completeness,
                 symbols_result_handle: symbols_response.result_handle,
                 references: Vec::new(),
                 references_completeness,
@@ -370,28 +409,6 @@ impl FriggMcpServer {
                 provenance_result,
             );
         }
-
-        let legacy_selection = if params.target.is_none() {
-            let server = self.clone();
-            let symbol = symbol.clone();
-            let repository_id = params.repository_id.clone();
-            Some(
-                Self::run_blocking_task("impact_bundle", move || {
-                    let corpora =
-                        server.collect_repository_symbol_corpora(repository_id.as_deref())?;
-                    let selection = Self::resolve_navigation_symbol_request_with_path_class(
-                        &corpora,
-                        &symbol,
-                        path_class,
-                        repository_id.as_deref(),
-                    )?;
-                    Ok::<_, ErrorData>((selection, corpora))
-                })
-                .await??,
-            )
-        } else {
-            None
-        };
 
         if let Some((resolved_legacy_target, corpora)) = legacy_selection.as_ref()
             && matches!(

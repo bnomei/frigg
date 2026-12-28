@@ -711,7 +711,7 @@ impl RecoveryFields {
                 );
             } else if matches!(
                 tool,
-                "find_references" | "go_to_definition" | "find_declarations"
+                "find_references" | "go_to_definition" | "find_declarations" | "impact_bundle"
             ) {
                 suggested_next.push(
                     legacy_suggestion("search_symbol")
