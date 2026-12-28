@@ -58,6 +58,9 @@ struct LiftingRelation {
     shares_terms: bool,
 }
 
+/// A file can have thousands of relations, and an answer row names only the first few.
+const NAMED_RELATIONS: usize = 3;
+
 impl PathOverlayBoost {
     pub(in crate::searcher) fn merge(&mut self, other: Self) {
         self.bonus_millis = self.bonus_millis.saturating_add(other.bonus_millis);
@@ -74,28 +77,45 @@ impl PathOverlayBoost {
         relations: &ProjectionRows<PathRelationProjection>,
     ) -> BTreeSet<String> {
         let mut ids = self.provenance_ids.clone();
+        let mut kinds = BTreeSet::new();
         for lifting in &self.relations {
             let relation = &relations[lifting.index];
-            let (direction, target_path) = if lifting.lifts_source {
-                ("src", &relation.src_path)
+            kinds.insert((relation.relation_kind.as_str(), lifting.lifts_source));
+        }
+        if let Some(lifting) = self.relations.first() {
+            // Every relation here lifts the same file.
+            let relation = &relations[lifting.index];
+            let path = if lifting.lifts_source {
+                &relation.src_path
             } else {
-                ("dst", &relation.dst_path)
+                &relation.dst_path
             };
-            ids.insert(format!(
-                "overlay:path_relation:{}:{direction}:{target_path}",
-                relation.relation_kind
-            ));
-            if lifting.exact_term_match {
+            for (kind, lifts_source) in kinds {
+                let direction = if lifts_source { "src" } else { "dst" };
+                ids.insert(format!("overlay:path_relation:{kind}:{direction}:{path}"));
+            }
+        }
+        let exact = self
+            .relations
+            .iter()
+            .filter(|lifting| lifting.exact_term_match);
+        let shared = self
+            .relations
+            .iter()
+            .filter(|lifting| !lifting.exact_term_match && lifting.shares_terms);
+        for lifting in exact.chain(shared).take(NAMED_RELATIONS) {
+            let relation = &relations[lifting.index];
+            let mut name = |what: &str| {
                 ids.insert(format!(
-                    "overlay:path_relation:exact:{}:{}",
+                    "overlay:path_relation:{what}:{}:{}",
                     relation.src_path, relation.dst_path
-                ));
+                ))
+            };
+            if lifting.exact_term_match {
+                name("exact");
             }
             if lifting.shares_terms {
-                ids.insert(format!(
-                    "overlay:path_relation:shared:{}:{}",
-                    relation.src_path, relation.dst_path
-                ));
+                name("shared");
             }
         }
         ids

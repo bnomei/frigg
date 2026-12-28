@@ -1142,6 +1142,54 @@ fn hybrid_search_recalls_ci_workflows_for_build_pipeline_queries() -> FriggResul
 }
 
 #[test]
+fn hybrid_search_names_three_related_files_and_prefers_exact_words() -> FriggResult<()> {
+    let root = temp_workspace_root("hybrid-named-relations");
+    let files = [
+        "src/payment_flow.rs",
+        "tests/payment_refund_a_test.rs",
+        "tests/payment_refund_b_test.rs",
+        "tests/payment_refund_c_test.rs",
+        "tests/payment_refund_d_test.rs",
+        "tests/payment_refund_zone_test.rs",
+    ];
+    let contents = files.map(|path| (path, "// payment\n"));
+    prepare_workspace(&root, &contents)?;
+    seed_manifest_snapshot(&root, "repo-001", "snapshot-001", &files)?;
+
+    let searcher = TextSearcher::new(FriggConfig::from_workspace_roots(vec![root.clone()])?);
+    let output = searcher.search_hybrid(SearchHybridQuery {
+        query: "coverage of payment_refund in every zone".to_owned(),
+        limit: 10,
+        weights: HybridChannelWeights::default(),
+        semantic: Some(false),
+    })?;
+    let subject = output
+        .matches
+        .iter()
+        .find(|entry| entry.document.path == "src/payment_flow.rs")
+        .expect("the tested file should be in the answer");
+    let relation_ids = subject
+        .witness_sources
+        .iter()
+        .filter(|id| id.starts_with("overlay:path_relation:"))
+        .collect::<Vec<_>>();
+    // All five tests lift the file, and only the last one has a word exactly as in the question.
+    assert_eq!(
+        relation_ids,
+        [
+            "overlay:path_relation:exact:tests/payment_refund_zone_test.rs:src/payment_flow.rs",
+            "overlay:path_relation:shared:tests/payment_refund_a_test.rs:src/payment_flow.rs",
+            "overlay:path_relation:shared:tests/payment_refund_b_test.rs:src/payment_flow.rs",
+            "overlay:path_relation:shared:tests/payment_refund_zone_test.rs:src/payment_flow.rs",
+            "overlay:path_relation:test_subject:dst:src/payment_flow.rs",
+        ]
+    );
+
+    cleanup_workspace(&root);
+    Ok(())
+}
+
+#[test]
 fn path_relations_include_scip_rows_whether_stored_or_rebuilt() -> FriggResult<()> {
     let root = temp_workspace_root("path-relations-scip-stored-and-rebuilt");
     let paths = ["src/clock.rs", "src/order.rs", "src/user.rs"];

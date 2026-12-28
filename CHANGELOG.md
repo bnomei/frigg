@@ -129,6 +129,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   rest. A word counts when it is written like code, such as `load_config` or `LoadConfig`, when the
   index has a symbol with exactly this name, and when it has fewer matches than the search limit. A
   new symbol counts once its file is indexed.
+- A row of `search_hybrid` names at most three pairs of related files in `lexical_sources`: first
+  pairs with a word exactly as in the question, then other pairs that share a word with it. A central
+  file could list thousands, which made answers of up to 10 MB. Rows, order and scores are the same.
 - `frigg index --changed` and the watcher parse only the files whose content changed. Per-file
   parse results are stored in SQLite, and the first symbol request reads them too.
 - An index run stores only the search rows that changed. It used to copy the rows of all files for
