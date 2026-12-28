@@ -106,6 +106,13 @@ impl Interner {
         Ok(id)
     }
 
+    /// Adds the strings of another table and returns their numbers here, in the order of `other`.
+    pub(super) fn intern_all(&mut self, other: &Self) -> Result<Vec<u32>, TableFull> {
+        (0..other.len() as u32)
+            .map(|id| self.intern(other.get(id)))
+            .collect()
+    }
+
     /// Forgets every string after the first `len`.
     pub(super) fn truncate(&mut self, len: usize) {
         if len == self.table.len() {

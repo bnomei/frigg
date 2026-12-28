@@ -305,8 +305,10 @@ impl FriggMcpServer {
             }
             processed_bytes = projected_processed_bytes;
 
-            let payload = match fs::read(&artifact_digest.path) {
-                Ok(payload) => payload,
+            let opened = fs::File::open(&artifact_digest.path)
+                .and_then(|file| file.metadata().map(|metadata| (file, metadata.len())));
+            let (payload, payload_bytes) = match opened {
+                Ok(opened) => opened,
                 Err(err) => {
                     warn!(
                         repository_id,
@@ -327,14 +329,13 @@ impl FriggMcpServer {
                     continue;
                 }
             };
-            let payload_bytes = Self::usize_to_u64(payload.len());
             if payload_bytes > max_artifact_bytes {
                 warn!(
                     repository_id,
                     path = %artifact_digest.path.display(),
                     actual_bytes = payload_bytes,
                     limit_bytes = max_artifact_bytes,
-                    "skipping scip artifact payload that exceeds per-file byte budget after read"
+                    "skipping scip artifact payload that exceeds per-file byte budget after opening it"
                 );
                 stats.artifacts_failed += 1;
                 stats.artifacts_failed_bytes =
@@ -359,7 +360,7 @@ impl FriggMcpServer {
             let ingest_result = overlay.add(
                 &artifact_label,
                 encoding,
-                &payload,
+                payload,
                 ScipResourceBudgets {
                     max_payload_bytes: budgets.scip_max_artifact_bytes,
                     max_documents: budgets.scip_max_documents_per_artifact,
@@ -409,10 +410,14 @@ impl FriggMcpServer {
                     stats.artifacts_failed += 1;
                     stats.artifacts_failed_bytes =
                         stats.artifacts_failed_bytes.saturating_add(payload_bytes);
+                    let stage = match err {
+                        ScipIngestError::ReadFailed { .. } => "read_payload",
+                        _ => "ingest_payload",
+                    };
                     Self::push_precise_failure_sample(
                         &mut stats,
                         artifact_digest.path.display().to_string(),
-                        "ingest_payload",
+                        stage,
                         err.to_string(),
                     );
                 }

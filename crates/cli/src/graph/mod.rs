@@ -433,6 +433,11 @@ pub enum ScipIngestError {
     ResourceBudgetExceeded {
         diagnostic: ScipResourceBudgetDiagnostic,
     },
+    #[error("cannot read scip artifact '{artifact_label}': {message}")]
+    ReadFailed {
+        artifact_label: String,
+        message: String,
+    },
 }
 
 /// Result alias for SCIP ingest operations bounded by validation and budgets.

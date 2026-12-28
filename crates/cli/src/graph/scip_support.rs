@@ -1,11 +1,14 @@
 //! SCIP ingest: validates records and adds them to the compact precise store.
 //!
-//! A [`ScipOverlay`] takes artifacts one at a time. It decodes documents straight into the arrays
-//! of the store, so neither an object tree nor a copy of the index exists in between.
+//! A [`ScipOverlay`] takes artifacts one at a time and reads them in pieces. The documents of a
+//! piece are checked on all threads, each under its own symbol numbers, and then join the arrays of
+//! the store in file order. So neither the file nor an object tree is in memory as a whole.
 
 use std::borrow::Cow;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::time::Instant;
 
+use rayon::prelude::*;
 use serde::Deserialize;
 
 use super::precise_store::{
@@ -13,8 +16,8 @@ use super::precise_store::{
 };
 use super::scip::ScipSymbolKind;
 use super::scip::reader::{
-    ScipIndexReader, ScipKindRecord, ScipOccurrenceRecord, ScipRangeRecord, ScipRelationshipRecord,
-    ScipSymbolRecord,
+    ScipDocumentReader, ScipIndexReader, ScipKindRecord, ScipOccurrenceRecord, ScipRangeRecord,
+    ScipReadError, ScipRelationshipRecord, ScipSymbolRecord,
 };
 use super::scip::wire::WireError;
 use super::string_table::{Interner, TableFull};
@@ -70,6 +73,26 @@ struct SymbolDescription {
     labels: SymbolLabels,
 }
 
+/// Limits for the pieces in which a file is read and decoded. Larger pieces load no faster, and
+/// smaller ones leave threads without work. In tests, even small files take several.
+const MIN_PIECE_BYTES: usize = if cfg!(test) { 256 } else { 1024 * 1024 };
+const MAX_PIECE_BYTES: usize = 8 * 1024 * 1024;
+
+/// A checked document that numbers symbols and labels for itself.
+struct DecodedDocument {
+    path: String,
+    symbols: Interner,
+    labels: Interner,
+    /// Sorted, with one occurrence per site.
+    occurrences: Vec<StoredOccurrence>,
+    /// Sorted and distinct.
+    relationships: Vec<StoredRelationship>,
+    /// The last of several descriptions of a symbol wins.
+    descriptions: Vec<(u32, SymbolLabels)>,
+    occurrences_upserted: usize,
+    symbols_upserted: usize,
+}
+
 /// Lengths of the growing collections, to return to when an artifact fails.
 struct Checkpoint {
     paths: usize,
@@ -106,7 +129,7 @@ impl<'g> ScipOverlay<'g> {
         &mut self,
         artifact_label: &str,
         encoding: ScipEncoding,
-        payload: &[u8],
+        payload: impl Read + Seek,
         budgets: ScipResourceBudgets,
     ) -> ScipIngestResult<ScipIngestSummary> {
         let checkpoint = Checkpoint {
@@ -136,7 +159,7 @@ impl<'g> ScipOverlay<'g> {
         &mut self,
         artifact_label: &str,
         encoding: ScipEncoding,
-        payload: &[u8],
+        mut payload: impl Read + Seek,
         budgets: ScipResourceBudgets,
     ) -> ScipIngestResult<ScipIngestSummary> {
         if budgets.max_elapsed_ms == 0 {
@@ -148,12 +171,15 @@ impl<'g> ScipOverlay<'g> {
                 0,
             ));
         }
+        let io_error = |error| read_failed(artifact_label, &error);
+        let size = payload.seek(SeekFrom::End(0)).map_err(io_error)?;
+        let size = usize::try_from(size).unwrap_or(usize::MAX);
         enforce_limit(
             artifact_label,
             ScipResourceBudgetCode::PayloadBytes,
             "scip payload bytes exceed configured budget",
             budgets.max_payload_bytes,
-            payload.len(),
+            size,
         )?;
         let enforce_document_limit = |count| {
             enforce_limit(
@@ -175,37 +201,71 @@ impl<'g> ScipOverlay<'g> {
         };
         match encoding {
             ScipEncoding::Json => {
-                let index = serde_json::from_slice::<ScipIndexJson<'_>>(payload)
+                let mut bytes = Vec::new();
+                payload.rewind().map_err(io_error)?;
+                payload
+                    .take(size as u64)
+                    .read_to_end(&mut bytes)
+                    .map_err(io_error)?;
+                let index = serde_json::from_slice::<ScipIndexJson<'_>>(&bytes)
                     .map_err(|error| json_error(artifact_label, &error))?;
                 enforce_document_limit(index.documents.len())?;
                 for document in index.documents {
                     enforce_elapsed_budget(artifact_label, started_at, budgets)?;
-                    self.add_document(
+                    let document = DecodedDocument::new(
+                        artifact_label,
+                        self.separates_local_symbols,
                         &document.relative_path,
                         document.occurrences.into_iter().map(Ok),
                         document.symbols.into_iter().map(Ok),
-                        &mut summary,
                     )?;
+                    self.add_document(document, &mut summary)?;
                 }
             }
             ScipEncoding::Protobuf => {
-                let wire_error = |error| wire_error(artifact_label, error);
-                // Counting only steps over the documents, so do it before any work.
-                let mut count = 0;
-                for document in ScipIndexReader::new(payload) {
-                    document.map_err(wire_error)?;
-                    count += 1;
-                }
+                let mut index = ScipIndexReader::new(payload, size);
+                let (count, documents) =
+                    index
+                        .find_documents(budgets.max_documents)
+                        .map_err(|error| match error {
+                            ScipReadError::Io(error) => read_failed(artifact_label, &error),
+                            ScipReadError::Wire(error) => wire_error(artifact_label, error),
+                        })?;
                 enforce_document_limit(count)?;
-                for document in ScipIndexReader::new(payload) {
-                    enforce_elapsed_budget(artifact_label, started_at, budgets)?;
-                    let document = document.map_err(wire_error)?;
-                    self.add_document(
-                        document.relative_path().map_err(wire_error)?,
-                        document.occurrences(),
-                        document.symbols(),
-                        &mut summary,
-                    )?;
+                let separates_local_symbols = self.separates_local_symbols;
+                // A piece and its decoded documents are in memory together. For a file in one
+                // piece that would be more than the whole file and the graph.
+                let piece_bytes = (size / 4).clamp(MIN_PIECE_BYTES, MAX_PIECE_BYTES);
+                let mut bytes = Vec::new();
+                let mut rest = documents.as_slice();
+                while let Some(first) = rest.first() {
+                    let start = first.start;
+                    let fitting = rest.partition_point(|item| item.end - start <= piece_bytes);
+                    // A larger document is a piece of its own.
+                    let (piece, later) = rest.split_at(fitting.max(1));
+                    rest = later;
+                    let end = piece.last().map_or(start, |last| last.end);
+                    index.read(start..end, &mut bytes).map_err(io_error)?;
+                    let decoded = piece
+                        .par_iter()
+                        .map(|item| {
+                            let body = &bytes[item.start - start..item.end - start];
+                            let document = ScipDocumentReader::new(body, item.start);
+                            DecodedDocument::new(
+                                artifact_label,
+                                separates_local_symbols,
+                                document
+                                    .relative_path()
+                                    .map_err(|error| wire_error(artifact_label, error))?,
+                                document.occurrences(),
+                                document.symbols(),
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    for document in decoded {
+                        enforce_elapsed_budget(artifact_label, started_at, budgets)?;
+                        self.add_document(document?, &mut summary)?;
+                    }
                 }
             }
         }
@@ -213,112 +273,62 @@ impl<'g> ScipOverlay<'g> {
         Ok(summary)
     }
 
-    fn add_document<'a>(
+    /// Adds a document under the numbers of the overlay.
+    fn add_document(
         &mut self,
-        relative_path: &str,
-        occurrence_records: impl Iterator<Item = Result<ScipOccurrenceRecord<'a>, WireError>>,
-        symbol_records: impl Iterator<Item = Result<ScipSymbolRecord<'a>, WireError>>,
+        mut document: DecodedDocument,
         summary: &mut ScipIngestSummary,
     ) -> ScipIngestResult<()> {
-        let artifact_label = summary.artifact_label.as_str();
-        let table_full = |TableFull| store_full(artifact_label);
-        let path = document_path(artifact_label, relative_path)?;
-        let path_id = self.paths.intern(&path).map_err(table_full)?;
-        let separates_local_symbols = self.separates_local_symbols;
-        let mut local_name = format!("local {path}:");
-        let prefix_length = local_name.len();
-        let mut intern_symbol = |symbols: &mut Interner, symbol: &str| {
-            if separates_local_symbols && is_local_symbol(symbol) {
-                local_name.truncate(prefix_length);
-                local_name.push_str(symbol);
-                symbols.intern(&local_name).map_err(table_full)
-            } else {
-                symbols.intern(symbol).map_err(table_full)
-            }
-        };
+        let full = || store_full(&summary.artifact_label);
+        let table_full = |TableFull| full();
+        let path = self.paths.intern(&document.path).map_err(table_full)?;
+        let symbols = self
+            .symbols
+            .intern_all(&document.symbols)
+            .map_err(table_full)?;
+        let labels = self
+            .labels
+            .intern_all(&document.labels)
+            .map_err(table_full)?;
 
-        let mut occurrences = Vec::new();
-        for record in occurrence_records {
-            let record = record.map_err(|error| wire_error(artifact_label, error))?;
-            let (symbol, range, roles) = checked_occurrence(artifact_label, &path, &record)?;
-            let [start_line, start_column, end_line, end_column] = range;
-            occurrences.push(StoredOccurrence {
-                start_line,
-                start_column,
-                end_line,
-                end_column,
-                symbol: intern_symbol(&mut self.symbols, symbol)?,
-                roles,
-            });
+        for occurrence in &mut document.occurrences {
+            occurrence.symbol = symbols[occurrence.symbol as usize];
         }
-        occurrences.sort_unstable();
-        occurrences.dedup();
-        summary.occurrences_upserted += occurrences.len();
-        keep_last_of_each_site(&mut occurrences);
-        self.occurrences.append(&mut occurrences);
-        self.runs.push(OccurrenceRun {
-            path: path_id,
-            end: u32::try_from(self.occurrences.len()).map_err(|_| store_full(artifact_label))?,
-        });
+        self.occurrences.append(&mut document.occurrences);
+        let end = u32::try_from(self.occurrences.len()).map_err(|_| full())?;
+        self.runs.push(OccurrenceRun { path, end });
 
-        let first_description = self.descriptions.len();
-        let mut relationships = Vec::new();
-        for record in symbol_records {
-            let record = record.map_err(|error| wire_error(artifact_label, error))?;
-            let symbol = record.symbol.trim();
-            if symbol.is_empty() {
-                return Err(invalid_input(
-                    artifact_label,
-                    ScipInvalidInputCode::MissingSymbol,
-                    format!("document '{path}' contains symbol info with empty symbol"),
-                ));
-            }
-            let symbol_id = intern_symbol(&mut self.symbols, symbol)?;
-            let kind = symbol_kind(record.kind.as_ref());
-            let labels = SymbolLabels {
-                display_name: self
-                    .labels
-                    .intern(record.display_name.trim())
-                    .map_err(table_full)?,
-                kind: self.labels.intern(&kind).map_err(table_full)?,
-            };
-            self.descriptions.push(SymbolDescription {
-                path: path_id,
-                symbol: symbol_id,
-                labels,
-            });
-            for relationship in &record.relationships {
-                let (target, kinds) =
-                    checked_relationship(artifact_label, &path, symbol, relationship)?;
-                let to = intern_symbol(&mut self.symbols, target)?;
-                relationships.extend(kinds.map(|kind| StoredRelationship {
-                    from: symbol_id,
-                    to,
-                    kind,
-                }));
-            }
-        }
-        relationships.sort_unstable();
-        relationships.dedup();
-        summary.relationships_upserted += relationships.len();
-        self.relationships.append(&mut relationships);
-        u32::try_from(self.relationships.len()).map_err(|_| store_full(artifact_label))?;
+        self.relationships.extend(
+            document
+                .relationships
+                .iter()
+                .map(|item| StoredRelationship {
+                    from: symbols[item.from as usize],
+                    to: symbols[item.to as usize],
+                    kind: item.kind,
+                }),
+        );
+        u32::try_from(self.relationships.len()).map_err(|_| full())?;
 
-        // Of several descriptions in one document, the greatest is applied last and wins.
-        let labels = &self.labels;
-        let key = |item: &SymbolDescription| {
-            (
-                item.symbol,
-                labels.get(item.labels.display_name),
-                labels.get(item.labels.kind),
-            )
-        };
-        self.descriptions[first_description..]
-            .sort_unstable_by(|left, right| key(left).cmp(&key(right)));
-        summary.symbols_upserted += self.descriptions[first_description..]
-            .chunk_by(|left, right| left.symbol == right.symbol && left.labels == right.labels)
-            .count();
+        self.descriptions
+            .extend(
+                document
+                    .descriptions
+                    .iter()
+                    .map(|(symbol, item)| SymbolDescription {
+                        path,
+                        symbol: symbols[*symbol as usize],
+                        labels: SymbolLabels {
+                            display_name: labels[item.display_name as usize],
+                            kind: labels[item.kind as usize],
+                        },
+                    }),
+            );
+
         summary.documents_ingested += 1;
+        summary.occurrences_upserted += document.occurrences_upserted;
+        summary.relationships_upserted += document.relationships.len();
+        summary.symbols_upserted += document.symbols_upserted;
         Ok(())
     }
 
@@ -398,6 +408,101 @@ impl<'g> ScipOverlay<'g> {
             ..PreciseRepository::default()
         };
         self.target.rebuild_indexes();
+    }
+}
+
+impl DecodedDocument {
+    fn new<'a>(
+        artifact_label: &str,
+        separates_local_symbols: bool,
+        relative_path: &str,
+        occurrence_records: impl Iterator<Item = Result<ScipOccurrenceRecord<'a>, WireError>>,
+        symbol_records: impl Iterator<Item = Result<ScipSymbolRecord<'a>, WireError>>,
+    ) -> ScipIngestResult<Self> {
+        let table_full = |TableFull| store_full(artifact_label);
+        let path = document_path(artifact_label, relative_path)?;
+        let mut symbols = Interner::default();
+        let mut labels = Interner::default();
+        let mut local_name = format!("local {path}:");
+        let prefix_length = local_name.len();
+        let mut intern_symbol = |symbol: &str| {
+            if separates_local_symbols && is_local_symbol(symbol) {
+                local_name.truncate(prefix_length);
+                local_name.push_str(symbol);
+                symbols.intern(&local_name).map_err(table_full)
+            } else {
+                symbols.intern(symbol).map_err(table_full)
+            }
+        };
+
+        let mut occurrences = Vec::new();
+        for record in occurrence_records {
+            let record = record.map_err(|error| wire_error(artifact_label, error))?;
+            let (symbol, range, roles) = checked_occurrence(artifact_label, &path, &record)?;
+            let [start_line, start_column, end_line, end_column] = range;
+            occurrences.push(StoredOccurrence {
+                start_line,
+                start_column,
+                end_line,
+                end_column,
+                symbol: intern_symbol(symbol)?,
+                roles,
+            });
+        }
+        occurrences.sort_unstable();
+        occurrences.dedup();
+        let occurrences_upserted = occurrences.len();
+        keep_last_of_each_site(&mut occurrences);
+
+        let mut descriptions = Vec::new();
+        let mut relationships = Vec::new();
+        for record in symbol_records {
+            let record = record.map_err(|error| wire_error(artifact_label, error))?;
+            let symbol = record.symbol.trim();
+            if symbol.is_empty() {
+                return Err(invalid_input(
+                    artifact_label,
+                    ScipInvalidInputCode::MissingSymbol,
+                    format!("document '{path}' contains symbol info with empty symbol"),
+                ));
+            }
+            let from = intern_symbol(symbol)?;
+            let display_name = labels
+                .intern(record.display_name.trim())
+                .map_err(table_full)?;
+            let kind = labels
+                .intern(&symbol_kind(record.kind.as_ref()))
+                .map_err(table_full)?;
+            descriptions.push((from, SymbolLabels { display_name, kind }));
+            for relationship in &record.relationships {
+                let (target, kinds) =
+                    checked_relationship(artifact_label, &path, symbol, relationship)?;
+                let to = intern_symbol(target)?;
+                relationships.extend(kinds.map(|kind| StoredRelationship { from, to, kind }));
+            }
+        }
+        relationships.sort_unstable();
+        relationships.dedup();
+
+        // Of several descriptions in one document, the greatest is applied last and wins.
+        descriptions.sort_unstable_by_key(|(symbol, item)| {
+            (
+                *symbol,
+                labels.get(item.display_name),
+                labels.get(item.kind),
+            )
+        });
+        descriptions.dedup();
+        Ok(Self {
+            path,
+            symbols_upserted: descriptions.len(),
+            symbols,
+            labels,
+            occurrences,
+            relationships,
+            descriptions,
+            occurrences_upserted,
+        })
     }
 }
 
@@ -616,6 +721,13 @@ fn json_error(artifact_label: &str, error: &serde_json::Error) -> ScipIngestErro
             line: Some(error.line()),
             column: Some(error.column()),
         },
+    }
+}
+
+fn read_failed(artifact_label: &str, error: &io::Error) -> ScipIngestError {
+    ScipIngestError::ReadFailed {
+        artifact_label: artifact_label.to_owned(),
+        message: error.to_string(),
     }
 }
 

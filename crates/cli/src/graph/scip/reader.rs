@@ -1,37 +1,83 @@
-//! Borrowing SCIP reader that decodes one record at a time.
+//! SCIP reader that decodes one record at a time.
 //!
-//! [`ScipIndexReader`] walks the documents of a payload and [`ScipDocumentReader`] walks the
-//! occurrences and symbols of one document. Nothing is collected on the way, so the caller decides
+//! [`ScipIndexReader`] finds the documents of a payload and reads their bytes in pieces, so a large
+//! file is never in memory as a whole. [`ScipDocumentReader`] walks the occurrences and symbols of
+//! one document and borrows from its bytes. Nothing is collected on the way, so the caller decides
 //! what stays in memory. Fields that Frigg does not use are skipped by length.
 //!
 //! The record types also deserialize from Frigg's JSON input format, which spells the same fields.
 
 use std::borrow::Cow;
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::ops::Range;
 
 use serde::{Deserialize, Deserializer};
+use thiserror::Error;
 
 use super::field;
 use super::wire::{Message, Value, WireError};
 
-/// Walks the documents of a protobuf SCIP index.
-pub(crate) struct ScipIndexReader<'a> {
-    index: Message<'a>,
+/// Why documents of an index could not be read.
+#[derive(Debug, Error)]
+pub(crate) enum ScipReadError {
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error(transparent)]
+    Wire(#[from] WireError),
 }
 
-impl<'a> ScipIndexReader<'a> {
-    pub(crate) fn new(payload: &'a [u8]) -> Self {
-        Self {
-            index: Message::new(payload),
-        }
+/// Finds and reads the documents of a protobuf SCIP index.
+pub(crate) struct ScipIndexReader<R> {
+    payload: R,
+    size: usize,
+}
+
+impl<R: Read + Seek> ScipIndexReader<R> {
+    pub(crate) fn new(payload: R, size: usize) -> Self {
+        Self { payload, size }
     }
-}
 
-impl<'a> Iterator for ScipIndexReader<'a> {
-    type Item = Result<ScipDocumentReader<'a>, WireError>;
+    /// Steps over the documents without reading them. Returns their number, and where the first
+    /// `limit` of them lie in the payload.
+    pub(crate) fn find_documents(
+        &mut self,
+        limit: usize,
+    ) -> Result<(usize, Vec<Range<usize>>), ScipReadError> {
+        self.payload.rewind()?;
+        let mut payload = BufReader::new(&mut self.payload);
+        let mut documents = Vec::new();
+        let mut count = 0;
+        let mut at = 0;
+        while at < self.size {
+            let mut head = [0; Message::MAX_HEAD];
+            let head = &mut head[..Message::MAX_HEAD.min(self.size - at)];
+            payload.read_exact(head)?;
+            let (number, body, is_message) = Message::new(head, at).locate_field(self.size)?;
+            payload.seek_relative(body.end as i64 - (at + head.len()) as i64)?;
+            at = body.end;
+            if is_message && number == field::index::DOCUMENTS {
+                count += 1;
+                if documents.len() < limit {
+                    documents.push(body);
+                }
+            }
+        }
+        Ok((count, documents))
+    }
 
-    fn next(&mut self) -> Option<Self::Item> {
-        next_message(&mut self.index, field::index::DOCUMENTS)
-            .map(|document| document.map(|body| ScipDocumentReader { body }))
+    /// Reads a part of the payload in place of what `bytes` holds.
+    pub(crate) fn read(&mut self, part: Range<usize>, bytes: &mut Vec<u8>) -> io::Result<()> {
+        bytes.clear();
+        bytes.reserve(part.len());
+        self.payload.seek(SeekFrom::Start(part.start as u64))?;
+        self.payload
+            .by_ref()
+            .take(part.len() as u64)
+            .read_to_end(bytes)?;
+        if bytes.len() < part.len() {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(())
     }
 }
 
@@ -42,6 +88,13 @@ pub(crate) struct ScipDocumentReader<'a> {
 }
 
 impl<'a> ScipDocumentReader<'a> {
+    /// Reads the bytes of a document that starts at `offset` in the payload.
+    pub(crate) fn new(bytes: &'a [u8], offset: usize) -> Self {
+        Self {
+            body: Message::new(bytes, offset),
+        }
+    }
+
     /// The document path. Indexers may write it after the records it applies to.
     pub(crate) fn relative_path(self) -> Result<&'a str, WireError> {
         let mut body = self.body;

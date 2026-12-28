@@ -1,6 +1,8 @@
 //! Tests for the SCIP wire format: encodings other producers use, damaged input, and round trips.
 
-use super::reader::{ScipIndexReader, ScipKindRecord};
+use std::io::Cursor;
+
+use super::reader::{ScipDocumentReader, ScipIndexReader, ScipKindRecord, ScipReadError};
 use super::wire::{WireError, WireErrorReason};
 use super::*;
 
@@ -10,9 +12,16 @@ type Document = (String, Vec<Occurrence>, Vec<Symbol>);
 
 /// Decodes every record of a payload, the way ingest walks it.
 fn decode(payload: &[u8]) -> Result<Vec<Document>, WireError> {
-    ScipIndexReader::new(payload)
-        .map(|document| {
-            let document = document?;
+    let (_, documents) = ScipIndexReader::new(Cursor::new(payload), payload.len())
+        .find_documents(usize::MAX)
+        .map_err(|error| match error {
+            ScipReadError::Wire(error) => error,
+            ScipReadError::Io(error) => unreachable!("bytes in memory should be readable: {error}"),
+        })?;
+    documents
+        .into_iter()
+        .map(|part| {
+            let document = ScipDocumentReader::new(&payload[part.clone()], part.start);
             let occurrences = document
                 .occurrences()
                 .map(|record| {
@@ -223,7 +232,7 @@ fn reader_reports_where_malformed_input_breaks() {
         ),
         // The occurrence ends inside its own symbol although the payload goes on.
         (
-            &[0x12, 0x05, 0x12, 0x02, 0x12, 0x03, b'a', b'b', b'c'],
+            &[0x12, 0x05, 0x12, 0x02, 0x12, 0x03, b'a', 0x08, 0x01],
             6,
             WireErrorReason::Truncated,
         ),

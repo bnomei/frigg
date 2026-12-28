@@ -1,5 +1,7 @@
 //! Unit tests for symbol-graph relation traversal, heuristic hints, SCIP ingest validation, and precise navigation selection.
 
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
+
 use super::scip::{
     ScipDocument, ScipMetadata, ScipOccurrence, ScipRange, ScipRelationship, ScipSymbol,
     ScipSymbolKind, ScipWriter,
@@ -20,7 +22,7 @@ fn add(
     budgets: ScipResourceBudgets,
 ) -> ScipIngestResult<ScipIngestSummary> {
     let mut overlay = graph.scip_overlay(repository_id);
-    let result = overlay.add(artifact_label, encoding, payload, budgets);
+    let result = overlay.add(artifact_label, encoding, Cursor::new(payload), budgets);
     overlay.finish();
     result
 }
@@ -435,6 +437,118 @@ fn scip_protobuf_ingest_maps_and_persists_normalized_records() {
             PreciseRelationshipKind::Implementation
         ]
     );
+}
+
+/// An index of 40 documents, of which one is larger than a piece in tests.
+fn index_of_several_pieces() -> Vec<u8> {
+    let metadata = ScipMetadata {
+        tool_name: "frigg-test",
+        tool_version: "1.0.0",
+        project_root: "file:///fixture",
+    };
+    let mut writer = ScipWriter::new(Vec::new(), &metadata).expect("metadata should serialize");
+    for number in 0..40 {
+        let own = format!("scip-rust pkg own{number}#");
+        let mut occurrences = vec![ScipOccurrence {
+            symbol: "scip-rust pkg shared#",
+            range: ScipRange::on_line(number, 4, 10),
+            symbol_roles: 8,
+        }];
+        let own_count = if number == 20 { 50 } else { 1 };
+        occurrences.extend((0..own_count).map(|line| ScipOccurrence {
+            symbol: &own,
+            range: ScipRange::on_line(100 + line, 0, 3),
+            symbol_roles: 1,
+        }));
+        writer
+            .write_document(&ScipDocument {
+                language: "rust",
+                relative_path: &format!("src/{number:02}.rs"),
+                occurrences: &occurrences,
+                symbols: &[],
+            })
+            .expect("document should serialize");
+    }
+    writer.finish().expect("index should serialize")
+}
+
+#[test]
+fn scip_protobuf_documents_of_several_pieces_share_symbols() {
+    let mut graph = SymbolGraph::default();
+    let summary = add_protobuf(
+        &mut graph,
+        "repo-001",
+        "pieces.scip",
+        &index_of_several_pieces(),
+    )
+    .expect("index should ingest");
+    assert_eq!(
+        (summary.documents_ingested, summary.occurrences_upserted),
+        (40, 129)
+    );
+
+    let places = |symbol: &str| {
+        graph
+            .precise_occurrences_for_symbol("repo-001", symbol)
+            .iter()
+            .map(|found| (found.path.to_string(), found.range.start_line))
+            .collect::<Vec<_>>()
+    };
+    let expected = (0..40)
+        .map(|number| (format!("src/{number:02}.rs"), number + 1))
+        .collect::<Vec<_>>();
+    assert_eq!(places("scip-rust pkg shared#"), expected);
+    assert_eq!(
+        places("scip-rust pkg own39#"),
+        [("src/39.rs".to_owned(), 101)]
+    );
+    assert_eq!(places("scip-rust pkg own20#").len(), 50);
+}
+
+#[test]
+fn scip_file_that_shrinks_while_it_is_read_fails_and_leaves_no_trace() {
+    /// Bytes of a file that had `size` bytes when its size was asked for.
+    struct Shrunk<'a> {
+        bytes: Cursor<&'a [u8]>,
+        size: u64,
+    }
+    impl Read for Shrunk<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.bytes.read(buffer)
+        }
+    }
+    impl Seek for Shrunk<'_> {
+        fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+            match position {
+                SeekFrom::End(0) => Ok(self.size),
+                _ => self.bytes.seek(position),
+            }
+        }
+    }
+
+    let index = index_of_several_pieces();
+    let mut graph = SymbolGraph::default();
+    // Between documents, within the last one, and before the first one.
+    for left in [index.len() / 2, index.len() - 1, 0] {
+        let mut overlay = graph.scip_overlay("repo-001");
+        let error = overlay
+            .add(
+                "shrunk.scip",
+                ScipEncoding::Protobuf,
+                Shrunk {
+                    bytes: Cursor::new(&index[..left]),
+                    size: index.len() as u64,
+                },
+                ScipResourceBudgets::unbounded(),
+            )
+            .expect_err("a file without its end should fail");
+        overlay.finish();
+        assert!(
+            matches!(error, ScipIngestError::ReadFailed { .. }),
+            "{left} bytes left: {error}"
+        );
+        assert_eq!(graph.precise_counts().occurrences, 0);
+    }
 }
 
 #[test]
@@ -953,7 +1067,7 @@ fn scip_overlay_resolves_collisions_by_order_and_rolls_back_failed_artifacts() {
     let (json, unbounded) = (ScipEncoding::Json, ScipResourceBudgets::unbounded());
     let mut overlay = graph.scip_overlay("repo-001");
     let summary = overlay
-        .add("first.json", json, first, unbounded)
+        .add("first.json", json, Cursor::new(first), unbounded)
         .expect("first artifact should ingest");
     assert_eq!(
         (summary.documents_ingested, summary.symbols_upserted),
@@ -961,10 +1075,10 @@ fn scip_overlay_resolves_collisions_by_order_and_rolls_back_failed_artifacts() {
     );
     assert_eq!(summary.occurrences_upserted, 4);
     overlay
-        .add("failing.json", json, failing, unbounded)
+        .add("failing.json", json, Cursor::new(failing), unbounded)
         .expect_err("a range that ends before it starts should fail the artifact");
     overlay
-        .add("last.json", json, last, unbounded)
+        .add("last.json", json, Cursor::new(last), unbounded)
         .expect("an artifact after a failed one should ingest");
     overlay.finish();
 

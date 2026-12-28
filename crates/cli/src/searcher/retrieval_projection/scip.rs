@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Cursor;
 use std::path::Path;
 
 use crate::graph::{
@@ -94,7 +95,7 @@ fn prepare_scip_projection_context<'a>(
         let result = overlay.add(
             &artifact.label,
             artifact.encoding,
-            &artifact.payload,
+            Cursor::new(&artifact.payload),
             budgets,
         );
         if result.is_ok() {

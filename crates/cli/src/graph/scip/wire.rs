@@ -3,6 +3,8 @@
 //! The reader never trusts a length. Every length is checked against the bytes that are left before
 //! it is used, and values borrow from the input, so malformed bytes can neither panic nor allocate.
 
+use std::ops::Range;
+
 use thiserror::Error;
 
 const VARINT: u8 = 0;
@@ -42,6 +44,12 @@ pub(super) enum Value<'a> {
     Fixed,
 }
 
+/// What stands before the value of a field.
+enum Head {
+    Varint(u64),
+    Bytes { length: u64, is_message: bool },
+}
+
 /// Bytes of one message (or string) together with their offset in the whole payload.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Message<'a> {
@@ -50,11 +58,11 @@ pub(super) struct Message<'a> {
 }
 
 impl<'a> Message<'a> {
-    pub(super) fn new(payload: &'a [u8]) -> Self {
-        Self {
-            bytes: payload,
-            offset: 0,
-        }
+    /// The most bytes that the head of a field takes: two varints.
+    pub(super) const MAX_HEAD: usize = 20;
+
+    pub(super) fn new(bytes: &'a [u8], offset: usize) -> Self {
+        Self { bytes, offset }
     }
 
     /// Reads these bytes as a string.
@@ -74,6 +82,42 @@ impl<'a> Message<'a> {
         if self.bytes.is_empty() {
             return Ok(None);
         }
+        let (number, head) = self.head()?;
+        let value = match head {
+            Head::Varint(value) => Value::Varint(value),
+            Head::Bytes { length, is_message } => {
+                let body = self.take(length)?;
+                if is_message {
+                    Value::Message(body)
+                } else {
+                    Value::Fixed
+                }
+            }
+        };
+        Ok(Some((number, value)))
+    }
+
+    /// Finds the next field without its bytes, of which this message may hold only the first
+    /// [`Self::MAX_HEAD`]. Returns the field number, where the value lies in the payload that ends
+    /// at `payload_end`, and whether it is a nested message.
+    pub(super) fn locate_field(
+        mut self,
+        payload_end: usize,
+    ) -> Result<(u32, Range<usize>, bool), WireError> {
+        let (number, head) = self.head()?;
+        let start = self.offset;
+        let Head::Bytes { length, is_message } = head else {
+            return Ok((number, start..start, false));
+        };
+        let end = usize::try_from(length)
+            .ok()
+            .and_then(|length| start.checked_add(length))
+            .filter(|end| *end <= payload_end)
+            .ok_or_else(|| self.error(WireErrorReason::Truncated))?;
+        Ok((number, start..end, is_message))
+    }
+
+    fn head(&mut self) -> Result<(u32, Head), WireError> {
         let start = self.offset;
         let tag = self.varint()?;
         // A tag is a 32-bit value: 29 bits of field number, then 3 bits of wire type.
@@ -85,20 +129,18 @@ impl<'a> Message<'a> {
                 offset: start,
                 reason: WireErrorReason::InvalidFieldNumber,
             })?;
-        let value = match (tag & 0b111) as u8 {
-            VARINT => Value::Varint(self.varint()?),
-            LENGTH_DELIMITED => {
-                let length = self.varint()?;
-                Value::Message(self.take(length)?)
-            }
-            FIXED64 => {
-                self.take(8)?;
-                Value::Fixed
-            }
-            FIXED32 => {
-                self.take(4)?;
-                Value::Fixed
-            }
+        let fixed = |length| Head::Bytes {
+            length,
+            is_message: false,
+        };
+        let head = match (tag & 0b111) as u8 {
+            VARINT => Head::Varint(self.varint()?),
+            LENGTH_DELIMITED => Head::Bytes {
+                length: self.varint()?,
+                is_message: true,
+            },
+            FIXED64 => fixed(8),
+            FIXED32 => fixed(4),
             // Groups (3 and 4) cannot appear in a proto3 schema such as SCIP; 6 and 7 are unassigned.
             _ => {
                 return Err(WireError {
@@ -107,7 +149,7 @@ impl<'a> Message<'a> {
                 });
             }
         };
-        Ok(Some((number, value)))
+        Ok((number, head))
     }
 
     /// Reads one varint of at most ten bytes.

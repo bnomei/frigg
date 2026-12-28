@@ -114,6 +114,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - Navigation tools find a name in a large SCIP index without comparing it with every symbol.
 - Navigation tools no longer load the list of all indexed files twice for each request.
   `go_to_definition` on Ruff takes 5 ms instead of 63.
+- Large SCIP files load in about half the time and with less peak memory. Frigg reads them in pieces
+  and decodes them on all threads. With an index of 379 MB, the first navigation answer takes 2.6
+  seconds instead of 4.2.
 - Navigation tools and `search_batch` no longer block other requests while a symbol corpus builds,
   and HTTP answers no longer wait for the client's delayed acknowledgement.
 - Attaching a workspace no longer waits for a precise generation that never started.
