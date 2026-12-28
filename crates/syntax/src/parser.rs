@@ -399,6 +399,8 @@ impl Parse<'_> {
         state: StateId,
         (start, end): (usize, usize),
     ) -> NodeId {
+        // The lexer can skip blank space after an empty token, and look for a longer one there.
+        let start = start.min(end);
         let mut flags = 0;
         if symbol == self.language.keyword_capture_token
             && symbol != 0

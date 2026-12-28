@@ -60,6 +60,7 @@ pub struct LexTable(LexTableParts);
 pub struct LexMatch {
     /// The token, or [`NO_TOKEN`].
     pub symbol: Symbol,
+    /// Can be after `end`, if the lexer skipped blank space after an empty token.
     pub start: usize,
     pub end: usize,
     /// Where the lexer stopped, at or after `end`.

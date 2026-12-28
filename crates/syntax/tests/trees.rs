@@ -92,6 +92,14 @@ fn positions_count_bytes() {
     assert_eq!(tree.root_node().byte_range(), 2..5);
 }
 
+/// The lexer finds an empty pattern after the `/`, and skips the blank space to look for more.
+#[test]
+fn an_empty_token_does_not_start_after_its_end() {
+    let typescript = frigg_grammar_typescript::LANGUAGE_TYPESCRIPT;
+    let tree = Parser::new(typescript.into()).parse("/ \n a").unwrap();
+    assert_eq!(find(&tree, "regex_pattern").byte_range(), 2..2);
+}
+
 #[test]
 fn a_parser_forgets_the_last_file() {
     let mut parser = Parser::new(json::language());
