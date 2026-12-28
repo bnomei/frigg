@@ -125,8 +125,13 @@ impl Language for Rust {
 
         let work = Work::for_project(budget);
         let workspace = cargo::read_workspace(&paths, |path| manifests.get(path), &work);
-        let project = Project::new(workspace, library, code, &work);
-        let ids = Ids::new(&project, symbols);
+        let mut project = Project::new(workspace, library, code, &work);
+        let left = work.left();
+        // Neither of them needs the other.
+        let (steps, ids) = rayon::join(|| project.read_types(left), || Ids::new(&project, symbols));
+        if !work.spend(steps) {
+            project.give_up();
+        }
         Known {
             answers: answers(&project, &ids),
             project,

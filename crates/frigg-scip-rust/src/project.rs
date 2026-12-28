@@ -585,26 +585,21 @@ impl Project {
                 same.push((container, call));
             }
         }
-        project.read_types(work);
-        if work.is_spent() {
-            project.give_up();
-        }
         project
     }
 
     /// Leaves all names open, because there was too much to do. Which types were still read depends
     /// on the threads, so none of them counts.
-    fn give_up(&mut self) {
+    pub(crate) fn give_up(&mut self) {
         self.is_spent = true;
         for def in &mut self.defs {
             def.types.take();
         }
     }
 
-    /// Reads the types of all definitions. Those of the standard library are read when somebody asks
-    /// for them.
-    fn read_types(&self, work: &Work) {
-        let left = work.left();
+    /// Reads the types of all definitions, and returns how many of the `left` steps that took. Those
+    /// of the standard library are read when somebody asks for them.
+    pub(crate) fn read_types(&self, left: usize) -> usize {
         // What the threads did is only added up after every piece, and one takes few steps.
         let done = AtomicUsize::new(0);
         self.defs
@@ -621,7 +616,7 @@ impl Project {
                 }
                 done.fetch_add(left - work.left(), Ordering::Relaxed);
             });
-        work.spend(done.into_inner());
+        done.into_inner()
     }
 
     /// Whether an item can say anything with types.
