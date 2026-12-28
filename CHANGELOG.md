@@ -38,6 +38,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
     ignored. The server used to exit. A request with an invalid ID gets an error instead of nothing.
   - `completion/complete`, which Frigg never advertised, is error -32601 instead of an empty list.
     `tools/call` without `params` is error -32602 instead of -32601.
+- `search_structural` compiles its query once per request and searches files in parallel. Questions
+  about all PHP files of Symfony take about 3 seconds instead of 54 to 105. It now stops after 30
+  seconds with the same retryable `timeout` error as the other search tools.
 - `search_hybrid` in PHP repositories answers much faster while files differ from the last index
   run, and so do `find_implementations` and the first `find_references`. They parsed every PHP file
   again; now they read the stored parse results.

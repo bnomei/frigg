@@ -469,7 +469,7 @@ impl FriggMcpServer {
             .read_only_tool_execution_context("search_structural", params.repository_id.clone());
         let params_for_blocking = params.clone();
         let server = self.clone();
-        let execution = self.run_read_only_tool_blocking(&execution_context, move || {
+        let execution = self.run_cancellable_search_blocking(&execution_context, move || {
             let mut scoped_repository_ids: Vec<String> = Vec::new();
             let mut effective_limit: Option<usize> = None;
             let mut language_filter: Option<String> = None;
@@ -724,13 +724,27 @@ impl FriggMcpServer {
                 };
                 // The first failing file decides the answer, so files behind one are left out.
                 let first_failure = AtomicUsize::new(usize::MAX);
+                let cancellation = crate::mcp::search_work_cancellation_token();
+                let should_stop = || {
+                    cancellation
+                        .as_ref()
+                        .is_some_and(|cancellation| cancellation.load(Ordering::Relaxed))
+                };
                 let totals_by_file = (0..files.len())
                     .into_par_iter()
                     .map(|index| {
                         if index > first_failure.load(Ordering::Relaxed) {
                             return Ok(None);
                         }
-                        search_file(index).inspect_err(|_| {
+                        let totals = if should_stop() {
+                            Err(Self::timeout(
+                                "search_structural was cancelled",
+                                Some(json!({ "operation": "search_structural" })),
+                            ))
+                        } else {
+                            search_file(index)
+                        };
+                        totals.inspect_err(|_| {
                             first_failure.fetch_min(index, Ordering::Relaxed);
                         })
                     })
