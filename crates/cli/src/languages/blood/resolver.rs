@@ -20,7 +20,7 @@ use super::declarations::{
     has_too_many_type_parameters, is_name, is_type, look_up, name_text, namespace_name, paths_in,
     text, type_expr,
 };
-use super::{MAX_NAME_BYTES, starts_uppercase};
+use super::{MAX_NAME_BYTES, last_segment, starts_uppercase};
 
 /// Expressions nest at most this deep; names in deeper ones stay unsettled.
 const MAX_DEPTH: u32 = 600;
@@ -258,6 +258,7 @@ pub(super) fn resolve_file(
     project: &ProjectView<'_>,
     source: &str,
     root: Node<'_>,
+    is_manifest: bool,
 ) -> ResolvedNames {
     let standard = |name: &str| project.find(name).item();
     let line_ends = source
@@ -297,8 +298,14 @@ pub(super) fn resolve_file(
             .collect(),
         settled: vec![0; source.len() / 64 + 1],
     };
-    resolver.items(root);
-    resolver.add_unsettled_names(root);
+    if is_manifest {
+        child_of_kind(root, "manifest_item")
+            .into_iter()
+            .for_each(|manifest| resolver.manifest(manifest));
+    } else {
+        resolver.items(root);
+        resolver.add_unsettled_names(root);
+    }
     let is_unfinished = resolver.is_spent();
     let mut names = resolver.names;
     names.is_unfinished = is_unfinished;
@@ -344,6 +351,33 @@ fn has_token(node: Node<'_>, token: &str) -> bool {
 
 /// Declarations and names.
 impl<'a> Resolver<'a> {
+    /// `entry: "app.main"` names the function that a package starts with. Nothing else in a manifest
+    /// is a name from the source.
+    fn manifest(&mut self, manifest: Node<'a>) {
+        let written = |field: &str| {
+            let mut fields = manifest.children();
+            let field = fields.find(|node| {
+                let name = node.child_by_field_name("name");
+                name.is_some_and(|name| text(name, self.source) == field)
+            });
+            let value = field?.child_by_field_name("value")?;
+            let written = text(value, self.source).strip_prefix('"')?;
+            Some((value.start_byte() + 1, written.strip_suffix('"')?))
+        };
+        let Some((start, path)) = written("entry") else {
+            return;
+        };
+        let found = self.project.resolve(self.scope(), path).item();
+        // A benchmark next to the sources can declare the same function.
+        let entry = found.or_else(|| self.project.find_below(written("src")?.1, path));
+        if let Some(entry) = entry {
+            let end = start + path.len();
+            let function = end - last_segment(path).len()..end;
+            let position = self.position_of(&function);
+            self.record_at(function.start, position, Target::Item(entry));
+        }
+    }
+
     fn items(&mut self, parent: Node<'a>) {
         if self.depth == MAX_DEPTH {
             return;

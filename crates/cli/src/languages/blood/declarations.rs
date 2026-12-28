@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem::discriminant;
 use std::ops::Range;
+use std::path::Path;
 use std::sync::Arc;
 
 use frigg_syntax::Node;
@@ -49,6 +50,8 @@ const MAX_TYPE_PARAMETERS: usize = 64;
 const MAX_SERVICES: usize = 32;
 /// Declarations nest deeper than this only in broken sources.
 const MAX_ITEM_DEPTH: u32 = 64;
+/// More items than this with one name are not told apart by their directory.
+const MAX_SAME_NAMES: usize = 64;
 
 /// A type as the source writes it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -862,6 +865,21 @@ impl<'a> ProjectView<'a> {
     /// The item with exactly this dotted name.
     pub(super) fn find(&self, name: &str) -> Found {
         self.names.find(name, || self.ask(Topic::Name, name))
+    }
+
+    /// The only item with exactly this dotted name below a directory of the package.
+    pub(super) fn find_below(&self, directory: &str, name: &str) -> Option<ItemId> {
+        self.ask(Topic::Name, name);
+        let package = &*self.project.file(self.file).package;
+        let directory = Path::new(package).join(directory);
+        let declared = self.project.names.items.get(name);
+        let declared = declared.filter(|items| items.len() <= MAX_SAME_NAMES)?;
+        let mut below = declared.iter().filter(|item| {
+            item.file != OUTSIDE
+                && Path::new(&self.project.file(item.file).path).starts_with(&directory)
+        });
+        let first = below.next()?;
+        below.next().is_none().then_some(first.id)
     }
 
     /// What `path` means in `scope`.

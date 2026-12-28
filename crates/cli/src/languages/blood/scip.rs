@@ -65,7 +65,7 @@ impl Resolver for Blood {
     /// Raise this when a change to the resolver, the grammar or the state gives other results for the
     /// same sources. A new version of Frigg does the same.
     fn version(&self) -> u64 {
-        1
+        2
     }
 
     fn role_of(&self, path: &str) -> Option<Role> {
@@ -73,11 +73,9 @@ impl Resolver for Blood {
         if path.len() > MAX_PATH_BYTES || !is_blood_path(file) {
             return None;
         }
-        match is_blood_manifest_path(file) {
-            false => Some(Role::Source),
-            // Its directory is a package. What a workspace says does not change what names mean.
-            true => file.ends_with("package.blood").then_some(Role::Manifest),
-        }
+        // What a workspace says does not change what names mean, and has none itself.
+        let is_source = !is_blood_manifest_path(file) || file.ends_with("package.blood");
+        is_source.then_some(Role::Source)
     }
 
     fn open_symbol(&self, name: &str) -> String {
@@ -283,8 +281,12 @@ fn update(
     earlier: Option<EarlierState<'_>>,
     take: TakeDocument<'_>,
 ) -> FriggResult<(Vec<u8>, Summary)> {
-    let has_role = |role| move |file: &&File| Blood.role_of(&file.path) == Some(role);
-    let manifests = files.iter().filter(has_role(Role::Manifest));
+    let files = files.iter();
+    let files = files.filter(|file| Blood.role_of(&file.path).is_some());
+    let files = files.collect::<Vec<_>>();
+    // The directory of a manifest is a package.
+    let manifests = files.iter();
+    let manifests = manifests.filter(|file| is_blood_manifest_path(Path::new(&file.path)));
     let packages = manifests
         .map(|file| {
             file.path
@@ -292,10 +294,6 @@ fn update(
                 .map_or("", |(package, _)| package)
         })
         .map(Cow::Borrowed)
-        .collect::<Vec<_>>();
-    let files = files
-        .iter()
-        .filter(has_role(Role::Source))
         .collect::<Vec<_>>();
     let mut summary = Summary {
         files: files.len(),
@@ -443,7 +441,10 @@ fn resolve_source<'e>(
         return Ok(Names::Unknown);
     };
     let view = ProjectView::new(project, file);
-    let names = parse(&text, |text, root| resolve_file(&view, text, root))?;
+    let is_manifest = is_blood_manifest_path(Path::new(&source.file.path));
+    let names = parse(&text, |text, root| {
+        resolve_file(&view, text, root, is_manifest)
+    })?;
     let document = document(project, &view, &names, text.len());
     let is_unfinished = names.is_unfinished || document.is_none();
     let document = document.unwrap_or_else(|| encoded(&project.file(file).path, &[], &[]));
@@ -1337,11 +1338,27 @@ namespace app
 fn other() { run(); start() }
 ";
         let files = [
-            ("one/package.blood", "Package { name: \"one\" }\n"),
+            (
+                "one/package.blood",
+                "Package {\n    name: \"one\"\n    entry: \"app.main\"\n    deps: [Dep { name: \"two\" }]\n}\n",
+            ),
             ("one/main.blood", one),
-            ("two/package.blood", "Package { name: \"two\" }\n"),
+            (
+                "two/package.blood",
+                "Package { name: \"two\", entry: \"app.start\" }\n",
+            ),
             ("two/main.blood", two),
             ("three.blood", three),
+            (
+                "four/package.blood",
+                "Package { name: \"four\", entry: \"app.run }\n",
+            ),
+            (
+                "five/package.blood",
+                "Package { name: \"five\", src: \"src\", entry: \"shop.open\" }\n",
+            ),
+            ("five/src/main.blood", "namespace shop\nfn open() { }\n"),
+            ("five/bench/main.blood", "namespace shop\nfn open() { }\n"),
         ];
         let index = Indexed::new(&files);
         assert_eq!(index.target("main() { run()", "run"), "one/main.blood:3");
@@ -1350,6 +1367,20 @@ fn other() { run(); start() }
         // namespace.
         assert_eq!(index.target("other() { run()", "run"), "unsettled");
         assert_eq!(index.target("; start()", "start"), "two/main.blood:3");
+
+        // A manifest names the function that the package starts with, and nothing else.
+        assert_eq!(index.target("\"app.main", "main"), "one/main.blood:2");
+        assert_eq!(index.target("\"app.start", "start"), "two/main.blood:3");
+        assert_eq!(index.target("\"shop.open", "open"), "five/src/main.blood:2");
+        for (code, name) in [
+            ("Dep {", "Dep"),
+            ("deps: [Dep", "deps"),
+            ("\"one\"", "one"),
+            // This manifest has a syntax error.
+            ("\"app.run }", "run"),
+        ] {
+            assert_eq!(index.target(code, name), "nowhere");
+        }
     }
 
     #[test]
