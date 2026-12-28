@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::*;
@@ -38,6 +39,7 @@ pub struct StructuralQuery {
     text: String,
     /// Compiled queries by Tree-sitter grammar, `None` for Blade.
     compiled: Mutex<HashMap<Option<Language>, Arc<SyntaxQuery>>>,
+    stop: Arc<AtomicBool>,
 }
 
 impl StructuralQuery {
@@ -45,7 +47,14 @@ impl StructuralQuery {
         Self {
             text: text.trim().to_owned(),
             compiled: Mutex::default(),
+            stop: Arc::default(),
         }
+    }
+
+    /// Lets the query end early once `stop` is true. A search can then miss matches without an
+    /// error, so the caller has to look at `stop` after it.
+    pub fn stop_with(self, stop: Arc<AtomicBool>) -> Self {
+        Self { stop, ..self }
     }
 
     pub(super) fn compiled_for(
@@ -70,7 +79,7 @@ impl StructuralQuery {
             None => blade_query::Query::parse(&self.text)
                 .map(SyntaxQuery::Blade)
                 .map_err(|error| invalid_query(language, error))?,
-            Some(grammar) => Query::new(grammar, &self.text)
+            Some(grammar) => Query::new(grammar, &self.text, Arc::clone(&self.stop))
                 .map(SyntaxQuery::TreeSitter)
                 .map_err(|error| invalid_query(language, error))?,
         };

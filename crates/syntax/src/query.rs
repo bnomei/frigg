@@ -9,6 +9,8 @@ mod search;
 
 use std::fmt;
 use std::ops::Range;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use regex::bytes::Regex;
 
@@ -25,6 +27,7 @@ pub struct Query {
     predicates: Box<[Box<[Predicate]>]>,
     /// The kinds of nodes that a match can begin with.
     start_kinds: Box<[bool]>,
+    stop: Arc<AtomicBool>,
 }
 
 /// A node that a query found. `index` is the place of its name in [`Query::capture_names`].
@@ -68,12 +71,19 @@ enum Condition {
 impl Query {
     /// Compiles a query.
     ///
+    /// Some queries take minutes to compile or to run, as in C. Once `stop` is true, both end soon.
+    /// The query and what it finds are then not complete.
+    ///
     /// # Errors
     /// The syntax is wrong, the grammar does not have a name, or no tree can match a pattern.
-    pub fn new(language: Language, source: &str) -> Result<Self, QueryError> {
+    pub fn new(
+        language: Language,
+        source: &str,
+        stop: Arc<AtomicBool>,
+    ) -> Result<Self, QueryError> {
         let compile = || {
             let mut patterns = Patterns::parse(language.tables, source)?;
-            analysis::analyze(&mut patterns)?;
+            analysis::analyze(&mut patterns, &stop)?;
             Ok(patterns)
         };
         let patterns = compile().map_err(|error| describe(source, error))?;
@@ -104,6 +114,7 @@ impl Query {
             patterns,
             predicates,
             start_kinds: start_kinds.into(),
+            stop,
         })
     }
 
@@ -120,7 +131,7 @@ impl Query {
         Matches {
             query: self,
             source,
-            search: Search::new(&self.patterns, &self.start_kinds, tree),
+            search: self.search(tree),
             found: Vec::new(),
             next: 0,
         }
@@ -139,8 +150,12 @@ impl Query {
         Captures {
             query: self,
             source,
-            search: Search::new(&self.patterns, &self.start_kinds, tree),
+            search: self.search(tree),
         }
+    }
+
+    fn search<'a, 'tree>(&'a self, tree: &'tree Tree) -> Search<'a, 'tree> {
+        Search::new(&self.patterns, &self.start_kinds, &self.stop, tree)
     }
 
     /// Whether the texts of the captured nodes meet the predicates.

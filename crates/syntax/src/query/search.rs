@@ -4,6 +4,8 @@
 //! still match. A node can bring a state to its next step, split it where the pattern has a branch,
 //! or end it. If several states match the same nodes, only the longest match remains.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use frigg_syntax_tables::Symbol;
 
 use super::pattern::{DONE, NONE, Patterns, Start, Step, WILDCARD};
@@ -87,6 +89,8 @@ pub(super) struct Search<'q, 't> {
     patterns: &'q Patterns,
     /// The kinds of the nodes that a match can begin with.
     start_kinds: &'q [bool],
+    /// See [`super::Query::new`].
+    stop: &'q AtomicBool,
     pub(super) tree: &'t Tree,
     node: u32,
     depth: u32,
@@ -122,10 +126,16 @@ impl Current<'_> {
 }
 
 impl<'q, 't> Search<'q, 't> {
-    pub(super) fn new(patterns: &'q Patterns, start_kinds: &'q [bool], tree: &'t Tree) -> Self {
+    pub(super) fn new(
+        patterns: &'q Patterns,
+        start_kinds: &'q [bool],
+        stop: &'q AtomicBool,
+        tree: &'t Tree,
+    ) -> Self {
         Self {
             patterns,
             start_kinds,
+            stop,
             tree,
             node: 0,
             depth: 0,
@@ -160,6 +170,10 @@ impl<'q, 't> Search<'q, 't> {
     fn advance(&mut self, stop_early: bool) -> bool {
         let mut did_match = false;
         while !self.is_done && !did_match {
+            if self.should_stop() {
+                self.is_done = true;
+                break;
+            }
             did_match = if self.is_leaving {
                 self.leave()
             } else {
@@ -172,6 +186,10 @@ impl<'q, 't> Search<'q, 't> {
             }
         }
         did_match
+    }
+
+    fn should_stop(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
     }
 
     fn record(&self, node: u32) -> &'t Record {
@@ -556,7 +574,8 @@ impl<'q, 't> Search<'q, 't> {
     fn keep_longest_matches(&mut self) -> bool {
         let mut did_match = false;
         let mut index = 0;
-        'states: while index < self.states.len() {
+        // Many states can take seconds at one node.
+        'states: while index < self.states.len() && !self.should_stop() {
             let mut other_index = index + 1;
             while other_index < self.states.len() {
                 let (state, other) = (self.states[index], self.states[other_index]);
@@ -646,7 +665,7 @@ impl<'q, 't> Search<'q, 't> {
     /// Patterns can overlap, so a match can end after another one that began later. The search waits
     /// until no unfinished match can have an earlier capture.
     pub(super) fn next_capture(&mut self) -> Option<(State, usize)> {
-        loop {
+        while !self.should_stop() {
             self.add_to_heap();
             let unfinished = self.first_unfinished();
             let mut comes_first = false;
@@ -687,9 +706,10 @@ impl<'q, 't> Search<'q, 't> {
                 return Some(result);
             }
             if !self.advance(true) && self.finished.is_empty() {
-                return None;
+                break;
             }
         }
+        None
     }
 
     /// Gives up a match that [`Search::next_capture`] returned a capture of.

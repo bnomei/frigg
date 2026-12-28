@@ -543,7 +543,8 @@ impl FriggMcpServer {
                     .map(|corpus| corpus.repository_id.clone())
                     .collect::<Vec<_>>();
 
-                let structural_query = StructuralQuery::new(&query);
+                let stop = crate::mcp::search_work_cancellation_token().unwrap_or_default();
+                let structural_query = StructuralQuery::new(&query).stop_with(Arc::clone(&stop));
                 let mut files = Vec::new();
                 for corpus in &corpora {
                     for source_path in &corpus.source_paths {
@@ -724,26 +725,23 @@ impl FriggMcpServer {
                 };
                 // The first failing file decides the answer, so files behind one are left out.
                 let first_failure = AtomicUsize::new(usize::MAX);
-                let cancellation = crate::mcp::search_work_cancellation_token();
-                let should_stop = || {
-                    cancellation
-                        .as_ref()
-                        .is_some_and(|cancellation| cancellation.load(Ordering::Relaxed))
-                };
                 let totals_by_file = (0..files.len())
                     .into_par_iter()
                     .map(|index| {
                         if index > first_failure.load(Ordering::Relaxed) {
                             return Ok(None);
                         }
-                        let totals = if should_stop() {
-                            Err(Self::timeout(
-                                "search_structural was cancelled",
-                                Some(json!({ "operation": "search_structural" })),
-                            ))
-                        } else {
-                            search_file(index)
-                        };
+                        let is_running = || !stop.load(Ordering::Relaxed);
+                        // The rows of a file are not complete if the search had to stop in it.
+                        let totals = is_running()
+                            .then(|| search_file(index))
+                            .filter(|_| is_running())
+                            .unwrap_or_else(|| {
+                                Err(Self::timeout(
+                                    "search_structural was cancelled",
+                                    Some(json!({ "operation": "search_structural" })),
+                                ))
+                            });
                         totals.inspect_err(|_| {
                             first_failure.fetch_min(index, Ordering::Relaxed);
                         })

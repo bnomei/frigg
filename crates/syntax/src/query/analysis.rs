@@ -2,6 +2,7 @@
 //! once a match has come to them (`ts_query__analyze_patterns`).
 
 use std::cmp::Ordering;
+use std::sync::atomic::{self, AtomicBool};
 
 use frigg_syntax_tables::{
     BUILTIN_SYM_ERROR, FieldId, LanguageTables, ParseAction, StateId, Symbol,
@@ -67,7 +68,8 @@ struct Analysis {
 }
 
 /// Marks the steps that cannot fail, or returns an error for a pattern that no tree can match.
-pub(super) fn analyze(patterns: &mut Patterns) -> Result<(), PatternError> {
+/// After `stop`, no step counts as certain.
+pub(super) fn analyze(patterns: &mut Patterns, stop: &AtomicBool) -> Result<(), PatternError> {
     let parents = mark_children(patterns)?;
     let nonterminals = nonterminals(patterns, &parents);
     let mut analysis = Analysis::default();
@@ -98,7 +100,7 @@ pub(super) fn analyze(patterns: &mut Patterns) -> Result<(), PatternError> {
                 };
                 way
             }));
-        analysis.run(patterns, &nonterminals);
+        analysis.run(patterns, &nonterminals, stop);
         let depth = patterns.steps[parent].depth;
         if analysis.did_abort {
             // Then nothing is certain, but the pattern may match.
@@ -412,7 +414,7 @@ fn insert_sorted(items: &mut Vec<u16>, item: u16) {
 
 impl Analysis {
     /// Follows `ways` through the grammar until each one ended.
-    fn run(&mut self, patterns: &Patterns, nonterminals: &[Nonterminal]) {
+    fn run(&mut self, patterns: &Patterns, nonterminals: &[Nonterminal], stop: &AtomicBool) {
         let mut recursion_limit = 0;
         let mut final_step_count = 0;
         self.did_abort = false;
@@ -436,6 +438,10 @@ impl Analysis {
             self.next_ways.clear();
             let ways = std::mem::take(&mut self.ways);
             for (index, way) in ways.iter().enumerate() {
+                if stop.load(atomic::Ordering::Relaxed) {
+                    self.did_abort = true;
+                    return;
+                }
                 // Those that came the least far go first.
                 if let Some(last) = self.next_ways.last() {
                     match way.compare(last) {

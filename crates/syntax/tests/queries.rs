@@ -3,13 +3,17 @@
 
 mod json;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use frigg_syntax::{Capture, Parser, Query};
 
 /// The matches and the captures of a query, each in its order, or the message
 /// for a query that does not compile.
 fn run(query: &str, source: &str) -> Result<[String; 2], String> {
     let tree = json::parse(source);
-    let query = Query::new(json::language(), query).map_err(|error| error.to_string())?;
+    let query =
+        Query::new(json::language(), query, Arc::default()).map_err(|error| error.to_string())?;
     let show = |capture: &Capture<'_>| {
         let name = &query.capture_names()[capture.index];
         format!("{name} {}", &source[capture.node.byte_range()])
@@ -106,7 +110,7 @@ fn matches_are_those_of_c() {
 #[test]
 fn an_error_can_be_in_the_place_of_a_renamed_child() {
     let language = frigg_grammar_typescript::LANGUAGE_TSX.into();
-    let query = Query::new(language, "(identifier)? @a").unwrap();
+    let query = Query::new(language, "(identifier)? @a", Arc::default()).unwrap();
     // The `*` is an error between the dot and the property.
     let source = "t.*t";
     let tree = Parser::new(language).parse(source).unwrap();
@@ -193,9 +197,32 @@ fn matches_can_be_deep() {
     let tree = json::parse(&source);
     // The second pattern also matches nothing, at each of 210,002 nodes.
     for (query, count) in [("(array) @a", 70_000), ("(number)? @a", 210_003)] {
-        let query = Query::new(json::language(), query).unwrap();
+        let query = Query::new(json::language(), query, Arc::default()).unwrap();
         let mut matches = query.matches(&tree, source.as_bytes());
         let found = std::iter::from_fn(|| matches.next_match().map(|_| ())).count();
         assert_eq!(found, count);
     }
+}
+
+/// Each of these takes minutes without the flag.
+#[test]
+fn a_flag_stops_a_query() {
+    let stop = Arc::new(AtomicBool::new(false));
+    let source = format!("[{}1]", "1, ".repeat(1_000));
+    let tree = json::parse(&source);
+    let slow = "(array (number)* @a (number)* @b (number)* @c (number)* @d)";
+    let slow = Query::new(json::language(), slow, Arc::clone(&stop)).unwrap();
+    let work = || {
+        let mut matches = slow.matches(&tree, source.as_bytes());
+        while matches.next_match().is_some() {}
+        assert_eq!(slow.captures(&tree, source.as_bytes()).count(), 0);
+        let query = format!("(array {} (null))", "(_)* ".repeat(800));
+        Query::new(json::language(), &query, Arc::clone(&stop)).unwrap();
+    };
+    std::thread::scope(|scope| {
+        let search = scope.spawn(work);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!search.is_finished());
+        stop.store(true, Ordering::Relaxed);
+    });
 }

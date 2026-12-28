@@ -3,6 +3,8 @@
 
 mod json;
 
+use std::sync::Arc;
+
 use frigg_syntax::{Node, Parser, Point, Query, Tree};
 use frigg_syntax_tables::LanguageFn;
 
@@ -58,7 +60,12 @@ fn a_field_leads_to_the_node_of_c() {
         let node = find(&tree, kind);
         let found = node.child_by_field_name(field);
         let named = node.children().find(|c| c.field_name() == Some(field));
-        let query = Query::new(language.into(), &format!("({kind} !{field}) @node")).unwrap();
+        let query = Query::new(
+            language.into(),
+            &format!("({kind} !{field}) @node"),
+            Arc::default(),
+        )
+        .unwrap();
         let mut without = query.captures(&tree, source.as_bytes());
         assert_eq!(without.any(|c| c.node == node), found.is_none(), "{field}");
         [found, named].map(|node| node.map(|node| source[node.byte_range()].to_owned()))
@@ -164,7 +171,7 @@ fn deep_nesting_does_not_overflow_the_stack() {
         let tree = json::parse("[1]");
         for (open, close, count) in [("(", ")", 1), ("[", "]", 1), ("(_", ")", 0)] {
             let query = nested(open, 4_080 / (open.len() + 1), "(number)", close) + " @a";
-            let query = Query::new(json::language(), &query).unwrap();
+            let query = Query::new(json::language(), &query, Arc::default()).unwrap();
             assert_eq!(query.captures(&tree, b"[1]").count(), count);
         }
     };

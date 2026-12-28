@@ -1,6 +1,8 @@
 //! Every grammar crate of the workspace works with the runtime.
 #![allow(clippy::unwrap_used)]
 
+use std::sync::Arc;
+
 use frigg_syntax::{Language, Parser, Query};
 use frigg_syntax_tables::LanguageFn;
 
@@ -68,7 +70,7 @@ fn files_parse_without_errors() {
         let root = tree.root_node();
         assert!(!root.has_error(), "{language:?}: {source}");
         assert_eq!(root.named_children().next().unwrap().kind(), kind);
-        let query = Query::new(language, &format!("({kind}) @a")).unwrap();
+        let query = Query::new(language, &format!("({kind}) @a"), Arc::default()).unwrap();
         assert_eq!(query.captures(&tree, source.as_bytes()).count(), 1);
     }
 }
