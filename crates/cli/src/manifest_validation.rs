@@ -221,6 +221,8 @@ enum ValidatedManifestCandidateCacheState {
 #[derive(Debug, Default)]
 struct ValidatedManifestCandidateCacheEntry {
     state: ValidatedManifestCandidateCacheState,
+    /// Whether a watcher marks the root dirty when a file changes.
+    watched: bool,
     /// Last check that succeeded. The next one reads only files that changed after it.
     checked: Option<Arc<CheckedManifest>>,
 }
@@ -244,6 +246,8 @@ pub(crate) enum ValidatedManifestCandidateCacheLookup {
     Hit(Arc<CheckedManifest>),
     Miss,
     Dirty,
+    /// Nobody reports changes, so every lookup must check the live files.
+    Unwatched,
 }
 
 /// In-memory cache of manifest digests validated against the live workspace root.
@@ -260,6 +264,10 @@ impl ValidatedManifestCandidateCache {
         snapshot_id: &str,
     ) -> ValidatedManifestCandidateCacheLookup {
         let entry = self.entries.get(&Self::cache_key(root));
+        if !entry.is_some_and(|entry| entry.watched) {
+            self.stats.misses += 1;
+            return ValidatedManifestCandidateCacheLookup::Unwatched;
+        }
         match entry.map(|entry| (entry.state, &entry.checked)) {
             Some((ValidatedManifestCandidateCacheState::Ready, Some(checked)))
                 if checked.snapshot_id == snapshot_id =>
@@ -295,6 +303,14 @@ impl ValidatedManifestCandidateCache {
         if !self.is_dirty_root(root) {
             self.set_state(root, ValidatedManifestCandidateCacheState::Ready);
         }
+    }
+
+    /// Tells whether changes to the files of `root` mark it dirty from now on. What was checked
+    /// before says nothing about changes that nobody reported.
+    pub(crate) fn set_watched(&mut self, root: &Path, watched: bool) {
+        let entry = self.entries.entry(Self::cache_key(root)).or_default();
+        entry.watched = watched;
+        entry.state = ValidatedManifestCandidateCacheState::Unchecked;
     }
 
     pub(crate) fn invalidate_root(&mut self, root: &Path) {
@@ -366,8 +382,9 @@ impl From<&CheckedManifest> for ValidatedManifestSnapshot {
 
 type SharedValidatedManifestCandidateCache = Arc<RwLock<ValidatedManifestCandidateCache>>;
 
-/// Returns the latest snapshot when the live files still match it. A snapshot in `cache` counts as
-/// checked until its root is marked dirty or a newer snapshot is stored.
+/// Returns the latest snapshot when the live files still match it. While a watcher reports changes,
+/// a snapshot in `cache` counts as checked until its root is marked dirty or a newer snapshot is
+/// stored. Without a watcher, every call looks at the live files.
 pub(crate) fn latest_validated_manifest_snapshot(
     storage: &Storage,
     repository_id: &str,
@@ -388,14 +405,15 @@ pub(crate) fn latest_validated_manifest_snapshot(
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .lookup(root, &snapshot_id);
-    match lookup {
+    let watched = match lookup {
         ValidatedManifestCandidateCacheLookup::Hit(checked) => return Ok(Some((&*checked).into())),
         ValidatedManifestCandidateCacheLookup::Dirty => return Ok(None),
-        ValidatedManifestCandidateCacheLookup::Miss => {}
-    }
+        ValidatedManifestCandidateCacheLookup::Miss => true,
+        ValidatedManifestCandidateCacheLookup::Unwatched => false,
+    };
 
     let checked = check_latest_manifest(storage, repository_id, root, cache)?;
-    if checked.is_some() {
+    if watched && checked.is_some() {
         cache
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -404,7 +422,7 @@ pub(crate) fn latest_validated_manifest_snapshot(
     Ok(checked.map(|checked| (&*checked).into()))
 }
 
-/// Like [`latest_validated_manifest_snapshot`], but always looks at the live files.
+/// Like [`latest_validated_manifest_snapshot`], but looks at the live files of watched roots too.
 pub(crate) fn recheck_latest_manifest_snapshot(
     storage: &Storage,
     repository_id: &str,
@@ -851,6 +869,10 @@ mod tests {
         seed_manifest_snapshot(&storage, "repo-001", "snapshot-001", &file_path)?;
 
         let cache = Arc::new(RwLock::new(ValidatedManifestCandidateCache::default()));
+        cache
+            .write()
+            .expect("validated manifest candidate cache should not be poisoned")
+            .set_watched(&workspace_root, true);
         let first =
             latest_validated_manifest_snapshot(&storage, "repo-001", &workspace_root, &cache)?
                 .expect("first shared manifest validation should succeed");
@@ -865,6 +887,19 @@ mod tests {
             .stats();
         assert_eq!(stats.misses, 1);
         assert_eq!(stats.hits, 1);
+
+        // Nobody reports the new file anymore, and the check from before does not know it.
+        cache
+            .write()
+            .expect("validated manifest candidate cache should not be poisoned")
+            .set_watched(&workspace_root, false);
+        fs::write(workspace_root.join("new_file.rs"), "fn unreported() {}\n")
+            .expect("new fixture file should be writable");
+        assert!(
+            latest_validated_manifest_snapshot(&storage, "repo-001", &workspace_root, &cache)?
+                .is_none(),
+            "without a watcher every lookup must look at the live files"
+        );
 
         cleanup_workspace(&workspace_root);
         Ok(())
@@ -892,6 +927,10 @@ mod tests {
         seed_manifest_snapshot(&storage, "repo-001", "snapshot-001", &file_path)?;
 
         let cache = Arc::new(RwLock::new(ValidatedManifestCandidateCache::default()));
+        cache
+            .write()
+            .expect("validated manifest candidate cache should not be poisoned")
+            .set_watched(&workspace_root, true);
         let first =
             latest_validated_manifest_snapshot(&storage, "repo-001", &workspace_root, &cache)?
                 .expect("initial shared manifest validation should populate cache");
@@ -954,6 +993,10 @@ mod tests {
         seed_manifest_snapshot(&storage, "repo-001", "snapshot-001", &file_path)?;
 
         let cache = Arc::new(RwLock::new(ValidatedManifestCandidateCache::default()));
+        cache
+            .write()
+            .expect("validated manifest candidate cache should not be poisoned")
+            .set_watched(&workspace_root, true);
         assert!(
             latest_validated_manifest_snapshot(&storage, "repo-001", &workspace_root, &cache,)?
                 .is_some(),
@@ -1048,6 +1091,10 @@ mod tests {
         seed_manifest_snapshot(&storage, "repo-001", "snapshot-001", &file_path)?;
 
         let cache = Arc::new(RwLock::new(ValidatedManifestCandidateCache::default()));
+        cache
+            .write()
+            .expect("validated manifest candidate cache should not be poisoned")
+            .set_watched(&workspace_root, true);
         assert!(
             latest_validated_manifest_snapshot(&storage, "repo-001", &workspace_root, &cache,)?
                 .is_some(),
@@ -1305,6 +1352,7 @@ mod tests {
     fn store_checked_does_not_clobber_dirty_root() {
         let workspace_root = temp_workspace_root("dirty-store-not-clobbered");
         let mut cache = ValidatedManifestCandidateCache::default();
+        cache.set_watched(&workspace_root, true);
         cache.mark_dirty_root(&workspace_root);
 
         cache.store_checked(

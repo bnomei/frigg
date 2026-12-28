@@ -105,6 +105,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - On Linux, the watcher no longer hears of files that are only read, so searches cost less CPU time.
 - An edit is indexed even when the system drops file events, as Linux does while a build writes more
   than 16,384 files at once. Such an edit stayed out of the index until another file changed.
+- With the watcher off, as over stdio by default, `search_text` and `search_hybrid` find files that
+  were created after the first search. Before, only `frigg index` or a new server made them appear.
 - One server can serve several repositories that were indexed on their own. Edits in the second one
   were never indexed, and its rows and `read_file` could name or open the other repository.
 - A file that is not valid UTF-8 no longer stops semantic indexing of the whole repository.

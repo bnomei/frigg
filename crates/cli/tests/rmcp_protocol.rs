@@ -16,8 +16,8 @@ use frigg::settings::FriggConfig;
 use rmcp::{
     ClientHandler, ClientLifecycleMode, ClientServiceExt, ServiceError, ServiceExt,
     model::{
-        ClientConfig, ContentBlock, ErrorCode, ErrorData, GetPromptRequestParams, ProtocolVersion,
-        ReadResourceRequestParams, ResourceContents, Tool,
+        CallToolRequestParams, ClientConfig, ContentBlock, ErrorCode, ErrorData,
+        GetPromptRequestParams, ProtocolVersion, ReadResourceRequestParams, ResourceContents, Tool,
     },
 };
 use serde_json::{Value, json};
@@ -710,6 +710,51 @@ async fn rmcp_service_routes_policy_resources_and_prompts() {
 
     client.cancel().await.expect("client should cancel");
     server_handle.await.expect("server task should join");
+}
+
+#[tokio::test]
+async fn every_call_sees_the_files_created_before_it_without_a_watcher() {
+    let root = std::env::temp_dir().join(format!("frigg-unwatched-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(root.join("src")).expect("fixture source directory");
+    std::fs::create_dir(root.join(".git")).expect("fixture repository marker");
+    let source = |number: usize| format!("pub fn needle_{number}() {{}}\n");
+    std::fs::write(root.join("src/file0.rs"), source(0)).expect("fixture source");
+    let server = FriggMcpServer::new(
+        FriggConfig::from_workspace_roots(vec![root.clone()]).expect("fixture configuration"),
+    );
+    let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
+    tokio::spawn(async move {
+        let service = server.serve(server_transport).await.expect("server starts");
+        service.waiting().await
+    });
+    let client = ().serve(client_transport).await.expect("client starts");
+    let call = async |tool: &'static str, arguments: Value| {
+        let arguments = arguments.as_object().expect("an object").clone();
+        let request = CallToolRequestParams::new(tool).with_arguments(arguments);
+        let result = client.call_tool(request).await.expect("the call succeeds");
+        serde_json::to_string(&result.structured_content).expect("an answer")
+    };
+    call("workspace", json!({ "path": root })).await;
+
+    let tools = [
+        ("search_text", "query"),
+        ("search_hybrid", "query"),
+        ("search_symbol", "query"),
+        ("go_to_definition", "symbol"),
+        ("find_references", "symbol"),
+    ];
+    for (tool, argument) in tools {
+        call(tool, json!({ argument: "needle_0" })).await;
+    }
+    for (number, (tool, argument)) in (1..).zip(tools) {
+        let file = format!("src/file{number}.rs");
+        std::fs::write(root.join(&file), source(number)).expect("new source");
+        let answer = call(tool, json!({ argument: format!("needle_{number}") })).await;
+        assert!(answer.contains(&file), "{tool} misses a new file: {answer}");
+    }
+
+    client.cancel().await.expect("client should cancel");
+    std::fs::remove_dir_all(root).expect("remove fixture");
 }
 
 #[tokio::test]

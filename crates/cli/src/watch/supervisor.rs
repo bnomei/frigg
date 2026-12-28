@@ -294,6 +294,7 @@ pub struct WatchRuntime {
     lease_counts: Arc<RwLock<BTreeMap<String, usize>>>,
     /// Dual-class queue depth / dirty hints for agents (EXP-hotpath-queue D). No third class.
     queue_snapshots: Arc<RwLock<BTreeMap<String, WatchRepositoryQueueSnapshot>>>,
+    validated_manifest_candidate_cache: Arc<RwLock<ValidatedManifestCandidateCache>>,
     supervisor_handle: JoinHandle<()>,
     command_tx: mpsc::UnboundedSender<SupervisorCommand>,
     reporter: Option<WatchEventReporter>,
@@ -325,6 +326,7 @@ impl WatchRuntime {
                             repository.root.display()
                         ))
                     })?;
+                self.set_watched(&repository.root, true);
                 lease_counts.insert(repository.repository_id.clone(), 1);
                 1
             }
@@ -379,6 +381,9 @@ impl WatchRuntime {
             let remaining = *count;
             if remaining == 0 {
                 lease_counts.remove(repository_id);
+                if let Some(root) = &root {
+                    self.set_watched(root, false);
+                }
             }
             remaining
         };
@@ -427,6 +432,13 @@ impl WatchRuntime {
         );
 
         remaining
+    }
+
+    fn set_watched(&self, root: &std::path::Path, watched: bool) {
+        self.validated_manifest_candidate_cache
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .set_watched(root, watched);
     }
 
     /// Returns whether a repository root currently has active watch leases.
@@ -574,7 +586,7 @@ pub fn maybe_start_watch_runtime_with_reporter(
         semantic_runtime,
         semantic_credentials,
         task_registry,
-        validated_manifest_candidate_cache,
+        Arc::clone(&validated_manifest_candidate_cache),
         repository_cache_invalidation_callback,
         reporter.clone(),
         command_rx,
@@ -595,6 +607,7 @@ pub fn maybe_start_watch_runtime_with_reporter(
         repositories,
         lease_counts,
         queue_snapshots,
+        validated_manifest_candidate_cache,
         supervisor_handle,
         command_tx,
         reporter,

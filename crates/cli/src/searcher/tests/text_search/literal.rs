@@ -532,6 +532,10 @@ fn literal_search_reuses_validated_manifest_candidates_across_repeated_queries()
     seed_manifest_snapshot(&root, "repo-001", "snapshot-001", &["src/lib.rs"])?;
 
     let cache = Arc::new(RwLock::new(ValidatedManifestCandidateCache::default()));
+    cache
+        .write()
+        .expect("validated manifest candidate cache should not be poisoned")
+        .set_watched(&root, true);
     let searcher = TextSearcher::with_validated_manifest_candidate_cache(
         FriggConfig::from_workspace_roots(vec![root.clone()])?,
         Arc::clone(&cache),
@@ -575,6 +579,10 @@ fn literal_search_dirty_validated_manifest_cache_falls_back_to_walk_for_new_file
     seed_manifest_snapshot(&root, "repo-001", "snapshot-001", &["src/lib.rs"])?;
 
     let cache = Arc::new(RwLock::new(ValidatedManifestCandidateCache::default()));
+    cache
+        .write()
+        .expect("validated manifest candidate cache should not be poisoned")
+        .set_watched(&root, true);
     let searcher = TextSearcher::with_validated_manifest_candidate_cache(
         FriggConfig::from_workspace_roots(vec![root.clone()])?,
         Arc::clone(&cache),
@@ -610,6 +618,47 @@ fn literal_search_dirty_validated_manifest_cache_falls_back_to_walk_for_new_file
     assert_eq!(stats.misses, 1);
     assert_eq!(stats.hits, 0);
     assert_eq!(stats.dirty_bypasses, 1);
+
+    cleanup_workspace(&root);
+    Ok(())
+}
+
+#[test]
+fn literal_search_without_a_watcher_sees_every_edit_before_it() -> FriggResult<()> {
+    let root = temp_workspace_root("literal-search-unwatched");
+    prepare_workspace(
+        &root,
+        &[
+            ("src/lib.rs", "pub fn first() { let _ = \"needle\"; }\n"),
+            ("src/old.rs", "pub fn old() { let _ = \"needle\"; }\n"),
+        ],
+    )?;
+    seed_manifest_snapshot(
+        &root,
+        "repo-001",
+        "snapshot-001",
+        &["src/lib.rs", "src/old.rs"],
+    )?;
+    let searcher = TextSearcher::new(FriggConfig::from_workspace_roots(vec![root.clone()])?);
+    let found_in = || -> FriggResult<Vec<String>> {
+        let query = SearchTextQuery {
+            query: "needle".to_owned(),
+            path_regex: None,
+            limit: 10,
+        };
+        let matches = searcher.search_literal_with_filters(query, SearchFilters::default())?;
+        Ok(matches.into_iter().map(|found| found.path).collect())
+    };
+    assert_eq!(found_in()?, ["src/lib.rs", "src/old.rs"]);
+
+    prepare_workspace(
+        &root,
+        &[("src/new.rs", "pub fn new() { let _ = \"needle\"; }\n")],
+    )?;
+    assert_eq!(found_in()?, ["src/lib.rs", "src/new.rs", "src/old.rs"]);
+
+    fs::remove_file(root.join("src/old.rs")).map_err(FriggError::Io)?;
+    assert_eq!(found_in()?, ["src/lib.rs", "src/new.rs"]);
 
     cleanup_workspace(&root);
     Ok(())
