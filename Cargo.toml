@@ -97,10 +97,6 @@ todo = "warn"
 unimplemented = "warn"
 unwrap_used = "warn"
 
-# Its tests resolve many generated projects.
-[profile.dev.package.frigg-scip-rust]
-opt-level = 2
-
 # Without optimization a debug build needs minutes for what the arithmetic does in a second.
 [profile.dev.package.frigg-embed]
 opt-level = 3
@@ -113,6 +109,9 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.frigg-scip-lua]
+opt-level = 2
+
+[profile.dev.package.frigg-scip-rust]
 opt-level = 2
 
 [profile.dev.package.frigg-syntax]

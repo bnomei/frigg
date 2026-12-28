@@ -39,6 +39,13 @@ code refers to. The commit is in the `UPSTREAM` file there:
   - Copyright Wouter van Oortmerssen
   - License: Apache-2.0
 
+Signatures of the Rust standard library, in `crates/frigg-scip-rust/std/std.rs`. They are generated
+from its published documentation, and Frigg reads them to find what Rust code refers to:
+
+- Rust, <https://github.com/rust-lang/rust>
+  - Copyright (c) The Rust Project Contributors
+  - License: MIT OR Apache-2.0
+
 License texts shipped with this crate:
 
 - `LICENSES/Apache-2.0.txt`
