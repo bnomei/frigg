@@ -1127,12 +1127,9 @@ impl FriggMcpServer {
     ) -> SearchHybridMatch {
         let path = evidence.document.path.clone();
         let mut lexical_sources = evidence.lexical_sources;
-        for source in evidence.witness_sources {
-            if !lexical_sources.contains(&source) {
-                lexical_sources.push(source);
-            }
-        }
+        lexical_sources.extend(evidence.witness_sources);
         lexical_sources.sort();
+        lexical_sources.dedup();
         let graph_mode =
             Self::hybrid_graph_mode_from_sources(&evidence.graph_sources).map(str::to_owned);
         SearchHybridMatch {
