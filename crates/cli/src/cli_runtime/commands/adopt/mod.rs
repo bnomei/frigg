@@ -25,8 +25,7 @@ mod targets;
 
 use plan::{AdoptPlan, AdoptPlanAction, AdoptPlanEntry};
 use skill_install::{
-    SkillInstallAction, SkillInstallPlan, apply_skill_install, plan_skill_install,
-    resolve_home_dir, resolve_skill_source,
+    SkillInstallAction, SkillInstallPlan, apply_skill_install, plan_skill_install, resolve_home_dir,
 };
 use targets::select_targets;
 
@@ -302,9 +301,9 @@ fn target_is_already_wired(root: &Path, target: AdoptTarget) -> bool {
 /// Warn when `--hook-mode` was asked for but the install it would apply to is the plugin.
 ///
 /// The plugin's `hooks/hooks.json` is a bundled file copied byte-for-byte, so it always carries
-/// the advisory command. Rewriting it per mode would make the installed tree differ from its
-/// source and the skill install would never settle on Unchanged. Until that is templated, a mode
-/// the plugin cannot honor is stated rather than dropped.
+/// the advisory command. Rewriting it per mode would make the installed tree differ from the
+/// built-in files, and the skill install would never settle on Unchanged. Until that is templated,
+/// a mode the plugin cannot honor is stated rather than dropped.
 fn warn_when_hook_mode_cannot_reach_the_plugin(
     output: &CliOutput,
     plan: &AdoptPlan,
@@ -407,19 +406,8 @@ fn build_skill_plans(
         let Some(root) = config.root_by_repository_id(&repo.repository_id.0) else {
             continue;
         };
-        let source = if uninstall {
-            None
-        } else {
-            resolve_skill_source(root).ok()
-        };
         for provider in skill_providers {
-            let plan = plan_skill_install(
-                *provider,
-                root,
-                home.as_deref(),
-                source.as_deref(),
-                uninstall,
-            );
+            let plan = plan_skill_install(*provider, root, home.as_deref(), uninstall);
             let dedupe_key = plan
                 .dest
                 .as_ref()

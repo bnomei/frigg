@@ -84,8 +84,8 @@ If the server advertises the missing names but the installed filter excludes the
 installed skill/filter rather than changing search parameters or restarting the server.
 
 For a local Amp install, preview the refresh with
-`frigg adopt --skill-provider amp --dry-run`, using the current bundled skill source (set
-`FRIGG_SKILL_SOURCE` to the current `skills/frigg-first-code-search` directory when necessary).
+`frigg adopt --skill-provider amp --dry-run`. The skill is built into the `frigg` binary, so
+update a binary that is older than the server first.
 Check the destination: an explicitly loaded project skill can differ from the installer's preferred
 global destination. Apply only to the intended install. Server-managed global skills must be
 updated in their owning skills repository, not the read-only cache. Preserve the configured MCP

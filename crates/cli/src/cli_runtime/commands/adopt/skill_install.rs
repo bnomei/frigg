@@ -1,23 +1,65 @@
 //! Best-effort install of the production `frigg-first-code-search` skill into host skill dirs.
 //!
-//! Copies into an existing skills root, or removes the skill tree on uninstall. Destination
-//! layout is researched host defaults. The parent `…/skills` directory is never invented, with one
-//! exception: Claude's documented `~/.claude/skills` leaf, and only when `~/.claude` already exists.
+//! Writes the files that are built into the binary into an existing skills root, or removes the
+//! skill tree on uninstall. Destination layout is researched host defaults. The parent `…/skills`
+//! directory is never invented, with one exception: Claude's documented `~/.claude/skills` leaf,
+//! and only when `~/.claude` already exists.
 
 use std::fs;
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
+
+use frigg::mcp::SKILL_FILES;
 
 use crate::cli_args::SkillProvider;
 
 /// Skill directory name under each host skills root.
 pub(crate) const SKILL_DIR_NAME: &str = "frigg-first-code-search";
 
-/// Relative path of the canonical skill tree inside a Frigg workspace / monorepo.
-pub(crate) const WORKSPACE_SKILL_REL: &str = "skills/frigg-first-code-search";
+/// Path and text of a file of the skill.
+type SkillFile = (&'static str, &'static str);
 
-/// Env override for the skill source directory (must contain `SKILL.md`).
-pub(crate) const SKILL_SOURCE_ENV: &str = "FRIGG_SKILL_SOURCE";
+macro_rules! host_file {
+    ($path:literal) => {
+        (
+            $path,
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/skill/", $path)),
+        )
+    };
+}
+
+/// Files that only some hosts get. Every host gets [`SKILL_FILES`].
+///
+/// `mcp.json` is Amp's config shape: a flat `{"frigg": {...}}` map with `includeTools`. Claude
+/// reads neither that filename nor that shape (it wants `.mcp.json` with an `mcpServers` wrapper,
+/// and does not implement `includeTools` at all).
+///
+/// The Claude entries turn the copied tree into a skills-directory plugin: Claude Code loads any
+/// folder under a skills dir that holds `.claude-plugin/plugin.json` as a plugin, picking up the
+/// sibling `.mcp.json` and `hooks/hooks.json` with it. One `--skill-provider claude` therefore
+/// wires skill, MCP server, and PreToolUse hook together.
+///
+/// `agents/openai.yaml` is the OpenAI prompt variant. Claude does not get it, because `agents/` is
+/// a default Claude plugin component directory: Claude Code would look for agents in it, or report
+/// an ignored folder in `claude plugin list` when the manifest names another one.
+const HOST_FILES: &[(SkillFile, &[SkillProvider])] = &[
+    (host_file!("mcp.json"), &[SkillProvider::Amp]),
+    (
+        host_file!(".claude-plugin/plugin.json"),
+        &[SkillProvider::Claude],
+    ),
+    (host_file!(".mcp.json"), &[SkillProvider::Claude]),
+    (host_file!("hooks/hooks.json"), &[SkillProvider::Claude]),
+    (
+        host_file!("agents/openai.yaml"),
+        &[
+            SkillProvider::Amp,
+            SkillProvider::Codex,
+            SkillProvider::Cursor,
+            SkillProvider::Copilot,
+        ],
+    ),
+];
 
 /// Planned skill install outcome for one provider under one workspace root.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,8 +67,6 @@ pub(crate) struct SkillInstallPlan {
     pub(crate) provider: SkillProvider,
     pub(crate) skills_parent: Option<PathBuf>,
     pub(crate) dest: Option<PathBuf>,
-    /// Source skill tree used for this plan (install only); apply uses this path.
-    pub(crate) source: Option<PathBuf>,
     /// The one directory this plan authorizes creating, if any.
     ///
     /// Holds the path rather than a permission bit so apply can confirm it is creating exactly
@@ -77,38 +117,6 @@ impl SkillProvider {
             Self::Copilot => "copilot",
         }
     }
-}
-
-/// Resolve source skill directory: `FRIGG_SKILL_SOURCE`, else workspace-relative tree.
-pub(crate) fn resolve_skill_source(workspace_root: &Path) -> Result<PathBuf, String> {
-    if let Some(from_env) = std::env::var_os(SKILL_SOURCE_ENV) {
-        let path = PathBuf::from(from_env);
-        return validate_skill_source(&path);
-    }
-
-    let candidate = workspace_root.join(WORKSPACE_SKILL_REL);
-    validate_skill_source(&candidate)
-}
-
-fn validate_skill_source(path: &Path) -> Result<PathBuf, String> {
-    let skill_md = if path.is_file() && path.file_name().is_some_and(|name| name == "SKILL.md") {
-        path.to_path_buf()
-    } else {
-        path.join("SKILL.md")
-    };
-
-    if !skill_md.is_file() {
-        return Err(format!(
-            "skill source missing SKILL.md at {} (set {SKILL_SOURCE_ENV} or add {WORKSPACE_SKILL_REL})",
-            skill_md.display()
-        ));
-    }
-
-    let dir = skill_md
-        .parent()
-        .ok_or_else(|| "skill source path has no parent directory".to_owned())?
-        .to_path_buf();
-    Ok(dir)
 }
 
 /// Candidate parent skills directories for a provider (first existing dir wins).
@@ -206,7 +214,6 @@ pub(crate) fn plan_skill_install(
     provider: SkillProvider,
     workspace_root: &Path,
     home: Option<&Path>,
-    source: Option<&Path>,
     uninstall: bool,
 ) -> SkillInstallPlan {
     let existing_parent = resolve_existing_skills_parent(provider, workspace_root, home);
@@ -232,7 +239,6 @@ pub(crate) fn plan_skill_install(
             provider,
             skills_parent: None,
             dest: None,
-            source: None,
             parent_to_create: None,
             action: SkillInstallAction::Skipped,
             reason: format!(
@@ -249,7 +255,6 @@ pub(crate) fn plan_skill_install(
                 provider,
                 skills_parent: Some(skills_parent),
                 dest: Some(dest),
-                source: None,
                 parent_to_create: None,
                 action: SkillInstallAction::Remove,
                 reason: "skill-tree-present".to_owned(),
@@ -259,36 +264,9 @@ pub(crate) fn plan_skill_install(
             provider,
             skills_parent: Some(skills_parent),
             dest: Some(dest),
-            source: None,
             parent_to_create: None,
             action: SkillInstallAction::Unchanged,
             reason: "skill-tree-absent".to_owned(),
-        };
-    }
-
-    let Some(source) = source else {
-        return SkillInstallPlan {
-            provider,
-            skills_parent: Some(skills_parent),
-            dest: Some(dest),
-            source: None,
-            parent_to_create: None,
-            action: SkillInstallAction::Skipped,
-            reason: format!(
-                "skill-source-missing: need {WORKSPACE_SKILL_REL} or {SKILL_SOURCE_ENV}"
-            ),
-        };
-    };
-
-    if !source.join("SKILL.md").is_file() {
-        return SkillInstallPlan {
-            provider,
-            skills_parent: Some(skills_parent),
-            dest: Some(dest),
-            source: Some(source.to_path_buf()),
-            parent_to_create: None,
-            action: SkillInstallAction::Skipped,
-            reason: format!("skill-source-invalid:{}", source.display()),
         };
     }
 
@@ -297,52 +275,45 @@ pub(crate) fn plan_skill_install(
             provider,
             skills_parent: Some(skills_parent),
             dest: Some(dest),
-            source: Some(source.to_path_buf()),
             parent_to_create: None,
             action: SkillInstallAction::Error,
             reason: "dest-not-directory".to_owned(),
         };
     }
 
-    if trees_match(source, &dest, provider) {
+    if is_current(&dest, provider) {
         return SkillInstallPlan {
             provider,
             skills_parent: Some(skills_parent),
             dest: Some(dest),
-            source: Some(source.to_path_buf()),
             parent_to_create: None,
             action: SkillInstallAction::Unchanged,
             reason: "skill-tree-current".to_owned(),
         };
     }
 
-    let action = if dest.is_dir() {
-        SkillInstallAction::Update
+    let (action, reason) = if dest.is_dir() {
+        (SkillInstallAction::Update, "skill-tree-outdated")
     } else {
-        SkillInstallAction::Create
+        (SkillInstallAction::Create, "skill-tree-absent")
     };
 
     SkillInstallPlan {
         provider,
         skills_parent: Some(skills_parent),
         dest: Some(dest),
-        source: Some(source.to_path_buf()),
-        parent_to_create: parent_to_create.clone(),
         action,
         reason: match &parent_to_create {
             // Creating a directory under the user's home is the one exception to this module's
             // never-invent-a-parent rule, so it has to be visible in --dry-run and in the log.
-            Some(path) => format!(
-                "source:{} creating-skills-parent:{}",
-                source.display(),
-                path.display()
-            ),
-            None => format!("source:{}", source.display()),
+            Some(path) => format!("{reason} creating-skills-parent:{}", path.display()),
+            None => reason.to_owned(),
         },
+        parent_to_create,
     }
 }
 
-/// Apply a planned skill install (copy tree or remove).
+/// Apply a planned skill install (write tree or remove).
 ///
 /// Creates the parent skills directory only when the plan set `create_parent`.
 pub(crate) fn apply_skill_install(plan: &SkillInstallPlan) -> io::Result<()> {
@@ -369,10 +340,6 @@ pub(crate) fn apply_skill_install(plan: &SkillInstallPlan) -> io::Result<()> {
                 .dest
                 .as_ref()
                 .ok_or_else(|| io::Error::other("skill install missing dest"))?;
-            let source = plan
-                .source
-                .as_ref()
-                .ok_or_else(|| io::Error::other("skill install missing source"))?;
             let parent = plan
                 .skills_parent
                 .as_ref()
@@ -417,120 +384,30 @@ pub(crate) fn apply_skill_install(plan: &SkillInstallPlan) -> io::Result<()> {
                     ),
                 ));
             }
-            copy_skill_tree_atomic(source, dest, parent, plan.provider)
+            write_skill_tree_atomic(dest, parent, plan.provider)
         }
     }
 }
 
-/// Bundled assets that belong to a single host, keyed by `/`-separated relative path.
-///
-/// `mcp.json` is Amp's config shape: a flat `{"frigg": {...}}` map with `includeTools`. Claude
-/// reads neither that filename nor that shape (it wants `.mcp.json` with an `mcpServers` wrapper,
-/// and does not implement `includeTools` at all), so shipping it to other hosts installs a file
-/// they will never read. Assets absent from this table go to every provider.
-/// The Claude entries turn the copied tree into a skills-directory plugin: Claude Code loads any
-/// folder under a skills dir that holds `.claude-plugin/plugin.json` as a plugin, picking up the
-/// sibling `.mcp.json` and `hooks/hooks.json` with it. One `--skill-provider claude` therefore
-/// wires skill, MCP server, and PreToolUse hook together. Other hosts ignore all three.
-const PROVIDER_SCOPED_ASSETS: &[(&str, SkillProvider)] = &[
-    ("mcp.json", SkillProvider::Amp),
-    (".claude-plugin/plugin.json", SkillProvider::Claude),
-    (".mcp.json", SkillProvider::Claude),
-    ("hooks/hooks.json", SkillProvider::Claude),
-];
-
-/// Assets withheld from one host while still shipping to every other host.
-///
-/// `agents/openai.yaml` is the OpenAI prompt variant. Claude reads it as nothing, but `agents/` is
-/// a default Claude plugin component directory, and a plugin that has both a default folder and a
-/// manifest key overriding it makes Claude Code report an ignored folder in `claude plugin list`
-/// and the `/plugin` view. Withholding the file leaves the Claude install with no `agents/` at
-/// all, so no override is needed and no warning appears. Hosts that already receive it keep it.
-const PROVIDER_EXCLUDED_ASSETS: &[(&str, SkillProvider)] =
-    &[("agents/openai.yaml", SkillProvider::Claude)];
-
-/// The provider a bundled skill asset belongs to, when it is not meant for every host.
-fn asset_owner(rel: &Path) -> Option<SkillProvider> {
-    let key = relative_asset_key(rel)?;
-    PROVIDER_SCOPED_ASSETS
+/// The files of this binary's skill that `provider` gets.
+fn provider_files(provider: SkillProvider) -> impl Iterator<Item = SkillFile> {
+    let host_files = HOST_FILES
         .iter()
-        .find(|(path, _)| *path == key)
-        .map(|(_, owner)| *owner)
+        .filter(move |(_, providers)| providers.contains(&provider))
+        .map(|(file, _)| *file);
+    SKILL_FILES.iter().copied().chain(host_files)
 }
 
-/// True when this asset is explicitly withheld from `provider`.
-fn asset_is_excluded_for(provider: SkillProvider, rel: &Path) -> bool {
-    let Some(key) = relative_asset_key(rel) else {
+/// True when `dest` holds exactly the files that `provider` gets. Symlinks do not count.
+fn is_current(dest: &Path, provider: SkillProvider) -> bool {
+    let Ok(installed) = collect_relative_files(dest) else {
         return false;
     };
-    PROVIDER_EXCLUDED_ASSETS
-        .iter()
-        .any(|(path, excluded)| *path == key && *excluded == provider)
-}
-
-/// Normalize a relative path into a `/`-separated lookup key.
-///
-/// `collect_relative_files` builds paths from `read_dir`, so on Windows a nested asset arrives as
-/// `.claude-plugin\plugin.json`. Comparing that against a `/`-separated table entry would never
-/// match, and the miss would fail open: a host-specific file would install for every provider.
-fn relative_asset_key(rel: &Path) -> Option<String> {
-    let mut parts = Vec::new();
-    for component in rel.components() {
-        match component {
-            Component::Normal(part) => parts.push(part.to_str()?),
-            // A bundled asset path is always a plain relative chain of names.
-            _ => return None,
-        }
-    }
-    Some(parts.join("/"))
-}
-
-/// True when `provider` should receive the bundled asset at repository-relative `rel`.
-fn provider_includes_asset(provider: SkillProvider, rel: &Path) -> bool {
-    if asset_is_excluded_for(provider, rel) {
-        return false;
-    }
-    asset_owner(rel).is_none_or(|owner| owner == provider)
-}
-
-/// Relative files from the bundled tree that `provider` should receive.
-fn provider_source_files(source: &Path, provider: SkillProvider) -> io::Result<Vec<PathBuf>> {
-    Ok(collect_relative_files(source)?
-        .into_iter()
-        .filter(|rel| provider_includes_asset(provider, rel))
-        .collect())
-}
-
-/// True when dest exists and every relative file this provider should receive matches dest bytes
-/// (and dest has no extra files). Symlinks are ignored on both sides.
-fn trees_match(source: &Path, dest: &Path, provider: SkillProvider) -> bool {
-    if !dest.is_dir() {
-        return false;
-    }
-    let Ok(source_files) = provider_source_files(source, provider) else {
-        return false;
-    };
-    let Ok(dest_files) = collect_relative_files(dest) else {
-        return false;
-    };
-    if source_files.len() != dest_files.len() {
-        return false;
-    }
-    for rel in &source_files {
-        if !dest_files.contains(rel) {
-            return false;
-        }
-        let Ok(src_bytes) = fs::read(source.join(rel)) else {
-            return false;
-        };
-        let Ok(dst_bytes) = fs::read(dest.join(rel)) else {
-            return false;
-        };
-        if src_bytes != dst_bytes {
-            return false;
-        }
-    }
-    true
+    installed.len() == provider_files(provider).count()
+        && provider_files(provider).all(|(path, text)| {
+            installed.contains(&PathBuf::from(path))
+                && fs::read(dest.join(path)).is_ok_and(|bytes| bytes == text.as_bytes())
+        })
 }
 
 fn collect_relative_files(root: &Path) -> io::Result<Vec<PathBuf>> {
@@ -567,8 +444,7 @@ fn collect_relative_files_rec(
 ///
 /// Promotion swaps the whole directory, so an asset a previous Frigg installed but this provider
 /// no longer owns is dropped rather than merged forward.
-fn copy_skill_tree_atomic(
-    source: &Path,
+fn write_skill_tree_atomic(
     dest: &Path,
     skills_parent: &Path,
     provider: SkillProvider,
@@ -593,7 +469,7 @@ fn copy_skill_tree_atomic(
         )
     })?;
 
-    if let Err(err) = copy_provider_assets(source, &staging, provider) {
+    if let Err(err) = write_provider_files(&staging, provider) {
         let _ = fs::remove_dir_all(&staging);
         return Err(err);
     }
@@ -634,17 +510,13 @@ fn copy_skill_tree_atomic(
     Ok(())
 }
 
-/// Copy the assets `provider` should receive, recreating intermediate directories as needed.
-///
-/// Files only: an empty source directory is not replicated. `trees_match` likewise compares only
-/// files, so the two stay in agreement and the install still converges.
-fn copy_provider_assets(source: &Path, dest: &Path, provider: SkillProvider) -> io::Result<()> {
-    for rel in provider_source_files(source, provider)? {
-        let to = dest.join(&rel);
+fn write_provider_files(dest: &Path, provider: SkillProvider) -> io::Result<()> {
+    for (path, text) in provider_files(provider) {
+        let to = dest.join(path);
         if let Some(parent) = to.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::copy(source.join(&rel), &to)?;
+        fs::write(to, text)?;
     }
     Ok(())
 }
@@ -660,60 +532,14 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    /// Amp is the one host that reads `mcp.json`, so it must still receive it byte-for-byte, and
-    /// the install must settle on Unchanged rather than rewriting every run.
-    #[test]
-    fn amp_still_receives_bundled_mcp_json_and_converges() {
-        let root = temp_dir("skill-amp-root");
-        let home = temp_dir("skill-amp-home");
-        let source = temp_dir("skill-amp-source");
-        fs::create_dir_all(&root).expect("root");
-        fs::create_dir_all(home.join(".config/agents/skills")).expect("skills parent");
-        fs::create_dir_all(&source).expect("source");
-        fs::write(source.join("SKILL.md"), "version=test-skill\n").expect("skill md");
-        fs::write(source.join("mcp.json"), "{\"frigg\":{}}\n").expect("skill mcp");
-
-        let plan = plan_skill_install(SkillProvider::Amp, &root, Some(&home), Some(&source), false);
-        assert_eq!(
-            plan.action,
-            SkillInstallAction::Create,
-            "reason={} parent={:?}",
-            plan.reason,
-            plan.skills_parent
-        );
-        apply_skill_install(&plan).expect("apply");
-
-        let dest = home.join(".config/agents/skills").join(SKILL_DIR_NAME);
-        assert_eq!(
-            fs::read_to_string(dest.join("mcp.json")).expect("read skill mcp"),
-            "{\"frigg\":{}}\n"
-        );
-
-        let plan2 =
-            plan_skill_install(SkillProvider::Amp, &root, Some(&home), Some(&source), false);
-        assert_eq!(
-            plan2.action,
-            SkillInstallAction::Unchanged,
-            "amp install must converge"
-        );
-
-        fs::remove_dir_all(root).ok();
-        fs::remove_dir_all(home).ok();
-        fs::remove_dir_all(source).ok();
-    }
-
     /// The upgrade path: an older Frigg copied the whole tree, so an existing install carries an
     /// asset this provider no longer owns. Adopting again must drop it and then settle.
     #[test]
     fn install_drops_asset_left_by_a_previous_unfiltered_install() {
         let root = temp_dir("skill-stale-root");
         let home = temp_dir("skill-stale-home");
-        let source = temp_dir("skill-stale-source");
         fs::create_dir_all(&root).expect("root");
         fs::create_dir_all(home.join(".claude/skills")).expect("skills parent");
-        fs::create_dir_all(&source).expect("source");
-        fs::write(source.join("SKILL.md"), "version=test-skill\n").expect("skill md");
-        fs::write(source.join("mcp.json"), "{\"frigg\":{}}\n").expect("skill mcp");
 
         // What an older, unfiltered Frigg would have left behind.
         let dest = home.join(".claude/skills").join(SKILL_DIR_NAME);
@@ -721,13 +547,7 @@ mod tests {
         fs::write(dest.join("SKILL.md"), "version=test-skill\n").expect("stale skill md");
         fs::write(dest.join("mcp.json"), "{\"frigg\":{}}\n").expect("stale mcp");
 
-        let plan = plan_skill_install(
-            SkillProvider::Claude,
-            &root,
-            Some(&home),
-            Some(&source),
-            false,
-        );
+        let plan = plan_skill_install(SkillProvider::Claude, &root, Some(&home), false);
         assert_eq!(
             plan.action,
             SkillInstallAction::Update,
@@ -741,55 +561,22 @@ mod tests {
         );
         assert!(dest.join("SKILL.md").is_file());
 
-        let plan2 = plan_skill_install(
-            SkillProvider::Claude,
-            &root,
-            Some(&home),
-            Some(&source),
-            false,
-        );
+        let plan2 = plan_skill_install(SkillProvider::Claude, &root, Some(&home), false);
         assert_eq!(plan2.action, SkillInstallAction::Unchanged);
 
         fs::remove_dir_all(root).ok();
         fs::remove_dir_all(home).ok();
-        fs::remove_dir_all(source).ok();
-    }
-
-    /// A typo in a scoped-asset key fails open to "shared with everyone", which is silent. Assert
-    /// every entry names a file that actually exists in the bundled tree.
-    #[test]
-    fn provider_scoped_asset_table_matches_the_bundled_tree() {
-        let bundled = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join(WORKSPACE_SKILL_REL);
-        if !bundled.is_dir() {
-            return;
-        }
-
-        for (rel, _provider) in PROVIDER_SCOPED_ASSETS
-            .iter()
-            .chain(PROVIDER_EXCLUDED_ASSETS)
-        {
-            assert!(
-                bundled.join(rel).is_file(),
-                "scoped asset {rel} is not in the bundled tree; the key would silently fail open \
-                 and install for every provider"
-            );
-        }
     }
 
     /// Guards the manifest fields that are easy to get silently wrong: a version pin that drifts
     /// from the crate, and the skills path that older Claude Code needs to load the root SKILL.md.
     #[test]
     fn bundled_claude_plugin_manifest_is_well_formed() {
-        let bundled = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join(WORKSPACE_SKILL_REL);
-        let Ok(contents) = fs::read_to_string(bundled.join(".claude-plugin/plugin.json")) else {
-            return;
-        };
+        let (_, manifest) = provider_files(SkillProvider::Claude)
+            .find(|(path, _)| *path == ".claude-plugin/plugin.json")
+            .expect("Claude gets a plugin manifest");
         let value: serde_json::Value =
-            serde_json::from_str(&contents).expect("plugin.json must be JSON");
+            serde_json::from_str(manifest).expect("plugin.json must be JSON");
 
         assert_eq!(
             value["name"], SKILL_DIR_NAME,
@@ -812,67 +599,9 @@ mod tests {
              where the single-skill-plugin layout is not auto-detected"
         );
         assert!(
-            bundled.join("SKILL.md").is_file() && !bundled.join("skills").exists(),
+            provider_files(SkillProvider::Claude).all(|(path, _)| !path.starts_with("skills/")),
             "single-skill-plugin layout: SKILL.md at root and no skills/ subdirectory"
         );
-    }
-
-    /// Lookup keys are `/`-separated regardless of the platform separator.
-    #[test]
-    fn nested_asset_keys_normalize_across_platform_separators() {
-        let nested: PathBuf = [".claude-plugin", "plugin.json"].iter().collect();
-        assert_eq!(
-            relative_asset_key(&nested).as_deref(),
-            Some(".claude-plugin/plugin.json")
-        );
-        assert_eq!(
-            relative_asset_key(Path::new("mcp.json")).as_deref(),
-            Some("mcp.json")
-        );
-    }
-
-    /// A provider-scoped asset must not make the non-owning host churn: the freshly written tree
-    /// has to compare equal on the next run even though the source has a file it did not receive.
-    #[test]
-    fn non_owning_provider_install_converges_without_owned_asset() {
-        let root = temp_dir("skill-converge-root");
-        let home = temp_dir("skill-converge-home");
-        let source = temp_dir("skill-converge-source");
-        fs::create_dir_all(&root).expect("root");
-        fs::create_dir_all(home.join(".codex/skills")).expect("skills parent");
-        fs::create_dir_all(&source).expect("source");
-        fs::write(source.join("SKILL.md"), "version=test-skill\n").expect("skill md");
-        fs::write(source.join("mcp.json"), "{\"frigg\":{}}\n").expect("skill mcp");
-
-        let plan = plan_skill_install(
-            SkillProvider::Codex,
-            &root,
-            Some(&home),
-            Some(&source),
-            false,
-        );
-        assert_eq!(plan.action, SkillInstallAction::Create);
-        apply_skill_install(&plan).expect("apply");
-
-        let dest = home.join(".codex/skills").join(SKILL_DIR_NAME);
-        assert!(!dest.join("mcp.json").exists());
-
-        let plan2 = plan_skill_install(
-            SkillProvider::Codex,
-            &root,
-            Some(&home),
-            Some(&source),
-            false,
-        );
-        assert_eq!(
-            plan2.action,
-            SkillInstallAction::Unchanged,
-            "codex install must converge, not re-Update forever"
-        );
-
-        fs::remove_dir_all(root).ok();
-        fs::remove_dir_all(home).ok();
-        fs::remove_dir_all(source).ok();
     }
 
     /// A machine with Claude but no skill ever written: `~/.claude` exists, `~/.claude/skills`
@@ -881,19 +610,10 @@ mod tests {
     fn creates_the_claude_skills_leaf_when_claude_home_exists() {
         let root = temp_dir("skill-create-root");
         let home = temp_dir("skill-create-home");
-        let source = temp_dir("skill-create-source");
         fs::create_dir_all(&root).expect("root");
         fs::create_dir_all(home.join(".claude")).expect("claude home");
-        fs::create_dir_all(&source).expect("source");
-        fs::write(source.join("SKILL.md"), "version=test-skill\n").expect("skill md");
 
-        let plan = plan_skill_install(
-            SkillProvider::Claude,
-            &root,
-            Some(&home),
-            Some(&source),
-            false,
-        );
+        let plan = plan_skill_install(SkillProvider::Claude, &root, Some(&home), false);
         assert_eq!(plan.action, SkillInstallAction::Create, "{}", plan.reason);
         assert_eq!(
             plan.parent_to_create.as_deref(),
@@ -914,13 +634,7 @@ mod tests {
                 .is_file()
         );
 
-        let plan2 = plan_skill_install(
-            SkillProvider::Claude,
-            &root,
-            Some(&home),
-            Some(&source),
-            false,
-        );
+        let plan2 = plan_skill_install(SkillProvider::Claude, &root, Some(&home), false);
         assert_eq!(plan2.action, SkillInstallAction::Unchanged);
         assert!(
             plan2.parent_to_create.is_none(),
@@ -929,7 +643,6 @@ mod tests {
 
         fs::remove_dir_all(root).ok();
         fs::remove_dir_all(home).ok();
-        fs::remove_dir_all(source).ok();
     }
 
     /// Without `~/.claude`, Claude is not set up on this machine and Frigg must not invent a
@@ -938,25 +651,15 @@ mod tests {
     fn does_not_create_claude_home_itself() {
         let root = temp_dir("skill-nohome-root");
         let home = temp_dir("skill-nohome-home");
-        let source = temp_dir("skill-nohome-source");
         fs::create_dir_all(&root).expect("root");
         fs::create_dir_all(&home).expect("home");
-        fs::create_dir_all(&source).expect("source");
-        fs::write(source.join("SKILL.md"), "version=test-skill\n").expect("skill md");
 
-        let plan = plan_skill_install(
-            SkillProvider::Claude,
-            &root,
-            Some(&home),
-            Some(&source),
-            false,
-        );
+        let plan = plan_skill_install(SkillProvider::Claude, &root, Some(&home), false);
         assert_eq!(plan.action, SkillInstallAction::Skipped);
         assert!(!home.join(".claude").exists(), "must not create ~/.claude");
 
         fs::remove_dir_all(root).ok();
         fs::remove_dir_all(home).ok();
-        fs::remove_dir_all(source).ok();
     }
 
     /// The exception is Claude-only. Other hosts keep the conservative never-create rule.
@@ -991,7 +694,7 @@ mod tests {
         fs::create_dir_all(&root).expect("root");
         fs::create_dir_all(home.join(".claude")).expect("claude home");
 
-        let plan = plan_skill_install(SkillProvider::Claude, &root, Some(&home), None, true);
+        let plan = plan_skill_install(SkillProvider::Claude, &root, Some(&home), true);
 
         assert_eq!(plan.action, SkillInstallAction::Skipped, "{}", plan.reason);
         assert!(plan.parent_to_create.is_none());
@@ -1010,20 +713,11 @@ mod tests {
     fn refuses_to_replace_a_file_at_the_claude_skills_path() {
         let root = temp_dir("skill-filepath-root");
         let home = temp_dir("skill-filepath-home");
-        let source = temp_dir("skill-filepath-source");
         fs::create_dir_all(&root).expect("root");
         fs::create_dir_all(home.join(".claude")).expect("claude home");
-        fs::create_dir_all(&source).expect("source");
-        fs::write(source.join("SKILL.md"), "version=test-skill\n").expect("skill md");
         fs::write(home.join(".claude/skills"), "user data").expect("file at skills path");
 
-        let plan = plan_skill_install(
-            SkillProvider::Claude,
-            &root,
-            Some(&home),
-            Some(&source),
-            false,
-        );
+        let plan = plan_skill_install(SkillProvider::Claude, &root, Some(&home), false);
         assert_eq!(plan.action, SkillInstallAction::Skipped, "{}", plan.reason);
         assert!(plan.parent_to_create.is_none());
         apply_skill_install(&plan).expect("apply must be a no-op");
@@ -1035,7 +729,6 @@ mod tests {
 
         fs::remove_dir_all(root).ok();
         fs::remove_dir_all(home).ok();
-        fs::remove_dir_all(source).ok();
     }
 
     /// `exists()` follows symlinks, so a dangling link reads as absent while planning and then
@@ -1044,21 +737,12 @@ mod tests {
     fn reports_a_dangling_symlink_at_the_claude_skills_path() {
         let root = temp_dir("skill-symlink-root");
         let home = temp_dir("skill-symlink-home");
-        let source = temp_dir("skill-symlink-source");
         fs::create_dir_all(&root).expect("root");
         fs::create_dir_all(home.join(".claude")).expect("claude home");
-        fs::create_dir_all(&source).expect("source");
-        fs::write(source.join("SKILL.md"), "version=test-skill\n").expect("skill md");
         std::os::unix::fs::symlink(home.join("nowhere"), home.join(".claude/skills"))
             .expect("dangling symlink");
 
-        let plan = plan_skill_install(
-            SkillProvider::Claude,
-            &root,
-            Some(&home),
-            Some(&source),
-            false,
-        );
+        let plan = plan_skill_install(SkillProvider::Claude, &root, Some(&home), false);
         let err = apply_skill_install(&plan).expect_err("dangling symlink must fail");
         let message = err.to_string();
         assert!(
@@ -1068,7 +752,6 @@ mod tests {
 
         fs::remove_dir_all(root).ok();
         fs::remove_dir_all(home).ok();
-        fs::remove_dir_all(source).ok();
     }
 
     /// The parent appearing between plan and apply is benign: apply rechecks and proceeds.
@@ -1076,19 +759,10 @@ mod tests {
     fn tolerates_the_skills_parent_appearing_after_planning() {
         let root = temp_dir("skill-race-root");
         let home = temp_dir("skill-race-home");
-        let source = temp_dir("skill-race-source");
         fs::create_dir_all(&root).expect("root");
         fs::create_dir_all(home.join(".claude")).expect("claude home");
-        fs::create_dir_all(&source).expect("source");
-        fs::write(source.join("SKILL.md"), "version=test-skill\n").expect("skill md");
 
-        let plan = plan_skill_install(
-            SkillProvider::Claude,
-            &root,
-            Some(&home),
-            Some(&source),
-            false,
-        );
+        let plan = plan_skill_install(SkillProvider::Claude, &root, Some(&home), false);
         assert!(plan.parent_to_create.is_some());
         fs::create_dir(home.join(".claude/skills")).expect("someone else creates it first");
 
@@ -1102,7 +776,6 @@ mod tests {
 
         fs::remove_dir_all(root).ok();
         fs::remove_dir_all(home).ok();
-        fs::remove_dir_all(source).ok();
     }
 
     #[test]
@@ -1112,7 +785,7 @@ mod tests {
         let home = temp_dir("skill-skip-home");
         fs::create_dir_all(&home).expect("home");
 
-        let plan = plan_skill_install(SkillProvider::Claude, &root, Some(&home), None, false);
+        let plan = plan_skill_install(SkillProvider::Claude, &root, Some(&home), false);
         assert_eq!(plan.action, SkillInstallAction::Skipped);
         assert!(plan.reason.contains("skills-parent-missing"));
         assert!(!home.join(".claude/skills").exists());
@@ -1125,21 +798,10 @@ mod tests {
     fn installs_into_existing_claude_skills_parent() {
         let root = temp_dir("skill-install-root");
         let home = temp_dir("skill-install-home");
-        let source = temp_dir("skill-install-source");
         fs::create_dir_all(&root).expect("root");
         fs::create_dir_all(home.join(".claude/skills")).expect("skills parent");
-        fs::create_dir_all(source.join("references")).expect("source refs");
-        fs::write(source.join("SKILL.md"), "version=test-skill\n").expect("skill md");
-        fs::write(source.join("mcp.json"), "{\"frigg\":{}}\n").expect("skill mcp");
-        fs::write(source.join("references/a.md"), "ref\n").expect("ref");
 
-        let plan = plan_skill_install(
-            SkillProvider::Claude,
-            &root,
-            Some(&home),
-            Some(&source),
-            false,
-        );
+        let plan = plan_skill_install(SkillProvider::Claude, &root, Some(&home), false);
         assert_eq!(plan.action, SkillInstallAction::Create);
         apply_skill_install(&plan).expect("apply");
 
@@ -1149,35 +811,24 @@ mod tests {
             !dest.join("mcp.json").exists(),
             "mcp.json is Amp's config shape and filename; Claude never reads it"
         );
-        assert!(dest.join("references/a.md").is_file());
+        assert!(dest.join("references/workflows.md").is_file());
 
-        let plan2 = plan_skill_install(
-            SkillProvider::Claude,
-            &root,
-            Some(&home),
-            Some(&source),
-            false,
-        );
+        let plan2 = plan_skill_install(SkillProvider::Claude, &root, Some(&home), false);
         assert_eq!(plan2.action, SkillInstallAction::Unchanged);
 
-        fs::write(source.join("references/a.md"), "ref-changed\n").expect("change ref");
-        let plan3 = plan_skill_install(
-            SkillProvider::Claude,
-            &root,
-            Some(&home),
-            Some(&source),
-            false,
-        );
+        let reference = dest.join("references/workflows.md");
+        let current = fs::read_to_string(&reference).expect("read reference");
+        fs::write(&reference, "of an older Frigg\n").expect("change reference");
+        let plan3 = plan_skill_install(SkillProvider::Claude, &root, Some(&home), false);
         assert_eq!(plan3.action, SkillInstallAction::Update);
         apply_skill_install(&plan3).expect("apply update");
         assert_eq!(
-            fs::read_to_string(dest.join("references/a.md")).expect("read dest ref"),
-            "ref-changed\n"
+            fs::read_to_string(&reference).expect("read reference again"),
+            current
         );
 
         fs::remove_dir_all(root).ok();
         fs::remove_dir_all(home).ok();
-        fs::remove_dir_all(source).ok();
     }
 
     #[test]
@@ -1223,7 +874,7 @@ mod tests {
         fs::create_dir_all(&root).expect("root");
         let home = temp_dir("skill-no-mkdir-home");
         fs::create_dir_all(&home).expect("home");
-        let plan = plan_skill_install(SkillProvider::Claude, &root, Some(&home), None, false);
+        let plan = plan_skill_install(SkillProvider::Claude, &root, Some(&home), false);
         assert_eq!(plan.action, SkillInstallAction::Skipped);
         apply_skill_install(&plan).expect("skip is ok");
         assert!(!home.join(".claude").exists());

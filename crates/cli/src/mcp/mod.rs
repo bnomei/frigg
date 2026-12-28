@@ -35,3 +35,5 @@ pub(crate) use server::{
 pub(crate) use server_cache::ByteLruCache;
 pub use server_state::{RuntimeTaskGuard, RuntimeTaskRegistry};
 pub(crate) use server_state::{string_vec_map_bytes, symbol_vec_bytes};
+/// The files of the `frigg-first-code-search` skill, which the server and `frigg adopt` hand out.
+pub use skill::FILES as SKILL_FILES;

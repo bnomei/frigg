@@ -317,8 +317,8 @@ pub(crate) enum Command {
         /// Best-effort copy of `frigg-first-code-search` into a host skill directory.
         ///
         /// Only writes when the provider's parent skills directory already exists;
-        /// never creates `…/skills` itself. Repeatable. Source is the workspace
-        /// `skills/frigg-first-code-search` tree (or `FRIGG_SKILL_SOURCE`).
+        /// never creates `…/skills` itself. Repeatable. The files are built into this
+        /// binary, so the skill always fits it.
         #[arg(long = "skill-provider", value_enum)]
         skill_provider: Vec<SkillProvider>,
         /// How firmly the installed PreToolUse hook should steer tool calls.

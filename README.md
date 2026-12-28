@@ -207,7 +207,7 @@ frigg adopt --target agents-md --policy expanded
 
 The server itself provides the `frigg-first-code-search` skill, in the version that fits it, to clients that load [skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview). opencode loads it, Copilot CLI does with `--experimental`, and Claude Code does in interactive sessions, but not with `claude -p` or the Agent SDK. These clients put the name of the server before the skill, such as `frigg:frigg-first-code-search`, and list an installed copy beside it.
 
-For other clients, Frigg can copy the skill into an existing Amp, Claude, Codex, Cursor, or Copilot skill directory. Run this from the Frigg checkout, where `skills/frigg-first-code-search` is available, or set `FRIGG_SKILL_SOURCE` to that skill directory first:
+Most clients do not load skills over MCP yet, so `frigg adopt` installs the skill as files. It writes the copy that is built into the `frigg` binary to an existing Amp, Claude, Codex, Cursor, or Copilot skill directory:
 
 ```bash
 frigg adopt --target agents-md --skill-provider amp
@@ -215,13 +215,13 @@ frigg adopt --target agents-md --skill-provider claude
 frigg adopt --target agents-md --skill-provider codex
 ```
 
-`--skill-provider` is additive: Frigg still applies the selected adopt targets, then copies the skill when both the source and the provider's parent skill directory exist. It never creates that parent directory. Uninstalling a copied skill also requires the matching `--skill-provider`; plain `--uninstall` removes only managed docs and MCP entries.
+`--skill-provider` is additive: Frigg still applies the selected adopt targets, then installs the skill when the provider's parent skill directory exists. It never creates that directory, except `~/.claude/skills` when `~/.claude` exists. Uninstalling the skill also requires the matching `--skill-provider`; plain `--uninstall` removes only managed docs and MCP entries.
 
 The bundled skill includes an Amp-compatible `mcp.json` with a filtered Frigg tool list. Amp users therefore do not need `--target mcp-project` in addition to `--skill-provider amp`; keep `frigg serve` running for the bundled loopback HTTP endpoint.
 
 The managed MCP JSON entries use loopback HTTP, so keep `frigg serve` running while clients use Frigg.
 
-Use `frigg adopt --check` in CI to detect managed-file drift. After updating Frigg or its skill, re-run adoption, reload the client, and confirm the live MCP `tools/list` before relying on a newly added tool.
+Use `frigg adopt --check` in CI to detect managed-file drift. After updating Frigg, re-run adoption to update the installed skill, reload the client, and confirm the live MCP `tools/list` before relying on a newly added tool.
 
 Manual HTTP configuration for clients that accept JSON:
 

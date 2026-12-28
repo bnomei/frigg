@@ -2,6 +2,7 @@
 
 //! CLI integration tests for project-local Frigg adoption writes.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -359,6 +360,97 @@ fn adopt_cli_force_replaces_diverged_frigg_mcp_entry() {
     cleanup_workspace(&root);
 }
 
+fn files_below(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    for entry in fs::read_dir(dir).expect("read directory") {
+        let path = entry.expect("read entry").path();
+        if path.is_dir() {
+            files.extend(files_below(&path).into_iter().map(|(name, bytes)| {
+                let name = Path::new(path.file_name().expect("name")).join(name);
+                (name, bytes)
+            }));
+        } else {
+            let name = PathBuf::from(path.file_name().expect("name"));
+            files.insert(name, fs::read(&path).expect("read file"));
+        }
+    }
+    files
+}
+
+/// The skill comes from the binary, so a repository without `skills/` gets it too. Every file of
+/// the skill is for all hosts unless it is listed here.
+#[test]
+fn adopt_cli_installs_the_skill_of_the_binary_for_every_host() {
+    const CLAUDE_ONLY: &[&str] = &[
+        ".claude-plugin/plugin.json",
+        ".mcp.json",
+        "hooks/hooks.json",
+    ];
+    const AMP_ONLY: &[&str] = &["mcp.json"];
+    const ALL_BUT_CLAUDE: &[&str] = &["agents/openai.yaml"];
+    let skill = files_below(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/frigg-first-code-search"),
+    );
+
+    for (provider, skills_parent) in [
+        ("amp", ".config/agents/skills"),
+        ("claude", ".claude/skills"),
+        ("codex", ".codex/skills"),
+        ("cursor", ".cursor/skills"),
+        ("copilot", ".copilot/skills"),
+    ] {
+        let root = temp_workspace_root(&format!("skill-{provider}"));
+        let home = root.join("fake-home");
+        fs::create_dir_all(home.join(skills_parent)).expect("create skills parent");
+        let installed = home.join(skills_parent).join("frigg-first-code-search");
+        let run = |args: &[&str]| -> Output {
+            Command::new(env!("CARGO_BIN_EXE_frigg"))
+                .arg("--workspace-root")
+                .arg(&root)
+                .args([
+                    "adopt",
+                    "--target",
+                    "agents-md",
+                    "--skill-provider",
+                    provider,
+                ])
+                .args(args)
+                .env("HOME", &home)
+                .output()
+                .expect("run frigg binary")
+        };
+        let expected: BTreeMap<_, _> = skill
+            .iter()
+            .filter(|(name, _)| {
+                let is_in = |list: &[&str]| list.iter().any(|entry| *name == Path::new(entry));
+                (provider == "claude" || !is_in(CLAUDE_ONLY))
+                    && (provider == "amp" || !is_in(AMP_ONLY))
+                    && (provider != "claude" || !is_in(ALL_BUT_CLAUDE))
+            })
+            .collect();
+
+        assert_failure(&run(&["--check"]));
+        assert_success(&run(&[]));
+        let files = files_below(&installed);
+        assert!(
+            files.iter().eq(expected),
+            "{provider} got {:?}. If a file differs, crates/cli/assets/skill is not the same as \
+             skills/frigg-first-code-search: copy that directory to it",
+            files.keys()
+        );
+        assert_success(&run(&["--check"]));
+
+        fs::write(installed.join("SKILL.md"), "of an older Frigg").expect("change the skill");
+        assert_failure(&run(&["--check"]));
+        assert_success(&run(&[]));
+        assert_eq!(files_below(&installed), files);
+
+        assert_success(&run(&["--uninstall"]));
+        assert!(!installed.exists());
+        cleanup_workspace(&root);
+    }
+}
+
 /// The Claude skills-directory plugin already carries an MCP server and a PreToolUse hook.
 /// Combining it with the standalone project targets double-registers both, so adopt must say so —
 /// and must stay quiet when there is no overlap.
@@ -367,21 +459,12 @@ fn adopt_cli_warns_only_when_claude_plugin_overlaps_project_targets() {
     let root = temp_workspace_root("claude-plugin-overlap");
     let home = root.join("fake-home");
     fs::create_dir_all(home.join(".claude/skills")).expect("create claude skills parent");
-    let skill_source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join("skills/frigg-first-code-search");
-    if !skill_source.join(".claude-plugin/plugin.json").is_file() {
-        cleanup_workspace(&root);
-        return;
-    }
-
     let run = |args: &[&str]| -> Output {
         Command::new(env!("CARGO_BIN_EXE_frigg"))
             .arg("--workspace-root")
             .arg(&root)
             .args(args)
             .env("HOME", &home)
-            .env("FRIGG_SKILL_SOURCE", &skill_source)
             .output()
             .expect("run frigg binary")
     };

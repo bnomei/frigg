@@ -16,9 +16,10 @@ macro_rules! skill_files {
     };
 }
 
-/// Path and text of each file. `assets/skill` is a copy of `skills/frigg-first-code-search`
-/// without the plugin, hook and host files, because a published crate holds only its own directory.
-const FILES: &[(&str, &str)] = skill_files![
+/// Path and text of each file. `assets/skill` is a copy of `skills/frigg-first-code-search`,
+/// because a published crate holds only its own directory. Its plugin, hook and host files are not
+/// here: only `frigg adopt` installs them.
+pub const FILES: &[(&str, &str)] = skill_files![
     "SKILL.md",
     "references/discovery-and-evidence.md",
     "references/extended-tools.md",

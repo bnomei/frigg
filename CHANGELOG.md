@@ -21,6 +21,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - The server provides the `frigg-first-code-search` skill over MCP, with the extension
   `io.modelcontextprotocol/skills`. Clients that load skills from servers get the version that fits
   the running server, without a copy. A client that also has an installed copy lists both.
+- `frigg adopt --client` and `--skill-provider` install the skill that is built into the binary, in
+  every repository and also after `cargo install`. They used to need a Frigg checkout or
+  `FRIGG_SKILL_SOURCE`, and skipped the skill without them. That variable is gone.
 - A repository gives its caches back when the last session that uses it ends. They used to stay until
   the server stopped.
 - Added Blood: symbols, dotted names, navigation, structural search, and ranking of entry points
