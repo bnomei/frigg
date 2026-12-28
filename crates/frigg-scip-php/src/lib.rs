@@ -24,6 +24,7 @@ mod doc;
 mod expr;
 mod facts;
 mod flow;
+mod guess;
 mod infer;
 mod inherit;
 mod laravel;
@@ -39,7 +40,7 @@ mod view;
 
 use std::borrow::Cow;
 
-use frigg_scip::{Budget, Language, Role, Source, Symbols, View, Writer};
+use frigg_scip::{Budget, Guess, Language, Role, Source, Symbols, View, Writer};
 
 use crate::blade::{Template, broken_code, is_template};
 use crate::body::{open_names, resolve_file};
@@ -61,6 +62,12 @@ fn is_manifest(path: &str) -> bool {
     path == "composer.json" || path.ends_with("/composer.json")
 }
 
+/// What PHP and Laravel declare.
+const LIBRARY: &[(&str, &str)] = &[
+    ("php.php", include_str!("../std/php.php")),
+    ("laravel.php", include_str!("../std/laravel.php")),
+];
+
 impl Language for Php {
     const NAME: &'static str = "php";
     const VERSION: u64 = 3;
@@ -78,10 +85,7 @@ impl Language for Php {
     }
 
     fn library(&self) -> &[(&str, &str)] {
-        &[
-            ("php.php", include_str!("../std/php.php")),
-            ("laravel.php", include_str!("../std/laravel.php")),
-        ]
+        LIBRARY
     }
 
     /// PHP ignores the case of classes, functions and methods, and nothing tells here whether the
@@ -92,6 +96,10 @@ impl Language for Php {
             true => Cow::Owned(name.to_ascii_lowercase()),
             false => Cow::Borrowed(name),
         }
+    }
+
+    fn can_guess(&self, guess: &Guess<'_>) -> bool {
+        guess::is_likely(guess)
     }
 
     fn declare(&self, path: &str, text: &str, budget: &Budget) -> Option<Facts> {

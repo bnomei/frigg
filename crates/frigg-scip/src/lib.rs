@@ -119,8 +119,8 @@ pub trait Language: Sync + Sized {
     /// their files have to do with each other. Frigg then lists the place among the references of
     /// the symbol, as a guess.
     ///
-    /// Measure this first. In Python, Lua and Goose three of four such places or more are right, but
-    /// in Rust most of them mean something from outside of the project.
+    /// Measure this first. In PHP, Python, Lua and Goose three of four such places or more are right,
+    /// but in Rust most of them mean something from outside of the project.
     fn can_guess(&self, _guess: &Guess<'_>) -> bool {
         false
     }

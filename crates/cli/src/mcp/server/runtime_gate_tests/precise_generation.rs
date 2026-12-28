@@ -3138,6 +3138,70 @@ fn python_calls_without_a_type_count_as_guesses_for_the_only_symbol_with_the_nam
 }
 
 #[test]
+fn php_uses_without_a_type_count_as_guesses_if_they_are_written_like_the_symbol() {
+    let workspace_root = temp_workspace_root("own-php-index-guesses");
+    let bin_dir = temp_workspace_root("own-php-index-guesses-bin");
+    fs::create_dir_all(&bin_dir).expect("failed to create fake bin dir");
+    for (path, contents) in [
+        (
+            "Order.php",
+            "<?php\nclass Order {\n    public $total;\n    function ship() {}\n    \
+             function total() {}\n    function format() {}\n}\n",
+        ),
+        (
+            "run.php",
+            "<?php\nfunction run(Order $order, $größe) {\n    $order->ship();\n    \
+             $größe->ship(); $größe->ship;\n    $größe->total;\n    $größe->total();\n    \
+             $größe->format();\n}\n",
+        ),
+    ] {
+        fs::write(workspace_root.join(path), contents).expect("failed to write fixture");
+    }
+    with_fake_precise_generator_path(&bin_dir, || {
+        let server = FriggMcpServer::new(
+            FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
+                .expect("workspace root must produce valid config"),
+        );
+        let workspace = server.known_workspaces().remove(0);
+        server
+            .adopt_workspace(&workspace, true)
+            .expect("server should adopt known workspace");
+        generate_for_command_line(&server, &workspace.repository_id, &[]);
+
+        let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
+        let references = |line: usize, column: usize| {
+            let params = FindReferencesParams {
+                path: Some("Order.php".to_owned()),
+                line: Some(line),
+                column: Some(column),
+                ..Default::default()
+            };
+            let response = runtime.block_on(server.find_references(Parameters(params)));
+            let places = response.expect("there should be an answer").0.matches;
+            let places = places.into_iter().map(|found| {
+                let precision = found.precision.unwrap_or_default();
+                format!("{}:{}:{} {precision}", found.path, found.line, found.column)
+            });
+            places.collect::<Vec<_>>()
+        };
+        assert_eq!(
+            references(4, 14),
+            [
+                "Order.php:4:14 precise",
+                "run.php:3:13 precise",
+                "run.php:4:15 heuristic"
+            ]
+        );
+        // The property and the method have the same name, so neither is the only one with it.
+        assert_eq!(references(5, 14), ["Order.php:5:14 precise"]);
+        // Dates have this method too.
+        assert_eq!(references(6, 14), ["Order.php:6:14 precise"]);
+    });
+    let _ = fs::remove_dir_all(workspace_root);
+    let _ = fs::remove_dir_all(bin_dir);
+}
+
+#[test]
 fn rust_navigation_is_precise_without_rust_analyzer() {
     let workspace_root = temp_workspace_root("own-rust-index");
     let bin_dir = temp_workspace_root("own-rust-index-bin");
