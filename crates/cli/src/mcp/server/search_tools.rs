@@ -3,6 +3,7 @@
 //! Routes search MCP tools through shared runtime caches, repository scoping, and freshness
 //! metadata assembly.
 
+use super::presentation::MAX_ROW_LINE_BYTES;
 use super::*;
 use crate::context_efficiency::{
     ContextEfficiencyLogMetrics, ContextEfficiencyLogRow, ManifestMetadataSummary,
@@ -396,7 +397,12 @@ impl FriggMcpServer {
         for matched in matches {
             let key = (matched.repository_id.clone(), matched.path.clone());
             returned_paths.insert(key.clone());
-            let returned_bytes = matched.excerpt.len().try_into().unwrap_or(u64::MAX);
+            let returned_bytes = matched
+                .excerpt
+                .len()
+                .min(MAX_ROW_LINE_BYTES)
+                .try_into()
+                .unwrap_or(u64::MAX);
             returned_source_bytes_estimate =
                 returned_source_bytes_estimate.saturating_add(returned_bytes);
             let path_returned_bytes = returned_source_bytes_by_path.entry(key).or_default();

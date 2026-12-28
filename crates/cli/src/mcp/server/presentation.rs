@@ -17,6 +17,44 @@ use crate::mcp::types::{
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
+/// How much of one line a search row shows. A minified line can be megabytes long.
+pub(super) const MAX_ROW_LINE_BYTES: usize = 500;
+
+/// Cuts each line of an excerpt that is longer than [`MAX_ROW_LINE_BYTES`], or returns `None` when
+/// there is none. The line of the match, which has `lines_before` lines before it, keeps the part
+/// around `column`, and the other lines keep their start.
+pub(super) fn shorten_lines(excerpt: &str, lines_before: usize, column: usize) -> Option<String> {
+    const BYTES_BEFORE_MATCH: usize = 100;
+    if excerpt.len() <= MAX_ROW_LINE_BYTES
+        || excerpt
+            .split('\n')
+            .all(|line| line.len() <= MAX_ROW_LINE_BYTES)
+    {
+        return None;
+    }
+    let shorten = |(index, line): (usize, &str)| {
+        let Some(last_start) = line.len().checked_sub(MAX_ROW_LINE_BYTES) else {
+            return line.to_owned();
+        };
+        let wanted = if index == lines_before {
+            column.saturating_sub(1 + BYTES_BEFORE_MATCH)
+        } else {
+            0
+        };
+        let start = line.floor_char_boundary(wanted.min(last_start));
+        let end = line.floor_char_boundary(start + MAX_ROW_LINE_BYTES);
+        let mark = |is_cut: bool| if is_cut { "…" } else { "" };
+        format!(
+            "{}{}{}",
+            mark(start > 0),
+            &line[start..end],
+            mark(end < line.len())
+        )
+    };
+    let lines: Vec<String> = excerpt.split('\n').enumerate().map(shorten).collect();
+    Some(lines.join("\n"))
+}
+
 /// Outcome of resolving a session `result_handle` + `match_id` pair for `read_match`.
 #[derive(Debug, Clone)]
 pub(in crate::mcp::server) enum SessionResultHandleLookup {
@@ -1260,9 +1298,13 @@ impl FriggMcpServer {
         params: &SearchTextParams,
     ) -> Result<SearchTextResponse, ErrorData> {
         let context_lines = params.context_lines.unwrap_or(0).min(MAX_CONTEXT_LINES);
-        if context_lines > 0 {
-            for found in &mut response.matches {
+        for found in &mut response.matches {
+            if context_lines > 0 {
                 self.expand_text_match_excerpt(found, context_lines)?;
+            }
+            let lines_before = found.line.saturating_sub(1).min(context_lines);
+            if let Some(excerpt) = shorten_lines(&found.excerpt, lines_before, found.column) {
+                found.excerpt = excerpt.into();
             }
         }
 
@@ -1553,6 +1595,12 @@ impl FriggMcpServer {
             &[],
         );
         self.validate_recovery_actions(&mut response.recovery);
+        // Last, because the next actions come from words of the whole line.
+        for matched in &mut response.matches {
+            if let Some(excerpt) = shorten_lines(&matched.excerpt, 0, matched.column) {
+                matched.excerpt = excerpt;
+            }
+        }
         response
     }
 

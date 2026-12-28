@@ -115,7 +115,7 @@ Compact-first rule:
 What to inspect on each match:
 - `path`
 - `line` / `column`
-- `excerpt`
+- `excerpt`, cut around the match at 500 bytes per line and marked with `…`; `read_match` returns the whole line
 - `blended_score`
 - `lexical_score`
 - `graph_score`

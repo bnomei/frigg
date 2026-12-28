@@ -1,7 +1,7 @@
 //! search_text / hybrid polish integration tests.
 
 use super::*;
-use frigg::mcp::types::ResultUnit;
+use frigg::mcp::types::{ExploreResponse, ResultUnit};
 
 #[tokio::test]
 async fn search_text_exact_pages_preserve_raw_total_and_exhaust_without_duplicates() {
@@ -63,6 +63,80 @@ async fn search_text_exact_pages_preserve_raw_total_and_exhaust_without_duplicat
         3,
         "continuation must not duplicate or omit rows"
     );
+
+    cleanup_workspace_root(&workspace_root);
+}
+
+#[tokio::test]
+async fn search_rows_show_the_part_of_a_long_line_around_the_match() {
+    let workspace_root = fresh_fixture_root("tool-handlers-long-lines");
+    let long = format!("{}needle_one();{}", "€".repeat(200), "x".repeat(1000));
+    let full = format!("{}needle_one();", "a".repeat(487));
+    fs::write(
+        workspace_root.join("src/app.min.js"),
+        format!("{}\n{long}\n{full}\n", "b".repeat(501)),
+    )
+    .expect("seed long lines");
+    let shown = format!("…{}needle_one();{}…", "€".repeat(34), "x".repeat(385));
+    let before = format!("{}…", "b".repeat(500));
+
+    let server = extended_runtime_server_for_workspace_root(&workspace_root).await;
+    let text = |context_lines| {
+        server.search_text(Parameters(SearchTextParams {
+            query: "needle_one".to_owned(),
+            context_lines,
+            ..Default::default()
+        }))
+    };
+    let rows = text(None).await.expect("search_text should succeed").0;
+    let excerpts: Vec<&str> = rows.matches.iter().map(|row| &*row.excerpt).collect();
+    assert_eq!(excerpts, [&*shown, &*full]);
+    assert_eq!(
+        rows.matches[0].column, 601,
+        "columns count from the start of the line"
+    );
+
+    let rows = text(Some(1)).await.expect("search_text should succeed").0;
+    let window = format!("{before}\n{shown}\n{full}");
+    assert_eq!(&*rows.matches[0].excerpt, window);
+
+    let explore: ExploreResponse = structured_tool_result(
+        server
+            .explore(Parameters(ExploreParams {
+                path: "src/app.min.js".to_owned(),
+                repository_id: None,
+                operation: ExploreOperation::Probe,
+                query: Some("needle_one".to_owned()),
+                pattern_type: None,
+                anchor: None,
+                context_lines: Some(1),
+                max_matches: None,
+                resume_from: None,
+                continuation: None,
+                presentation_mode: None,
+                include_context_efficiency: Some(true),
+            }))
+            .await
+            .expect("explore should succeed"),
+    );
+    assert_eq!(explore.matches[0].excerpt, shown);
+    assert_eq!(explore.matches[0].window.content, window);
+    assert_eq!(explore.matches[0].window.bytes, window.len());
+
+    let hybrid = server
+        .search_hybrid(Parameters(SearchHybridParams {
+            query: "needle_one".to_owned(),
+            ..Default::default()
+        }))
+        .await
+        .expect("search_hybrid should succeed")
+        .0;
+    let row = hybrid
+        .matches
+        .iter()
+        .find(|row| row.path == "src/app.min.js");
+    let excerpt = &row.expect("the file should be found").excerpt;
+    assert!([&shown, &full].contains(&excerpt), "{excerpt}");
 
     cleanup_workspace_root(&workspace_root);
 }

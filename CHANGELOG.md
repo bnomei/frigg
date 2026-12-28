@@ -51,6 +51,10 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
     large ones they matched only in some places.
   - Patterns such as `[[:upper:]]{4,}$` find every match. They missed some at line ends.
   - `\b` alone no longer uses up all memory. On BookStack it took 14 GB and ended the server.
+- Search rows show at most 500 bytes of a line: the part around the match, with `…` where text is
+  missing. One answer could reach 25 MB on minified files. This holds for `search_text`,
+  `search_hybrid`, `search_batch` and the matches of `explore`. `read_match` and `read_file` still
+  return the whole line.
 - `search_structural` compiles its query once per request and searches files in parallel. Questions
   about all PHP files of Symfony take about 3 seconds instead of 54 to 105. It now stops after 30
   seconds with the same retryable `timeout` error as the other search tools.

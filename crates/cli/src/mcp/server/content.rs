@@ -4,7 +4,7 @@
 //! Enforces workspace path containment on reads and reuses file-content windows within a tool
 //! execution scope to limit duplicate IO.
 
-use super::presentation::SessionResultHandleLookup;
+use super::presentation::{SessionResultHandleLookup, shorten_lines};
 use super::*;
 use crate::mcp::server_cache::{
     ContinuationBinding, ResultHandleMatchAnchor, ResultHandleSourceRevision,
@@ -1277,18 +1277,26 @@ impl FriggMcpServer {
                             match_window.end_line.min(match_window_slice.total_lines)
                         };
 
+                        let lines_before = matched.start_line - match_window.start_line;
+                        let shorten = |text: &str, lines_before| {
+                            shorten_lines(text, lines_before, matched.start_column)
+                        };
+                        let content = shorten(&match_window_slice.content, lines_before);
                         matches.push(ExploreMatch {
                             match_id: format!("match-{index:04}"),
                             start_line: matched.start_line,
                             start_column: matched.start_column,
                             end_line: matched.end_line,
                             end_column: matched.end_column,
-                            excerpt: matched.excerpt.clone(),
+                            excerpt: shorten(&matched.excerpt, 0)
+                                .unwrap_or_else(|| matched.excerpt.clone()),
                             window: ExploreWindow {
                                 start_line: match_window.start_line,
                                 end_line: match_window_end,
-                                bytes: match_window_slice.bytes,
-                                content: match_window_slice.content,
+                                bytes: content
+                                    .as_ref()
+                                    .map_or(match_window_slice.bytes, String::len),
+                                content: content.unwrap_or(match_window_slice.content),
                             },
                             anchor: matched.anchor.clone(),
                         });
