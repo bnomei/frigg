@@ -4,6 +4,7 @@
 //! before ranking locations.
 
 use super::*;
+use crate::mcp::server::navigation_precise::OccurrenceSources;
 use crate::mcp::types::ResultUnit;
 
 impl FriggMcpServer {
@@ -845,8 +846,7 @@ impl FriggMcpServer {
                     String,
                     Vec<crate::graph::PreciseOccurrenceRecord>,
                 >::new();
-                let mut precise_source_cache =
-                    std::collections::BTreeMap::<String, Option<String>>::new();
+                let mut precise_sources = OccurrenceSources::default();
                 let precise_targets = Self::matching_precise_symbols_for_resolved_target(
                     graph.as_ref(),
                     &target_corpus.repository_id,
@@ -864,7 +864,7 @@ impl FriggMcpServer {
                         precise_target,
                         &target.symbol.stable_id,
                         &mut precise_occurrence_cache,
-                        &mut precise_source_cache,
+                        &mut precise_sources,
                     );
                     if !matches.is_empty() {
                         selected_precise_symbol = Some(precise_target.symbol.clone());

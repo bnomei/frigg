@@ -189,6 +189,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - With the watcher off, `search_text` and `search_symbol` on large repositories answer in about a
   second instead of ten. They walked the whole repository again for every file with a result.
 - Navigation tools find a name in a large SCIP index without comparing it with every symbol.
+- `incoming_calls`, `outgoing_calls` and `find_implementations` with SCIP data go through a file
+  once, not once for every reference in it. In the Rust repository basic-cli, 1,800 questions take 10
+  seconds instead of 66.
 - Navigation tools no longer load the list of all indexed files twice for each request.
   `go_to_definition` on Ruff takes 5 ms instead of 63.
 - Large SCIP files load in about half the time and with less peak memory. Frigg reads them in pieces

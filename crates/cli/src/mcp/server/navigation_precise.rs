@@ -16,6 +16,143 @@ pub(in crate::mcp::server) struct DirectPreciseNavigationTarget {
     pub source_files_discovered: usize,
 }
 
+/// Source files read to classify occurrences. One file can hold hundreds of thousands of them, so it
+/// is read and split into lines once.
+#[derive(Default)]
+pub(in crate::mcp::server) struct OccurrenceSources(BTreeMap<String, Option<OccurrenceSource>>);
+
+struct OccurrenceSource {
+    text: String,
+    line_starts: Vec<usize>,
+    /// Names already looked for in the line searched last, and whether it calls them.
+    searched: (usize, BTreeMap<String, bool>),
+    /// Bytes that may still be searched for names.
+    searchable: usize,
+}
+
+impl OccurrenceSource {
+    /// Enough to search a line of a hundred thousand bytes for ten thousand names. Without a limit
+    /// the time grows with the square of the names in one line.
+    const SEARCHABLE_BYTES: usize = 1 << 30;
+
+    fn new(text: String) -> Self {
+        let line_starts = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(index, _)| index + 1))
+            .collect();
+        Self {
+            text,
+            line_starts,
+            searched: Default::default(),
+            searchable: Self::SEARCHABLE_BYTES,
+        }
+    }
+
+    /// The same as `lines().nth(index)`, without a look at the text before or inside the line.
+    fn line(&self, index: usize) -> Option<&str> {
+        let start = *self.line_starts.get(index)?;
+        let Some(end) = self.line_starts.get(index + 1) else {
+            return self.text.get(start..).filter(|line| !line.is_empty());
+        };
+        let line = &self.text[start..end - 1];
+        Some(line.strip_suffix('\r').unwrap_or(line))
+    }
+
+    /// Whether the text right behind this column calls what stands before it.
+    fn calls_before(&self, line_index: usize, column: usize) -> bool {
+        self.line(line_index)
+            .and_then(|line| line.get(column.saturating_sub(1)..))
+            .is_some_and(|suffix| {
+                suffix.trim_start().starts_with(['(', ':'])
+                    && rust_source_suffix_looks_like_call(suffix)
+            })
+    }
+
+    /// Whether the line calls this name anywhere. `None` when too much was searched already.
+    fn line_calls(&mut self, line_index: usize, name: &str) -> Option<bool> {
+        if self.searched.0 != line_index {
+            self.searched = (line_index, BTreeMap::new());
+        }
+        if let Some(calls) = self.searched.1.get(name) {
+            return Some(*calls);
+        }
+        let line = self.line(line_index).unwrap_or_default();
+        let searchable = self.searchable.checked_sub(line.len())?;
+        let calls = line.match_indices(name).any(|(start, _)| {
+            line.get(start + name.len()..)
+                .is_some_and(rust_source_suffix_looks_like_call)
+        });
+        self.searchable = searchable;
+        self.searched.1.insert(name.to_owned(), calls);
+        Some(calls)
+    }
+}
+
+/// The symbols of one file, ordered so that the few around an occurrence are found without a look
+/// at all others.
+struct FileSymbols<'a> {
+    /// Ordered by start.
+    symbols: Vec<&'a SymbolDefinition>,
+    /// The last end within each part that a binary search visits, stored at the middle of the part.
+    last_ends: Vec<(usize, usize)>,
+}
+
+impl<'a> FileSymbols<'a> {
+    fn new(mut symbols: Vec<&'a SymbolDefinition>) -> Self {
+        fn fill(symbols: &[&SymbolDefinition], last_ends: &mut [(usize, usize)]) -> (usize, usize) {
+            if symbols.is_empty() {
+                return (0, 0);
+            }
+            let middle = symbols.len() / 2;
+            let span = &symbols[middle].span;
+            let last = (span.end_line, span.end_column)
+                .max(fill(&symbols[..middle], &mut last_ends[..middle]))
+                .max(fill(&symbols[middle + 1..], &mut last_ends[middle + 1..]));
+            last_ends[middle] = last;
+            last
+        }
+        symbols.sort_by_key(|symbol| (symbol.span.start_line, symbol.span.start_column));
+        let mut last_ends = vec![(0, 0); symbols.len()];
+        fill(&symbols, &mut last_ends);
+        Self { symbols, last_ends }
+    }
+
+    /// Calls `visit` with every symbol that contains the range, in the order of their starts.
+    fn around(
+        &self,
+        range: &crate::graph::PreciseRange,
+        visit: &mut impl FnMut(&'a SymbolDefinition),
+    ) {
+        fn search<'a>(
+            symbols: &[&'a SymbolDefinition],
+            last_ends: &[(usize, usize)],
+            range: &crate::graph::PreciseRange,
+            visit: &mut impl FnMut(&'a SymbolDefinition),
+        ) {
+            let middle = symbols.len() / 2;
+            if symbols.is_empty() || last_ends[middle] < (range.end_line, range.end_column) {
+                return;
+            }
+            search(&symbols[..middle], &last_ends[..middle], range, visit);
+            let span = &symbols[middle].span;
+            if (span.start_line, span.start_column) <= (range.start_line, range.start_column) {
+                if FriggMcpServer::source_span_contains_precise_range(span, range) {
+                    visit(symbols[middle]);
+                }
+                search(
+                    &symbols[middle + 1..],
+                    &last_ends[middle + 1..],
+                    range,
+                    visit,
+                );
+            }
+        }
+        search(&self.symbols, &self.last_ends, range, visit);
+    }
+}
+
+/// Symbols of the files with occurrences, by the path of the occurrence.
+type SymbolsOfFiles<'a> = BTreeMap<String, FileSymbols<'a>>;
+
 impl FriggMcpServer {
     fn precise_symbol_matches_php_helper_kind(
         precise_symbol: &crate::graph::PreciseSymbolRecord,
@@ -589,6 +726,7 @@ impl FriggMcpServer {
             precise_target.display_name.as_str()
         };
 
+        let mut symbols_of_files = SymbolsOfFiles::new();
         let mut matches = graph
             .precise_references_for_symbol(&target_corpus.repository_id, &precise_target.symbol)
             .into_iter()
@@ -598,6 +736,7 @@ impl FriggMcpServer {
                     root,
                     &occurrence,
                     None,
+                    &mut symbols_of_files,
                 )?;
                 if enclosing_symbol.kind.as_str() != "impl" {
                     return None;
@@ -700,71 +839,86 @@ impl FriggMcpServer {
         precise_target: &crate::graph::PreciseSymbolRecord,
     ) -> Vec<CallHierarchyMatch> {
         let precision = Self::precise_match_precision(coverage_mode).to_owned();
-        let mut source_cache: BTreeMap<String, Option<String>> = BTreeMap::new();
-        let mut matches = Self::precise_relationships_to_symbol_by_kind(
+        let relationships = Self::precise_relationships_to_symbol_by_kind(
             graph,
             repository_id,
             &precise_target.symbol,
             &[PreciseRelationshipKind::Reference],
-        )
-        .into_iter()
-        .filter_map(|relationship| {
-            let caller_symbol = graph.precise_symbol(repository_id, &relationship.from_symbol)?;
-            let caller_definition = Self::precise_definition_occurrence_for_symbol(
-                graph,
-                repository_id,
-                &relationship.from_symbol,
-            )?;
-            let relation = if graph
-                .precise_references_for_symbol(repository_id, &precise_target.symbol)
-                .into_iter()
-                .filter(|occurrence| occurrence.path == caller_definition.path)
-                .any(|occurrence| {
-                    Self::precise_occurrence_has_call_like_source(
-                        root,
-                        precise_target,
-                        &occurrence,
-                        &mut source_cache,
-                    )
-                }) {
-                "calls"
-            } else {
-                "refers_to"
-            };
-            Some(CallHierarchyMatch {
-                match_id: None,
-                target_ref: None,
-                source_stable_symbol_id: None,
-                target_stable_symbol_id: None,
-                source_symbol: if caller_symbol.display_name.is_empty() {
-                    caller_symbol.symbol
-                } else {
-                    caller_symbol.display_name
-                },
-                target_symbol: if precise_target.display_name.is_empty() {
-                    target_symbol_name.to_owned()
-                } else {
-                    precise_target.display_name.clone()
-                },
-                repository_id: repository_id.to_owned(),
-                path: Self::canonicalize_navigation_path(root, &caller_definition.path),
-                line: caller_definition.range.start_line,
-                column: caller_definition.range.start_column,
-                relation: relation.to_owned(),
-                source_container: None,
-                target_container: None,
-                source_signature: None,
-                target_signature: None,
-                precision: Some(precision.clone()),
-                call_path: None,
-                call_line: None,
-                call_column: None,
-                call_end_line: None,
-                call_end_column: None,
-                follow_up_structural: Vec::new(),
+        );
+        if relationships.is_empty() {
+            return Vec::new();
+        }
+        let mut references: BTreeMap<String, Vec<_>> = BTreeMap::new();
+        for occurrence in graph.precise_references_for_symbol(repository_id, &precise_target.symbol)
+        {
+            references
+                .entry(occurrence.path.clone())
+                .or_default()
+                .push(occurrence);
+        }
+        let mut sources = OccurrenceSources::default();
+        let mut relations: BTreeMap<String, &'static str> = BTreeMap::new();
+        let mut matches = relationships
+            .into_iter()
+            .filter_map(|relationship| {
+                let caller_symbol =
+                    graph.precise_symbol(repository_id, &relationship.from_symbol)?;
+                let caller_definition = Self::precise_definition_occurrence_for_symbol(
+                    graph,
+                    repository_id,
+                    &relationship.from_symbol,
+                )?;
+                let relation = *relations
+                    .entry(caller_definition.path.clone())
+                    .or_insert_with(|| {
+                        let calls = references
+                            .get(&caller_definition.path)
+                            .into_iter()
+                            .flatten()
+                            .any(|occurrence| {
+                                Self::precise_occurrence_has_call_like_source(
+                                    root,
+                                    precise_target,
+                                    occurrence,
+                                    &mut sources,
+                                )
+                            });
+                        if calls { "calls" } else { "refers_to" }
+                    });
+                Some(CallHierarchyMatch {
+                    match_id: None,
+                    target_ref: None,
+                    source_stable_symbol_id: None,
+                    target_stable_symbol_id: None,
+                    source_symbol: if caller_symbol.display_name.is_empty() {
+                        caller_symbol.symbol
+                    } else {
+                        caller_symbol.display_name
+                    },
+                    target_symbol: if precise_target.display_name.is_empty() {
+                        target_symbol_name.to_owned()
+                    } else {
+                        precise_target.display_name.clone()
+                    },
+                    repository_id: repository_id.to_owned(),
+                    path: Self::canonicalize_navigation_path(root, &caller_definition.path),
+                    line: caller_definition.range.start_line,
+                    column: caller_definition.range.start_column,
+                    relation: relation.to_owned(),
+                    source_container: None,
+                    target_container: None,
+                    source_signature: None,
+                    target_signature: None,
+                    precision: Some(precision.clone()),
+                    call_path: None,
+                    call_line: None,
+                    call_column: None,
+                    call_end_line: None,
+                    call_end_column: None,
+                    follow_up_structural: Vec::new(),
+                })
             })
-        })
-        .collect::<Vec<_>>();
+            .collect::<Vec<_>>();
         Self::sort_call_hierarchy_matches(&mut matches);
         matches
     }
@@ -774,45 +928,43 @@ impl FriggMcpServer {
         root: &Path,
         occurrence: &crate::graph::PreciseOccurrenceRecord,
         exclude_symbol_id: Option<&str>,
+        symbols_of_files: &mut SymbolsOfFiles<'a>,
     ) -> Option<&'a SymbolDefinition> {
-        let occurrence_path = Self::canonicalize_navigation_path(root, &occurrence.path);
-        target_corpus
-            .symbols_by_relative_path
-            .get(&occurrence_path)
-            .into_iter()
-            .flat_map(|indices| indices.iter())
-            .map(|index| &target_corpus.symbols[*index])
-            .filter(|symbol| {
-                exclude_symbol_id
-                    .map(|exclude| symbol.stable_id != exclude)
-                    .unwrap_or(true)
-            })
-            .filter(|symbol| {
-                Self::source_span_contains_precise_range(&symbol.span, &occurrence.range)
-            })
-            .min_by(|left, right| {
-                let left_span = left.span.end_line.saturating_sub(left.span.start_line);
-                let right_span = right.span.end_line.saturating_sub(right.span.start_line);
-                let left_column_span = if left_span == 0 {
-                    left.span.end_column.saturating_sub(left.span.start_column)
-                } else {
-                    usize::MAX
-                };
-                let right_column_span = if right_span == 0 {
-                    right
-                        .span
-                        .end_column
-                        .saturating_sub(right.span.start_column)
-                } else {
-                    usize::MAX
-                };
-                left_span
-                    .cmp(&right_span)
-                    .then(left_column_span.cmp(&right_column_span))
-                    .then(left.span.start_line.cmp(&right.span.start_line))
-                    .then(left.span.start_column.cmp(&right.span.start_column))
-                    .then(left.stable_id.cmp(&right.stable_id))
-            })
+        if !symbols_of_files.contains_key(&occurrence.path) {
+            let symbols = target_corpus
+                .symbols_by_relative_path
+                .get(&Self::canonicalize_navigation_path(root, &occurrence.path))
+                .into_iter()
+                .flatten()
+                .map(|index| &target_corpus.symbols[*index])
+                .collect();
+            symbols_of_files.insert(occurrence.path.clone(), FileSymbols::new(symbols));
+        }
+        let size = |symbol: &'a SymbolDefinition| {
+            let span = &symbol.span;
+            let lines = span.end_line.saturating_sub(span.start_line);
+            let columns = if lines == 0 {
+                span.end_column.saturating_sub(span.start_column)
+            } else {
+                usize::MAX
+            };
+            (
+                lines,
+                columns,
+                span.start_line,
+                span.start_column,
+                &symbol.stable_id,
+            )
+        };
+        let mut smallest: Option<&SymbolDefinition> = None;
+        symbols_of_files[&occurrence.path].around(&occurrence.range, &mut |symbol| {
+            if exclude_symbol_id != Some(symbol.stable_id.as_str())
+                && smallest.is_none_or(|smallest| size(symbol) < size(smallest))
+            {
+                smallest = Some(symbol);
+            }
+        });
+        smallest
     }
 
     pub(in crate::mcp::server) fn precise_incoming_matches_from_occurrences(
@@ -825,7 +977,8 @@ impl FriggMcpServer {
         exclude_symbol_id: &str,
     ) -> Vec<CallHierarchyMatch> {
         let precision = Self::precise_match_precision(coverage_mode).to_owned();
-        let mut source_cache: BTreeMap<String, Option<String>> = BTreeMap::new();
+        let mut sources = OccurrenceSources::default();
+        let mut symbols_of_files = SymbolsOfFiles::new();
         let mut matches = graph
             .precise_references_for_symbol(&target_corpus.repository_id, &precise_target.symbol)
             .into_iter()
@@ -835,12 +988,13 @@ impl FriggMcpServer {
                     root,
                     &occurrence,
                     Some(exclude_symbol_id),
+                    &mut symbols_of_files,
                 )?;
                 let relation = Self::classify_precise_incoming_occurrence_relation(
                     root,
                     precise_target,
                     &occurrence,
-                    &mut source_cache,
+                    &mut sources,
                 );
                 let (source_container, source_signature) =
                     Self::symbol_context_for_stable_id(target_corpus, &enclosing_symbol.stable_id);
@@ -899,14 +1053,10 @@ impl FriggMcpServer {
         root: &Path,
         precise_target: &crate::graph::PreciseSymbolRecord,
         occurrence: &crate::graph::PreciseOccurrenceRecord,
-        source_cache: &mut BTreeMap<String, Option<String>>,
+        sources: &mut OccurrenceSources,
     ) -> &'static str {
-        if Self::precise_occurrence_has_call_like_source(
-            root,
-            precise_target,
-            occurrence,
-            source_cache,
-        ) {
+        if Self::precise_occurrence_has_call_like_source(root, precise_target, occurrence, sources)
+        {
             "calls"
         } else {
             "refers_to"
@@ -917,45 +1067,34 @@ impl FriggMcpServer {
         root: &Path,
         precise_target: &crate::graph::PreciseSymbolRecord,
         occurrence: &crate::graph::PreciseOccurrenceRecord,
-        source_cache: &mut BTreeMap<String, Option<String>>,
+        sources: &mut OccurrenceSources,
     ) -> bool {
-        let source = source_cache
-            .entry(occurrence.path.clone())
-            .or_insert_with(|| {
-                let occurrence_path = Path::new(&occurrence.path);
-                let absolute_path = if occurrence_path.is_absolute() {
-                    occurrence_path.to_path_buf()
-                } else {
-                    root.join(occurrence_path)
-                };
-                if !Self::navigation_path_within_root(root, &absolute_path) {
-                    return None;
-                }
-                fs::read_to_string(absolute_path).ok()
-            })
-            .as_deref();
-        let Some(source) = source else {
+        if !sources.0.contains_key(&occurrence.path) {
+            let occurrence_path = Path::new(&occurrence.path);
+            let absolute_path = if occurrence_path.is_absolute() {
+                occurrence_path.to_path_buf()
+            } else {
+                root.join(occurrence_path)
+            };
+            let source = Self::navigation_path_within_root(root, &absolute_path)
+                .then(|| fs::read_to_string(absolute_path).ok())
+                .flatten()
+                .map(OccurrenceSource::new);
+            sources.0.insert(occurrence.path.clone(), source);
+        }
+        let Some(Some(source)) = sources.0.get_mut(&occurrence.path) else {
             return false;
         };
-        let Some(line) = Self::source_line_for_precise_range(source, &occurrence.range) else {
-            return false;
-        };
+        let line_index = occurrence.range.start_line.saturating_sub(1);
+        let end_column = occurrence.range.end_column;
         if crate::graph::is_local_symbol(&precise_target.symbol) {
             // Names of local variables are short and part of many words, so only the text right
             // behind the occurrence tells.
-            let end = occurrence.range.end_column.saturating_sub(1);
-            return line.get(end..).is_some_and(|suffix| {
-                suffix.trim_start().starts_with(['(', ':'])
-                    && rust_source_suffix_looks_like_call(suffix)
-            });
+            return source.calls_before(line_index, end_column);
         }
-        let target_name = Self::precise_target_call_name(precise_target);
-        line.match_indices(target_name.as_str()).any(|(index, _)| {
-            let suffix_start = index.saturating_add(target_name.len()).min(line.len());
-            line.get(suffix_start..)
-                .map(rust_source_suffix_looks_like_call)
-                .unwrap_or(false)
-        })
+        source
+            .line_calls(line_index, &Self::precise_target_call_name(precise_target))
+            .unwrap_or_else(|| source.calls_before(line_index, end_column))
     }
 
     pub(in crate::mcp::server) fn precise_symbol_label(
@@ -971,13 +1110,6 @@ impl FriggMcpServer {
         Self::precise_symbol_label(precise_target)
     }
 
-    fn source_line_for_precise_range<'a>(
-        source: &'a str,
-        range: &crate::graph::PreciseRange,
-    ) -> Option<&'a str> {
-        source.lines().nth(range.start_line.saturating_sub(1))
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(in crate::mcp::server) fn precise_outgoing_matches_from_occurrences(
         graph: &SymbolGraph,
@@ -988,7 +1120,7 @@ impl FriggMcpServer {
         precise_target: &crate::graph::PreciseSymbolRecord,
         enclosing_symbol_id: &str,
         occurrence_cache: &mut BTreeMap<String, Vec<crate::graph::PreciseOccurrenceRecord>>,
-        source_cache: &mut BTreeMap<String, Option<String>>,
+        sources: &mut OccurrenceSources,
     ) -> Vec<CallHierarchyMatch> {
         let precision = Self::precise_match_precision(coverage_mode).to_owned();
         let source_definition = match Self::precise_definition_occurrence_for_symbol(
@@ -1005,6 +1137,7 @@ impl FriggMcpServer {
             .or_insert_with(|| {
                 graph.precise_occurrences_for_file(&target_corpus.repository_id, &source_path)
             });
+        let mut symbols_of_files = SymbolsOfFiles::new();
         let mut matches = file_occurrences
             .iter()
             .filter(|occurrence| !occurrence.is_definition())
@@ -1015,6 +1148,7 @@ impl FriggMcpServer {
                     root,
                     occurrence,
                     None,
+                    &mut symbols_of_files,
                 )?;
                 if enclosing_symbol.stable_id != enclosing_symbol_id {
                     return None;
@@ -1026,7 +1160,7 @@ impl FriggMcpServer {
                     root,
                     &callee_symbol,
                     occurrence,
-                    source_cache,
+                    sources,
                 ) {
                     return None;
                 }
@@ -1166,5 +1300,82 @@ impl FriggMcpServer {
         }
 
         output
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::PreciseRange;
+    use crate::indexer::SymbolKind;
+
+    fn symbol(start: usize, end: usize) -> SymbolDefinition {
+        SymbolDefinition {
+            stable_id: format!("{start}-{end}"),
+            language: SymbolLanguage::Rust,
+            kind: SymbolKind::Function,
+            name: "f".to_owned(),
+            path: PathBuf::from("a.rs"),
+            line: 1,
+            span: SourceSpan {
+                start_byte: start,
+                end_byte: end,
+                start_line: 1,
+                start_column: start,
+                end_line: 1,
+                end_column: end,
+            },
+        }
+    }
+
+    #[test]
+    fn symbols_around_an_occurrence_are_all_that_contain_it() {
+        let spans = (1..5)
+            .flat_map(|start| (start..5).map(move |end| (start, end)))
+            .collect::<Vec<_>>();
+        let symbols = spans
+            .iter()
+            .map(|&(start, end)| symbol(start, end))
+            .collect::<Vec<_>>();
+        // Every choice of these spans, overlapping ones included.
+        for chosen in 0..1usize << symbols.len() {
+            let chosen = (0..symbols.len())
+                .filter(|index| chosen >> index & 1 == 1)
+                .map(|index| &symbols[index])
+                .collect::<Vec<_>>();
+            let file = FileSymbols::new(chosen.clone());
+            for &(start, end) in &spans {
+                let range = PreciseRange {
+                    start_line: 1,
+                    start_column: start,
+                    end_line: 1,
+                    end_column: end,
+                };
+                let mut found = Vec::new();
+                file.around(&range, &mut |symbol| found.push(&symbol.stable_id));
+                let expected = chosen
+                    .iter()
+                    .filter(|symbol| {
+                        symbol.span.start_column <= start && symbol.span.end_column >= end
+                    })
+                    .map(|symbol| &symbol.stable_id)
+                    .collect::<Vec<_>>();
+                assert_eq!(found, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn lines_of_a_source_are_those_of_the_standard_library() {
+        for text in ["", "\n", "a", "a\n", "a\r\nb\r", "\n\nä\n b"] {
+            let source = OccurrenceSource::new(text.to_owned());
+            for index in 0..6 {
+                assert_eq!(
+                    source.line(index),
+                    text.lines().nth(index),
+                    "{text:?} {index}"
+                );
+            }
+        }
     }
 }

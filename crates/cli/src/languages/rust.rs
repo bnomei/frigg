@@ -134,6 +134,8 @@ pub(crate) fn parse_impl_signature(symbol_name: &str) -> Option<(Option<&str>, &
 }
 
 pub(crate) fn source_suffix_looks_like_call(mut suffix: &str) -> bool {
+    /// Every name in a line is looked at, so many lists without an end would each read all others.
+    const TYPE_ARGUMENTS_BYTES: usize = 4096;
     suffix = suffix.trim_start_matches([' ', '\t']);
     suffix = suffix.trim_start_matches(|ch: char| ch.is_ascii_alphanumeric() || ch == '_');
     suffix = suffix.trim_start_matches([' ', '\t']);
@@ -151,7 +153,10 @@ pub(crate) fn source_suffix_looks_like_call(mut suffix: &str) -> bool {
 
     let mut depth = 0usize;
     let mut end_index = None;
-    for (index, ch) in suffix.char_indices() {
+    for (index, ch) in suffix
+        .char_indices()
+        .take_while(|(index, _)| *index < TYPE_ARGUMENTS_BYTES)
+    {
         match ch {
             '<' => depth = depth.saturating_add(1),
             '>' => {
