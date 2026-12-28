@@ -184,7 +184,8 @@ pub(crate) enum Type {
     Ref(bool, TypeId),
     Pointer(bool, TypeId),
     Slice(TypeId),
-    Array(TypeId),
+    /// With its length, if that is written as a number.
+    Array(TypeId, Option<u32>),
     /// Types in `type_lists`.
     Tuple(List),
     /// Parameters and, last, the result.

@@ -20,7 +20,7 @@ SKIPPED_MODULES = {"arch", "simd", "intrinsics", "os", "backtrace", "assert_matc
 # granted on types of the standard library.
 ASSUMED_TRAITS = {
     "Copy", "Eq", "PartialEq", "Hash", "Debug", "Send", "Sync", "Unpin", "UnwindSafe", "RefUnwindSafe",
-    "Sized", "Freeze", "StructuralPartialEq", "Any", "UpperHex", "LowerHex", "UpperExp", "LowerExp",
+    "Sized", "Freeze", "StructuralPartialEq", "UpperHex", "LowerHex", "UpperExp", "LowerExp",
     "Octal", "Binary", "Pointer", "CoerceUnsized", "DispatchFromDyn", "Tuple", "Drop",
     "FusedIterator", "Sum", "Product",
 }

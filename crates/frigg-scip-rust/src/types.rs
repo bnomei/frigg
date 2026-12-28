@@ -147,7 +147,8 @@ pub(crate) enum Ty {
     Ref(bool, Inner),
     Pointer(bool, Inner),
     Slice(Inner),
-    Array(Inner),
+    /// With its length, if that is known.
+    Array(Inner, Option<u32>),
     Tuple(Args),
     /// Parameters and, last, the result.
     Function(Args),
@@ -268,7 +269,7 @@ impl Ty {
                 Self::Pointer(*is_mutable, inner.change(change)?.into())
             }
             Self::Slice(inner) => Self::Slice(inner.change(change)?.into()),
-            Self::Array(inner) => Self::Array(inner.change(change)?.into()),
+            Self::Array(inner, length) => Self::Array(inner.change(change)?.into(), *length),
             Self::Tuple(parts) => Self::Tuple(change_all(parts, change)?),
             Self::Function(parts) => Self::Function(change_all(parts, change)?),
             Self::Dyn(bounds) => Self::Dyn(change_bounds(bounds, change)?),
@@ -314,7 +315,7 @@ impl Ty {
             Self::Ref(_, inner)
             | Self::Pointer(_, inner)
             | Self::Slice(inner)
-            | Self::Array(inner) => inner.any(test),
+            | Self::Array(inner, _) => inner.any(test),
             Self::Adt(_, parts) | Self::Tuple(parts) | Self::Function(parts) => {
                 parts.iter().any(|part| part.any(test))
             }
@@ -349,7 +350,7 @@ impl Ty {
             Self::Ref(..) => Head::Ref,
             Self::Pointer(..) => Head::Pointer,
             Self::Slice(_) => Head::Slice,
-            Self::Array(_) => Head::Array,
+            Self::Array(..) => Head::Array,
             Self::Tuple(_) => Head::Tuple,
             Self::Function(_) => Head::Function,
             Self::Dyn(bounds) => match bounds.first()?.implemented {
@@ -388,6 +389,7 @@ pub(crate) enum Target {
     Open,
 }
 
+/// Also the end of all numbers of variants and fields. Those after it are left out.
 pub(crate) const NO_VARIANT: u16 = u16::MAX;
 
 impl From<Res> for Target {
@@ -1271,7 +1273,7 @@ impl Reader<'_, '_> {
             Type::Ref(is_mutable, inner) => Ty::Ref(is_mutable, self.ty(inner).into()),
             Type::Pointer(is_mutable, inner) => Ty::Pointer(is_mutable, self.ty(inner).into()),
             Type::Slice(inner) => Ty::Slice(self.ty(inner).into()),
-            Type::Array(inner) => Ty::Array(self.ty(inner).into()),
+            Type::Array(inner, length) => Ty::Array(self.ty(inner).into(), length),
             Type::Tuple(parts) => Ty::Tuple(self.type_list(parts)),
             Type::Function(parts) => Ty::Function(self.type_list(parts)),
             Type::Dyn(bounds) => Ty::Dyn(self.bounds(bounds, None)),

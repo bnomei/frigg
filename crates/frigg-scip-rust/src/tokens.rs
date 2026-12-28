@@ -707,6 +707,12 @@ fn fragment_length(fragment: &str, tokens: &[Token<'_>]) -> Option<usize> {
     let length = match fragment {
         "ident" => usize::from(is_ident(first)),
         "lifetime" => usize::from(first.kind == TokenKind::Lifetime),
+        "tt" if first.is_joint => {
+            // `>>`, `>=` and `>>=` are one token here.
+            let is_shift = tokens.get(1).is_some_and(|next| next.is(">"));
+            let ends_with_equals = tokens.get(2).is_some_and(|last| last.is("="));
+            2 + usize::from(is_shift && tokens[1].is_joint && ends_with_equals)
+        }
         "tt" => after(tokens, 0),
         "block" => {
             if first.is("{") {
@@ -829,14 +835,49 @@ fn type_start(tokens: &[Token<'_>]) -> Option<usize> {
             "for" => at = after_angles(tokens, at + 1),
             "!" | "fn" => return Some(at + 1),
             _ if token.kind == TokenKind::Lifetime => at += 1,
-            _ if token.kind == TokenKind::Literal => at += 1,
+            // `extern "C" fn()`.
+            _ if token.kind == TokenKind::Literal && at > 0 && tokens[at - 1].is("extern") => {
+                at += 1
+            }
             "(" | "[" => return Some(after(tokens, at)),
             "<" | "::" => return Some(at),
-            _ if token.kind == TokenKind::Ident => return Some(at + 1),
+            _ if token.kind == TokenKind::Ident && !is_keyword(token.text) => return Some(at + 1),
             _ => return None,
         }
     }
     (at > 0).then_some(at)
+}
+
+/// Keywords that cannot be the first name of a type.
+fn is_keyword(name: &str) -> bool {
+    matches!(
+        name,
+        "as" | "async"
+            | "await"
+            | "break"
+            | "continue"
+            | "else"
+            | "enum"
+            | "false"
+            | "if"
+            | "in"
+            | "let"
+            | "loop"
+            | "match"
+            | "mod"
+            | "move"
+            | "pub"
+            | "ref"
+            | "return"
+            | "static"
+            | "struct"
+            | "trait"
+            | "true"
+            | "type"
+            | "use"
+            | "where"
+            | "while"
+    )
 }
 
 fn expression_length(tokens: &[Token<'_>]) -> usize {
@@ -1069,6 +1110,10 @@ fn transcribe<'t, 'a>(
                     }
                     _ => out.extend(*tokens),
                 }
+                // What follows is another token, even after the `>` of `Vec<u8>` in `<Vec<u8>>`.
+                if let Some(last) = out.last_mut() {
+                    last.is_joint = false;
+                }
                 at += 2;
                 continue;
             }
@@ -1178,6 +1223,28 @@ mod tests {
                 "fn ( & u8 ) -> < A as B > :: C ; dyn D + 'static ;",
             ),
             ("($n:ident) => { 1 }", "a b", "no rule"),
+            ("($t:ty) => { 1 }; ($e:expr) => { 2 }", "3", "2"),
+            ("($t:ty) => { 1 }; ($e:expr) => { 2 }", "true", "2"),
+            (
+                "($t:ty) => { 1 }; ($e:expr) => { 2 }",
+                "extern \"C\" fn()",
+                "1",
+            ),
+            (
+                "($a:tt $b:tt) => { 2 }; ($a:tt $b:tt $c:tt) => { 3 }",
+                "a >> b",
+                "3",
+            ),
+            (
+                "($a:tt $b:tt) => { 2 }; ($a:tt $b:tt $c:tt) => { 3 }",
+                ">>= >=",
+                "2",
+            ),
+            (
+                "($a:tt) => { 1 }; ($($a:tt)*) => { $($a)* }",
+                ">>>",
+                "> > >",
+            ),
         ] {
             assert_eq!(expanded(rules, call), expected, "{rules} for {call}");
         }

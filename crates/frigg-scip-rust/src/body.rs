@@ -1,14 +1,14 @@
 //! Walks through function bodies, finds out types, and reports what the names refer to.
 
 use frigg_syntax::Node;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::ast::{
     Ast, Import, Intern, ItemData, List, LocalNames, Name, Path, PathId, Segment, Shape, Span,
 };
 use crate::cfg::Removal;
 use crate::infer::{Associated, Infer, Lookup, Step};
-use crate::lower::{Lower, condition, is_declaration, item_call};
+use crate::lower::{Lower, array_length, condition, is_declaration, item_call};
 use crate::project::{DefId, Meaning, ModuleId, Primitive, Res, Space};
 use crate::syntax::{Field, Kind, MAX_DEPTH, NodeExt, parse};
 use crate::tokens::{
@@ -103,6 +103,15 @@ struct Variable {
     scope: ModuleId,
 }
 
+/// A call of a macro whose expansion is read now.
+struct Call {
+    /// How many variables there were before it.
+    variables: usize,
+    /// Names from an outer expansion that the call passes on. All other names that are not in the
+    /// file come from the macro itself, which does not see the variables of that expansion.
+    passed: FxHashSet<Name>,
+}
+
 /// The variable that a name means.
 enum Found<'v> {
     None,
@@ -142,6 +151,7 @@ pub(crate) struct Body<'b, 'p> {
     variables: Vec<Variable>,
     /// Variables of statements that `cfg` removes. Other code that it removes can mean them.
     removed_variables: Vec<(Removal, Variable)>,
+    calls: Vec<Call>,
     /// Variables from here on belong to the pattern that is read now.
     pattern_start: usize,
     result: Ty,
@@ -177,6 +187,7 @@ impl<'b, 'p> Body<'b, 'p> {
             items: Some(items),
             variables: Vec::new(),
             removed_variables: Vec::new(),
+            calls: Vec::new(),
             pattern_start: 0,
             result: Ty::Unknown,
             loops: Vec::new(),
@@ -367,9 +378,12 @@ impl<'b, 'p> Body<'b, 'p> {
         let found =
             variables.position(|variable| variable.name == name && variable.is_placed == is_placed);
         // This is much faster than other steps.
-        let passed = found.unwrap_or(self.variables.len());
-        self.view.spend(passed / 16);
-        found.map(|passed| self.variables.len() - 1 - passed)
+        self.view.spend(found.unwrap_or(self.variables.len()) / 16);
+        let passed = found?;
+        let found = self.variables.len() - 1 - passed;
+        let is_hidden =
+            |call: &Call| found < call.variables && !is_placed && !call.passed.contains(&name);
+        (!self.calls.iter().any(is_hidden)).then_some(found)
     }
 
     /// Code that `cfg` removes can also mean a variable that it removes for the same reason.
@@ -1483,7 +1497,7 @@ impl<'b, 'p> Body<'b, 'p> {
         let mut step = value;
         for _ in 0..8 {
             match &step {
-                Ty::Array(element) | Ty::Slice(element) => {
+                Ty::Array(element, _) | Ty::Slice(element) => {
                     if self.infer.is_integer(&index) {
                         return self.infer.shallow(element);
                     }
@@ -1519,7 +1533,7 @@ impl<'b, 'p> Body<'b, 'p> {
 
     fn array(&mut self, s: Text<'_>, node: Node<'_>, expected: &Ty) -> Ty {
         let wanted = match self.infer.shallow(expected) {
-            Ty::Array(element) | Ty::Slice(element) => element.ty(),
+            Ty::Array(element, _) | Ty::Slice(element) => element.ty(),
             _ => Ty::Unknown,
         };
         let length = node.field(Field::Length);
@@ -1527,7 +1541,14 @@ impl<'b, 'p> Body<'b, 'p> {
             Ty::Unknown => self.infer.fresh(),
             wanted => wanted,
         };
-        for part in node.parts() {
+        let parts = node.parts();
+        let count = match length {
+            Some(length) => array_length(s.text, length),
+            // An attribute can be a `cfg` that removes an element.
+            None if parts.iter().any(|part| part.k() == Kind::AttributeItem) => None,
+            None => u32::try_from(parts.len()).ok(),
+        };
+        for part in parts {
             if part.k() == Kind::AttributeItem {
                 continue;
             }
@@ -1542,7 +1563,7 @@ impl<'b, 'p> Body<'b, 'p> {
             }
             self.infer.coerce(&found, &element);
         }
-        Ty::Array(element.into())
+        Ty::Array(element.into(), count)
     }
 
     fn struct_expression(&mut self, s: Text<'_>, node: Node<'_>) -> Ty {
@@ -1926,7 +1947,7 @@ impl<'b, 'p> Body<'b, 'p> {
             }
             Kind::SlicePattern => {
                 let element = match &ty {
-                    Ty::Array(element) | Ty::Slice(element) => element.ty(),
+                    Ty::Array(element, _) | Ty::Slice(element) => element.ty(),
                     _ => Ty::Unknown,
                 };
                 for part in pattern_parts(node) {
@@ -2136,9 +2157,28 @@ impl<'b, 'p> Body<'b, 'p> {
             let Some(snippet) = snippet else {
                 return Ty::Unknown;
             };
-            return self
-                .snippet(&snippet, expected, false)
-                .unwrap_or(Ty::Unknown);
+            let passed = tokens.iter().filter(|token| token.span.is_none());
+            let mut names = FxHashSet::default();
+            for token in passed {
+                match token.kind {
+                    TokenKind::Ident => {
+                        names.insert(self.names.intern(token.text));
+                    }
+                    TokenKind::Literal => {
+                        for (start, end) in captured_names(token.text) {
+                            names.insert(self.names.intern(&token.text[start..end]));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            self.calls.push(Call {
+                variables: self.variables.len(),
+                passed: names,
+            });
+            let ty = self.snippet(&snippet, expected, false);
+            self.calls.pop();
+            return ty.unwrap_or(Ty::Unknown);
         }
         self.known_macro(&name, tokens, expected)
     }
@@ -2380,7 +2420,7 @@ impl<'b, 'p> Body<'b, 'p> {
                     _ => Ty::Unknown,
                 };
                 let element = match self.snippet(&snippet, &wanted, true) {
-                    Some(Ty::Array(element)) => element.ty(),
+                    Some(Ty::Array(element, _)) => element.ty(),
                     _ => Ty::Unknown,
                 };
                 match lang.vec {
@@ -2481,7 +2521,7 @@ impl<'b, 'p> Body<'b, 'p> {
             }
             "line" | "column" => Primitive::from_name("u32").map_or(Ty::Unknown, Ty::Primitive),
             "cfg" => Ty::bool(),
-            "include_bytes" => Ty::Array(Ty::Primitive(Primitive::U8).into()).reference(),
+            "include_bytes" => Ty::Array(Ty::Primitive(Primitive::U8).into(), None).reference(),
             _ => Ty::Unknown,
         }
     }
@@ -2547,7 +2587,7 @@ fn pattern_parts(node: Node<'_>) -> Vec<Node<'_>> {
 
 fn string_type(text: &str) -> Ty {
     if text.starts_with('b') {
-        Ty::Array(Ty::Primitive(Primitive::U8).into()).reference()
+        Ty::Array(Ty::Primitive(Primitive::U8).into(), None).reference()
     } else if text.starts_with('c') {
         Ty::Unknown
     } else {

@@ -23,7 +23,7 @@ use crate::tokens::{
     Origin, PARSE_COST, Snippet, Token, TokenKind, expand, inside, position, split_tokens,
     tokenize, write_tokens,
 };
-use crate::types::DefTypes;
+use crate::types::{DefTypes, NO_VARIANT};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct DefId(pub u32);
@@ -1942,7 +1942,7 @@ impl Builder {
             .map(|variant| (variant.name, removal.and(variant.removal)))
             .collect::<Vec<_>>();
         let mut has_changed = false;
-        for (number, (name, removal)) in (0..).zip(names) {
+        for (number, (name, removal)) in (0..NO_VARIANT).zip(names) {
             let variant = Some(Res::Variant(def, number));
             let meaning = Meaning::from([variant, variant, None]);
             has_changed |= self.declare(target, name, meaning, reach, removal, RANK_GLOB);
@@ -2411,7 +2411,7 @@ impl Project {
             Type::Ref(..) => Head::Ref,
             Type::Pointer(..) => Head::Pointer,
             Type::Slice(_) => Head::Slice,
-            Type::Array(_) => Head::Array,
+            Type::Array(..) => Head::Array,
             Type::Tuple(_) => Head::Tuple,
             Type::Function(_) => Head::Function,
             Type::Impl(_) => return None,

@@ -142,6 +142,9 @@ const FILES: &[(&str, &[&[&str]])] = &[
             ],
             &["impl From<Square> for Circle { fn from(square: Square) -> Self { todo!() } }\n"],
             &[
+                "fn coded() { use crate::traits::{Coded, code}; code().sized(); [0u8, 1].sized(); }\n",
+            ],
+            &[
                 "impl Circle { outside::delegate!(grow, area); }\n",
                 "impl Circle { outside::delegate!(label); }\n",
             ],
@@ -198,6 +201,15 @@ const FILES: &[(&str, &[&[&str]])] = &[
             &[
                 "pub fn largest<T: Area>(from: &[T]) -> Option<&T> { from.first() }\n",
                 "pub fn largest<T: Area>(from: &[T]) -> Option<T::Unit> { todo!() }\n",
+            ],
+            // The length alone decides which impl `code().sized()` means.
+            &[
+                "pub fn code() -> [u8; 2] { [0; 2] }\n",
+                "pub fn code() -> [u8; 3] { [0; 3] }\n",
+            ],
+            &[
+                "pub trait Coded { fn sized(&self); }\nimpl Coded for [u8; 3] { fn sized(&self) {} }\n",
+                "pub trait Coded { fn sized(&self); }\nimpl Coded for [u8; 2] { fn sized(&self) {} }\n",
             ],
         ],
     ),

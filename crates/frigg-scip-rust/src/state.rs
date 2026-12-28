@@ -21,7 +21,7 @@ use crate::tokens::Origin;
 use crate::types::View;
 
 /// Raise this when the same sources give other results or another state than before.
-const VERSION: u64 = 2;
+const VERSION: u64 = 3;
 
 /// How many steps can be done for a small file, and how many every byte of it adds. Files of real
 /// projects need a third of it at most.

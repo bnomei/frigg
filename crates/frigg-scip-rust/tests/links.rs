@@ -272,6 +272,18 @@ fn a_macro_in_a_function_sees_the_variables_before_it() {
 }
 
 #[test]
+fn a_macro_sees_no_variables_of_the_macro_whose_arguments_it_is_in() {
+    let found = links_of(
+        "macro_rules! own { ($e:expr) => {{ let x = B; $e }}; }\n\
+         macro_rules! id { ($e:expr) => { $e }; }\n\
+         macro_rules! passes { () => {{ let x = B; id!(x) }}; }\n\
+         fn run() { let x = A; macro_rules! get { () => { x }; }\n\
+             own!(get!().<<m>>()); own!(x.<<m>>()); passes!().<<m>>(); }\n",
+    );
+    assert_eq!(found, ["open", A_M, B_M]);
+}
+
+#[test]
 fn items_in_the_arguments_of_a_macro_belong_to_their_block() {
     let found = links_of(
         "fn pick() -> A { A }\n\
@@ -343,6 +355,32 @@ fn a_type_that_is_not_known_proves_nothing() {
         "lib/impl#[`[B]`][P]p().",
     ];
     assert_eq!(found, [&unknown[..], &known, &lists].concat());
+}
+
+#[test]
+fn arrays_of_different_lengths_are_different_types() {
+    let found = links_of(
+        "trait T { fn t(&self); }\n\
+         impl T for [u8; 2] { fn t(&self) {} }\n\
+         impl T for [u8] { fn t(&self) {} }\n\
+         impl<const N: usize> T for [A; N] { fn t(&self) {} }\n\
+         fn run(two: [u8; 0x2]) { two.<<t>>(); [1u8, 2].<<t>>(); [0u8; 3].<<t>>(); [A, A].<<t>>(); }\n",
+    );
+    let two = "lib/impl#[`[u8; 2]`][T]t().";
+    let any = "lib/impl#[`[A; _]`][T]t().";
+    assert_eq!(found, [two, two, "lib/impl#[`[u8]`][T]t().", any]);
+}
+
+#[test]
+fn a_method_that_every_type_has_hides_those_behind_a_deref() {
+    let found = links_of(
+        "use std::any::Any;\n\
+         impl B { fn type_id(&self) {} }\n\
+         struct Outer(B);\n\
+         impl std::ops::Deref for Outer { type Target = B; fn deref(&self) -> &B { &self.0 } }\n\
+         fn run(outer: Outer) { outer.<<type_id>>(); outer.<<m>>(); B.<<type_id>>(); }\n",
+    );
+    assert_eq!(found, ["nothing", B_M, "lib/`impl[1]`#[B]type_id()."]);
 }
 
 #[test]

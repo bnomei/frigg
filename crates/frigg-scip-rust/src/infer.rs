@@ -410,7 +410,8 @@ impl<'v, 'p> Infer<'v, 'p> {
             | (Ty::Pointer(one, own), Ty::Pointer(other, others)) => {
                 one == other && self.unify_within(own, others, budget)
             }
-            (Ty::Slice(own), Ty::Slice(others)) | (Ty::Array(own), Ty::Array(others)) => {
+            (Ty::Array(_, Some(one)), Ty::Array(_, Some(other))) if one != other => false,
+            (Ty::Slice(own), Ty::Slice(others)) | (Ty::Array(own, _), Ty::Array(others, _)) => {
                 self.unify_within(own, others, budget)
             }
             (Ty::Tuple(own), Ty::Tuple(others)) | (Ty::Function(own), Ty::Function(others)) => {
@@ -649,7 +650,6 @@ impl<'v, 'p> Infer<'v, 'p> {
                     | "Debug"
                     | "UnwindSafe"
                     | "RefUnwindSafe"
-                    | "Any"
                     | "UpperHex"
                     | "LowerHex"
                     | "UpperExp"
@@ -1303,7 +1303,7 @@ impl<'v, 'p> Infer<'v, 'p> {
                     if self.try_unify(&step, &target) {
                         return;
                     }
-                    if let (Ty::Array(element), Ty::Slice(wanted)) = (&step, &target) {
+                    if let (Ty::Array(element, _), Ty::Slice(wanted)) = (&step, &target) {
                         self.unify(element, wanted);
                         return;
                     }
@@ -1333,7 +1333,7 @@ impl<'v, 'p> Infer<'v, 'p> {
                     // `Box<T>` becomes `Box<dyn Trait>`, and `Box<[T; 2]>` becomes `Box<[T]>`.
                     match (self.shallow(from), self.shallow(to)) {
                         (_, Ty::Dyn(_)) => {}
-                        (Ty::Array(from), Ty::Slice(to)) => drop(self.try_unify(&from, &to)),
+                        (Ty::Array(from, _), Ty::Slice(to)) => drop(self.try_unify(&from, &to)),
                         (from, to) => drop(self.try_unify(&from, &to)),
                     }
                 }
@@ -1405,7 +1405,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         let mut steps = vec![self.shallow(ty)];
         loop {
             let last = steps[steps.len() - 1].clone();
-            if let Ty::Array(element) = &last {
+            if let Ty::Array(element, _) = &last {
                 steps.push(Ty::Slice(element.clone()));
                 return (steps, true);
             }
@@ -1551,7 +1551,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         let edition = self.view.crate_at(scope).edition;
         let is_slice = |ty: &Ty| matches!(self.shallow(ty), Ty::Slice(_));
         let skips = match step {
-            Ty::Array(_) => edition < 2021,
+            Ty::Array(..) => edition < 2021,
             Ty::Adt(def, parts) => {
                 edition < 2024
                     && Some(*def) == self.view.lang.boxed

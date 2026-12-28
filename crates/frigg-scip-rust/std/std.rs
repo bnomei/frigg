@@ -1,4 +1,4 @@
-// Signatures of the Rust standard library 1.103.0-nightly (2026-12-26), made by generate.py
+// Signatures of the Rust standard library 1.103.0-nightly (2026-12-25), made by generate.py
 // from its published documentation. MIT OR Apache-2.0, (c) The Rust Project Contributors.
 struct Hidden;
 trait Send {  }
@@ -380,7 +380,7 @@ trait RefUnwindSafe {  }
 trait UnwindSafe {  }
 fn set_hook(_: Box<(dyn Fn(&PanicHookInfo))>);
 fn take_hook() -> Box<(dyn Fn(&PanicHookInfo))>;
-fn panic_any<M>(_: M) -> !;
+fn panic_any<M: Any>(_: M) -> !;
 fn catch_unwind<F: FnOnce() -> R, R>(_: F) -> thread_Result<R>;
 fn resume_unwind(_: Box<(dyn Any)>) -> !;
 enum Prefix { Verbatim(&OsStr), VerbatimUNC(&OsStr, &OsStr), VerbatimDisk(u8), DeviceNS(&OsStr), UNC(&OsStr, &OsStr), Disk(u8) }
@@ -1626,6 +1626,7 @@ impl NonZero<i64> { const BITS: u32; fn leading_zeros(self) -> u32; fn trailing_
 impl Ord for u64 {  }
 impl TryFrom<NonZero<isize>> for NonZero<i64> { type Error = TryFromIntError; }
 impl FromStr for i32 { type Err = ParseIntError; }
+impl<T> Any for T {  }
 impl fmt_Display for SocketAddr {  }
 impl ExactSizeIterator for ops_Range<u8> {  }
 impl<T> Clone for *const T {  }
@@ -2373,7 +2374,7 @@ impl<K, V> Iterator for btree_map_IntoValues<K, V> { type Item = V; }
 impl<T> Read for Cursor<T> where T: AsRef<[u8]> {  }
 impl<T: Clone> Clone for binary_heap_IntoIter<T> {  }
 impl<K, V> ExactSizeIterator for btree_map_IntoIter<K, V> {  }
-impl Box<(dyn Any)> { fn downcast<T>(self) -> Result<Box<T>, Self>; }
+impl Box<(dyn Any)> { fn downcast<T: Any>(self) -> Result<Box<T>, Self>; }
 impl<T> From<Box<[T]>> for Vec<T> {  }
 impl<K, V> Iterator for btree_map_IntoKeys<K, V> { type Item = K; }
 impl From<String> for Box<(dyn Error)> {  }
@@ -2492,7 +2493,7 @@ impl<T> Extend<T> for VecDeque<T> {  }
 impl<B: BufRead> Iterator for Lines<B> { type Item = Result<String, io_Error>; }
 impl<T> Iterator for vec_Drain<T> { type Item = T; }
 impl From<Box<str>> for Box<[u8]> {  }
-impl Arc<(dyn Any)> { fn downcast<T>(self) -> Result<Arc<T>, Self>; }
+impl Arc<(dyn Any)> { fn downcast<T>(self) -> Result<Arc<T>, Self> where T: Any; }
 impl From<&str> for Vec<u8> {  }
 impl<T> Iterator for vec_deque_IntoIter<T> { type Item = T; }
 impl<T> Default for Arc<[T]> {  }
@@ -2788,7 +2789,7 @@ impl From<CString> for Arc<CStr> {  }
 impl<T> Clone for linked_list_Iter<T> {  }
 impl Error for IntoStringError {  }
 impl<T: Read, U: Read> Read for Chain<T, U> {  }
-impl Rc<(dyn Any)> { fn downcast<T>(self) -> Result<Rc<T>, Self>; }
+impl Rc<(dyn Any)> { fn downcast<T: Any>(self) -> Result<Rc<T>, Self>; }
 impl<W> IntoInnerError<W> { fn error(&self) -> &io_Error; fn into_inner(self) -> W; fn into_error(self) -> io_Error; fn into_parts(self) -> (io_Error, W); }
 impl<T> From<Vec<T>> for Arc<[T]> {  }
 impl<T> BorrowMut<T> for Box<T> {  }

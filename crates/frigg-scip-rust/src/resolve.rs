@@ -240,7 +240,7 @@ impl<'v, 'p> FileResolver<'v, 'p> {
             ItemData::Struct {
                 fields, derives, ..
             } => {
-                for (index, field) in (0..).zip(fields) {
+                for (index, field) in (0..NO_VARIANT).zip(fields) {
                     self.define(field.span, Target::Field(id, NO_VARIANT, index));
                 }
                 self.derives(ast, id, derives);
@@ -259,9 +259,9 @@ impl<'v, 'p> FileResolver<'v, 'p> {
                 }
             }
             ItemData::Enum { variants, derives } => {
-                for (number, variant) in (0..).zip(variants) {
+                for (number, variant) in (0..NO_VARIANT).zip(variants) {
                     self.define(variant.span, Target::Variant(id, number));
-                    for (index, field) in (0..).zip(&variant.fields) {
+                    for (index, field) in (0..NO_VARIANT).zip(&variant.fields) {
                         self.define(field.span, Target::Field(id, number, index));
                     }
                 }

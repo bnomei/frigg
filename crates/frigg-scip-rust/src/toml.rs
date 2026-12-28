@@ -262,6 +262,9 @@ impl Parser<'_> {
                 return Some(text);
             }
             let next = self.rest.chars().next()?;
+            if next == '\n' && quote.len() == 1 {
+                return None;
+            }
             self.rest = &self.rest[next.len_utf8()..];
             if next != '\\' || !escapes {
                 text.push(next);
@@ -307,6 +310,7 @@ lines"""
 serde = { version = "1", features = ["derive", "rc"], }
 "quoted-name" = '1.0'
 broken = = 3
+unclosed = "1
 after.path = "../after"
 
 [target.'cfg(windows)'.dependencies]

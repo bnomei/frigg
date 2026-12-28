@@ -357,8 +357,9 @@ impl Prints<'_> {
                 mixer.number(9);
                 self.ty(mixer, inner);
             }
-            Ty::Array(inner) => {
+            Ty::Array(inner, length) => {
                 mixer.number(10);
+                mixer.number(length.map_or(0, |length| u64::from(length) + 1));
                 self.ty(mixer, inner);
             }
             Ty::Tuple(parts) => {

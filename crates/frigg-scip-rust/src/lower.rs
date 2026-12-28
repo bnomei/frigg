@@ -29,6 +29,25 @@ struct PathParts {
     segments: SmallVec<[Segment; 4]>,
 }
 
+/// More type parameters are left out. Their numbers have to fit into 16 bits, together with those of
+/// the trait or impl around.
+const MAX_PARAMETERS: usize = 1 << 14;
+
+/// The length of an array, if it is written as a number.
+pub(crate) fn array_length(text: &str, node: Node<'_>) -> Option<u32> {
+    if node.k() != Kind::IntegerLiteral {
+        return None;
+    }
+    let digits = node.text(text).replace('_', "");
+    let digits = digits.strip_suffix("usize").unwrap_or(&digits);
+    match digits.get(..2) {
+        Some("0x") => u32::from_str_radix(&digits[2..], 16).ok(),
+        Some("0o") => u32::from_str_radix(&digits[2..], 8).ok(),
+        Some("0b") => u32::from_str_radix(&digits[2..], 2).ok(),
+        _ => digits.parse().ok(),
+    }
+}
+
 impl<N: Intern> Lower<'_, N> {
     pub(crate) fn span(&self, node: Node<'_>) -> Span {
         self.origin.span(node.place())
@@ -213,7 +232,7 @@ impl<N: Intern> Lower<'_, N> {
             Kind::ArrayType => {
                 let element = self.ty(node.field(Field::Element)?);
                 match node.field(Field::Length) {
-                    Some(_) => Type::Array(element),
+                    Some(length) => Type::Array(element, array_length(self.text, length)),
                     None => Type::Slice(element),
                 }
             }
@@ -291,6 +310,9 @@ impl<N: Intern> Lower<'_, N> {
             let Some(name) = part.field(Field::Name) else {
                 continue;
             };
+            if parameters.len() == MAX_PARAMETERS {
+                break;
+            }
             let bounds = part.field(Field::Bounds);
             parameters.push(GenericParameter {
                 name: self.name(name),

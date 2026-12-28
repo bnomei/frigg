@@ -14,9 +14,7 @@
 //!   `#[derive(Getters)]` does. The link then goes to a method with this name that is further away.
 //! - An imported trait of another crate can add a method to `String` or `Box<T>` that has the name
 //!   of a method of `str` or `T` in the repository. The link then goes to the latter.
-//! - A macro that is declared in a function and called in the arguments of another macro can take a
-//!   variable of the other macro for one of the function.
-//! - Lengths of arrays and values of const parameters do not tell impls apart.
+//! - An array whose length is not written as a number can be taken for one with another length.
 //!
 //! Nothing in the repository tells the first two, and to guard against either would open more than
 //! a thousand right links in ruff alone.

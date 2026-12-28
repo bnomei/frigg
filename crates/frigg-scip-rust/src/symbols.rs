@@ -225,10 +225,13 @@ impl Project {
                 self.write_type(out, ast, inner);
                 out.push(']');
             }
-            Type::Array(inner) => {
+            Type::Array(inner, length) => {
                 out.push('[');
                 self.write_type(out, ast, inner);
-                out.push_str("; _]");
+                match length {
+                    Some(length) => out.push_str(&format!("; {length}]")),
+                    None => out.push_str("; _]"),
+                }
             }
             Type::Tuple(parts) => {
                 out.push('(');

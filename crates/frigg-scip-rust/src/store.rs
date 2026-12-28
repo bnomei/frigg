@@ -316,7 +316,7 @@ stored!(enum Part {
 });
 stored!(enum Type {
     0 Unknown, 1 Never, 2 Path(path), 3 Ref(is_mutable, inner), 4 Pointer(is_mutable, inner),
-    5 Slice(inner), 6 Array(inner), 7 Tuple(parts), 8 Function(parts), 9 Dyn(bounds), 10 Impl(bounds)
+    5 Slice(inner), 6 Array(inner, length), 7 Tuple(parts), 8 Function(parts), 9 Dyn(bounds), 10 Impl(bounds)
 });
 stored!(enum Argument {
     0 Type(ty), 1 Binding(name, span, ty), 2 Bounded(name, span, bounds), 3 Constant
@@ -425,7 +425,7 @@ impl Depths<'_> {
                 Type::Ref(_, inner)
                 | Type::Pointer(_, inner)
                 | Type::Slice(inner)
-                | Type::Array(inner) => self.ty(inner)?,
+                | Type::Array(inner, _) => self.ty(inner)?,
                 Type::Tuple(parts) | Type::Function(parts) => {
                     let parts = part(&self.ast.type_lists, parts)?.iter();
                     let mut parts = parts.copied();
