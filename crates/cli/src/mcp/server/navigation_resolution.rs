@@ -18,6 +18,14 @@ use std::io::{BufRead, BufReader};
 use std::path::Component;
 
 impl FriggMcpServer {
+    /// Symbols listed when a name fits several. Their number is in the answer, and one file can
+    /// repeat a name a million times.
+    const MAX_LISTED_CANDIDATES: usize = 10_000;
+
+    /// Longer names of containers and longer signatures are left out, because every symbol in a
+    /// module would repeat its name.
+    const MAX_SYMBOL_CONTEXT_BYTES: usize = 4096;
+
     /// Resolve either an issued target reference or legacy direct navigation inputs.
     /// Target references are exclusive with direct identity fields and never fall back to name
     /// ranking. A top-level repository id remains legal only as an equality assertion.
@@ -534,17 +542,20 @@ impl FriggMcpServer {
         corpus: &RepositorySymbolCorpus,
         symbol_index: usize,
     ) -> (Option<String>, Option<String>) {
+        let fits = |name: &&str| name.len() <= Self::MAX_SYMBOL_CONTEXT_BYTES;
         let container = corpus
             .container_symbol_index_by_index
             .get(symbol_index)
-            .and_then(|container_index| {
-                container_index
-                    .and_then(|index| corpus.symbols.get(index).map(|symbol| symbol.name.clone()))
-            });
+            .and_then(|container_index| corpus.symbols.get((*container_index)?))
+            .map(|symbol| symbol.name.as_str())
+            .filter(fits)
+            .map(str::to_owned);
         let signature = corpus
             .canonical_symbol_names
             .get(symbol_index)
-            .and_then(|name| name.as_deref().map(str::to_owned));
+            .and_then(|name| name.as_deref())
+            .filter(fits)
+            .map(str::to_owned);
         (container, signature)
     }
 
@@ -793,28 +804,32 @@ impl FriggMcpServer {
             });
         }
 
-        candidates.sort_by(|left, right| {
-            let left_context = Self::navigation_symbol_context_ranks(
-                corpora,
-                left,
-                location_relative_path,
-                rust_hint,
-            );
-            let right_context = Self::navigation_symbol_context_ranks(
-                corpora,
-                right,
-                location_relative_path,
-                rust_hint,
-            );
+        let mut ranked = candidates
+            .into_iter()
+            .map(|candidate| {
+                let context = Self::navigation_symbol_context_ranks(
+                    corpora,
+                    &candidate,
+                    location_relative_path,
+                    rust_hint,
+                );
+                (context, candidate)
+            })
+            .collect::<Vec<_>>();
+        ranked.sort_by(|(left_context, left), (right_context, right)| {
             left.rank
                 .cmp(&right.rank)
-                .then(left_context.cmp(&right_context))
+                .then(left_context.cmp(right_context))
                 .then(left.path_class_rank.cmp(&right.path_class_rank))
                 .then(left.repository_id.cmp(&right.repository_id))
                 .then(left.symbol.path.cmp(&right.symbol.path))
                 .then(left.symbol.line.cmp(&right.symbol.line))
                 .then(left.symbol.stable_id.cmp(&right.symbol.stable_id))
         });
+        let candidates = ranked
+            .into_iter()
+            .map(|(_, candidate)| candidate)
+            .collect::<Vec<_>>();
         let candidate_count = candidates.len();
         let candidate = candidates.first().cloned().ok_or_else(|| {
             Self::resource_not_found(
@@ -856,7 +871,7 @@ impl FriggMcpServer {
         if (require_disambiguation && selected_rank_candidate_count > 1) || multi_repo_same_rank {
             let same_rank_candidates = candidates
                 .into_iter()
-                .take(selected_rank_candidate_count)
+                .take(selected_rank_candidate_count.min(Self::MAX_LISTED_CANDIDATES))
                 .collect::<Vec<_>>();
             return Ok(NavigationTargetSelection::DisambiguationRequired(
                 DisambiguationRequiredSymbolTarget {

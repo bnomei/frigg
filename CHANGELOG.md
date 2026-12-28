@@ -192,6 +192,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - `incoming_calls`, `outgoing_calls` and `find_implementations` with SCIP data go through a file
   once, not once for every reference in it. In the Rust repository basic-cli, 1,800 questions take 10
   seconds instead of 66.
+- When a name fits several symbols, an answer lists at most 10,000 of them, and `candidate_count` has
+  the full number. It leaves out containers and signatures above 4 KB.
 - Navigation tools no longer load the list of all indexed files twice for each request.
   `go_to_definition` on Ruff takes 5 ms instead of 63.
 - Large SCIP files load in about half the time and with less peak memory. Frigg reads them in pieces
