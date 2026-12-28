@@ -1,0 +1,8 @@
+repository: https://github.com/anomalyco/blood
+commit: a063899b551315d6c1f7d45cb735c668f032b554
+directory: editors/tree-sitter
+generator: tree-sitter-cli@0.25.3
+parser: editors/tree-sitter/src/parser.c src
+scanner: editors/tree-sitter/src/scanner.c
+scanner-commit: a063899b551315d6c1f7d45cb735c668f032b554
+copy: LICENSE LICENSE
