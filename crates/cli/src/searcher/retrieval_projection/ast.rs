@@ -323,24 +323,58 @@ pub(super) fn apply_symbol_terms(
     witness: &StoredPathWitnessProjection,
     projection: &mut PathSurfaceTermProjection,
 ) -> Vec<PathAnchorSketchProjection> {
-    let mut strongest = Vec::<PathAnchorSketchProjection>::new();
-    for symbol in symbols {
-        let name_terms = symbol_projection_terms(&symbol.name);
-        let mut terms = Vec::with_capacity(8);
-        terms.extend(name_terms.iter().map(String::as_str));
-        push_symbol_kind_terms(&mut terms, symbol, witness);
-        terms.sort_unstable();
-        terms.dedup();
+    add_symbol_terms(symbols, witness, projection);
+    strongest_symbol_anchors(symbols, witness, &projection.path)
+}
 
-        let kind = symbol.kind.as_str();
-        let weighted_terms = terms.iter().map(|term| (*term, 2)).chain([(kind, 1)]);
-        for (term, weight) in weighted_terms {
-            // The exact terms already hold every term that has a weight.
-            if super::builders::push_weighted_term(&mut projection.term_weights, term, weight) {
-                projection.exact_terms.push(term.to_owned());
+/// Each different term of a symbol weighs 2, and its kind 1 more.
+fn add_symbol_terms(
+    symbols: &[SymbolDefinition],
+    witness: &StoredPathWitnessProjection,
+    projection: &mut PathSurfaceTermProjection,
+) {
+    let mut terms = std::mem::take(&mut projection.term_weights)
+        .into_iter()
+        .collect::<Vec<_>>();
+    terms.reserve(symbols.len());
+    // Most terms of a symbol are the few that all symbols of its kind have.
+    let mut kind_term_weights = Vec::<(&str, usize)>::new();
+    let mut kind_terms = Vec::new();
+    for symbol in symbols {
+        kind_terms.clear();
+        push_symbol_kind_terms(&mut kind_terms, symbol, witness);
+        terms.extend(
+            symbol_projection_terms(&symbol.name)
+                .into_iter()
+                .filter(|term| !kind_terms.contains(&term.as_str()))
+                .map(|term| (term, 2)),
+        );
+        let weighted_terms = kind_terms.iter().map(|term| (*term, 2));
+        for (term, weight) in weighted_terms.chain([(symbol.kind.as_str(), 1)]) {
+            match kind_term_weights
+                .iter_mut()
+                .find(|(known, _)| *known == term)
+            {
+                Some((_, total)) => *total += weight,
+                None => kind_term_weights.push((term, weight)),
             }
         }
+    }
+    terms.extend(
+        kind_term_weights
+            .into_iter()
+            .map(|(term, weight)| (term.to_owned(), u16::try_from(weight).unwrap_or(u16::MAX))),
+    );
+    super::normalize::set_surface_terms(projection, terms);
+}
 
+fn strongest_symbol_anchors(
+    symbols: &[SymbolDefinition],
+    witness: &StoredPathWitnessProjection,
+    path: &str,
+) -> Vec<PathAnchorSketchProjection> {
+    let mut strongest = Vec::<PathAnchorSketchProjection>::new();
+    for symbol in symbols {
         // All anchors have the same score, so the first lines of the file win.
         let line = symbol.line.max(1);
         let anchor_kind = ast_anchor_kind(symbol, witness);
@@ -351,6 +385,7 @@ pub(super) fn apply_symbol_terms(
         {
             continue;
         }
+        let kind = symbol.kind.as_str();
         let excerpt = super::builders::trim_excerpt(&format!("{kind} {}", symbol.name));
         let place = strongest.binary_search_by(|kept| {
             (kept.line, kept.anchor_kind.as_str(), &kept.excerpt).cmp(&(
@@ -360,13 +395,18 @@ pub(super) fn apply_symbol_terms(
             ))
         });
         if let Err(place) = place {
+            let mut kind_terms = Vec::new();
+            push_symbol_kind_terms(&mut kind_terms, symbol, witness);
+            let mut terms = symbol_projection_terms(&symbol.name);
+            terms.extend(kind_terms.into_iter().map(str::to_owned));
             let anchor = PathAnchorSketchProjection {
-                path: projection.path.clone(),
+                path: path.to_owned(),
                 anchor_rank: 0,
                 line,
                 anchor_kind: anchor_kind.to_owned(),
                 excerpt,
-                terms: terms.into_iter().map(str::to_owned).collect(),
+                // Sorted and without repetitions once the anchors are chosen.
+                terms,
                 score_hint: 48,
             };
             strongest.insert(place, anchor);
@@ -451,7 +491,7 @@ pub(super) fn is_kind_term(term: &str) -> bool {
 }
 
 fn push_symbol_kind_terms(
-    terms: &mut Vec<&str>,
+    terms: &mut Vec<&'static str>,
     symbol: &SymbolDefinition,
     witness_projection: &StoredPathWitnessProjection,
 ) {

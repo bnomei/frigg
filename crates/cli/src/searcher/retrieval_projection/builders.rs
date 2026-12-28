@@ -571,21 +571,15 @@ fn shared_terms_between(
     shared.into_iter().take(MAX_SHARED_TERMS).collect()
 }
 
-/// Returns whether the term is new.
-pub(crate) fn push_weighted_term(
-    term_weights: &mut BTreeMap<String, u16>,
-    term: &str,
-    weight: u16,
-) -> bool {
+fn push_weighted_term(term_weights: &mut BTreeMap<String, u16>, term: &str, weight: u16) {
     if term.is_empty() {
-        return false;
+        return;
     }
     if let Some(total) = term_weights.get_mut(term) {
         *total = total.saturating_add(weight);
-        return false;
+    } else {
+        term_weights.insert(term.to_owned(), weight);
     }
-    term_weights.insert(term.to_owned(), weight);
-    true
 }
 
 fn family_aliases(projection: &StoredPathWitnessProjection) -> &'static [&'static str] {

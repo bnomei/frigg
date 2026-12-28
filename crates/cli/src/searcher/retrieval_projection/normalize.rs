@@ -3,9 +3,11 @@
 //! Sorts, deduplicates, and bounds relation, anchor-sketch, and surface-term projections before
 //! they are persisted or loaded into the projection service cache.
 
+use std::cmp::Reverse;
+
 use rayon::prelude::*;
 
-use super::RETRIEVAL_PROJECTION_INPUT_MODE_SCIP;
+use super::{RETRIEVAL_PROJECTION_INPUT_MODE_SCIP, insert_bounded};
 use crate::storage::{
     PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection,
 };
@@ -55,28 +57,36 @@ pub(crate) fn normalize_path_relation_projection_records(rows: &mut Vec<PathRela
     *rows = bounded;
 }
 
-#[allow(clippy::ptr_arg)]
-pub(crate) fn normalize_path_surface_term_projection_records(
-    rows: &mut Vec<PathSurfaceTermProjection>,
+/// Sets the terms of a row from weights that belong together when their terms are equal.
+///
+/// All terms become exact terms, and the strongest ones keep their weight.
+pub(super) fn set_surface_terms(
+    row: &mut PathSurfaceTermProjection,
+    mut terms: Vec<(String, u16)>,
 ) {
-    rows.par_iter_mut().for_each(normalize_surface_terms);
-    rows.sort_by(|left, right| left.path.cmp(&right.path));
-}
-
-pub(super) fn normalize_surface_terms(row: &mut PathSurfaceTermProjection) {
-    let mut terms = std::mem::take(&mut row.term_weights)
+    terms.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+    terms.dedup_by(|(later, more), (first, weight)| {
+        let same = later == first;
+        if same {
+            *weight = weight.saturating_add(*more);
+        }
+        same
+    });
+    // The terms are sorted by name, so the first names win among those with the same weight.
+    let mut strongest = Vec::new();
+    for (index, (_, weight)) in terms.iter().enumerate() {
+        insert_bounded(
+            &mut strongest,
+            (Reverse(*weight), index),
+            MAX_SURFACE_TERMS_PER_PATH,
+        );
+    }
+    row.term_weights = strongest
         .into_iter()
-        .collect::<Vec<_>>();
-    // They are sorted by name, and this keeps the order of terms with the same weight.
-    terms.sort_by_key(|(_, weight)| std::cmp::Reverse(*weight));
-    terms.truncate(MAX_SURFACE_TERMS_PER_PATH);
-    row.term_weights = terms.into_iter().collect();
-    row.exact_terms.sort();
-    row.exact_terms.dedup();
-    row.exact_terms
-        .retain(|term| row.term_weights.contains_key(term) || !term.is_empty());
-    // Every symbol of the file added its terms, so most of the room is not used any more. The rows
-    // of thousands of files stay in memory.
+        .map(|(Reverse(weight), index)| (terms[index].0.clone(), weight))
+        .collect();
+    row.exact_terms = terms.into_iter().map(|(term, _)| term).collect();
+    // The rows of thousands of files stay in memory.
     row.exact_terms.shrink_to_fit();
 }
 
@@ -187,13 +197,18 @@ mod tests {
 
     #[test]
     fn a_path_keeps_its_strongest_surface_terms_and_the_first_names_among_equals() {
-        let weights = (0..60).map(|number| (format!("term{number:02}"), 1 + number % 3));
+        // Every term comes twice, so its weight is a sum.
+        let name = |number: u16| format!("term{number:02}");
+        let weights = (0..60).map(|number| (name(number), 1 + number % 3));
+        let more = (0..60).rev().map(|number| (name(number), 1));
         let mut row = PathSurfaceTermProjection {
             path: "src/main.rs".to_owned(),
-            term_weights: weights.collect(),
+            term_weights: Default::default(),
             exact_terms: Vec::new(),
         };
-        normalize_surface_terms(&mut row);
+        set_surface_terms(&mut row, weights.chain(more).collect());
+        assert!(row.exact_terms.iter().cloned().eq((0..60).map(name)));
+        assert_eq!(row.term_weights["term02"], 4);
         let strongest = (0..60).filter(|number| number % 3 == 2);
         let next = (0..60).filter(|number| number % 3 == 1).take(4);
         let expected = strongest

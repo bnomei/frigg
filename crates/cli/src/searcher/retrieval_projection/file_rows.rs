@@ -15,7 +15,7 @@ use super::builders::{
     build_path_anchor_sketch_projection_records_for_path,
     build_path_surface_term_projection_records,
 };
-use super::normalize::{normalize_anchor_sketches_of_one_file, normalize_surface_terms};
+use super::normalize::normalize_anchor_sketches_of_one_file;
 
 /// What an index run would store about the content of one file, relations to other files aside.
 #[derive(Debug)]
@@ -103,7 +103,6 @@ pub(crate) fn read_file_rows(
         ));
     }
     anchors.extend_from_slice(scip_anchors);
-    normalize_surface_terms(&mut surface_terms);
     normalize_anchor_sketches_of_one_file(&mut anchors);
     Some(FileRows {
         surface_terms,

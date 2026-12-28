@@ -21,7 +21,6 @@ use super::{
     build_path_anchor_sketch_projection_records, build_path_relation_projection_records,
     build_path_surface_term_projection_records, build_subtree_coverage_projection_records,
     normalize_path_anchor_sketch_projection_records, normalize_path_relation_projection_records,
-    normalize_path_surface_term_projection_records,
 };
 
 #[derive(Default)]
@@ -125,7 +124,6 @@ pub(crate) fn build_retrieval_projection_bundle(
     );
 
     normalize_path_relation_projection_records(&mut path_relations);
-    normalize_path_surface_term_projection_records(&mut path_surface_terms);
     normalize_path_anchor_sketch_projection_records(&mut path_anchor_sketches);
 
     let bundle = RetrievalProjectionBundle {
