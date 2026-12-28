@@ -28,7 +28,9 @@ use super::super::path_witness_projection::{
     GenericWitnessSurfaceFamily, StoredPathFacts, StoredPathWitnessProjection,
     generic_surface_families_from_bits, generic_surface_family_from_name,
 };
-use super::super::path_witness_search::{PathWitnessCandidate, PathWitnessScores};
+use super::super::path_witness_search::{
+    PathWitnessCandidate, PathWitnessProvenance, PathWitnessScores,
+};
 use super::super::retrieval_projection::PATH_RELATION_PROJECTION_HEURISTIC_VERSION;
 use super::super::surfaces::coverage_subtree_root;
 use super::super::types::{HybridPathWitnessProjectionCacheKey, RepositoryCandidateUniverse};
@@ -249,25 +251,22 @@ impl ProjectionStoreService {
                 }
             })
             .collect();
+        let (overlay_boosts, relations) =
+            self.overlay_boosts_for_repository(repository, base_repository, intent, query_context);
         PathWitnessScores {
             base,
-            overlay_boosts: self.overlay_boosts_for_repository(
-                repository,
-                base_repository,
-                intent,
-                query_context,
-            ),
+            overlay_boosts,
+            relations,
         }
     }
 
-    pub(in crate::searcher) fn projected_path_witness_candidates_for_repository(
+    pub(in crate::searcher) fn projected_path_witness_candidates_for_repository<'a>(
         &self,
-        repository: &RepositoryCandidateUniverse,
+        repository: &'a RepositoryCandidateUniverse,
         base_repository: &RepositoryCandidateUniverse,
-        base_scores: &[Option<f32>],
-        mut overlay_boosts: BTreeMap<String, PathOverlayBoost>,
+        scores: &'a PathWitnessScores,
         query_context: &HybridPathWitnessQueryContext,
-    ) -> Option<Vec<PathWitnessCandidate>> {
+    ) -> Option<Vec<PathWitnessCandidate<'a>>> {
         let mut surface_terms_by_path = None;
         if let Some(snapshot_id) = base_repository.snapshot_id.as_deref() {
             let projections = self.load_read_only_path_witness_projections_for_repository(
@@ -290,16 +289,18 @@ impl ProjectionStoreService {
         }
 
         let mut scored = Vec::new();
-        for (candidate, base_score) in repository.candidates.iter().zip(base_scores) {
-            let (surface_term_bonus, mut surface_term_provenance_ids) = path_surface_term_bonus(
+        for ((candidate, base_score), overlay_boost) in repository
+            .candidates
+            .iter()
+            .zip(&scores.base)
+            .zip(&scores.overlay_boosts)
+        {
+            let (surface_term_bonus, exact_surface_term) = path_surface_term_bonus(
                 surface_terms_by_path
                     .as_ref()
                     .and_then(|surface_terms| surface_terms.get(&candidate.relative_path)),
                 query_context,
             );
-            let overlay_boost = overlay_boosts
-                .remove(&candidate.relative_path)
-                .unwrap_or_default();
             let Some(score) = base_score
                 .map(|score| score + surface_term_bonus + overlay_boost.bonus_score())
                 .or_else(|| {
@@ -309,27 +310,43 @@ impl ProjectionStoreService {
             else {
                 continue;
             };
-            surface_term_provenance_ids.extend(overlay_boost.provenance_ids);
             scored.push(PathWitnessCandidate {
                 score,
-                repository_id: repository.repository_id.clone(),
-                rel_path: candidate.relative_path.clone(),
-                path: candidate.absolute_path.clone(),
-                witness_provenance_ids: surface_term_provenance_ids,
+                repository_id: &repository.repository_id,
+                rel_path: &candidate.relative_path,
+                path: &candidate.absolute_path,
+                provenance: PathWitnessProvenance {
+                    surface_term: surface_term_bonus > 0.0,
+                    exact_surface_term,
+                    overlay: Some((overlay_boost, &scores.relations)),
+                },
             });
         }
 
         Some(scored)
     }
 
+    /// The boost of each candidate in candidate order, and the relations that some come from.
     fn overlay_boosts_for_repository(
         &self,
         repository: &RepositoryCandidateUniverse,
         base_repository: &RepositoryCandidateUniverse,
         intent: &HybridRankingIntent,
         query_context: &HybridPathWitnessQueryContext,
-    ) -> BTreeMap<String, PathOverlayBoost> {
-        let mut overlay_boosts_by_path = BTreeMap::<String, PathOverlayBoost>::new();
+    ) -> (Vec<PathOverlayBoost>, Arc<Vec<PathRelationProjection>>) {
+        let positions = repository
+            .candidates
+            .iter()
+            .enumerate()
+            .map(|(position, candidate)| (candidate.relative_path.as_str(), position))
+            .collect::<HashMap<_, _>>();
+        let mut overlay_boosts = vec![PathOverlayBoost::default(); repository.candidates.len()];
+        let mut add_boost = |path: &str, boost: PathOverlayBoost| {
+            if let Some(&position) = positions.get(path) {
+                overlay_boosts[position].merge(boost);
+            }
+        };
+        let mut relations = Arc::default();
         // The relations below touch most files.
         base_repository.changed_files.read_all();
 
@@ -342,7 +359,7 @@ impl ProjectionStoreService {
                 intent,
                 query_context,
             ) {
-                merge_path_overlay_boost(&mut overlay_boosts_by_path, path, boost);
+                add_boost(&path, boost);
             }
         }
 
@@ -358,8 +375,9 @@ impl ProjectionStoreService {
                         intent,
                         query_context,
                     ) {
-                        merge_path_overlay_boost(&mut overlay_boosts_by_path, path, boost);
+                        add_boost(path, boost);
                     }
+                    relations = path_relations;
                     true
                 }
                 _ => false,
@@ -377,7 +395,7 @@ impl ProjectionStoreService {
                     intent,
                     query_context,
                 ) {
-                    merge_path_overlay_boost(&mut overlay_boosts_by_path, path, boost);
+                    add_boost(&path, boost);
                 }
             }
         } else {
@@ -388,7 +406,7 @@ impl ProjectionStoreService {
                 intent,
                 query_context,
             ) {
-                merge_path_overlay_boost(&mut overlay_boosts_by_path, path, boost);
+                add_boost(&path, boost);
             }
         }
 
@@ -397,7 +415,7 @@ impl ProjectionStoreService {
             || intent.wants_ci_workflow_witnesses
             || intent.wants_scripts_ops_witnesses;
         if !wants_entrypoint_overlay {
-            return overlay_boosts_by_path;
+            return (overlay_boosts, relations);
         }
 
         let mut stored_projection_paths = BTreeSet::<String>::new();
@@ -413,11 +431,7 @@ impl ProjectionStoreService {
                 if let Some(boost) =
                     entrypoint_surface_overlay_boost(projection, intent, query_context)
                 {
-                    merge_path_overlay_boost(
-                        &mut overlay_boosts_by_path,
-                        projection.path.clone(),
-                        boost,
-                    );
+                    add_boost(&projection.path, boost);
                 }
             }
         }
@@ -431,15 +445,11 @@ impl ProjectionStoreService {
                 && let Some(boost) =
                     entrypoint_surface_overlay_boost(&projection, intent, query_context)
             {
-                merge_path_overlay_boost(
-                    &mut overlay_boosts_by_path,
-                    candidate.relative_path.clone(),
-                    boost,
-                );
+                add_boost(&candidate.relative_path, boost);
             }
         }
 
-        overlay_boosts_by_path
+        (overlay_boosts, relations)
     }
 
     /// Coverage hints of the found files, keyed by repository id and path. A repository can hold
@@ -566,14 +576,6 @@ impl ProjectedGraphRelations {
     }
 }
 
-fn merge_path_overlay_boost(
-    boosts_by_path: &mut BTreeMap<String, PathOverlayBoost>,
-    path: String,
-    boost: PathOverlayBoost,
-) {
-    boosts_by_path.entry(path).or_default().merge(boost);
-}
-
 fn build_projected_graph_adjacency_index(
     relations: &[PathRelationProjection],
 ) -> BTreeMap<String, Vec<ProjectedGraphAdjacentRelation>> {
@@ -620,12 +622,13 @@ fn projected_graph_relation_order_key(relation: &PathRelationProjection) -> (usi
     )
 }
 
+/// The bonus of a file for its surface terms, and whether one of them is an exact query term.
 fn path_surface_term_bonus(
     projection: Option<&PathSurfaceTermProjection>,
     query_context: &HybridPathWitnessQueryContext,
-) -> (f32, Vec<String>) {
+) -> (f32, bool) {
     let Some(projection) = projection else {
-        return (0.0, Vec::new());
+        return (0.0, false);
     };
     let weighted_overlap = query_context
         .query_overlap_terms
@@ -641,18 +644,7 @@ fn path_surface_term_bonus(
             .any(|candidate| candidate == term)
     });
     let bonus = weighted_overlap as f32 * 0.01 + if exact_term_match { 0.08 } else { 0.0 };
-    if bonus == 0.0 {
-        return (0.0, Vec::new());
-    }
-
-    let mut provenance_ids = vec![format!("projection:path_surface_term:{}", projection.path)];
-    if exact_term_match {
-        provenance_ids.push(format!(
-            "projection:path_surface_term:exact:{}",
-            projection.path
-        ));
-    }
-    (bonus, provenance_ids)
+    (bonus, exact_term_match)
 }
 
 fn coverage_row_relevant_relation_kind(relation_kind: &str) -> bool {

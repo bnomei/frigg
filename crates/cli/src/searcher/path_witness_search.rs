@@ -5,10 +5,11 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::domain::{FriggResult, model::TextMatch};
+use crate::storage::PathRelationProjection;
 
 use super::intent::HybridRankingIntent;
 use super::lexical_channel::{HybridPathWitnessQueryContext, best_path_witness_anchor_in_file};
@@ -25,12 +26,40 @@ use super::{
 };
 
 #[derive(Debug)]
-pub(super) struct PathWitnessCandidate {
+pub(super) struct PathWitnessCandidate<'a> {
     pub(super) score: f32,
-    pub(super) repository_id: String,
-    pub(super) rel_path: String,
-    pub(super) path: PathBuf,
-    pub(super) witness_provenance_ids: Vec<String>,
+    pub(super) repository_id: &'a str,
+    pub(super) rel_path: &'a str,
+    pub(super) path: &'a Path,
+    pub(super) provenance: PathWitnessProvenance<'a>,
+}
+
+/// What lifts a candidate. Most files are candidates and few reach the answer, so the ids are
+/// spelled out only for those.
+#[derive(Debug, Default)]
+pub(super) struct PathWitnessProvenance<'a> {
+    pub(super) surface_term: bool,
+    pub(super) exact_surface_term: bool,
+    pub(super) overlay: Option<(&'a PathOverlayBoost, &'a [PathRelationProjection])>,
+}
+
+impl PathWitnessCandidate<'_> {
+    pub(super) fn witness_provenance_ids(&self) -> Vec<String> {
+        let mut ids = Vec::new();
+        if self.provenance.surface_term {
+            ids.push(format!("projection:path_surface_term:{}", self.rel_path));
+        }
+        if self.provenance.exact_surface_term {
+            ids.push(format!(
+                "projection:path_surface_term:exact:{}",
+                self.rel_path
+            ));
+        }
+        if let Some((boost, relations)) = self.provenance.overlay {
+            ids.extend(boost.provenance_ids(relations));
+        }
+        ids
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -52,7 +81,10 @@ pub(super) struct PathWitnessInputs {
 pub(super) struct PathWitnessScores {
     /// Recall score of each candidate before boosts, in candidate order.
     pub(super) base: Vec<Option<f32>>,
-    pub(super) overlay_boosts: BTreeMap<String, PathOverlayBoost>,
+    /// Boost of each candidate, in candidate order.
+    pub(super) overlay_boosts: Vec<PathOverlayBoost>,
+    /// The relations that some of the boosts come from.
+    pub(super) relations: Arc<Vec<PathRelationProjection>>,
 }
 
 impl TextSearcher {
@@ -134,20 +166,19 @@ impl TextSearcher {
         let base_repositories = candidate_universe
             .repositories
             .iter()
-            .map(|repository| (repository.repository_id.clone(), repository))
+            .map(|repository| (repository.repository_id.as_str(), repository))
             .collect::<BTreeMap<_, _>>();
         for ((base_repository, repository), scores) in candidate_universe
             .repositories
             .iter()
             .zip(&inputs.universe.repositories)
-            .zip(inputs.scores)
+            .zip(&inputs.scores)
         {
             let repository_candidates = self
                 .projected_path_witness_candidates_for_repository(
                     repository,
                     base_repository,
-                    &scores.base,
-                    scores.overlay_boosts,
+                    scores,
                     &query_context,
                 )
                 .unwrap_or_else(|| {
@@ -158,10 +189,10 @@ impl TextSearcher {
                         .filter_map(|(candidate, score)| {
                             Some(PathWitnessCandidate {
                                 score: (*score)?,
-                                repository_id: repository.repository_id.clone(),
-                                rel_path: candidate.relative_path.clone(),
-                                path: candidate.absolute_path.clone(),
-                                witness_provenance_ids: Vec::new(),
+                                repository_id: &repository.repository_id,
+                                rel_path: &candidate.relative_path,
+                                path: &candidate.absolute_path,
+                                provenance: PathWitnessProvenance::default(),
                             })
                         })
                         .collect::<Vec<_>>()
@@ -176,22 +207,23 @@ impl TextSearcher {
             .into_iter()
             .take(materialized_limit)
         {
+            let witness_provenance_ids = candidate.witness_provenance_ids();
             let PathWitnessCandidate {
                 score,
                 repository_id,
                 rel_path,
                 path,
-                witness_provenance_ids,
+                ..
             } = candidate;
             let projected_anchor = anchors_by_repository
-                .entry(repository_id.clone())
-                .or_insert_with_key(|repository_id| {
+                .entry(repository_id)
+                .or_insert_with(|| {
                     let repository = base_repositories.get(repository_id)?;
                     self.projection_store_service.anchors_by_path(repository)
                 })
                 .as_ref()
                 .and_then(|anchors| {
-                    let anchors = anchors.get(&rel_path)?;
+                    let anchors = anchors.get(rel_path)?;
                     ProjectionStoreService::best_path_witness_anchor(anchors, &query_context)
                 });
             let projected_needs_build_anchor_upgrade =
@@ -202,7 +234,7 @@ impl TextSearcher {
                 });
             let file_anchor = if projected_anchor.is_none() || projected_needs_build_anchor_upgrade
             {
-                best_path_witness_anchor_in_file(&rel_path, &path, &query_context)
+                best_path_witness_anchor_in_file(rel_path, path, &query_context)
             } else {
                 None
             };
@@ -215,12 +247,12 @@ impl TextSearcher {
                 .cloned()
                 .or(projected_anchor)
                 .or(file_anchor)
-                .unwrap_or_else(|| (1, rel_path.clone()));
+                .unwrap_or_else(|| (1, rel_path.to_owned()));
             matches.push(TextMatch {
                 match_id: None,
                 target_ref: None,
-                repository_id,
-                path: rel_path,
+                repository_id: repository_id.to_owned(),
+                path: rel_path.to_owned(),
                 line,
                 column: 1,
                 excerpt: excerpt.into(),
@@ -240,20 +272,18 @@ impl TextSearcher {
         })
     }
 
-    pub(super) fn projected_path_witness_candidates_for_repository(
+    pub(super) fn projected_path_witness_candidates_for_repository<'a>(
         &self,
-        repository: &RepositoryCandidateUniverse,
+        repository: &'a RepositoryCandidateUniverse,
         base_repository: &RepositoryCandidateUniverse,
-        base_scores: &[Option<f32>],
-        overlay_boosts: BTreeMap<String, PathOverlayBoost>,
+        scores: &'a PathWitnessScores,
         query_context: &HybridPathWitnessQueryContext,
-    ) -> Option<Vec<PathWitnessCandidate>> {
+    ) -> Option<Vec<PathWitnessCandidate<'a>>> {
         self.projection_store_service
             .projected_path_witness_candidates_for_repository(
                 repository,
                 base_repository,
-                base_scores,
-                overlay_boosts,
+                scores,
                 query_context,
             )
     }
@@ -270,13 +300,15 @@ impl TextSearcher {
         for (repository, scores) in inputs.universe.repositories.iter().zip(&inputs.scores) {
             let mut scored = Vec::new();
             let mut overlay_scored = Vec::new();
-            for (candidate, base_score) in repository.candidates.iter().zip(&scores.base) {
+            for ((candidate, base_score), overlay_boost) in repository
+                .candidates
+                .iter()
+                .zip(&scores.base)
+                .zip(&scores.overlay_boosts)
+            {
                 // SCIP relations score files, but they do not choose which files are searched. A seed
                 // file without a query term in its path is not searched, so they could hide a file.
-                let boost_millis = scores
-                    .overlay_boosts
-                    .get(&candidate.relative_path)
-                    .map_or(0, PathOverlayBoost::bonus_millis_without_scip);
+                let boost_millis = overlay_boost.bonus_millis_without_scip();
                 let boost_score = boost_millis as f32 / 1000.0;
                 let has_overlay = boost_millis > 0;
                 let Some(score) = base_score
@@ -394,15 +426,15 @@ fn path_witness_score_hint_millis(score: f32) -> u32 {
 }
 
 pub(super) fn path_witness_candidate_order(
-    left: &PathWitnessCandidate,
-    right: &PathWitnessCandidate,
+    left: &PathWitnessCandidate<'_>,
+    right: &PathWitnessCandidate<'_>,
 ) -> Ordering {
     right
         .score
         .total_cmp(&left.score)
-        .then_with(|| left.repository_id.cmp(&right.repository_id))
-        .then_with(|| left.rel_path.cmp(&right.rel_path))
-        .then_with(|| left.path.cmp(&right.path))
+        .then_with(|| left.repository_id.cmp(right.repository_id))
+        .then_with(|| left.rel_path.cmp(right.rel_path))
+        .then_with(|| left.path.cmp(right.path))
 }
 
 /// The best `limit` candidates, best first. Selecting once costs one pass over the candidates, while

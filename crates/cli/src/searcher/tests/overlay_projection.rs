@@ -1,6 +1,8 @@
 //! Regression tests for path-witness overlay projection seeding, family bits, and test-subject heuristic versioning.
 
-use super::super::path_witness_search::{PathWitnessCandidate, path_witness_candidate_order};
+use super::super::path_witness_search::{
+    PathWitnessCandidate, PathWitnessProvenance, path_witness_candidate_order,
+};
 use super::*;
 use crate::searcher::RepositoryCandidateUniverse;
 use crate::searcher::TEST_SUBJECT_PROJECTION_HEURISTIC_VERSION;
@@ -56,10 +58,10 @@ fn full_sorted_path_witness_paths(
                 hybrid_path_witness_recall_score(&candidate.relative_path, intent, query_context)?;
             Some(PathWitnessCandidate {
                 score,
-                repository_id: repository.repository_id.clone(),
-                rel_path: candidate.relative_path.clone(),
-                path: candidate.absolute_path.clone(),
-                witness_provenance_ids: Vec::new(),
+                repository_id: &repository.repository_id,
+                rel_path: &candidate.relative_path,
+                path: &candidate.absolute_path,
+                provenance: PathWitnessProvenance::default(),
             })
         })
         .collect::<Vec<_>>();
@@ -67,7 +69,7 @@ fn full_sorted_path_witness_paths(
     candidates
         .into_iter()
         .take(limit)
-        .map(|candidate| candidate.rel_path)
+        .map(|candidate| candidate.rel_path.to_owned())
         .collect()
 }
 
@@ -528,8 +530,7 @@ fn projected_path_witness_candidates_treat_partial_test_subject_rows_as_read_onl
         .projected_path_witness_candidates_for_repository(
             repository,
             repository,
-            &scores.base,
-            scores.overlay_boosts,
+            &scores,
             &query_context,
         )
         .expect("projected path witness candidates should load");
@@ -540,7 +541,7 @@ fn projected_path_witness_candidates_treat_partial_test_subject_rows_as_read_onl
         .expect("test companion should be present");
     assert!(
         test_candidate
-            .witness_provenance_ids
+            .witness_provenance_ids()
             .iter()
             .any(|id| id.starts_with("overlay:test_subject:test:")),
         "test companion should still receive test-subject overlay provenance from live fallback"
@@ -680,8 +681,7 @@ fn projected_path_witness_candidates_apply_test_subject_overlay_boosts() -> Frig
         .projected_path_witness_candidates_for_repository(
             repository,
             repository,
-            &scores.base,
-            scores.overlay_boosts,
+            &scores,
             &query_context,
         )
         .expect("projected path witness candidates should load");
@@ -703,7 +703,7 @@ fn projected_path_witness_candidates_apply_test_subject_overlay_boosts() -> Frig
     );
     assert!(
         test_candidate
-            .witness_provenance_ids
+            .witness_provenance_ids()
             .iter()
             .any(|id| id.starts_with("overlay:test_subject:test:")),
         "test companion should carry test-subject overlay provenance"
@@ -715,7 +715,7 @@ fn projected_path_witness_candidates_apply_test_subject_overlay_boosts() -> Frig
         .expect("runtime subject should be present");
     assert!(
         subject_candidate
-            .witness_provenance_ids
+            .witness_provenance_ids()
             .iter()
             .any(|id| id.starts_with("overlay:test_subject:subject:")),
         "runtime subject should carry reverse test-subject overlay provenance"
@@ -774,8 +774,7 @@ fn projected_path_witness_candidates_apply_entrypoint_surface_overlay_boosts() -
         .projected_path_witness_candidates_for_repository(
             repository,
             repository,
-            &scores.base,
-            scores.overlay_boosts,
+            &scores,
             &query_context,
         )
         .expect("projected path witness candidates should load");
@@ -797,7 +796,7 @@ fn projected_path_witness_candidates_apply_entrypoint_surface_overlay_boosts() -
     );
     assert!(
         cargo_candidate
-            .witness_provenance_ids
+            .witness_provenance_ids()
             .iter()
             .any(|id| id.starts_with("overlay:entrypoint_surface:config:")),
         "runtime config artifact should carry entrypoint-surface overlay provenance"
@@ -944,8 +943,7 @@ fn projected_path_witness_candidates_apply_relation_overlay_boosts_from_snapshot
         .projected_path_witness_candidates_for_repository(
             repository,
             repository,
-            &scores.base,
-            scores.overlay_boosts,
+            &scores,
             &query_context,
         )
         .expect("projected path witness candidates should load");
@@ -960,7 +958,7 @@ fn projected_path_witness_candidates_apply_relation_overlay_boosts_from_snapshot
     );
     assert!(
         package_candidate
-            .witness_provenance_ids
+            .witness_provenance_ids()
             .iter()
             .any(|id| id.starts_with("overlay:path_relation:entrypoint_package:dst:")),
         "package surface should carry relation-overlay provenance"
