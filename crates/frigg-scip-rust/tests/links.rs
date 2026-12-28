@@ -381,6 +381,25 @@ fn lifetimes_labels_and_underscores_are_not_open() {
 }
 
 #[test]
+fn an_attempt_to_find_a_method_leaves_nothing_behind() {
+    // Which integer the `2` is stays open, so every look at `length` asks again with new variables.
+    // The pattern does not tell whether `list` is a reference, so both are tried.
+    let found = links(&[(
+        "src/lib.rs",
+        "use std::ops::Mul;
+        struct Meter; struct Of<T>(T); struct Held<T> { list: Of<T> }
+        impl Mul<Meter> for u32 { type Output = Meter; }
+        impl Mul<Meter> for u64 { type Output = Meter; }
+        impl<T> Of<T> { fn go(&self) {} }
+        fn run() {
+            let length = 2 * Meter;
+            match outside::get() { Held { list } => { list.<<go>>(); list.<<go>>(); } }
+        }\n",
+    )]);
+    assert_eq!(found, ["lib/impl#[`Of<T>`]go()."; 2]);
+}
+
+#[test]
 fn a_type_that_is_not_known_proves_nothing() {
     let found = links_of(
         "trait P { fn p(&self) {} } impl P for Vec<A> { fn p(&self) {} } impl P for [B] { fn p(&self) {} }\n\

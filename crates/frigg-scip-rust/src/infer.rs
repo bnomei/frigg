@@ -1449,6 +1449,11 @@ impl<'v, 'p> Infer<'v, 'p> {
         if self.has_free(receiver) {
             self.settle();
         }
+        self.find_settled_method(receiver, name, scope)
+    }
+
+    /// Like [`Self::find_method`], but for an attempt that can be undone.
+    fn find_settled_method(&mut self, receiver: &Ty, name: Name, scope: ModuleId) -> Lookup {
         // What is not inferred by now could be inferred by Rust, and be another type than the one
         // that a method asks for.
         let mut trusted = Vec::new();
@@ -1482,20 +1487,21 @@ impl<'v, 'p> Infer<'v, 'p> {
         name: Name,
         scope: ModuleId,
     ) -> Lookup {
-        // Undoing does not bring back facts that were used in between.
+        // Settling replaces facts by new ones. Undoing would not bring back the old ones, and would
+        // remove the variables that the new ones are about. So it is done before the attempts.
         self.settle();
         let mut others = Vec::new();
         for is_mutable in [false, true] {
             let mark = self.mark();
             let receiver = Ty::Ref(is_mutable, behind.clone().into());
-            let found = self.find_method(&receiver, name, scope);
+            let found = self.find_settled_method(&receiver, name, scope);
             if let Lookup::Found(found) = &found {
                 let arguments = found.arguments.iter().map(|ty| self.resolve(ty));
                 others.push((found.item, found.target, arguments.collect::<Vec<_>>()));
             }
             self.undo(mark);
         }
-        let found = self.find_method(behind, name, scope);
+        let found = self.find_settled_method(behind, name, scope);
         let Lookup::Found(mut found) = found else {
             return Lookup::Open;
         };
