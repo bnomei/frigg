@@ -7,6 +7,7 @@ wrong in two ways: an answer never comes, or it depends on who else asks.
 import collections
 import concurrent.futures
 import itertools
+import json
 import pathlib
 import threading
 import time
@@ -20,6 +21,8 @@ QUESTIONS_PER_SESSION = 4
 # Files edited, files added and files deleted. The last one is like a branch switch.
 CHANGES = ((20, 0, 0), (20, 5, 5), (200, 20, 20))
 EDIT_PAUSE_S = 0.05
+# Languages that Frigg resolves itself.
+OWN_GENERATORS = ["rust", "lua", "goose"]
 
 
 def change_files(root: pathlib.Path, sources: dict[str, str], number: int) -> dict:
@@ -94,18 +97,45 @@ def ask_together(sessions, lists, replacements, limit: float, meanwhile=None) ->
     return [answer for one in running for answer in one.result()]
 
 
+def finish_generators(session) -> None:
+    """Wait until Frigg has written its own precise index."""
+    while session.call("workspace", {})[0].get("precise_hint"):
+        time.sleep(0.05)
+
+
+def ask_alone(binary, root, env, asked: list[dict], limit: float) -> tuple[list, list[dict]]:
+    """Return what to call the repository, and the answers that a single session can get.
+
+    After an edit Frigg writes its own precise index again in the background. Until that is done, it
+    navigates without the index, so both answers are right.
+    """
+    config = root / ".frigg" / "precise.json"
+    answers = []
+    for generators in ("off", "on"):
+        if generators == "off":
+            config.write_text(json.dumps({"precise": {"disabled_generators": OWN_GENERATORS}}))
+        try:
+            with client.StdioServer(binary, root, env) as alone:
+                names = golden.repository_replacements(alone, root)
+                if generators == "on":
+                    # The first navigation question starts the generator.
+                    for query in asked:
+                        golden.ask(alone, query, names, limit)
+                    finish_generators(alone)
+                answers.append({q["id"]: golden.ask(alone, q, names, limit)[0] for q in asked})
+        finally:
+            config.unlink(missing_ok=True)
+    return names, answers
+
+
 def one_round(number, repeats, binary, root, env, sources, queries, sessions, limit, found) -> None:
     """Change files, ask one session of a new server, then ask all sessions the same."""
+    finish_generators(sessions[0])
     edited = change_files(root, sources, number)
     lists = questions(queries, number)
     count = itertools.count()
     write(edited, next(count))
-    with client.StdioServer(binary, root, env) as alone:
-        names = golden.repository_replacements(alone, root)
-        expected = {
-            query["id"]: golden.ask(alone, query, names, limit)[0]
-            for query in itertools.chain(*lists)
-        }
+    names, expected = ask_alone(binary, root, env, list(itertools.chain(*lists)), limit)
     different = set()
     for repeat in range(repeats):
         write(edited, next(count))
@@ -114,7 +144,13 @@ def one_round(number, repeats, binary, root, env, sources, queries, sessions, li
             sessions, [[asked[turn]] for asked in lists], names, limit
         ):
             found["seconds"].append(seconds)
-            rows = [d for d in golden.diff(expected[query["id"]], pages) if not d["diagnostic"]]
+            rows = min(
+                (
+                    [d for d in golden.diff(answers[query["id"]], pages) if not d["diagnostic"]]
+                    for answers in expected
+                ),
+                key=len,
+            )
             if rows and query["id"] not in different:
                 different.add(query["id"])
                 found["problems"].append((number, query["id"], rows))
