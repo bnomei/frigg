@@ -505,7 +505,7 @@ def diff(old, new, where: str = "", diagnostic: bool = False) -> list[dict]:
                 found += _absent("missing", old[key], place, hidden)
             elif key not in old:
                 found += _absent("added", new[key], place, hidden)
-            else:
+            elif key != "excerpt" or not _is_cut(old[key], new[key], new.get("column")):
                 found += diff(old[key], new[key], place, hidden)
         return found
     if isinstance(old, list) and isinstance(new, list):
@@ -522,8 +522,6 @@ def diff(old, new, where: str = "", diagnostic: bool = False) -> list[dict]:
                 found += diff(old[index], new[index], place, diagnostic)
         return found
     if isinstance(old, str) and isinstance(new, str):
-        if where.endswith(".excerpt") and _is_cut(old, new):
-            return []
         # Start long strings shortly before the first difference, or it could be cut off.
         same = next((i for i, (a, b) in enumerate(zip(old, new)) if a != b), min(len(old), len(new)))
         old, new = old[max(0, same - 40) :], new[max(0, same - 40) :]
@@ -577,14 +575,27 @@ def _without(value, chunks: set[str]):
     return value
 
 
-def _is_cut(old: str, new: str) -> bool:
-    """Tell whether an excerpt differs only because a newer Frigg cuts lines above 500 bytes."""
+def _is_cut(old, new, column) -> bool:
+    """Tell whether a row differs only because a newer Frigg cuts lines above 500 bytes.
+
+    The part it shows must hold the match, which starts at the byte `column`. Context lines keep
+    their start, and a row does not say which of its lines is the one with the match.
+    """
+    if not (isinstance(old, str) and isinstance(new, str) and isinstance(column, int)):
+        return False
     before, after = old.split("\n"), new.split("\n")
 
     def shows(line: str, cut: str) -> bool:
-        kept = cut.removeprefix("…").removesuffix("…")
+        whole, kept = line.encode(), cut.removeprefix("…").removesuffix("…").encode()
         # Up to three bytes are missing when the limit is inside a character.
-        return cut != kept and kept in line and 497 <= len(kept.encode()) <= 500
+        if len(whole) <= 500 or not 497 <= len(kept) <= 500:
+            return False
+        start = 0
+        if cut.startswith("…"):
+            start = whole.find(kept, max(1, column - len(kept)))
+        end = start + len(kept)
+        holds_match = start < column <= end or len(before) > 1 and start == 0
+        return holds_match and whole[start:end] == kept and cut.endswith("…") == (end < len(whole))
 
     return len(before) == len(after) and all(a == b or shows(a, b) for a, b in zip(before, after))
 

@@ -63,7 +63,8 @@ digest that `compare` prints above it instead. An answer passes only when it dif
 way. Add an entry only when the owner of the change confirms it.
 
 Since `94119eb`, search rows show at most 500 bytes of a line. A row that shows such a part of the
-line in an older recording counts as equal.
+line in an older recording counts as equal when the part holds the match. In a row with context
+lines, a line may show its start instead, because the row does not say which line has the match.
 
 After the totals, the comparison lists hybrid answers that return fewer files although the old answer
 had filled its limit. It lists them even when the change is in `accepted.json`.
