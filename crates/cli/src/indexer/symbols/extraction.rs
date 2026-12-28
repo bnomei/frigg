@@ -194,9 +194,24 @@ fn collect_symbols_from_tree(
     tree: &Tree,
     symbols: &mut Vec<SymbolDefinition>,
 ) {
+    let mut push = |kind, name: String, span: SourceSpan| {
+        symbols.push(SymbolDefinition {
+            // The caller sets it from the path in the repository.
+            stable_id: String::new(),
+            language,
+            kind,
+            name,
+            path: path.to_path_buf(),
+            line: span.start_line,
+            span,
+        });
+    };
     if language == SymbolLanguage::Blood {
         for (kind, name, span) in blood_declarations(source, tree.root_node()) {
-            push_symbol_definition(symbols, language, kind, path, &name, span);
+            let name = name.trim();
+            if !name.is_empty() {
+                push(kind, name.to_owned(), span);
+            }
         }
         return;
     }
@@ -215,17 +230,7 @@ fn collect_symbols_from_tree(
     }
     for node in tree.root_node().descendants() {
         if let Some((kind, name)) = symbol_from_node(language, source, node) {
-            let span = source_span(node);
-            symbols.push(SymbolDefinition {
-                // The caller sets it from the path in the repository.
-                stable_id: String::new(),
-                language,
-                kind,
-                name,
-                path: path.to_path_buf(),
-                line: span.start_line,
-                span,
-            });
+            push(kind, name, source_span(node));
         }
     }
 }

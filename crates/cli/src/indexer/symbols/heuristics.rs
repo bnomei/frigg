@@ -3,6 +3,8 @@
 //! Resolves relation hints and token overlap into ranked heuristic references when SCIP coverage
 //! is sparse but tree-sitter symbols and graph edges are already available.
 
+use std::time::Instant;
+
 use super::*;
 
 /// Accumulates heuristic references for one target symbol from graph hints and lexical scans.
@@ -14,6 +16,7 @@ pub struct HeuristicReferenceResolver<'a> {
     by_location: BTreeMap<(PathBuf, usize, usize), HeuristicReference>,
     blood_target: Option<BloodReferenceTarget<'a>>,
     goose_references: Option<GooseReferences<'a>>,
+    deadline: Option<Instant>,
 }
 
 /// What decides whether a mention in Blood source can mean the target.
@@ -90,7 +93,14 @@ impl<'a> HeuristicReferenceResolver<'a> {
             by_location,
             blood_target: None,
             goose_references: None,
+            deadline: None,
         })
+    }
+
+    /// Lets [`Self::ingest_source`] stop at this time, also in the middle of a file.
+    pub(crate) fn stop_at(mut self, deadline: Instant) -> Self {
+        self.deadline = Some(deadline);
+        self
     }
 
     /// Keeps only mentions in Blood files whose written path can resolve to `full_name`.
@@ -153,6 +163,12 @@ impl<'a> HeuristicReferenceResolver<'a> {
             }
 
             for column in columns {
+                if self
+                    .deadline
+                    .is_some_and(|deadline| Instant::now() > deadline)
+                {
+                    return;
+                }
                 if path == self.target_symbol.path.as_path()
                     && line_number == self.target_symbol.line
                 {

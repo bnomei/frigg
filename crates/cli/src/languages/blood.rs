@@ -23,6 +23,14 @@ pub(crate) fn is_blood_path(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("blood"))
 }
 
+/// Longest name of a namespace or declaration, in bytes. Every name contains that of its namespace,
+/// so without a limit one long name can use up the memory. What has a longer name has no full name.
+const MAX_NAME_BYTES: usize = 256;
+/// How far in front of a mention its line and the type of its value are looked for, and how long
+/// a line can be that tells the type. Hand-written code stays far below both.
+const MAX_CONTEXT_BYTES: usize = 64 << 10;
+const MAX_LINE_BYTES: usize = 4 << 10;
+
 /// `package.blood` and `workspace.blood` hold package metadata, not program source.
 pub(crate) fn is_blood_manifest_path(path: &Path) -> bool {
     matches!(
@@ -158,27 +166,31 @@ pub(crate) fn blood_symbol_names(
     let mut lowercase_types = HashSet::new();
     for (index, namespace) in namespace_by_symbol(symbols, file_symbol_indices) {
         let symbol = &symbols[index];
-        if is_owner_kind(symbol.kind) && !starts_uppercase(&symbol.name) {
+        let is_short = symbol.name.len().max(namespace.len()) <= MAX_NAME_BYTES;
+        if is_short && is_owner_kind(symbol.kind) && !starts_uppercase(&symbol.name) {
             lowercase_types.insert((namespace, symbol.name.as_str()));
         }
     }
 
     let mut names = Vec::new();
-    let mut open_owners: Vec<(usize, String)> = Vec::new();
+    let mut open_owners: Vec<(usize, Option<String>)> = Vec::new();
     for (index, namespace) in namespace_by_symbol(symbols, file_symbol_indices) {
         let symbol = &symbols[index];
         // `Pair.new` belongs to the namespace around it. `std.text.split` is already complete,
         // unless its owner is a lowercase type of this file, as in `fn point.new`.
         let full_name = |written: &str| {
+            if written.len().max(namespace.len()) > MAX_NAME_BYTES {
+                return None;
+            }
             let is_complete = !starts_uppercase(written)
                 && written
                     .rsplit_once('.')
                     .is_some_and(|(owner, _)| !lowercase_types.contains(&(namespace, owner)));
-            if is_complete || namespace.is_empty() {
+            Some(if is_complete || namespace.is_empty() {
                 written.to_owned()
             } else {
                 format!("{namespace}.{written}")
-            }
+            })
         };
         while open_owners
             .last()
@@ -199,13 +211,16 @@ pub(crate) fn blood_symbol_names(
             continue;
         };
         let name = match open_owners.last() {
-            Some((_, owner)) => format!("{owner}.{written}"),
+            Some((_, owner)) => owner
+                .as_ref()
+                .filter(|owner| owner.len().max(written.len()) <= 2 * MAX_NAME_BYTES)
+                .map(|owner| format!("{owner}.{written}")),
             None => full_name(&written),
         };
         if is_owner_kind(symbol.kind) {
             open_owners.push((symbol.span.end_byte, name.clone()));
         }
-        names.push((index, name));
+        names.extend(name.map(|name| (index, name)));
     }
     names
 }
@@ -218,13 +233,16 @@ pub(crate) fn assign_blood_containers(
     full_names: &[Option<Box<str>>],
     container_by_index: &mut [Option<usize>],
 ) {
-    let mut owners: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut owners: HashMap<&str, usize> = HashMap::new();
+    let mut owners_in_file: HashMap<(&Path, &str), usize> = HashMap::new();
     for (index, symbol) in symbols.iter().enumerate() {
         if symbol.language == SymbolLanguage::Blood
             && is_owner_kind(symbol.kind)
             && let Some(name) = full_names[index].as_deref()
         {
-            owners.entry(name).or_default().push(index);
+            owners.entry(name).or_insert(index);
+            let in_file = (symbol.path.as_path(), name);
+            owners_in_file.entry(in_file).or_insert(index);
         }
     }
     for file_symbol_indices in symbols_by_relative_path.values() {
@@ -246,13 +264,9 @@ pub(crate) fn assign_blood_containers(
                 .and_then(|name| name.rsplit_once('.'))
                 .map(|(owner, _)| owner);
             container_by_index[index] = owner
-                .and_then(|owner| owners.get(owner))
-                .and_then(|candidates| {
-                    candidates
-                        .iter()
-                        .find(|candidate| symbols[**candidate].path == symbol.path)
-                        .or(candidates.first())
-                        .copied()
+                .and_then(|owner| {
+                    let in_file = owners_in_file.get(&(symbol.path.as_path(), owner));
+                    in_file.or_else(|| owners.get(owner)).copied()
                 })
                 .or(namespace_index);
         }
@@ -369,6 +383,8 @@ pub(crate) fn blood_path_finds(namespace: &str, written: &str, full_name: &str) 
 /// `None` means that no type is written, as for `let x = load()` or `load().total()`.
 pub(crate) fn blood_receiver_type(before: &str) -> Option<&str> {
     let receiver = before.trim_end().strip_suffix('.')?.trim_end();
+    let receiver =
+        &receiver[receiver.ceil_char_boundary(receiver.len().saturating_sub(MAX_CONTEXT_BYTES))..];
     let written = if receiver.ends_with('}') {
         literal_type(receiver)
     } else {
@@ -422,7 +438,7 @@ fn local_type<'a>(before: &'a str, name: &str) -> Option<&'a str> {
         return None;
     }
     for line in before.lines().rev() {
-        if line.trim_start().starts_with("//") {
+        if line.len() > MAX_LINE_BYTES || line.trim_start().starts_with("//") {
             continue;
         }
         for (start, _) in line.rmatch_indices(name) {
@@ -534,10 +550,13 @@ pub(crate) fn blood_mention_can_mean(
     is_namespace: impl Fn(&str) -> bool,
     stands_for_owner: impl Fn(&str) -> bool,
 ) -> bool {
-    let line_start = source[..offset]
+    let near_start = source.ceil_char_boundary(offset.saturating_sub(MAX_LINE_BYTES));
+    let near_end = source.floor_char_boundary(offset + target.name.len() + MAX_LINE_BYTES);
+    let line_start = source[near_start..offset]
         .rfind('\n')
-        .map_or(0, |newline| newline + 1);
-    let line = source[line_start..].lines().next().unwrap_or_default();
+        .map_or(near_start, |newline| near_start + newline + 1);
+    let line = source[line_start..near_end].lines().next();
+    let line = line.unwrap_or_default();
     if line.trim_start().starts_with("//") {
         return false;
     }

@@ -226,6 +226,29 @@ impl FriggMcpServer {
         let mut source_bytes_loaded = 0u64;
         let source_started_at = Instant::now();
         let source_max_elapsed = Duration::from_millis(resource_budgets.source_max_elapsed_ms);
+        // Each mention in Blood asks for the type of the value before it, so one file can take long.
+        let stops_in_files = target_symbol.language == SymbolLanguage::Blood;
+        if stops_in_files {
+            resolver = resolver.stop_at(source_started_at + source_max_elapsed);
+        }
+        let check_elapsed = |files_loaded: usize, bytes_loaded: u64| {
+            let elapsed = source_started_at.elapsed();
+            if elapsed <= source_max_elapsed {
+                return Ok(());
+            }
+            Err(Self::find_references_resource_budget_error(
+                "source",
+                "source_elapsed_ms",
+                "find_references source processing exceeded time budget",
+                json!({
+                    "repository_id": target_corpus.repository_id,
+                    "actual": u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+                    "limit": resource_budgets.source_max_elapsed_ms,
+                    "files_loaded": Self::usize_to_u64(files_loaded),
+                    "bytes_loaded": bytes_loaded,
+                }),
+            ))
+        };
         let source_max_file_bytes = Self::usize_to_u64(resource_budgets.source_max_file_bytes);
         let source_max_total_bytes = Self::usize_to_u64(resource_budgets.source_max_total_bytes);
 
@@ -241,22 +264,7 @@ impl FriggMcpServer {
                 continue;
             }
 
-            if source_started_at.elapsed() > source_max_elapsed {
-                let elapsed_ms =
-                    u64::try_from(source_started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-                return Err(Self::find_references_resource_budget_error(
-                    "source",
-                    "source_elapsed_ms",
-                    "find_references source processing exceeded time budget",
-                    json!({
-                        "repository_id": target_corpus.repository_id,
-                        "actual": elapsed_ms,
-                        "limit": resource_budgets.source_max_elapsed_ms,
-                        "files_loaded": Self::usize_to_u64(source_files_loaded),
-                        "bytes_loaded": source_bytes_loaded,
-                    }),
-                ));
-            }
+            check_elapsed(source_files_loaded, source_bytes_loaded)?;
 
             if index >= resource_budgets.source_max_files {
                 return Err(Self::find_references_resource_budget_error(
@@ -361,6 +369,10 @@ impl FriggMcpServer {
                     );
                 }
             }
+        }
+
+        if stops_in_files {
+            check_elapsed(source_files_loaded, source_bytes_loaded)?;
         }
 
         let references = resolver.finish();
