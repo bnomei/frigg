@@ -1,0 +1,7 @@
+repository: https://github.com/fwcd/tree-sitter-kotlin
+version: 0.3.8
+commit: 2291c836e4f74db758b1ec866113cb2ea29d2d03
+parser: src/parser.c src
+scanner: src/scanner.c
+scanner-commit: 2291c836e4f74db758b1ec866113cb2ea29d2d03
+copy: LICENSE LICENSE

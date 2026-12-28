@@ -1,0 +1,10 @@
+repository: https://github.com/alaviss/tree-sitter-nim
+commit: 9b4ede21a6ca866d29263f6b66c070961bc622b4
+parser: src/parser.c src
+scanner: src/scanner.c
+scanner-commit: 9b4ede21a6ca866d29263f6b66c070961bc622b4
+copy: grammar.js grammar.js
+copy: LICENSE.txt LICENSE
+copy: LICENSES/CC0-1.0.txt LICENSES/CC0-1.0.txt
+copy: LICENSES/MIT.txt LICENSES/MIT.txt
+copy: LICENSES/MPL-2.0.txt LICENSES/MPL-2.0.txt

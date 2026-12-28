@@ -1,0 +1,7 @@
+repository: https://github.com/tree-sitter-grammars/tree-sitter-lua
+version: 0.5.0
+commit: 10fe0054734eec83049514ea2e718b2a56acd0c9
+parser: src/parser.c src
+scanner: src/scanner.c
+scanner-commit: 10fe0054734eec83049514ea2e718b2a56acd0c9
+copy: LICENSE.md LICENSE

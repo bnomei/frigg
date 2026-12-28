@@ -1,0 +1,8 @@
+repository: https://github.com/tree-sitter/tree-sitter-typescript
+version: 0.23.2
+commit: f975a621f4e7f532fe322e13c4f79495e0a7b2e7
+parser: typescript/src/parser.c src/typescript
+parser: tsx/src/parser.c src/tsx
+scanner: common/scanner.h
+scanner-commit: f975a621f4e7f532fe322e13c4f79495e0a7b2e7
+copy: LICENSE LICENSE
