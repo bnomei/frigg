@@ -2899,8 +2899,8 @@ fn lua_and_goose_navigation_is_precise_without_a_tool() {
     // One byte for the `é`, as in Latin-1.
     let old = b"-- caf\xe9\nlocal M = {}\nfunction M.play() end\nreturn M\n";
     fs::write(workspace_root.join("old.lua"), old).expect("failed to write fixture");
-    fs::write(workspace_root.join("play.lua"), "require(\"old\").play()\n")
-        .expect("failed to write fixture");
+    let play = "require(\"old\").play()\nrequire(\"util\").load \"a\"\n";
+    fs::write(workspace_root.join("play.lua"), play).expect("failed to write fixture");
     let server = FriggMcpServer::new(
         FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
             .expect("workspace root must produce valid config"),
@@ -2960,8 +2960,15 @@ fn lua_and_goose_navigation_is_precise_without_a_tool() {
     let callers = callers.map(|call| (call.source_symbol, call.call_line, call.relation));
     assert_eq!(
         callers.collect::<Vec<_>>(),
-        [(5, "calls"), (6, "calls"), (9, "refers_to")].map(|(line, relation)| (
-            "run".to_owned(),
+        [
+            ("run", 5, "calls"),
+            ("run", 6, "calls"),
+            ("run", 9, "refers_to"),
+            // No function contains this call.
+            ("play.lua", 2, "calls")
+        ]
+        .map(|(caller, line, relation)| (
+            caller.to_owned(),
             Some(line),
             relation.to_owned()
         ))

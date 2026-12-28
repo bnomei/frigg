@@ -1127,32 +1127,52 @@ impl FriggMcpServer {
                     root,
                     &occurrence,
                     &mut symbols_of_files,
-                )?;
+                );
                 let relation = Self::classify_precise_incoming_occurrence_relation(
                     root,
                     precise_target,
                     &occurrence,
                     &mut sources,
                 );
-                let (source_container, source_signature) =
-                    Self::symbol_context_for_stable_id(target_corpus, &enclosing_symbol.stable_id);
                 let (call_path, call_line, call_column, call_end_line, call_end_column) =
                     Self::precise_call_site_fields(root, &occurrence);
+                let (source_symbol, path, line, column) = match enclosing_symbol {
+                    Some(symbol) => (
+                        symbol.name.clone(),
+                        Self::relative_display_path(root, &symbol.path),
+                        symbol.line,
+                        symbol.span.start_column,
+                    ),
+                    // No declaration contains this call, so its file is the caller.
+                    None if relation == "calls" => {
+                        let path = Self::canonicalize_navigation_path(root, &occurrence.path);
+                        let file = path.rsplit('/').next().unwrap_or(&path).to_owned();
+                        let range = &occurrence.range;
+                        (file, path, range.start_line, range.start_column)
+                    }
+                    None => return None,
+                };
+                let source_stable_symbol_id =
+                    enclosing_symbol.map(|symbol| symbol.stable_id.clone());
+                let (source_container, source_signature) = source_stable_symbol_id
+                    .as_deref()
+                    .map(|id| Self::symbol_context_for_stable_id(target_corpus, id))
+                    .unwrap_or_default();
                 Some(CallHierarchyMatch {
                     match_id: None,
                     target_ref: None,
-                    source_stable_symbol_id: Some(enclosing_symbol.stable_id.clone()),
+                    source_stable_symbol_id,
                     target_stable_symbol_id: None,
-                    source_symbol: enclosing_symbol.name.clone(),
+                    source_symbol,
                     target_symbol: if precise_target.display_name.is_empty() {
                         target_symbol_name.to_owned()
                     } else {
                         precise_target.display_name.clone()
                     },
                     repository_id: target_corpus.repository_id.clone(),
-                    path: Self::relative_display_path(root, &enclosing_symbol.path),
-                    line: enclosing_symbol.line,
-                    column: enclosing_symbol.span.start_column,
+                    path,
+                    line,
+                    column,
                     relation: relation.to_owned(),
                     source_container,
                     target_container: None,
