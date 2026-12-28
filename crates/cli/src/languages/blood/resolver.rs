@@ -208,6 +208,13 @@ enum Binds {
     Lowercase,
 }
 
+/// Where a path is, which tells what it can name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Value,
+    Type,
+}
+
 struct Loop {
     states: Vec<Type>,
     result: Type,
@@ -647,7 +654,7 @@ impl<'a> Resolver<'a> {
         {
             self.settle(*name);
         } else {
-            self.resolve_names(names);
+            self.resolve_names(names, Place::Type);
         }
     }
 
@@ -814,13 +821,17 @@ impl<'a> Resolver<'a> {
     }
 
     /// Finds the longest start of a path that names an item, and how many names that takes.
-    fn resolve_names(&mut self, names: &[Node<'_>]) -> Option<(ItemId, usize)> {
+    fn resolve_names(&mut self, names: &[Node<'_>], place: Place) -> Option<(ItemId, usize)> {
         if is_long_path(names) || self.is_spent() {
             return None;
         }
         let starts = self.starts_of(names);
         for used in (1..=names.len()).rev() {
             match self.project.resolve(self.scope(), &starts[used - 1]) {
+                // In an unfinished `let total: `, the type is the start of the next line.
+                Found::One(id) if place == Place::Type && !self.project.item(id).kind.is_type() => {
+                    return None;
+                }
                 Found::One(id) => {
                     self.record_path(&names[..used], id);
                     return Some((id, used));
@@ -1290,7 +1301,7 @@ impl<'a> Resolver<'a> {
         } else if self.can_be_hidden_local(first) && !self.has_capitalized_member(names) {
             return Subject::Value(Type::Unknown);
         } else {
-            let Some((id, used)) = self.resolve_names(names) else {
+            let Some((id, used)) = self.resolve_names(names, Place::Value) else {
                 return Subject::Value(Type::Unknown);
             };
             (self.subject_of_item(id), used)
@@ -2643,7 +2654,7 @@ impl<'a> Resolver<'a> {
             let found = self.project.resolve(self.scope(), written).item();
             let is_constant = found.is_some_and(|id| self.project.item(id).kind == ItemKind::Const);
             if matched.is_known() || is_constant {
-                self.resolve_names(&[name]);
+                self.resolve_names(&[name], Place::Value);
             }
         }
     }

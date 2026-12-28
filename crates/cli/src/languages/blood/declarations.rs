@@ -936,6 +936,11 @@ impl ItemKind {
     fn has_functions(self) -> bool {
         matches!(self, Self::Trait | Self::Service | Self::Layer)
     }
+
+    /// Whether a type or a list such as `needs { Clock }` can name it.
+    pub(super) fn is_type(self) -> bool {
+        !matches!(self, Self::Function | Self::Implementation | Self::Const)
+    }
 }
 
 impl Item {

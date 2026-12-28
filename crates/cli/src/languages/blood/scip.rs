@@ -65,7 +65,7 @@ impl Resolver for Blood {
     /// Raise this when a change to the resolver, the grammar or the state gives other results for the
     /// same sources. A new version of Frigg does the same.
     fn version(&self) -> u64 {
-        2
+        3
     }
 
     fn role_of(&self, path: &str) -> Option<Role> {
@@ -1120,6 +1120,12 @@ fn rebound(state: cart.Item) {
     let state = load(state
     state.count()
 }
+fn half(count: u64) {
+    let limit = count as
+    limit.half
+    let found:
+    found.half
+}
 ";
         let open = "test \"starts with an open name\" { image.load(2).count() }\n";
         let files = [
@@ -1144,6 +1150,9 @@ fn rebound(state: cart.Item) {
         assert_eq!(index.target("found.count()", "found"), "nowhere");
         assert_eq!(index.target("found.count()", "count"), "unsettled");
         assert_eq!(index.target("state.count()", "count"), "unsettled");
+        // A type is expected here, and `limit` and `found` are also functions.
+        assert_eq!(index.target("limit.half", "limit"), "unsettled");
+        assert_eq!(index.target("found.half", "found"), "unsettled");
         // `image` is a package outside the project, so this `Item` is not the one in `cart`.
         assert_eq!(index.target("{ item.count() }", "count"), "unsettled");
         assert_eq!(index.target("-> image.Item", "Item"), "nowhere");
