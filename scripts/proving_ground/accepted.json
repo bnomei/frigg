@@ -6455,14 +6455,14 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "edited:incoming_calls/rust:location:StripAnsiMode",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed.",
-    "differences": "c7893561383e8814"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "fcb1c85803357885"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "edited:incoming_calls/rust:location:to_ansi_color",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed.",
-    "differences": "9682186d6f44bdcd"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "f856074d37a328e8"
   },
   {
     "corpus": "sharkdp/bat",
@@ -6497,14 +6497,14 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "find_references/rust:location:StripAnsiMode",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed.",
-    "differences": "ae9beb9ddf9ed8ab"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "6b14cfe7a19765ef"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "find_references/rust:location:to_ansi_color",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed.",
-    "differences": "28aa8defb9822c89"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "30b485b0a52a525d"
   },
   {
     "corpus": "sharkdp/bat",
@@ -6539,14 +6539,14 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "go_to_definition/rust:location:StripAnsiMode",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed.",
-    "differences": "6e581b6fae49836b"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "5aab69684fffe3f9"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "go_to_definition/rust:location:to_ansi_color",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed.",
-    "differences": "b1c6217017d0c69f"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "b4f390913b82f99f"
   },
   {
     "corpus": "sharkdp/bat",
@@ -6587,14 +6587,14 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "incoming_calls/rust:location:StripAnsiMode",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed.",
-    "differences": "5cdaa90a35b31eb3"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "5b54c73d26bc032e"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "incoming_calls/rust:location:to_ansi_color",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed.",
-    "differences": "af57e6f0015b11ef"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "d375f9649f8eacf2"
   },
   {
     "corpus": "sharkdp/bat",
@@ -6617,14 +6617,14 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "outgoing_calls/rust:location:StripAnsiMode",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed.",
-    "differences": "66345705fde5c882"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "dad3fa5ac59ca310"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "outgoing_calls/rust:location:to_ansi_color",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed.",
-    "differences": "66345705fde5c882"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "dad3fa5ac59ca310"
   },
   {
     "corpus": "sharkdp/bat",
@@ -6695,14 +6695,14 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "restored:incoming_calls/rust:location:StripAnsiMode",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed.",
-    "differences": "5cdaa90a35b31eb3"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "5b54c73d26bc032e"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "restored:incoming_calls/rust:location:to_ansi_color",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed.",
-    "differences": "af57e6f0015b11ef"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "d375f9649f8eacf2"
   },
   {
     "corpus": "sharkdp/bat",
@@ -6715,6 +6715,54 @@
     "answer": "restored:outgoing_calls/rust:symbol:to_ansi_color",
     "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
     "differences": "d3e2ea48bcd4a82e"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:find_references/rust:location:StripAnsiMode",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "97ac670f4f96c4f3"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:find_references/rust:location:to_ansi_color",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "97ac670f4f96c4f3"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:go_to_definition/rust:location:StripAnsiMode",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "dbbc6d60efe9b003"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:go_to_definition/rust:location:to_ansi_color",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "dbbc6d60efe9b003"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:incoming_calls/rust:location:StripAnsiMode",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "c3e7a32816a6cb12"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:incoming_calls/rust:location:to_ansi_color",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "c3e7a32816a6cb12"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:outgoing_calls/rust:location:StripAnsiMode",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "c3e7a32816a6cb12"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:outgoing_calls/rust:location:to_ansi_color",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "c3e7a32816a6cb12"
   },
   {
     "corpus": "fatedier/frp",
@@ -6883,6 +6931,306 @@
     "answer": "search_symbol/zero",
     "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
     "differences": "4b848055e3d211ee"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "edited:find_references/lua:location:scan_lhs_index",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "6f7c5d648ebba6f5"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "edited:find_references/lua:symbol:anchor_pattern",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "93ca9965d4daa5ef"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "edited:go_to_definition/lua:symbol:anchor_pattern",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "286884cb61983476"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "edited:go_to_definition/lua:symbol:scan_lhs_index",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "6949e1f9911e7832"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "edited:impact_bundle/lua:symbol:anchor_pattern",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "bae64b5a9b8ee76f"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "edited:incoming_calls/lua:location:get_default_global_path",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "ea1ef162348c62f4"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "edited:incoming_calls/lua:location:scan_lhs_index",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "f9738a1db2264784"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "edited:incoming_calls/lua:symbol:get_default_global_path",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "269657e0e0002c21"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "edited:outgoing_calls/lua:location:scan_lhs_index",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "5a4139d00c3fdf5a"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "edited:outgoing_calls/lua:symbol:get_default_global_path",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "0679e8badfa43597"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "edited:outgoing_calls/lua:symbol:scan_lhs_index",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "732e133b1e49692d"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "find_declarations/lua:symbol:anchor_pattern",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "286884cb61983476"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "find_declarations/lua:symbol:get_default_global_path",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "c53c6baad9de7631"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "find_declarations/lua:symbol:scan_lhs_index",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "6949e1f9911e7832"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "find_references/lua:location:get_default_global_path",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "d696ec6b5f6be8ad"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "find_references/lua:location:scan_lhs_index",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "526a58e91f27901a"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "find_references/lua:symbol:anchor_pattern",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "93ca9965d4daa5ef"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "find_references/lua:symbol:get_default_global_path",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "0207a38b99ac49d6"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "find_references/lua:symbol:scan_lhs_index",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "cffb9bd7f482f5f2"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "find_references/lua:target:get_default_global_path",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "0207a38b99ac49d6"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "find_references/lua:target:scan_lhs_index",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "cffb9bd7f482f5f2"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "go_to_definition/lua:location:get_default_global_path",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "a009bca8117a06a8"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "go_to_definition/lua:location:scan_lhs_index",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "1a7355f8f8ff0444"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "go_to_definition/lua:symbol:anchor_pattern",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "286884cb61983476"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "go_to_definition/lua:symbol:get_default_global_path",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "c53c6baad9de7631"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "go_to_definition/lua:symbol:scan_lhs_index",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "6949e1f9911e7832"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "impact_bundle/lua:symbol:anchor_pattern",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "bae64b5a9b8ee76f"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "impact_bundle/lua:symbol:get_default_global_path",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "1c4f2d834e1353fd"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "impact_bundle/lua:symbol:scan_lhs_index",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "a8b58e4ecbe467a5"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "incoming_calls/lua:location:get_default_global_path",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "0056e1d673c5639f"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "incoming_calls/lua:location:scan_lhs_index",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "38e722662a9d09dd"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "incoming_calls/lua:symbol:anchor_pattern",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "29c2993abaa3ba39"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "incoming_calls/lua:symbol:get_default_global_path",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "269657e0e0002c21"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "incoming_calls/lua:symbol:scan_lhs_index",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "b9d5be9f9f0d5564"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "outgoing_calls/lua:location:get_default_global_path",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "24946aab76cc2e08"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "outgoing_calls/lua:location:scan_lhs_index",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "9aa85364e03e388b"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "outgoing_calls/lua:symbol:anchor_pattern",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "957dab9fdd7b5f0f"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "outgoing_calls/lua:symbol:get_default_global_path",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "0679e8badfa43597"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "outgoing_calls/lua:symbol:scan_lhs_index",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "732e133b1e49692d"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "restored:find_references/lua:location:scan_lhs_index",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "526a58e91f27901a"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "restored:find_references/lua:symbol:anchor_pattern",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "93ca9965d4daa5ef"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "restored:go_to_definition/lua:symbol:anchor_pattern",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "286884cb61983476"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "restored:go_to_definition/lua:symbol:scan_lhs_index",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "6949e1f9911e7832"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "restored:impact_bundle/lua:symbol:anchor_pattern",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "bae64b5a9b8ee76f"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "restored:incoming_calls/lua:location:get_default_global_path",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "0056e1d673c5639f"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "restored:incoming_calls/lua:location:scan_lhs_index",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "38e722662a9d09dd"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "restored:incoming_calls/lua:symbol:get_default_global_path",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "269657e0e0002c21"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "restored:outgoing_calls/lua:location:scan_lhs_index",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "9aa85364e03e388b"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "restored:outgoing_calls/lua:symbol:get_default_global_path",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "0679e8badfa43597"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "restored:outgoing_calls/lua:symbol:scan_lhs_index",
+    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
+    "differences": "732e133b1e49692d"
   },
   {
     "corpus": "roc-lang/basic-cli",
