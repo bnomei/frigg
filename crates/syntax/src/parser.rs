@@ -550,7 +550,7 @@ impl Parse<'_> {
         let length = scanner
             .scan(&mut self.lexer, valid)
             .then(|| scanner.serialize(&mut self.scratch.serialized));
-        self.count_read_bytes(self.lexer.position() - position as usize);
+        self.count_read_bytes(self.lexer.read_since(position as usize));
         let bytes = &self.scratch.serialized[..length?];
         let is_new_state = self.arena.scanner_states.get(before) != bytes;
         let (start, end) = self.lexer.finish();

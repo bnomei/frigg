@@ -129,6 +129,22 @@ fn long_lists_take_no_longer_per_element() {
     }
 }
 
+/// Python's scanner needs the indentation after a run of comments before each of them. If it read the
+/// rest of the run each time, the parser would give up on this file.
+#[test]
+fn a_long_run_of_comments_has_a_tree() {
+    let count = 40_000;
+    let comments = "    # a comment\n  # another\n\n".repeat(count / 2);
+    let source = format!("def f():\n    g()\n{comments}    h()\n");
+    let python = frigg_grammar_python::LANGUAGE;
+    let tree = Parser::new(python.into()).parse(&source).unwrap();
+    assert!(!tree.root_node().has_error());
+    let nodes = tree.root_node().descendants();
+    assert_eq!(nodes.filter(|n| n.kind() == "comment").count(), count);
+    let body = find(&tree, "block");
+    assert_eq!(body.end_byte(), source.trim_end().len());
+}
+
 #[test]
 fn positions_count_bytes() {
     let tree = json::parse(SOURCE);

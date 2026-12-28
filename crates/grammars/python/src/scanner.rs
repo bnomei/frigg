@@ -3,6 +3,8 @@
 //! Translated from the `scanner.c` named in `UPSTREAM`. The translation is Mesquite's
 //! (<https://github.com/mesa-hills-research/mesquite>, commit 757dd83, MIT).
 
+use std::ops::Range;
+
 use frigg_syntax_tables::{ExternalScanner, Lexer, SERIALIZATION_BUFFER_SIZE};
 
 // Indices in the grammar's external token array. COMMENT (7) serves only as a
@@ -67,6 +69,10 @@ struct Scanner {
     indents: Vec<u16>,
     delimiters: Vec<Delimiter>,
     inside_interpolated_string: bool,
+    /// The last run of comment lines, from its first `#` to the line after the last comment. The
+    /// parser asks for a token before each comment, and all of them need the indentation after the
+    /// run. This is no state of the scanner, because it depends only on the file.
+    comments: Range<usize>,
 }
 
 impl Default for Scanner {
@@ -75,6 +81,7 @@ impl Default for Scanner {
             indents: vec![0],
             delimiters: Vec::new(),
             inside_interpolated_string: false,
+            comments: 0..0,
         }
     }
 }
@@ -210,6 +217,7 @@ impl ExternalScanner for Scanner {
         let mut found_end_of_line = false;
         let mut indent_length = 0u16;
         let mut first_comment_indent_length = -1i32;
+        let mut first_comment = None;
         loop {
             if lexer.lookahead() == i32::from(b'\n') {
                 found_end_of_line = true;
@@ -239,10 +247,16 @@ impl ExternalScanner for Scanner {
                 if first_comment_indent_length == -1 {
                     first_comment_indent_length = i32::from(indent_length);
                 }
-                while lexer.lookahead() != 0 && lexer.lookahead() != i32::from(b'\n') {
+                if self.comments.contains(&lexer.position()) {
+                    lexer.skip_to(self.comments.end);
+                } else {
+                    let first = *first_comment.get_or_insert(lexer.position());
+                    while lexer.lookahead() != 0 && lexer.lookahead() != i32::from(b'\n') {
+                        lexer.advance(true);
+                    }
                     lexer.advance(true);
+                    self.comments = first..lexer.position();
                 }
-                lexer.advance(true);
                 indent_length = 0;
             } else if lexer.lookahead() == i32::from(b'\\') {
                 lexer.advance(true);

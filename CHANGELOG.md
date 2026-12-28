@@ -145,8 +145,6 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   of the file and 256 for each byte after them, or when it has read and freed 1.5 GiB, which takes up
   to about 10 seconds. Such a file has no symbols and structural search finds nothing in it, but text
   search does. This also affects files that the parser did read before:
-  - A Python file with more than about 350 KB of comment lines in one run, although it has no syntax
-    error.
   - Code that nests very deep where the grammar can read it in two ways, from about 5,000 `return` or
     `break` inside each other in Blood.
   - Long lists after a bracket that nothing closes, from about 1,400 constants in Nim, 1,100 unclosed

@@ -25,6 +25,8 @@ pub struct Lexer<'a> {
     token_end: usize,
     /// A position and the column there, so that the next one on the same line is counted from it.
     column: (usize, u32),
+    /// How many bytes [`Lexer::skip_to`] passed since the start of the token.
+    unread: usize,
 }
 
 impl<'a> Lexer<'a> {
@@ -40,6 +42,7 @@ impl<'a> Lexer<'a> {
             token_start: 0,
             token_end: UNMARKED,
             column: (0, 0),
+            unread: 0,
         };
         lexer.load();
         lexer
@@ -75,6 +78,14 @@ impl<'a> Lexer<'a> {
             self.token_start = self.position;
         }
         self.load();
+    }
+
+    /// Moves on to `position` without a look at the characters before it. They are blank space
+    /// before the token, as a scanner knows from an earlier token.
+    pub fn skip_to(&mut self, position: usize) {
+        self.unread += position - self.position;
+        self.token_start = position;
+        self.reset(position);
     }
 
     /// Ends the token before the current character. A later call can extend it.
@@ -135,9 +146,17 @@ impl<'a> Lexer<'a> {
         self.token_start = self.position;
         self.token_end = UNMARKED;
         self.result_symbol = 0;
+        self.unread = 0;
         if self.position == 0 && self.lookahead == BYTE_ORDER_MARK {
             self.advance(true);
         }
+    }
+
+    /// How many bytes a scanner read that began at `position`.
+    #[inline]
+    #[must_use]
+    pub fn read_since(&self, position: usize) -> usize {
+        self.position - position - self.unread
     }
 
     /// The start and the end of the token. It ends at the current character if nothing marked it,
