@@ -28,7 +28,7 @@ const CLASS: usize = 16;
 pub(crate) struct ProjectView<'v, 'c> {
     view: &'c View<'v, Php>,
     /// The file.
-    path: Name,
+    pub path: Name,
     pub budget: &'v Budget,
 }
 
@@ -145,6 +145,10 @@ impl<'v, 'c> ProjectView<'v, 'c> {
             path: Name::of(path),
             budget: view.budget(),
         }
+    }
+
+    pub(crate) fn ask(&self, question: Question) -> Option<Answer<'v>> {
+        self.view.ask(question)
     }
 
     /// The keys of what the file itself declares. `None` if that is not known.

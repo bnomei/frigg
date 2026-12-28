@@ -190,7 +190,8 @@ fn is_known_block(name: &str) -> bool {
         )
 }
 
-fn is_known(name: &str) -> bool {
+/// Whether a directive is one of Laravel or Livewire. `name` is as written, without `@`.
+pub fn is_known(name: &str) -> bool {
     is_known_block(name)
         || is_end(name)
         || name.starts_with("else")

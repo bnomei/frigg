@@ -1,21 +1,14 @@
 //! What a file declares, and what that implements.
 
-use std::ops::Range;
+use frigg_scip::{Definition, SymbolKind};
 
-use frigg_scip::{Definition, SymbolKind, Writer};
-
-use crate::Php;
 use crate::facts::{ClassKind, Member, Space};
 use crate::infer::Infer;
 use crate::lower::Lowered;
+use crate::out::Out;
 use crate::project::{ClassEntry, Keys};
-use crate::syntax::Span;
 use crate::types::class_name;
 use crate::view::{Instance, ProjectView};
-
-fn range(place: Span) -> Range<usize> {
-    place.start as usize..place.end as usize
-}
 
 /// The last part of a full name.
 fn short(name: &str) -> &str {
@@ -42,7 +35,7 @@ pub(crate) fn define(
     view: ProjectView<'_, '_>,
     keys: &Keys,
     lowered: &Lowered,
-    out: &mut Writer<'_, Php>,
+    out: &mut Out<'_, '_>,
 ) {
     let code = &lowered.code;
     let infer = Infer::new(view);
@@ -56,7 +49,7 @@ pub(crate) fn define(
             // The budget is spent, so nothing is known about parents.
             if let Some(name) = places.name {
                 let name_only = Definition::new(short(&class.text), SymbolKind::Class);
-                out.define(range(name), *key, name_only);
+                out.define(name, *key, name_only);
             }
             continue;
         };
@@ -77,7 +70,7 @@ pub(crate) fn define(
                 implements: &implements,
                 ..Definition::new(short(&class.text), kind)
             };
-            out.define(range(name), *key, definition);
+            out.define(name, *key, definition);
         }
         for ((member, place), key) in class.members.iter().zip(&places.members).zip(members) {
             let name = member.space.name(&member.text);
@@ -99,7 +92,7 @@ pub(crate) fn define(
                 of_type: ty.and_then(|ty| view.class_of(&ty)),
                 ..Definition::new(&member.text, kind(member))
             };
-            out.define(range(*place), *key, definition);
+            out.define(*place, *key, definition);
         }
     }
     let functions = code
@@ -114,7 +107,7 @@ pub(crate) fn define(
             of_type: ty.and_then(|ty| view.class_of(&ty)),
             ..Definition::new(short(&function.text), SymbolKind::Function)
         };
-        out.define(range(*place), *key, definition);
+        out.define(*place, *key, definition);
     }
     let constants = code
         .constants
@@ -126,7 +119,7 @@ pub(crate) fn define(
             of_type: constant.ty.as_ref().and_then(|ty| view.class_of(ty)),
             ..Definition::new(short(&constant.text), SymbolKind::Constant)
         };
-        out.define(range(*place), *key, definition);
+        out.define(*place, *key, definition);
     }
 }
 

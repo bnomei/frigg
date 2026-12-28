@@ -308,6 +308,131 @@ const FUNCTIONS: Parts<'_> = &[
     ),
 ];
 
+const TEMPLATES: Parts<'_> = &[
+    (
+        "composer.json",
+        &[&[
+            "{\"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}",
+            "{\"autoload\": {\"psr-4\": {\"Shop\\\\\": \"app/\"}}}",
+            "{",
+        ]],
+    ),
+    ("shop/composer.json", &[&["{}"]]),
+    (
+        "app/Provider.php",
+        &[
+            &["<?php\nuse App\\View\\Components\\Alert;\n", "<?php\n"],
+            &[
+                "$this->loadViewsFrom(__DIR__.'/../shop/views', 'shop');\n",
+                "$this->loadViewsFrom(base_path('resources/views'), 'shop');\n",
+                "View::addLocation(base_path('shop/views'));\n",
+                "View::addNamespace('shop', [__DIR__.'/../shop/views', $path]);\n",
+            ],
+            &[
+                "Blade::component('alert', Alert::class);\n",
+                "Blade::component(Alert::class, 'shop::part');\n",
+                "Blade::component('part', 'alert');\n",
+                "Blade::component($class, 'alert');\n",
+                "Blade::components([Alert::class, 'part' => 'item'], 'my');\n",
+            ],
+            &[
+                "Blade::componentNamespace('App\\View\\Components', 'shop');\n",
+                "Blade::anonymousComponentNamespace('part', 'shop');\n",
+                "Blade::anonymousComponentPath(__DIR__.'/../shop/views');\n",
+                "Blade::anonymousComponentPath(__DIR__.'/../shop/views', 'shop');\n",
+            ],
+        ],
+    ),
+    (
+        "app/Alert.php",
+        &[
+            &[
+                "<?php\nnamespace App\\View\\Components;\n",
+                "<?php\nnamespace Shop\\View\\Components;\n",
+            ],
+            &["class Alert {\n", "class Item {\n", "class Part {\n"],
+            &[
+                "public function run(): static { return view('part'); }\n",
+                "public static function run(): Alert { return view('shop::part'); }\n",
+            ],
+            &["}\n"],
+        ],
+    ),
+    (
+        "config/app.php",
+        &[&[
+            "<?php return ['aliases' => ['Short' => App\\View\\Components\\Alert::class]];\n",
+            "<?php return ['aliases' => ['Short' => 'Shop\\View\\Components\\Alert']];\n",
+        ]],
+    ),
+    (
+        "config/view.php",
+        &[&[
+            "<?php return ['paths' => [resource_path('views')]];\n",
+            "<?php return ['paths' => [base_path('shop/views')]];\n",
+        ]],
+    ),
+    (
+        "resources/views/part.blade.php",
+        &[
+            &[
+                "{{-- @var \\Short $one --}}\n",
+                "@props(['one' => new Short])\n",
+            ],
+            &["{{ $one->run() }} @include('shop::part')\n"],
+            &["<x-shop::alert :one=\"$one\"/> @each('part', [], 'one')\n"],
+            &["@if ($one)\n", "@foreach ([$one] as $two)\n", "@php\n"],
+            &["{{ $one->run()->run() }} {{ $two }}\n", "$one = $two;\n"],
+            &["@endif\n", "@endforeach\n", "@endphp\n"],
+        ],
+    ),
+    (
+        "resources/views/components/alert.blade.php",
+        &[&[
+            "{{ Short::run() }} @extends('part')\n",
+            "{{ $one->run( }}\n",
+        ]],
+    ),
+    (
+        "resources/views/components/item/index.blade.php",
+        &[&["<x-alert/> <x-item/>\n"]],
+    ),
+    (
+        "resources/views/vendor/shop/part.blade.php",
+        &[&["@component('part') @endcomponent\n"]],
+    ),
+    (
+        "shop/views/part.blade.php",
+        &[&[
+            "@use('App\\View\\Components\\Alert', 'One')\n@include('part') {{ One::run()->run() }}\n",
+        ]],
+    ),
+    (
+        "shop/views/components/part.php",
+        &[&["<?php view('part'); view('shop::part');\n"]],
+    ),
+    (
+        "tests/Setup.php",
+        &[&[
+            "<?php\nBlade::component('part', 'alert'); View::addLocation(__DIR__); view('part');\n",
+            "<?php\nBlade::component('App\\View\\Components\\Alert', 'item'); view('use');\n",
+        ]],
+    ),
+    (
+        "tests/part.blade.php",
+        &[&["<x-alert/> <x-item/> @include('part') @include('shop::part')\n"]],
+    ),
+    (
+        "app/use.blade.php",
+        &[
+            &["<x-alert/> <x-item/> <x-part/> <x-my-alert/> <x-my-item/>\n"],
+            &["<x-shop::part/> <x-shop::alert/> <x-shop::item/>\n"],
+            &["@extends('part') @include('shop::part') @include('components.part')\n"],
+            &["{{ Short::run()->run() }} {{ $one?->run() }}\n"],
+        ],
+    ),
+];
+
 /// Code of which nobody knows what it declares, because that takes too long.
 fn endless(name: &str) -> String {
     let (open, close) = (
@@ -325,6 +450,11 @@ fn classes_change_what_other_files_mean() {
 #[test]
 fn functions_and_manifests_change_what_other_files_mean() {
     check::edits(&Php, FUNCTIONS, 40);
+}
+
+#[test]
+fn templates_and_what_names_them_change_what_other_files_mean() {
+    check::edits(&Php, TEMPLATES, 40);
 }
 
 #[test]
@@ -347,7 +477,7 @@ fn files_that_nobody_can_read_change_what_other_files_mean() {
 
 /// The first variant of every part.
 fn project() -> Texts {
-    let files = CLASSES.iter().chain(FUNCTIONS);
+    let files = CLASSES.iter().chain(TEMPLATES).chain(FUNCTIONS);
     let texts = files.map(|(path, parts)| {
         let text = parts.iter().map(|variants| variants[0]).collect::<String>();
         ((*path).to_owned(), text)

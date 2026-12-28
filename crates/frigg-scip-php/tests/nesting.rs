@@ -407,6 +407,92 @@ fn types_in_comments() {
     });
 }
 
+/// Templates with one thing inside of another. Everything is a `B`, except for `$y`.
+#[test]
+fn templates() {
+    let cases = [
+        [
+            "@if (true)\n",
+            "{{ $x->run() }}",
+            "@endif\n",
+            "{{ $x->next }}",
+        ],
+        [
+            "@if ($x) {{ $x->run() }} @else\n",
+            "@php($y = new A)",
+            "@endif\n",
+            "{{ $y->run() }}",
+        ],
+        [
+            "@foreach ($x->all as $x)\n",
+            "{{ $x->run() }}",
+            "{{ $x->run() }}@endforeach\n",
+            "{{ $x->run() }}",
+        ],
+        [
+            "@forelse ([] as $z)\n",
+            "@php($y = new A)",
+            "@empty {{ $x->run() }} @endforelse\n",
+            "{{ $y->run() }}",
+        ],
+        [
+            "@switch(1) @case(1)\n",
+            "@php($y = new A)",
+            "@break @endswitch\n",
+            "{{ $y->run() }}",
+        ],
+        [
+            "@section('a')\n",
+            "{{ $x->run() }}",
+            "@endsection\n",
+            "{{ $x->next }}",
+        ],
+        ["{{ ", "", "}}", " {{ $x->run() }}"],
+        ["@if(", "$x->run()", ")", " {{ $x->run() }}"],
+        ["{{ $x->run(", "$x->run()", ") }}", " {{ $x->run() }}"],
+        [
+            "<!-- <script>",
+            "{{ $x->run() }}",
+            "</script> -->",
+            " {{ $x->run() }}",
+        ],
+        [
+            "<x-box>\n",
+            "{{ $x->run() }}",
+            "</x-box>\n",
+            "{{ $x->next }}",
+        ],
+        [
+            "<x-box :a=\"$x->run()\"\n",
+            "{{ $x->run() }}",
+            ">",
+            "{{ $x->next }}",
+        ],
+        ["<p class=\"@if($x)", "{{ $x->run() }}", "@endif\">", ""],
+        ["@php(", "$y = new A\n", ")", " {{ $y->run() }}"],
+    ];
+    check::nesting(&Php, |depth| {
+        let cases = cases.iter().enumerate();
+        let cases = cases.map(|(number, [open, inner, close, after])| {
+            let (open, close) = (open.repeat(depth), close.repeat(depth));
+            let before = "{{-- @var B $x\n * @var B $y --}}\n";
+            (
+                format!("resources/views/part{number}.blade.php"),
+                format!("{before}{open}{inner}{close}\n{after}\n"),
+            )
+        });
+        cases
+            .chain([
+                ("classes.php".to_owned(), CLASSES.to_owned()),
+                (
+                    "resources/views/components/box.blade.php".to_owned(),
+                    String::new(),
+                ),
+            ])
+            .collect()
+    });
+}
+
 /// Classes can be made from many others. Then nobody knows what the last one has.
 #[test]
 fn long_lines_of_parents() {

@@ -3,6 +3,7 @@
 use frigg_scip::{Name, stored};
 
 use crate::composer::Manifest;
+use crate::templates::Setup;
 use crate::types::{MAX_TEMPLATES, Ty, class_name};
 
 stored! {
@@ -20,6 +21,8 @@ stored! {
         pub constants: Vec<Constant>,
         /// Second names of classes, from `class_alias`.
         pub aliases: Vec<(Name, Name)>,
+        /// What it says about the names of templates.
+        pub setups: Vec<Setup>,
     }
 
     /// Whether running the file declares something.

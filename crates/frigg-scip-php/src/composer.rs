@@ -1,5 +1,7 @@
 //! Where Composer looks for classes, to choose between files that declare the same one.
 
+use std::sync::Arc;
+
 use frigg_scip::{Budget, stored};
 use serde_json::Value;
 
@@ -19,24 +21,29 @@ stored! {
 /// The rules of all manifests with their directories, those in deeper ones first. A directory has a
 /// `/` behind it, and the root is nothing. A manifest is `None` if nobody knows what it says.
 #[derive(Debug, Default)]
-pub(crate) struct Autoload(Vec<(Box<str>, Option<Manifest>)>);
+pub(crate) struct Autoload(Vec<(Arc<str>, Option<Manifest>)>);
 
-/// Puts a relative path behind a directory. Returns `None` if it leads out of the repository.
-fn join(directory: &str, path: &str) -> Option<Box<str>> {
-    let mut parts = directory
-        .split('/')
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>();
-    for part in path.split('/') {
-        match part {
+/// Follows a path from a directory, given by the names that lead to it. Returns `None` if it leads
+/// out of the repository.
+pub(crate) fn follow<'p>(directory: &mut Vec<&'p str>, path: &'p str) -> Option<()> {
+    for name in path.split('/') {
+        match name {
             "" | "." => {}
             ".." => {
-                parts.pop()?;
+                directory.pop()?;
             }
-            part => parts.push(part),
+            name => directory.push(name),
         }
     }
-    Some(parts.join("/").into())
+    Some(())
+}
+
+/// Puts a relative path behind a directory. Returns `None` if it leads out of the repository.
+pub(crate) fn join(directory: &str, path: &str) -> Option<Box<str>> {
+    let mut names = Vec::new();
+    follow(&mut names, directory)?;
+    follow(&mut names, path)?;
+    Some(names.join("/").into())
 }
 
 fn texts(value: &Value) -> Vec<&str> {
@@ -142,12 +149,45 @@ impl Autoload {
             let directory = path.strip_suffix("composer.json").unwrap_or_default();
             (directory.into(), manifest)
         });
-        let mut manifests = manifests.collect::<Vec<(Box<str>, _)>>();
+        let mut manifests = manifests.collect::<Vec<(Arc<str>, _)>>();
         // The nearest one around a file comes first.
         manifests.sort_by(|(one, _), (other, _)| {
             other.len().cmp(&one.len()).then_with(|| one.cmp(other))
         });
         Self(manifests)
+    }
+
+    /// The directory of the application or package that a file belongs to, with a `/` at the end.
+    pub(crate) fn directory(&self, path: &str, budget: &Budget) -> Arc<str> {
+        if !budget.spend(self.0.len()) {
+            return Arc::default();
+        }
+        let mut around = self.0.iter();
+        let around = around.find(|(directory, _)| path.starts_with(&**directory));
+        around
+            .map(|(directory, _)| directory.clone())
+            .unwrap_or_default()
+    }
+
+    /// The namespace of the classes in `app/`, for the application that a file belongs to. It ends
+    /// with `\\` and is in lower case. `Err` if a manifest could say it that nobody can read.
+    pub(crate) fn own_namespace(&self, path: &str, budget: &Budget) -> Result<Option<&str>, ()> {
+        let around = self.0.iter();
+        for (directory, manifest) in around.filter(|(around, _)| path.starts_with(&**around)) {
+            let manifest = manifest.as_ref().ok_or(())?;
+            if !budget.spend(manifest.work()) {
+                return Err(());
+            }
+            let mut prefixes = manifest.prefixes.iter();
+            let own = prefixes.find(|(_, path)| {
+                let path = path.strip_prefix(&**directory);
+                path == Some("app")
+            });
+            if let Some((prefix, _)) = own {
+                return Ok(Some(prefix));
+            }
+        }
+        Ok(None)
     }
 
     /// Chooses the file that the code in `from` gets when it asks for a class, or for a function if

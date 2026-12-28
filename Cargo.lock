@@ -888,6 +888,7 @@ dependencies = [
 name = "frigg-scip-php"
 version = "0.11.0"
 dependencies = [
+ "frigg-blade-syntax",
  "frigg-grammar-php",
  "frigg-scip",
  "frigg-syntax",

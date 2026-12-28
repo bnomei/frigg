@@ -8,10 +8,16 @@
 //! from the code in between: assignments, conditions, calls and what they return. A name whose
 //! meaning depends on something else is open: a parent class of another package, a method that only
 //! `__call` answers to, a value that nothing declares.
+//!
+//! Blade templates are read as the PHP code that they stand for. The names of templates and
+//! components lead to the files and classes that Laravel finds for them, as far as the repository
+//! says where it looks. The symbol of a template is that of its file.
 
+mod blade;
 mod body;
 mod composer;
 mod definitions;
+mod directives;
 mod doc;
 mod expr;
 mod facts;
@@ -19,8 +25,10 @@ mod flow;
 mod infer;
 mod lower;
 mod names;
+mod out;
 mod project;
 mod syntax;
+mod templates;
 mod types;
 mod view;
 
@@ -28,11 +36,14 @@ use std::borrow::Cow;
 
 use frigg_scip::{Budget, Language, Role, Source, Symbols, View, Writer};
 
+use crate::blade::{Template, broken_code, is_template};
 use crate::body::{open_names, resolve_file};
 use crate::composer::Manifest;
 use crate::definitions::define;
+use crate::directives::link_components;
 use crate::facts::Facts;
-use crate::lower::lower;
+use crate::lower::{Lowered, lower};
+use crate::out::Out;
 use crate::project::{Answer, Project, Question};
 use crate::syntax::parse;
 use crate::view::ProjectView;
@@ -79,6 +90,10 @@ impl Language for Php {
         if is_manifest(path) {
             return Some(Facts::Manifest(Manifest::read(path, text, budget)));
         }
+        let template = is_template(path).then(|| Template::read(text));
+        let text = template
+            .as_ref()
+            .map_or(text, |template| &template.code.text);
         let tree = parse(text)?;
         Some(Facts::Code(lower(path, &tree, text, budget).code))
     }
@@ -102,16 +117,46 @@ impl Language for Php {
     }
 
     fn resolve(&self, path: &str, text: &str, view: &View<'_, Self>, out: &mut Writer<'_, Self>) {
-        let Some(tree) = parse(text) else {
-            return;
-        };
-        let lowered = lower(path, &tree, text, view.budget());
         let view = ProjectView::new(view, path);
-        // Without the keys, nobody knows what the file declares.
-        let Some(keys) = view.own_keys() else {
-            return open_names(tree.root_node(), text, &lowered, view.budget, out);
-        };
-        define(view, keys, &lowered, out);
-        resolve_file(view, keys, &tree, text, &lowered, out);
+        if !is_template(path) {
+            let out = Out {
+                writer: out,
+                map: None,
+            };
+            return resolve_code(path, text, view, out);
+        }
+        let template = Template::read(text);
+        let code = &template.code;
+        let map = Some(&code.map);
+        resolve_code(path, &code.text, view, Out { writer: out, map });
+        link_components(view, text, &template, out);
+        for place in &template.broken {
+            let code = broken_code(text, place);
+            let map = Some(&code.map);
+            if let Some(tree) = parse(&code.text) {
+                let mut out = Out { writer: out, map };
+                let lowered = Lowered::default();
+                open_names(
+                    tree.root_node(),
+                    &code.text,
+                    &lowered,
+                    view.budget,
+                    &mut out,
+                );
+            }
+        }
     }
+}
+
+fn resolve_code(path: &str, text: &str, view: ProjectView<'_, '_>, mut out: Out<'_, '_>) {
+    let Some(tree) = parse(text) else {
+        return;
+    };
+    let lowered = lower(path, &tree, text, view.budget);
+    // Without the keys, nobody knows what the file declares.
+    let Some(keys) = view.own_keys() else {
+        return open_names(tree.root_node(), text, &lowered, view.budget, &mut out);
+    };
+    define(view, keys, &lowered, &mut out);
+    resolve_file(view, keys, &tree, text, &lowered, out);
 }

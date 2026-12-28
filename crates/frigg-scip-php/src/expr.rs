@@ -53,7 +53,7 @@ impl Path {
 }
 
 /// What a call goes to.
-struct Callee<'v> {
+pub(crate) struct Callee<'v> {
     parameters: &'v [Parameter],
     types: Vec<Ty>,
     result: Ty,
@@ -64,7 +64,7 @@ struct Callee<'v> {
     is_php: bool,
 }
 
-struct Argument {
+pub(crate) struct Argument {
     name: Option<Name>,
     ty: Ty,
     /// Whether it is `...$values`, which can be any number of arguments.
@@ -845,7 +845,7 @@ impl<'v> Body<'v, '_, '_> {
     }
 
     /// The objects of a class that a value names.
-    fn object_of(&self, ty: &Ty) -> Ty {
+    pub(crate) fn object_of(&self, ty: &Ty) -> Ty {
         let parts = ty.alternatives().iter().filter_map(|part| match part {
             Ty::ClassName(class) => Some((**class).clone()),
             Ty::Text(text) => Some(Ty::class(text.class)),
@@ -1267,6 +1267,8 @@ impl<'v> Body<'v, '_, '_> {
         }
         let targets = self.members(&object, Space::Method, text);
         self.link_members(name.place(), &targets, Space::Method, text);
+        let mut found = targets.found.iter();
+        self.view_method(node, text, found.any(|(found, _)| !found.of.class.is_php));
         let ty = self.call_members(&targets, arguments);
         self.assert_class(text, arguments);
         ty
@@ -1310,6 +1312,7 @@ impl<'v> Body<'v, '_, '_> {
             return Ty::Unknown;
         }
         let text = name.text(self.source);
+        self.view_facade(&scope, text, arguments);
         let mut targets = self.members(&scope, Space::Method, text);
         self.link_members(name.place(), &targets, Space::Method, text);
         // `parent::create()` and `self::create()` keep the class that `static` stands for.
@@ -1377,6 +1380,7 @@ impl<'v> Body<'v, '_, '_> {
                 self.object_of(&ty)
             }
         };
+        self.view_content(&ty, arguments);
         let place = is_name(node.k()).then(|| last_part(node).place());
         self.construct(place, &ty, arguments)
     }
@@ -1425,6 +1429,9 @@ impl<'v> Body<'v, '_, '_> {
             return self.call_value(&ty, arguments);
         }
         let text = name_text(function, self.source);
+        if self.directive(&text, arguments) {
+            return Ty::Unknown;
+        }
         let Some(name) = self.imports.function(&text) else {
             self.link_open(last_part(function).place());
             self.arguments(arguments, &[]);
@@ -1436,6 +1443,7 @@ impl<'v> Body<'v, '_, '_> {
         }
         self.link_function(last_part(function).place(), full);
         let short = text.trim_start_matches('\\').to_ascii_lowercase();
+        self.view_function(&short, arguments);
         match &*short {
             "compact" => self.compact(arguments),
             "assert" => {
@@ -1532,7 +1540,11 @@ impl<'v> Body<'v, '_, '_> {
     }
 
     /// Walks through arguments and returns their types. A call can go to several functions.
-    fn arguments(&mut self, node: Option<Node<'_>>, callees: &[Callee<'v>]) -> Vec<Argument> {
+    pub(crate) fn arguments(
+        &mut self,
+        node: Option<Node<'_>>,
+        callees: &[Callee<'v>],
+    ) -> Vec<Argument> {
         let mut all = Vec::new();
         let mut closures = Vec::new();
         let nodes = node.into_iter().flat_map(NodeExt::parts);

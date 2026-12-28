@@ -1,67 +1,10 @@
 //! What names lead to.
 
-use std::collections::BTreeMap;
+mod support;
 
-use frigg_scip::check::{self, Texts};
+use frigg_scip::check;
 use frigg_scip_php::Php;
-
-/// Resolves a project and compares every line that ends with `//=` with what is behind that: the
-/// symbols of all names on the line, but not those of variables and of what the line declares.
-/// `name?` is an open name, and `|` stands between several symbols of one name.
-#[track_caller]
-fn expect(files: &[(&str, &str)]) {
-    let texts = files
-        .iter()
-        .map(|(path, text)| ((*path).to_owned(), format!("<?php\n{text}")));
-    let texts = texts.collect::<Texts>();
-    let run = check::run(&Php, &texts, None);
-    let mut count = 0;
-    let mut wrong = String::new();
-    for (path, text) in &texts {
-        let Some(document) = run.documents.get(path) else {
-            continue;
-        };
-        let mut lines = BTreeMap::<_, BTreeMap<_, Vec<_>>>::new();
-        for occurrence in document.occurrences.iter().filter(|one| !one.is_definition) {
-            let symbol = &document.symbols[occurrence.symbol as usize];
-            let name = match symbol.strip_prefix("frigg php . . ") {
-                Some(name) => name.to_owned(),
-                None => match symbol.strip_prefix("frigg open php . ") {
-                    Some(name) => name.trim_end_matches('.').to_owned() + "?",
-                    None => continue,
-                },
-            };
-            let line = lines
-                .entry(occurrence.place.start_line as usize)
-                .or_default();
-            line.entry(occurrence.place).or_default().push(name);
-        }
-        for (number, line) in text.lines().enumerate() {
-            let Some((code, wanted)) = line.split_once("//=") else {
-                continue;
-            };
-            count += 1;
-            let names = lines
-                .remove(&number)
-                .unwrap_or_default()
-                .into_values()
-                .map(|mut names| {
-                    names.sort();
-                    names.join("|")
-                });
-            let found = names.collect::<Vec<_>>().join(" ");
-            if found != wanted.trim() {
-                wrong += &format!(
-                    "{path}: {}\n   is {found}\n  not {}\n",
-                    code.trim(),
-                    wanted.trim()
-                );
-            }
-        }
-    }
-    assert!(wrong.is_empty(), "\n{wrong}");
-    assert!(count > 0, "nothing is expected");
-}
+use support::expect;
 
 #[test]
 fn names_follow_namespaces_and_imports() {
@@ -106,7 +49,7 @@ namespace { new A; }                         //= A#
         ),
         (
             "f.php",
-            "use App\\A as One; //= App/A# App/A#\n/** @var One $a */ if ($a) { new One; } //= App/A# App/A#",
+            "use App\\A as One; //= App/A# App/A#\n/** @var One $a */ if ($a) { new One; } //= App/A# a? App/A#",
         ),
     ]);
 }
@@ -273,10 +216,10 @@ $items->each(function ($items, $one) { $items->first(); $one->run(); })->first()
 foreach ($items as $one) { $one->run(); }    //= Child#run().
 foreach ((new Children)->all() as $one) { $one->look(); } //= Children#|Items#__construct(). Items#all(). Sees#look().
 (new Children)->map(fn($one) => new Other)->first()->run(); //= Children#|Items#__construct(). Items#map(). Other# first? run?
-make(Other::class)->other(); make($x)->run(); //= make(). Other# Other#other(). make(). run?
+make(Other::class)->other(); make($x)->run(); //= make(). Other# Other#other(). make(). x? run?
 get()->other(); get(true)[0]->look();        //= get(). Other#other(). get(). look?
 /** @var Other $x */
-$x->other();                                 //= Other#other().
+$x->other();                                 //= x? Other#other().
 ",
         ),
     ]);
@@ -289,8 +232,8 @@ fn functions_of_php_hand_on_what_they_get() {
         (
             "use.php",
             r"/** @var array<string, Child> $all */
-array_map(fn($one) => $one->run(), $all)['a']->look(); //= Child#run(). Sees#look().
-array_values(array_filter($all, fn($one) => $one->look()))[0]->look(); //= Sees#look(). Sees#look().
+array_map(fn($one) => $one->run(), $all)['a']->look(); //= Child#run(). all? Sees#look().
+array_values(array_filter($all, fn($one) => $one->look()))[0]->look(); //= all? Sees#look(). Sees#look().
 usort($all, fn($a, $b) => $a->run() <=> $b->run()); //= Child#run(). Child#run().
 array_pop($all)->look(); end($all)->look();  //= Sees#look(). Sees#look().
 (new ReflectionClass($all))->getAttributes(Child::class)[0]->newInstance()->look(); //= Child# Sees#look().

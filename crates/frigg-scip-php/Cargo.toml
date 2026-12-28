@@ -13,6 +13,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+frigg-blade-syntax.workspace = true
 frigg-grammar-php.workspace = true
 frigg-scip.workspace = true
 frigg-syntax.workspace = true

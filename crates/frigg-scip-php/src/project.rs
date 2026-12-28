@@ -9,6 +9,7 @@ use crate::facts::{
     Class, Code, Constant, Declares, Facts, Function, Header, Member, Space, constant_name,
 };
 use crate::is_manifest;
+use crate::templates::{SetupKind, Templates};
 use crate::types::{Ty, class_name};
 
 stored! {
@@ -29,6 +30,11 @@ stored! {
         Declared((Space, Name)),
         /// The classes that use a trait.
         Users(Name),
+        /// The template that a name means in the file at a path.
+        Template { name: Name, from: Name },
+        /// What code says about a name for components, for the file at a path. Asked for the classes
+        /// behind an empty prefix, it is the namespace of the application.
+        Setup { kind: SetupKind, name: Name, from: Name },
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -47,6 +53,8 @@ written! {
         Users(&'p Vec<Name>),
         /// The class is another name for this one.
         Alias(Name),
+        Template(Key),
+        Text(&'p str),
         /// Several files declare it.
         Several,
         /// Nothing says what is meant.
@@ -141,6 +149,7 @@ pub struct Project {
     /// The classes that use a trait, by its name.
     users: FxHashMap<Name, Vec<Name>>,
     autoload: Autoload,
+    templates: Templates,
     /// The names of the files of which nobody knows what they declare, without the ending. A class
     /// often has the name of its file.
     unknown: FxHashSet<Name>,
@@ -162,6 +171,7 @@ impl Project {
     pub(crate) fn new(sources: Vec<Source<Facts>>, symbols: &mut Symbols, budget: &Budget) -> Self {
         let mut project = Self::default();
         let mut manifests = Vec::new();
+        let mut setups = Vec::new();
         // PHP does not take names away from the classes of the project that stand in for its own.
         let packages = [symbols.package("php"), symbols.package("")];
         let mut namespaces = FxHashMap::default();
@@ -185,7 +195,9 @@ impl Project {
                     None
                 }
             };
-            if let Some(code) = code {
+            if let Some(mut code) = code {
+                let own = std::mem::take(&mut code.setups).into_iter();
+                setups.extend(own.map(|setup| (file, setup)));
                 let package = packages[usize::from(file != PHP)];
                 let mut namespace = |symbols: &mut Symbols, name: &str| {
                     let Some(end) = name.rfind('\\') else {
@@ -211,6 +223,8 @@ impl Project {
             }
         }
         project.autoload = Autoload::new(manifests.into_iter());
+        project.templates =
+            Templates::new(&project.paths, setups, &project.autoload, symbols, budget);
         project
     }
 
@@ -491,6 +505,22 @@ impl Project {
                 (member_order(member) == wanted).then_some(Answer::Member(member))
             }
             Question::Users(name) => self.users.get(&name).map(Answer::Users),
+            Question::Template { name, from } => {
+                let (number, _) = self.files.get(&from)?;
+                let path = self.paths.get(*number as usize)?;
+                self.templates.template(name, (*number, path), budget)
+            }
+            Question::Setup { kind, name, from } => {
+                let (number, _) = self.files.get(&from)?;
+                let path = self.paths.get(*number as usize)?;
+                if kind == SetupKind::Classes && name == Name::of("") {
+                    return match self.autoload.own_namespace(path, budget) {
+                        Ok(namespace) => namespace.map(Answer::Text),
+                        Err(()) => Some(Answer::Unclear),
+                    };
+                }
+                self.templates.setup(kind, name, path, budget)
+            }
             Question::Declared(member) => {
                 let is_declared = self.declared.contains(&member) || !self.unknown.is_empty();
                 is_declared.then_some(Answer::Yes)

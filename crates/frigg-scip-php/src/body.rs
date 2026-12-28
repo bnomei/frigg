@@ -3,11 +3,10 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use frigg_scip::{Budget, Definition, Key, Name, SymbolKind, Target, Writer};
+use frigg_scip::{Budget, Definition, Key, Name, SymbolKind, Target};
 use frigg_syntax::{Node, Tree};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::Php;
 use crate::doc::Doc;
 use crate::facts::{Header, Space};
 use crate::flow::{Flow, VARIABLE, is_path};
@@ -16,6 +15,7 @@ use crate::lower::{ClassInfo, Lowered, parameter_name, variable};
 use crate::names::{
     Context, ImportKind, Imports, builtin_type, is_relative_class, last_part, name_text,
 };
+use crate::out::Out;
 use crate::project::{ClassEntry, Keys};
 use crate::syntax::{Kind, NodeExt, Span};
 use crate::types::{Scope, Ty, class_name};
@@ -83,6 +83,9 @@ struct Local {
     of_type: Option<Key>,
     /// Whether code that is not known uses it.
     is_unclear: bool,
+    /// Whether it is outside of any function. Then another file can put something into it, such as
+    /// one that includes this one or that shows this template.
+    is_global: bool,
 }
 
 pub(crate) struct Body<'v, 'c, 'o> {
@@ -92,7 +95,7 @@ pub(crate) struct Body<'v, 'c, 'o> {
     pub lowered: &'c Lowered,
     pub imports: Rc<Imports>,
     keys: &'v Keys,
-    out: &'c mut Writer<'o, Php>,
+    pub out: Out<'c, 'o>,
     locals: Vec<Local>,
     /// Where variables are, until all of a function is known.
     uses: Vec<(Span, u32)>,
@@ -107,10 +110,6 @@ pub(crate) struct Body<'v, 'c, 'o> {
     pub inside: Option<Inside<'v>>,
 }
 
-fn range(place: Span) -> Range<usize> {
-    place.start as usize..place.end as usize
-}
-
 /// Links all names of a file. `keys` belong to what is in `lowered`.
 pub(crate) fn resolve_file<'v>(
     view: ProjectView<'v, '_>,
@@ -118,7 +117,7 @@ pub(crate) fn resolve_file<'v>(
     tree: &Tree,
     source: &str,
     lowered: &Lowered,
-    out: &mut Writer<'_, Php>,
+    out: Out<'_, '_>,
 ) {
     let mut body = Body {
         infer: Infer::new(view),
@@ -142,13 +141,87 @@ pub(crate) fn resolve_file<'v>(
     body.link_variables(0);
 }
 
+/// Words of the language that are names in code that could not be read.
+const RESERVED: [&str; 70] = [
+    "abstract",
+    "and",
+    "array",
+    "as",
+    "break",
+    "callable",
+    "case",
+    "catch",
+    "clone",
+    "const",
+    "continue",
+    "declare",
+    "default",
+    "die",
+    "do",
+    "echo",
+    "else",
+    "elseif",
+    "empty",
+    "enddeclare",
+    "endfor",
+    "endforeach",
+    "endif",
+    "endswitch",
+    "endwhile",
+    "eval",
+    "exit",
+    "extends",
+    "false",
+    "final",
+    "finally",
+    "fn",
+    "for",
+    "foreach",
+    "function",
+    "global",
+    "goto",
+    "if",
+    "implements",
+    "include",
+    "include_once",
+    "instanceof",
+    "insteadof",
+    "interface",
+    "isset",
+    "list",
+    "match",
+    "namespace",
+    "new",
+    "null",
+    "or",
+    "print",
+    "private",
+    "protected",
+    "public",
+    "readonly",
+    "require",
+    "require_once",
+    "return",
+    "switch",
+    "throw",
+    "trait",
+    "true",
+    "try",
+    "unset",
+    "use",
+    "var",
+    "while",
+    "xor",
+    "yield",
+];
+
 /// Marks every name in some code as open, but not those that it declares.
 pub(crate) fn open_names(
     node: Node<'_>,
     source: &str,
     lowered: &Lowered,
     budget: &Budget,
-    out: &mut Writer<'_, Php>,
+    out: &mut Out<'_, '_>,
 ) {
     let mut last = 0;
     let imports = Imports::default();
@@ -158,7 +231,7 @@ pub(crate) fn open_names(
             Kind::Comment => {
                 let doc = Doc::parse(part.text(source), part.start_byte(), &context);
                 for mention in doc.mentions {
-                    out.open(range(mention.last_part(source)));
+                    out.open(mention.last_part(source));
                 }
                 continue;
             }
@@ -173,10 +246,25 @@ pub(crate) fn open_names(
         last = name.end_byte();
         let text = name.text(source).to_ascii_lowercase();
         let is_keyword = matches!(&*text, "$this" | "class" | "self" | "static" | "parent");
-        if !is_keyword && !lowered.declares(name.place()) {
-            out.open(name.byte_range());
+        let before = source.get(..name.start_byte()).unwrap_or("").trim_end();
+        // Members can have any name.
+        let is_reserved =
+            RESERVED.contains(&&*text) && !before.ends_with("->") && !before.ends_with("::");
+        if !is_keyword && !is_reserved && !lowered.declares(name.place()) {
+            out.open(name.place());
         }
     }
+}
+
+/// Whether PHP or Blade always has a variable with this name outside of functions.
+fn is_of_php(name: &str, is_template: bool) -> bool {
+    let of_php = ["GLOBALS", "argc", "argv", "http_response_header"];
+    let of_blade = ["__env", "attributes", "errors", "loop", "slot"];
+    let is_super = matches!(
+        name,
+        "_COOKIE" | "_ENV" | "_FILES" | "_GET" | "_POST" | "_REQUEST" | "_SERVER" | "_SESSION"
+    );
+    is_super || of_php.contains(&name) || is_template && of_blade.contains(&name)
 }
 
 fn is_name_part(node: Node<'_>) -> bool {
@@ -216,7 +304,13 @@ impl<'v, 'c> Body<'v, 'c, '_> {
                 self.locals[number as usize].is_unclear = true;
             }
         }
-        open_names(node, self.source, self.lowered, self.view.budget, self.out);
+        open_names(
+            node,
+            self.source,
+            self.lowered,
+            self.view.budget,
+            &mut self.out,
+        );
     }
 
     /// Forgets everything but what `$this` is.
@@ -230,20 +324,20 @@ impl<'v, 'c> Body<'v, 'c, '_> {
 
     pub(crate) fn link(&mut self, place: Span, key: Key) {
         if !self.is_dry() {
-            self.out.refer(range(place), key);
+            self.out.refer(place, key);
         }
     }
 
     pub(crate) fn link_open(&mut self, place: Span) {
         if !self.is_dry() {
-            self.out.open(range(place));
+            self.out.open(place);
         }
     }
 
     /// The name means nothing that the project declares.
     pub(crate) fn link_outside(&mut self, place: Span) {
         if !self.is_dry() {
-            self.out.outside(range(place));
+            self.out.outside(place);
         }
     }
 
@@ -295,20 +389,25 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         for (place, number) in self.uses.drain(start..) {
             let local = self.locals[number as usize];
             let target = Target::Local(number);
-            if local.is_unclear {
-                self.out.open(range(place));
+            let is_from_elsewhere =
+                local.is_global && local.first.is_none_or(|first| place.start < first);
+            if local.is_unclear || is_from_elsewhere {
+                self.out.open(place);
             } else if local.first == Some(place.start) {
-                let text = self.source.get(range(place)).unwrap_or_default();
+                let text = self
+                    .source
+                    .get(place.start as usize..place.end as usize)
+                    .unwrap_or_default();
                 let name = text.strip_prefix('$').unwrap_or(text);
                 let definition = Definition {
                     of_type: local.of_type,
                     ..Definition::new(name, SymbolKind::Variable)
                 };
-                self.out.define(range(place), target, definition);
+                self.out.define(place, target, definition);
             } else if local.first.is_some() {
-                self.out.refer(range(place), target);
+                self.out.refer(place, target);
             } else {
-                self.out.outside(range(place));
+                self.out.outside(place);
             }
         }
     }
@@ -341,7 +440,13 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         if let Some(known) = self.known_number(name) {
             return known;
         }
-        self.locals.push(Local::default());
+        let mut inner = self.frame.variables.iter().skip(1);
+        self.locals.push(Local {
+            is_global: self.nesting == 0
+                && !is_of_php(name, self.out.is_template())
+                && inner.all(|scope| scope.is_arrow),
+            ..Local::default()
+        });
         let number = self.locals.len() as u32 - 1;
         if let Some(scope) = self.frame.variables.last_mut() {
             scope.numbers.insert(name.into(), number);

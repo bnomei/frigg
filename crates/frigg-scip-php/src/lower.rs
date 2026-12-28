@@ -14,6 +14,7 @@ use crate::facts::{
 };
 use crate::names::{ClassAround, Context, Imports, is_relative_class};
 use crate::syntax::{Kind, NodeExt, Span};
+use crate::templates::{ALIASES, SetupReader, VIEW_PATHS, is_file};
 use crate::types::{Scope, Ty, class_name};
 
 /// The longest text whose content is kept.
@@ -167,6 +168,9 @@ impl<'c> Lowering<'c> {
         let mut current = Rc::new(Imports::default());
         // Where the names of a `use` statement or a namespace end.
         let mut names_end = 0;
+        let has_aliases = is_file(self.path, ALIASES);
+        let has_views = is_file(self.path, VIEW_PATHS);
+        let mut aliases_end = 0;
         for node in tree.root_node().descendants() {
             if node.start_byte() < names_end {
                 continue;
@@ -209,7 +213,10 @@ impl<'c> Lowering<'c> {
                 | Kind::AnonymousClass
                 | Kind::FunctionDefinition
                 | Kind::ConstDeclaration
-                | Kind::FunctionCall => {}
+                | Kind::FunctionCall
+                | Kind::MemberCall
+                | Kind::ScopedCall => {}
+                Kind::ArrayElement if has_aliases || has_views => {}
                 _ if has_changed => {}
                 _ => continue,
             }
@@ -223,8 +230,33 @@ impl<'c> Lowering<'c> {
                 has_changed = false;
             }
             let context = Context::new(self.budget, &current);
+            let reader = SetupReader {
+                path: self.path,
+                source: self.source,
+                context: &context,
+                budget: self.budget,
+            };
             match node.k() {
                 Kind::FunctionCall => self.call(node, &context),
+                Kind::MemberCall | Kind::ScopedCall => {
+                    self.out.code.setups.extend(reader.read(node));
+                }
+                Kind::ArrayElement if has_aliases || has_views => {
+                    let parts = node.parts();
+                    let [key, value] = parts[..] else { continue };
+                    let Some(key) = literal(key, self.source) else {
+                        continue;
+                    };
+                    if key == "paths" && has_views {
+                        self.out.code.setups.extend(reader.views("", Some(value)));
+                    } else if key == "aliases" && has_aliases {
+                        aliases_end = node.end_byte();
+                    } else if node.start_byte() < aliases_end
+                        && let Some(class) = self.class_value(value, &context)
+                    {
+                        self.out.code.aliases.push((class_name(&key), class));
+                    }
+                }
                 Kind::ConstDeclaration => {
                     let is_member = node.parent().is_some_and(|parent| {
                         matches!(
@@ -367,20 +399,26 @@ impl<'c> Lowering<'c> {
             });
             return;
         }
-        let class = |node: Node<'_>| match self.value_type(node, context)? {
+        // A function gives the name only when something calls it, as a test does for its own use.
+        if self.is_in_function(node) {
+            return;
+        }
+        let class = self.class_value(first, context);
+        let alias = self.class_value(second, context);
+        if let (Some(class), Some(alias)) = (class, alias) {
+            self.out.code.aliases.push((alias, class));
+        }
+    }
+
+    /// The class that `Some::class` or a text names.
+    fn class_value(&self, node: Node<'_>, context: &Context<'_>) -> Option<Name> {
+        match self.value_type(node, context)? {
             Ty::Text(text) => Some(text.class),
             Ty::ClassName(class) => match *class {
                 Ty::Class((name, _)) => Some(name),
                 _ => None,
             },
             _ => None,
-        };
-        // A function gives the name only when something calls it, as a test does for its own use.
-        if self.is_in_function(node) {
-            return;
-        }
-        if let (Some(class), Some(alias)) = (class(first), class(second)) {
-            self.out.code.aliases.push((alias, class));
         }
     }
 
