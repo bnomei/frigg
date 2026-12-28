@@ -562,7 +562,7 @@ impl FriggMcpServer {
     pub(in crate::mcp::server) fn probe_precise_generator_tool(
         workspace_root: &Path,
         spec: &PreciseGeneratorSpec,
-    ) -> Result<(ResolvedPreciseGeneratorTool, String), PreciseToolProbeError> {
+    ) -> PreciseToolLookup {
         let found = Self::probe_external_precise_generator_tool(workspace_root, spec);
         if OwnIndex::of(workspace_root, spec).is_none_or(|own| own.is_unwanted()) {
             return found;
@@ -582,10 +582,12 @@ impl FriggMcpServer {
     fn probe_external_precise_generator_tool(
         workspace_root: &Path,
         spec: &PreciseGeneratorSpec,
-    ) -> Result<(ResolvedPreciseGeneratorTool, String), PreciseToolProbeError> {
+    ) -> PreciseToolLookup {
         let tool_candidates = Self::precise_generator_tool_candidates(workspace_root, spec);
+        // This can ask package managers, so it is done once for all the ways to ask for a version.
+        let tools = Self::resolve_precise_generator_tools(workspace_root, &tool_candidates);
         for version_args in spec.version_arg_sets {
-            for tool in Self::resolve_precise_generator_tools(workspace_root, &tool_candidates) {
+            for tool in &tools {
                 let output = Command::new(&tool.command)
                     .current_dir(workspace_root)
                     .args(*version_args)
@@ -612,7 +614,7 @@ impl FriggMcpServer {
                 if version.is_empty() {
                     version = "unknown".to_owned();
                 }
-                return Ok((tool, version));
+                return Ok((tool.clone(), version));
             }
         }
         Err(PreciseToolProbeError::MissingTool)
@@ -994,11 +996,6 @@ impl FriggMcpServer {
         deleted_paths: &[String],
         files: &RepositoryFiles<'_>,
     ) -> bool {
-        let key = (workspace.repository_id.clone(), spec.generator_id);
-        let started = &self.runtime_state.started_own_generations;
-        if symbol_index::lock(started).contains_key(&key) {
-            return true;
-        }
         let mut dirty_paths = changed_paths.iter().chain(deleted_paths).peekable();
         let is_about_paths = dirty_paths.peek().is_some();
         if is_about_paths && !dirty_paths.any(|path| Self::generator_dirty_path_matches(spec, path))
@@ -1102,7 +1099,7 @@ impl FriggMcpServer {
             .collect()
     }
 
-    fn precise_generation_plan_item(
+    pub(super) fn precise_generation_plan_item(
         workspace: &AttachedWorkspace,
         spec: &PreciseGeneratorSpec,
     ) -> WorkspacePreciseGenerationPlanItem {
@@ -1117,28 +1114,6 @@ impl FriggMcpServer {
             .display()
             .to_string(),
         }
-    }
-
-    /// CLI-facing plan for which SCIP generators would run for the given path delta.
-    #[doc(hidden)]
-    pub fn precise_generation_plan_for_repository(
-        &self,
-        repository_id: &str,
-        changed_paths: &[String],
-        deleted_paths: &[String],
-    ) -> Result<WorkspacePreciseGenerationPlanSummary, String> {
-        let workspace = self.workspace_for_precise_generation(repository_id)?;
-        let generators = self
-            .selected_precise_generation_specs(&workspace, changed_paths, deleted_paths)
-            .iter()
-            .map(|spec| Self::precise_generation_plan_item(&workspace, spec))
-            .collect::<Vec<_>>();
-        let action = if generators.is_empty() {
-            WorkspacePreciseGenerationAction::SkippedNoWork
-        } else {
-            WorkspacePreciseGenerationAction::Triggered
-        };
-        Ok(WorkspacePreciseGenerationPlanSummary { action, generators })
     }
 
     fn write_precise_artifact(
@@ -1349,12 +1324,13 @@ impl FriggMcpServer {
     }
 
     /// Runs one generator. `threads` limits the generators that are part of Frigg; external tools
-    /// decide for themselves.
-    fn run_workspace_precise_generation(
+    /// decide for themselves. What has `begun` is not done again.
+    pub(super) fn run_workspace_precise_generation(
         &self,
         workspace: &AttachedWorkspace,
         spec: &PreciseGeneratorSpec,
         threads: usize,
+        begun: Option<BegunGeneration>,
     ) -> WorkspacePreciseGenerationSummary {
         let started_at = Instant::now();
         let generated_at_ms = Self::scip_now_unix_ms();
@@ -1404,6 +1380,11 @@ impl FriggMcpServer {
                 }
                 summary
             };
+        let looked_up = match begun {
+            Some(BegunGeneration::Finished(summary)) => return finish(summary),
+            Some(BegunGeneration::LookedUp(found)) => Some(found),
+            None => None,
+        };
         let precise_config = Self::load_workspace_precise_config(&workspace.root);
         if Self::workspace_precise_generator_disabled(&precise_config, spec.generator_id) {
             return finish(WorkspacePreciseGenerationSummary {
@@ -1420,7 +1401,9 @@ impl FriggMcpServer {
             });
         }
         let files = RepositoryFiles::new(&workspace.root);
-        if !Self::workspace_has_precise_generator_work(spec, &workspace.root, &files) {
+        if looked_up.is_none()
+            && !Self::workspace_has_precise_generator_work(spec, &workspace.root, &files)
+        {
             return finish(WorkspacePreciseGenerationSummary {
                 status: WorkspacePreciseGenerationStatus::NotConfigured,
                 generated_at_ms,
@@ -1435,11 +1418,9 @@ impl FriggMcpServer {
             });
         }
 
-        let started = self.finish_started_own_generation(&workspace.repository_id, spec);
-        if let Some(summary) = started {
-            return finish(summary);
-        }
-        let (tool, version) = match Self::probe_precise_generator_tool(&workspace.root, spec) {
+        let found =
+            looked_up.unwrap_or_else(|| Self::probe_precise_generator_tool(&workspace.root, spec));
+        let (tool, version) = match found {
             Ok((tool, version)) => (tool, version),
             Err(PreciseToolProbeError::MissingTool) => {
                 let tool_candidates =
@@ -1581,7 +1562,7 @@ impl FriggMcpServer {
     /// Brings the stored projections in line with the SCIP files that a generator just wrote.
     ///
     /// A failure leaves the previous rows, which the next index run replaces.
-    fn refresh_projections_for_generated_scip(&self, workspace: &AttachedWorkspace) {
+    pub(super) fn refresh_projections_for_generated_scip(&self, workspace: &AttachedWorkspace) {
         match crate::indexer::refresh_projections_after_scip_change(
             &workspace.runtime_repository_id,
             &workspace.root,
@@ -1602,63 +1583,8 @@ impl FriggMcpServer {
         }
     }
 
-    /// CLI-facing synchronous run of selected SCIP generators, with cache invalidation on success.
-    ///
-    /// The graph is not loaded here, because a command ends right after this and would discard it.
-    #[doc(hidden)]
-    pub fn run_precise_generation_for_repository(
-        &self,
-        repository_id: &str,
-        changed_paths: &[String],
-        deleted_paths: &[String],
-    ) -> Result<WorkspacePreciseGenerationRunSummary, String> {
-        let workspace = self.workspace_for_precise_generation(repository_id)?;
-        let selected =
-            self.selected_precise_generation_specs(&workspace, changed_paths, deleted_paths);
-        if selected.is_empty() {
-            return Ok(WorkspacePreciseGenerationRunSummary {
-                action: WorkspacePreciseGenerationAction::SkippedNoWork,
-                generators: Vec::new(),
-            });
-        }
-
-        let mut generators = Vec::new();
-        let mut any_success = false;
-        let threads = std::thread::available_parallelism().map_or(1, usize::from);
-        for spec in selected {
-            let summary = self.run_workspace_precise_generation(&workspace, &spec, threads);
-            if summary.status == WorkspacePreciseGenerationStatus::Succeeded {
-                any_success = true;
-            }
-            self.scip_cache_workspace_precise_generation(
-                &workspace.repository_id,
-                spec.generator_id,
-                summary.clone(),
-            );
-            let plan_item = Self::precise_generation_plan_item(&workspace, &spec);
-            generators.push(WorkspacePreciseGenerationRunItem {
-                generator_id: plan_item.generator_id,
-                language: plan_item.language,
-                tool: plan_item.tool,
-                expected_output_path: plan_item.expected_output_path,
-                summary,
-            });
-        }
-
-        if any_success {
-            self.refresh_projections_for_generated_scip(&workspace);
-            self.invalidate_repository_navigation_caches(&workspace.repository_id);
-            self.forget_whether_own_indexes_are_current(&workspace.repository_id);
-        }
-
-        Ok(WorkspacePreciseGenerationRunSummary {
-            action: WorkspacePreciseGenerationAction::Triggered,
-            generators,
-        })
-    }
-
     /// From here on `workspace` can promise precise data.
-    pub(super) fn end_precise_tool_lookup(&self, repository_id: &str) {
+    fn end_precise_tool_lookup(&self, repository_id: &str) {
         self.runtime_state
             .runtime_task_registry
             .write()
@@ -1831,7 +1757,7 @@ impl FriggMcpServer {
                 let threads = processors.div_ceil(2);
                 for spec in selected_generators {
                     let summary =
-                        server.run_workspace_precise_generation(&workspace, &spec, threads);
+                        server.run_workspace_precise_generation(&workspace, &spec, threads, None);
                     match summary.status {
                         WorkspacePreciseGenerationStatus::Succeeded => succeeded += 1,
                         _ => failed.push(spec.generator_id),

@@ -140,6 +140,14 @@ impl StorageSession {
         upsert_manifest_on_connection(&mut self.conn, repository_id, snapshot_id, entries)
     }
 
+    /// Id of the latest manifest snapshot, without loading its files.
+    pub(crate) fn load_latest_manifest_snapshot_id(
+        &self,
+        repository_id: &str,
+    ) -> FriggResult<Option<String>> {
+        load_latest_manifest_snapshot_id_for_repository(&self.conn, repository_id)
+    }
+
     /// Session-scoped load of file digests for one snapshot.
     pub(crate) fn load_manifest_for_snapshot(
         &self,

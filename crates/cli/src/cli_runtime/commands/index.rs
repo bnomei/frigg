@@ -117,7 +117,7 @@ pub(crate) fn run_index_command_with_output(
             .sole_repository_id()?
             .unwrap_or_else(|| repo.repository_id.0.clone());
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
-        precise_server.start_own_generations(&repository_id, threads);
+        let mut begun = Err("the index run made no plan".to_owned());
 
         let mut semantic_duration_ms = None;
         let summary =
@@ -130,6 +130,13 @@ pub(crate) fn run_index_command_with_output(
                 &SemanticRuntimeCredentials::from_process_env(),
                 &[],
                 |plan| {
+                    begun = precise_server.begin_precise_generation(
+                        &repository_id,
+                        &plan.changed_paths,
+                        &plan.deleted_paths,
+                        Some(plan),
+                        threads,
+                    );
                     if output.wants_progress_events() {
                         emit_index_plan_events(*output, &repository_id, plan, &[])
                             .map_err(FriggError::from)
@@ -277,8 +284,7 @@ pub(crate) fn run_index_command_with_output(
             "index",
             &repository_id,
             root,
-            &summary.changed_paths,
-            &summary.deleted_paths,
+            begun,
         );
         total_precise.add(precise_counters);
 

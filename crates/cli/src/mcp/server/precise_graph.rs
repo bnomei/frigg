@@ -22,9 +22,12 @@ use crate::mcp::types::{
 
 mod config;
 mod generation;
+mod index_run;
 mod ingest;
 mod own_index;
 
+use index_run::BegunGeneration;
+pub use index_run::PreciseGenerationRun;
 use own_index::{OWN_TOOL, OwnIndex};
 pub(in crate::mcp::server) use own_index::{OwnIndexChecks, RepositoryFiles};
 
@@ -74,6 +77,9 @@ pub(super) struct ResolvedPreciseGeneratorTool {
     pub(super) command: String,
     pub(super) display: String,
 }
+
+/// The tool of a generator with its version, or why there is none.
+type PreciseToolLookup = Result<(ResolvedPreciseGeneratorTool, String), PreciseToolProbeError>;
 
 pub(in crate::mcp::server) fn workspace_is_laravel_php_precise_workspace(
     workspace_root: &Path,

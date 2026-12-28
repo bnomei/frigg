@@ -14,7 +14,8 @@ use rayon::prelude::*;
 use crate::domain::{FriggError, FriggResult};
 use crate::embeddings::provider_factory::canonical_provider_model;
 use crate::indexer::{
-    FileMetadataDigest, ManifestBuildDiagnostic, ManifestBuilder, stream_file_blake3_digest,
+    FileMetadataDigest, IndexPlan, ManifestBuildDiagnostic, ManifestBuilder,
+    ManifestDiagnosticKind, stream_file_blake3_digest,
 };
 use crate::languages::semantic_chunk_language_for_path;
 use crate::settings::SemanticRuntimeConfig;
@@ -46,6 +47,32 @@ struct FileChecks {
     checked: BTreeMap<String, Option<Arc<CheckedManifest>>>,
 }
 
+impl LiveFiles {
+    /// The files that an index run has just found in `root`.
+    ///
+    /// Returns `None` if its list is not the one that [`live_files`] would make: files that nobody
+    /// could read are missing in it, and it can have another path for the same directory.
+    pub(crate) fn of_index(plan: &IndexPlan, root: &Path) -> Option<Arc<Self>> {
+        let files = &plan.current_manifest;
+        if plan.diagnostics.count_by_kind(ManifestDiagnosticKind::Read) > 0
+            || !files.iter().all(|file| file.path.starts_with(root))
+        {
+            return None;
+        }
+        let entries = files.iter().map(|file| FileMetadataDigest {
+            path: file.path.clone(),
+            size_bytes: file.size_bytes,
+            mtime_ns: file.mtime_ns,
+        });
+        Some(Arc::new(Self {
+            entries: Arc::new(entries.collect()),
+            diagnostics: plan.diagnostics.entries.clone(),
+            // Older than any other list.
+            number: 0,
+        }))
+    }
+}
+
 type RequestChecks = Arc<Mutex<BTreeMap<PathBuf, FileChecks>>>;
 
 tokio::task_local! {
@@ -67,6 +94,20 @@ pub(crate) fn with_file_checks_of_request<T>(task: impl FnOnce() -> T) -> impl F
         Ok(checks) => REQUEST_CHECKS.sync_scope(checks, task),
         Err(_) => task(),
     }
+}
+
+/// Runs a task that takes `files` for the files of `root`. Without them it lists them once itself.
+pub(crate) fn with_listed_files<T>(
+    root: &Path,
+    files: Option<Arc<LiveFiles>>,
+    task: impl FnOnce() -> T,
+) -> T {
+    let checks = FileChecks {
+        files,
+        ..FileChecks::default()
+    };
+    let checks = BTreeMap::from([(root.to_path_buf(), checks)]);
+    REQUEST_CHECKS.sync_scope(Arc::new(Mutex::new(checks)), task)
 }
 
 /// Returns `None` outside of a request.
@@ -867,8 +908,10 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::indexer::ManifestDiagnosticKind;
-    use crate::settings::{SemanticRuntimeConfig, SemanticRuntimeProvider};
+    use crate::indexer::IndexMode;
+    use crate::settings::{
+        SemanticRuntimeConfig, SemanticRuntimeCredentials, SemanticRuntimeProvider,
+    };
     use crate::storage::SemanticChunkEmbeddingRecord;
     use std::fs;
 
@@ -986,6 +1029,57 @@ mod tests {
             .is_none(),
             "unscoped walk diagnostics must stay conservative"
         );
+    }
+
+    /// Frigg's own SCIP indexes keep a signature of the list, so with another one they would count as
+    /// outdated.
+    #[cfg(unix)]
+    #[test]
+    fn an_index_run_knows_the_same_files_as_a_new_list() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = temp_workspace_root("files-of-index");
+        let root = directory.join("repository");
+        fs::create_dir_all(root.join("a")).expect("workspace root should be creatable");
+        for (path, text) in [("a.rs", "fn a() {}\n"), ("a/b.rs", ""), ("a-b", "x")] {
+            fs::write(root.join(path), text).expect("source should be writable");
+        }
+        let files_of_index = |mode, root_of_list: &Path| {
+            let mut files = None;
+            let indexed = crate::indexer::index_repository_with_runtime_config_and_plan_callback(
+                "repo-001",
+                &root,
+                &directory.join("storage.sqlite3"),
+                mode,
+                &SemanticRuntimeConfig::default(),
+                &SemanticRuntimeCredentials::default(),
+                |plan| {
+                    files = LiveFiles::of_index(plan, root_of_list);
+                    Ok(())
+                },
+            );
+            indexed.expect("the index should be written");
+            files.map(|files| Arc::clone(&files.entries))
+        };
+        let list = || live_files(&root).expect("files should be listed");
+
+        assert_eq!(list().entries.len(), 3);
+        for mode in [IndexMode::Full, IndexMode::ChangedOnly] {
+            assert_eq!(files_of_index(mode, &root).as_ref(), Some(&list().entries));
+            fs::write(root.join("a.rs"), "fn other() {}\n").expect("source should be writable");
+        }
+        // The generators know the directory by another path.
+        let elsewhere = directory.join("link");
+        assert_eq!(files_of_index(IndexMode::Full, &elsewhere), None);
+
+        // The index leaves this file out. Without it, a name could seem to have one meaning only.
+        let unreadable = root.join("a/b.rs");
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000))
+            .expect("permissions should be changeable");
+        if fs::read(&unreadable).is_err() {
+            assert_eq!(files_of_index(IndexMode::Full, &root), None);
+        }
+        cleanup_workspace(&directory);
     }
 
     #[tokio::test]

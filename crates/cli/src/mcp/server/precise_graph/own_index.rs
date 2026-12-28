@@ -21,7 +21,7 @@ use super::*;
 use crate::graph::scip::{ScipMetadata, ScipWriter};
 use crate::graph::scip_index_covers;
 use crate::languages::{RESOLVERS, Resolver, resolver_for};
-use crate::manifest_validation::{LiveFiles, live_files};
+use crate::manifest_validation::{LiveFiles, forget_file_checks, live_files};
 use crate::settings::DEFAULT_MAX_FILE_BYTES;
 
 /// Shown instead of an external tool.
@@ -510,7 +510,11 @@ impl<'a> OwnIndex<'a> {
     fn write(&self, threads: usize) -> FriggResult<String> {
         self.make_directory()?;
         let lock = self.open_lock()?;
-        let _ = lock.lock();
+        if lock.try_lock().is_err() {
+            let _ = lock.lock();
+            // Whoever had it can know about later edits than this run.
+            forget_file_checks(self.root);
+        }
         let files = RepositoryFiles::new(self.root);
         if self.is_current(&files) {
             return Ok("already up to date".to_owned());
@@ -788,52 +792,6 @@ impl FriggMcpServer {
             return names;
         }
         Vec::new()
-    }
-
-    /// Starts to write missing indexes while `frigg index` still fills the database, which this
-    /// does not need. The generation that follows waits for them and reports them. One thread would
-    /// only be shared.
-    #[doc(hidden)]
-    pub fn start_own_generations(&self, repository_id: &str, threads: usize) {
-        let workspace = self.workspace_for_precise_generation(repository_id);
-        let (Ok(workspace), 2..) = (workspace, threads) else {
-            return;
-        };
-        let files = RepositoryFiles::new(&workspace.root);
-        // One after the other, because each of them uses all threads.
-        let turn = Arc::new(Mutex::new(()));
-        for spec in Self::precise_generator_specs() {
-            if resolver_for(spec.language).is_none()
-                || !self.workspace_precise_generation_needed(&workspace, &spec, &[], &[], &files)
-            {
-                continue;
-            }
-            let (root, turn) = (workspace.root.clone(), Arc::clone(&turn));
-            let run = std::thread::spawn(move || {
-                let _turn = lock(&turn);
-                let started_at = Instant::now();
-                // Without one of these, the generation that follows runs an external tool.
-                let (tool, _) = Self::probe_precise_generator_tool(&root, &spec).ok()?;
-                let own = OwnIndex::of(&root, &spec).filter(|_| tool.command == OWN_TOOL)?;
-                let mut summary = own.run(Self::scip_now_unix_ms(), threads);
-                summary.duration_ms = Some(started_at.elapsed().as_millis() as u64);
-                Some(summary)
-            });
-            let key = (workspace.repository_id.clone(), spec.generator_id);
-            lock(&self.runtime_state.started_own_generations).insert(key, run);
-        }
-    }
-
-    /// Waits for a run that [`start_own_generations`](Self::start_own_generations) began.
-    pub(super) fn finish_started_own_generation(
-        &self,
-        repository_id: &str,
-        spec: &PreciseGeneratorSpec,
-    ) -> Option<WorkspacePreciseGenerationSummary> {
-        let key = (repository_id.to_owned(), spec.generator_id);
-        let started = lock(&self.runtime_state.started_own_generations).remove(&key)?;
-        self.end_precise_tool_lookup(repository_id);
-        started.join().ok()?
     }
 }
 

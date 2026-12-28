@@ -5,12 +5,12 @@
 
 use std::path::Path;
 
-use frigg::mcp::FriggMcpServer;
 use frigg::mcp::types::{
     WorkspacePreciseGenerationPlanItem, WorkspacePreciseGenerationPlanSummary,
     WorkspacePreciseGenerationRunItem, WorkspacePreciseGenerationRunSummary,
     WorkspacePreciseGenerationStatus, WorkspaceRecommendedAction,
 };
+use frigg::mcp::{FriggMcpServer, PreciseGenerationRun};
 
 use crate::cli_runtime::{CliOutput, OutputField, OutputLevel, field};
 
@@ -61,25 +61,20 @@ pub(crate) fn precise_counter_fields(counters: CliPreciseGenerationCounters) -> 
     ]
 }
 
-/// Plans and runs synchronous precise-artifact generation for one repository.
+/// Finishes and reports the SCIP generation that has begun for one repository.
 ///
-/// Plan or run failures are reported as progress warnings and return zeroed counters so
-/// `index` and `init` can finish without treating generator errors as command failures.
+/// A failure is reported as a progress warning and returns zeroed counters so `index` and `init`
+/// can finish without treating generator errors as command failures.
 pub(crate) fn run_cli_precise_generation(
     server: &FriggMcpServer,
     output: CliOutput,
     command_name: &'static str,
     repository_id: &str,
     root: &Path,
-    changed_paths: &[String],
-    deleted_paths: &[String],
+    begun: Result<PreciseGenerationRun, String>,
 ) -> CliPreciseGenerationCounters {
-    let plan = match server.precise_generation_plan_for_repository(
-        repository_id,
-        changed_paths,
-        deleted_paths,
-    ) {
-        Ok(plan) => plan,
+    let run = match begun {
+        Ok(run) => run,
         Err(error) => {
             let _ = output.progress_event(
                 OutputLevel::Warn,
@@ -97,43 +92,14 @@ pub(crate) fn run_cli_precise_generation(
         }
     };
 
-    emit_precise_plan(
-        output,
-        command_name,
-        repository_id,
-        root,
-        changed_paths,
-        deleted_paths,
-        &plan,
-    );
+    let plan = run.plan();
+    emit_precise_plan(output, command_name, repository_id, root, &run, &plan);
     if plan.generators.is_empty() {
         return CliPreciseGenerationCounters::default();
     }
     emit_precise_generator_start_events(output, command_name, repository_id, &plan);
 
-    let run = match server.run_precise_generation_for_repository(
-        repository_id,
-        changed_paths,
-        deleted_paths,
-    ) {
-        Ok(run) => run,
-        Err(error) => {
-            let _ = output.progress_event(
-                OutputLevel::Warn,
-                "precise",
-                "run",
-                &[
-                    field("status", "failed"),
-                    field("repo", repository_id),
-                    field("command", command_name),
-                    field("error", error),
-                ],
-                Some(&root.display().to_string()),
-            );
-            return CliPreciseGenerationCounters::default();
-        }
-    };
-
+    let run = server.finish_precise_generation(run);
     emit_precise_run(output, command_name, repository_id, run)
 }
 
@@ -142,8 +108,7 @@ fn emit_precise_plan(
     command_name: &'static str,
     repository_id: &str,
     root: &Path,
-    changed_paths: &[String],
-    deleted_paths: &[String],
+    run: &PreciseGenerationRun,
     plan: &WorkspacePreciseGenerationPlanSummary,
 ) {
     if plan.generators.is_empty() {
@@ -156,8 +121,8 @@ fn emit_precise_plan(
                 field("repo", repository_id),
                 field("command", command_name),
                 field("reason", "no_generators_need_refresh"),
-                field("changed", changed_paths.len()),
-                field("deleted", deleted_paths.len()),
+                field("changed", run.changed),
+                field("deleted", run.deleted),
             ],
             Some(&root.display().to_string()),
         );
@@ -180,8 +145,8 @@ fn emit_precise_plan(
             field("command", command_name),
             field("generators", plan.generators.len()),
             field("generator_ids", generator_ids),
-            field("changed", changed_paths.len()),
-            field("deleted", deleted_paths.len()),
+            field("changed", run.changed),
+            field("deleted", run.deleted),
         ],
         Some(&root.display().to_string()),
     );

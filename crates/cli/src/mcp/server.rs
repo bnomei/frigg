@@ -184,6 +184,8 @@ mod workspace;
 mod workspace_freshness;
 mod workspace_session;
 
+pub use precise_graph::PreciseGenerationRun;
+
 use sessionless::{SessionlessCall, SessionlessState};
 
 /// Aggregate counts from building repository symbol corpora for diagnostics benchmarks.
@@ -367,12 +369,6 @@ pub(in crate::mcp::server) struct NavigationLocationTokenHint {
 pub type FriggMcpService = StreamableHttpService<FriggMcpServer, LocalSessionManager>;
 
 type PendingPreciseDirtyPathSets = (BTreeSet<String>, BTreeSet<String>);
-/// Runs by repository and generator that began before the generation they belong to. They return
-/// nothing if an external tool does the work.
-type StartedOwnGenerations = BTreeMap<
-    (String, &'static str),
-    std::thread::JoinHandle<Option<WorkspacePreciseGenerationSummary>>,
->;
 type PendingPreciseDirtyPathMap = Arc<RwLock<BTreeMap<String, PendingPreciseDirtyPathSets>>>;
 
 /// Orchestrates Frigg's public MCP tool surface over shared config, caches, session state,
@@ -404,7 +400,6 @@ struct FriggMcpRuntimeState {
     precise_generation_status_cache:
         Arc<RwLock<BTreeMap<String, CachedWorkspacePreciseGeneration>>>,
     precise_generation_pending_dirty_paths: PendingPreciseDirtyPathMap,
-    started_own_generations: Arc<Mutex<StartedOwnGenerations>>,
     tool_call_display_sink: Arc<RwLock<Option<ToolCallDisplaySink>>>,
     /// Live session `result_handle` caches (Weak so closed HTTP sessions drop cleanly).
     /// Watch invalidation fans out here so multi-session HTTP clients stay honest.
@@ -617,7 +612,6 @@ impl FriggMcpServer {
             runtime_cache_telemetry: Arc::new(RwLock::new(BTreeMap::new())),
             precise_generation_status_cache: Arc::new(RwLock::new(BTreeMap::new())),
             precise_generation_pending_dirty_paths: Arc::new(RwLock::new(BTreeMap::new())),
-            started_own_generations: Arc::default(),
             tool_call_display_sink: Arc::new(RwLock::new(None)),
             session_result_handle_caches: Arc::new(RwLock::new(Vec::new())),
         };

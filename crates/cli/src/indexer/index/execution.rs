@@ -375,13 +375,15 @@ pub(crate) fn refresh_projections_after_scip_change(
     let lock = index_lock(db_path);
     let _index_guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
     let mut storage_session = Storage::new(db_path).open_session()?;
-    let Some(snapshot) = storage_session.load_latest_manifest_for_repository(repository_id)? else {
+    let Some(snapshot_id) = storage_session.load_latest_manifest_snapshot_id(repository_id)? else {
         return Ok(false);
     };
+    // Only the SCIP files that count in ranking are part of this key. So a run that wrote another
+    // one, such as an index that Frigg makes itself, ends here without loading the file list.
     let outdated_families = storage_session
         .stale_or_missing_retrieval_projection_families_for_repository_snapshot(
             repository_id,
-            &snapshot.snapshot_id,
+            &snapshot_id,
             &required_retrieval_projection_versions(),
             &current_scip_key(workspace_root),
         )?;
@@ -389,8 +391,8 @@ pub(crate) fn refresh_projections_after_scip_change(
         return Ok(false);
     }
 
-    let manifest = snapshot
-        .entries
+    let manifest = storage_session
+        .load_manifest_for_snapshot(&snapshot_id)?
         .into_iter()
         .map(manifest_entry_to_file_digest)
         .collect::<Vec<_>>();
@@ -410,7 +412,7 @@ pub(crate) fn refresh_projections_after_scip_change(
     }
     storage_session.replace_retrieval_projection_bundle_if_latest_snapshot(
         repository_id,
-        &snapshot.snapshot_id,
+        &snapshot_id,
         bundle,
     )
 }

@@ -173,8 +173,9 @@ impl FriggMcpServer {
         Option<String>,
     ) {
         let tool_candidates = generator.tool_candidates(workspace_root);
+        let tools = Self::resolve_precise_generator_tools(workspace_root, &tool_candidates);
         for args in generator.version_arg_sets() {
-            for tool in Self::resolve_precise_generator_tools(workspace_root, &tool_candidates) {
+            for tool in &tools {
                 let output = Command::new(&tool.command)
                     .current_dir(workspace_root)
                     .args(*args)

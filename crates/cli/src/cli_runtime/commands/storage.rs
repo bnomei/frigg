@@ -182,14 +182,16 @@ pub(crate) fn run_storage_init_command_with_output(
             )));
         }
 
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        let begun =
+            precise_server.begin_precise_generation(&repo.repository_id.0, &[], &[], None, threads);
         let precise_counters = run_cli_precise_generation(
             &precise_server,
             *output,
             command_name,
             &repo.repository_id.0,
             root,
-            &[],
-            &[],
+            begun,
         );
         total_precise.add(precise_counters);
 

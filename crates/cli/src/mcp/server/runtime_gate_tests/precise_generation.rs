@@ -2138,13 +2138,11 @@ exit 1
             .filter(|key| key.repository_id == workspace.repository_id)
             .count();
 
-        let run = server
-            .run_precise_generation_for_repository(
-                &workspace.repository_id,
-                &[String::from("Cargo.toml")],
-                &[],
-            )
-            .expect("sync precise generation should return Ok even when generators fail");
+        let run = generate_for_command_line(
+            &server,
+            &workspace.repository_id,
+            &[String::from("Cargo.toml")],
+        );
         assert!(matches!(
             run.action,
             crate::mcp::types::WorkspacePreciseGenerationAction::Triggered
@@ -2384,6 +2382,16 @@ fn precise_config_is_read_only_from_a_regular_file_of_limited_size() {
     let _ = fs::remove_dir_all(workspace_root);
 }
 
+/// Runs the generators like `frigg index` after these changes.
+fn generate_for_command_line(
+    server: &FriggMcpServer,
+    repository_id: &str,
+    changed_paths: &[String],
+) -> crate::mcp::types::WorkspacePreciseGenerationRunSummary {
+    let begun = server.begin_precise_generation(repository_id, changed_paths, &[], None, 2);
+    server.finish_precise_generation(begun.expect("the generation should begin"))
+}
+
 #[test]
 fn a_rust_index_that_began_early_is_reported_once() {
     let workspace_root = temp_workspace_root("early-rust-index");
@@ -2402,31 +2410,126 @@ fn a_rust_index_that_began_early_is_reported_once() {
                 .expect("workspace root must produce valid config"),
         );
         let repository_id = &server.known_workspaces()[0].repository_id;
-        let generate = || {
-            let plan = server.precise_generation_plan_for_repository(repository_id, &[], &[]);
-            let run = server.run_precise_generation_for_repository(repository_id, &[], &[]);
-            let run = run.expect("the generation should run").generators;
-            let planned = plan.expect("there should be a plan").generators.len();
+        let begin = || {
+            let begun = server.begin_precise_generation(repository_id, &[], &[], None, 2);
+            begun.expect("the generation should begin")
+        };
+        let finish = |begun: crate::mcp::PreciseGenerationRun| {
+            let planned = begun.plan().generators.len();
+            let run = server.finish_precise_generation(begun).generators;
             assert_eq!(planned, run.len());
             let summaries = run.into_iter().map(|item| item.summary);
             let results = summaries.map(|summary| (summary.status, summary.detail));
             results.collect::<Vec<_>>()
         };
 
-        server.start_own_generations(repository_id, 2);
+        let begun = begin();
+        let sources = workspace_root.join(".frigg/rust/index.sources");
+        for _ in 0..400 {
+            if sources.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(sources.exists(), "nobody has to wait for it to be written");
         // A second run would only find the index up to date. The manifest is read too.
         let detail = Some("files=1 read=2 resolved=1".to_owned());
         let status = crate::mcp::types::WorkspacePreciseGenerationStatus::Succeeded;
-        assert_eq!(generate(), [(status, detail)]);
-        assert!(generate().is_empty());
+        assert_eq!(finish(begun), [(status, detail)]);
+        assert!(finish(begin()).is_empty());
 
-        // With a tool there is nothing to begin early.
+        // A tool only runs at the end, because the index reads what it writes.
         fs::remove_dir_all(workspace_root.join(".frigg")).expect("failed to remove the index");
         write_fake_precise_generator_script(&bin_dir, "rust-analyzer", "rust-analyzer 1", "scip");
-        server.start_own_generations(repository_id, 2);
-        let [(_, detail)] = <[_; 1]>::try_from(generate()).expect("one generator should run");
+        let begun = begin();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!workspace_root.join(".frigg/scip/rust.scip").exists());
+        let [(_, detail)] = <[_; 1]>::try_from(finish(begun)).expect("one generator should run");
         assert!(detail.is_some_and(|detail| detail.contains("version=rust-analyzer 1")));
         assert!(!workspace_root.join(".frigg/rust").exists());
+    });
+
+    let _ = fs::remove_dir_all(workspace_root);
+    let _ = fs::remove_dir_all(bin_dir);
+}
+
+/// The generators get the files as the index found them, so the next run has to notice what happens
+/// after that.
+#[test]
+fn edits_during_an_index_run_count_as_changed_in_the_next_one() {
+    let workspace_root = temp_workspace_root("edits-during-index")
+        .canonicalize()
+        .expect("workspace root should canonicalize");
+    let bin_dir = temp_workspace_root("edits-during-index-bin");
+    fs::create_dir_all(workspace_root.join("src")).expect("failed to create source fixture");
+    fs::create_dir_all(workspace_root.join(".frigg")).expect("failed to create a directory");
+    let write = |path: &str, contents: &str| {
+        fs::write(workspace_root.join(path), contents).expect("failed to write fixture");
+    };
+    write("Cargo.toml", "[package]\nname = \"demo\"\n");
+    write("src/lib.rs", "pub mod gone;\npub fn run() {}\n");
+    write("src/gone.rs", "pub fn gone() {}\n");
+
+    with_fake_precise_generator_path(&bin_dir, || {
+        let server = FriggMcpServer::new(
+            FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
+                .expect("workspace root must produce valid config"),
+        );
+        let workspace = server.known_workspaces().remove(0);
+        let index = |mode: IndexMode, meanwhile: &dyn Fn()| {
+            let mut begun = Err("there was no plan".to_owned());
+            let summary = crate::indexer::index_repository_with_runtime_config_and_plan_callback(
+                &workspace.runtime_repository_id,
+                &workspace.root,
+                &workspace.db_path,
+                mode,
+                &SemanticRuntimeConfig::default(),
+                &SemanticRuntimeCredentials::default(),
+                |plan| {
+                    meanwhile();
+                    begun = server.begin_precise_generation(
+                        &workspace.repository_id,
+                        &plan.changed_paths,
+                        &plan.deleted_paths,
+                        Some(plan),
+                        2,
+                    );
+                    Ok(())
+                },
+            );
+            let summary = summary.expect("the index should be written");
+            let run = server.finish_precise_generation(begun.expect("the generation should begin"));
+            let details = run.generators.into_iter().map(|item| item.summary.detail);
+            let details = details.collect::<Option<Vec<_>>>().expect("details");
+            (summary.changed_paths, summary.deleted_paths, details)
+        };
+        let scip_file = || {
+            let path = workspace_root.join(".frigg/rust/index.scip");
+            fs::read(path).expect("there should be an index of Rust code")
+        };
+
+        let (_, _, details) = index(IndexMode::Full, &|| {
+            write(
+                "src/lib.rs",
+                "pub mod added;\npub fn run() { added::more() }\n",
+            );
+            write("src/added.rs", "pub fn more() {}\n");
+            fs::remove_file(workspace_root.join("src/gone.rs")).expect("the file exists");
+        });
+        // It knows `gone.rs`, which it cannot read any more, and not `added.rs`.
+        assert_eq!(details, ["files=2 read=2 resolved=2 unfinished=1"]);
+
+        let (changed, deleted, details) = index(IndexMode::ChangedOnly, &|| ());
+        assert_eq!(changed, ["src/added.rs", "src/lib.rs"]);
+        assert_eq!(deleted, ["src/gone.rs"]);
+        assert_eq!(details.len(), 1);
+        let continued = scip_file();
+        fs::remove_dir_all(workspace_root.join(".frigg/rust")).expect("there is an index");
+        generate_for_command_line(&server, &workspace.repository_id, &[]);
+        assert!(continued == scip_file(), "it should be like a new index");
+
+        let nothing = (Vec::new(), Vec::new(), Vec::new());
+        assert_eq!(index(IndexMode::ChangedOnly, &|| ()), nothing);
     });
 
     let _ = fs::remove_dir_all(workspace_root);
@@ -2483,9 +2586,7 @@ fn an_edit_loads_only_the_scip_data_that_it_makes_outdated() {
             }
             panic!("the index should have been written");
         };
-        server
-            .run_precise_generation_for_repository(repository_id, &[], &[])
-            .expect("the index of Rust code should be written");
+        generate_for_command_line(&server, repository_id, &[]);
 
         let last_corpus = corpus();
         let start = std::sync::Barrier::new(8);
@@ -2588,8 +2689,7 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
         let generate = |changed: &[&str]| {
             let changed = changed.iter().map(|path| (*path).to_owned());
             let changed = changed.collect::<Vec<_>>();
-            let run = server.run_precise_generation_for_repository(repository_id, &changed, &[]);
-            let run = run.expect("the generation should run").generators;
+            let run = generate_for_command_line(&server, repository_id, &changed).generators;
             let results = run.into_iter().map(|item| {
                 assert_eq!(
                     item.summary.artifact_path.as_ref(),
@@ -2615,14 +2715,14 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
         };
 
         let toy_index = workspace_root.join(".frigg/toy/index.scip");
-        let plan = server.precise_generation_plan_for_repository(repository_id, &[], &[]);
-        let mut planned = plan.expect("there should be a plan").generators.into_iter();
+        let begun = server.begin_precise_generation(repository_id, &[], &[], None, 1);
+        let plan = begun.expect("there should be a plan").plan();
+        let mut planned = plan.generators.into_iter();
         let planned = planned.find(|item| item.generator_id == "toy");
         assert_eq!(
             planned.map(|item| item.expected_output_path),
             Some(toy_index.display().to_string())
         );
-        server.start_own_generations(repository_id, 2);
         let all = [
             "rust files=1 read=2 resolved=1",
             "toy files=2 read=2 resolved=2",
@@ -2799,9 +2899,7 @@ fn lua_and_goose_navigation_is_precise_without_a_tool() {
     server
         .adopt_workspace(&workspace, true)
         .expect("server should adopt known workspace");
-    let run = server
-        .run_precise_generation_for_repository(&workspace.repository_id, &[], &[])
-        .expect("the generation should run");
+    let run = generate_for_command_line(&server, &workspace.repository_id, &[]);
     let details = run.generators.into_iter();
     let details = details.map(|item| (item.generator_id, item.summary.detail.unwrap_or_default()));
     assert_eq!(
