@@ -484,15 +484,20 @@ impl FriggMcpServer {
         self.load_precise_graph(&corpus.repository_id, &corpus.root, signature, budgets)
     }
 
-    /// The SCIP data for a question about a symbol.
+    /// The SCIP data for a question about a symbol, which `loaded` is if the symbol was found with it.
     pub(in crate::mcp::server) fn precise_graph_for_symbol(
         &self,
+        loaded: Option<CachedPreciseGraph>,
         corpus: &RepositorySymbolCorpus,
         symbol: &SymbolDefinition,
         budgets: FindReferencesResourceBudgets,
     ) -> Result<CachedPreciseGraph, ErrorData> {
+        let data = match loaded {
+            Some(data) => data,
+            None => self.precise_graph_for_corpus(corpus, budgets)?,
+        };
         let path = Self::relative_display_path(&corpus.root, &symbol.path);
-        self.precise_graph_for_file(corpus, &path, budgets)
+        Ok(Self::precise_graph_for_file(data, &path))
     }
 
     /// The SCIP data for a question about a name in a file.
@@ -500,12 +505,9 @@ impl FriggMcpServer {
     /// An index that Frigg makes itself has one language. For a file of another one it is no coverage,
     /// and does not tell why precise data is missing.
     pub(in crate::mcp::server) fn precise_graph_for_file(
-        &self,
-        corpus: &RepositorySymbolCorpus,
+        mut data: CachedPreciseGraph,
         path: &str,
-        budgets: FindReferencesResourceBudgets,
-    ) -> Result<CachedPreciseGraph, ErrorData> {
-        let mut data = self.precise_graph_for_corpus(corpus, budgets)?;
+    ) -> CachedPreciseGraph {
         let has_file = |name: &str| {
             resolver_named(name)
                 .is_some_and(|own| own.role_of(path) == Some(frigg_scip::Role::Source))
@@ -519,7 +521,7 @@ impl FriggMcpServer {
         ingest_stats.being_written.retain(|name| has_file(name));
         data.coverage_mode = Self::precise_coverage_mode(&ingest_stats);
         data.ingest_stats = ingest_stats;
-        Ok(data)
+        data
     }
 
     fn ingest_stats_of<'a>(

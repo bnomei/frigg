@@ -18,6 +18,13 @@ pub(in crate::mcp::server) struct DirectPreciseNavigationTarget {
     pub source_files_discovered: usize,
 }
 
+/// A symbol of Frigg's own index, and the same for tools that need a symbol of the corpus, which has no
+/// fields, variants, macros or variables of Rust code.
+pub(in crate::mcp::server) type OwnIndexTarget = (
+    DirectPreciseNavigationTarget,
+    Option<ResolvedNavigationTarget>,
+);
+
 /// Source files read to classify occurrences. One file can hold hundreds of thousands of them, so it
 /// is read and split into lines once.
 #[derive(Default)]
@@ -213,137 +220,105 @@ impl FriggMcpServer {
 
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     pub(in crate::mcp::server) fn try_precise_definition_fast_path(
-        &self,
-        corpora: &[Arc<RepositorySymbolCorpus>],
-        repository_id_hint: Option<&str>,
+        corpus: &RepositorySymbolCorpus,
+        precise_graph: CachedPreciseGraph,
         raw_path: &str,
         line: usize,
         column: Option<usize>,
         include_follow_up_structural: bool,
         limit: usize,
         freshness_basis: &Value,
-    ) -> Result<Option<(Json<GoToDefinitionResponse>, String, String, String)>, ErrorData> {
-        if repository_id_hint.is_none() && corpora.len() != 1 {
-            return Ok(None);
+    ) -> Option<(Json<GoToDefinitionResponse>, String, String, String)> {
+        let relative_path = Self::canonicalize_navigation_path(&corpus.root, raw_path);
+        let precise_graph = Self::precise_graph_for_file(precise_graph, &relative_path);
+        let graph = precise_graph.graph;
+        let precise_target = graph.select_precise_symbol_for_location(
+            &corpus.repository_id,
+            &relative_path,
+            line,
+            column,
+        )?;
+
+        let mut precise_matches = graph
+            .precise_definitions_for_symbol(&corpus.repository_id, &precise_target.symbol)
+            .into_iter()
+            .map(|occurrence| NavigationLocation {
+                match_id: None,
+                target_ref: None,
+                stable_symbol_id: None,
+                symbol: if precise_target.display_name.is_empty() {
+                    precise_target.symbol.clone()
+                } else {
+                    precise_target.display_name.clone()
+                },
+                repository_id: corpus.repository_id.clone(),
+                path: Self::canonicalize_navigation_path(&corpus.root, &occurrence.path),
+                line: occurrence.range.start_line,
+                column: occurrence.range.start_column,
+                kind: Self::display_symbol_kind(&precise_target.kind),
+                container: None,
+                signature: None,
+                precision: Some(
+                    Self::precise_match_precision(precise_graph.coverage_mode).to_owned(),
+                ),
+                follow_up_structural: Vec::new(),
+            })
+            .collect::<Vec<_>>();
+        Self::sort_navigation_locations(&mut precise_matches);
+        if precise_matches.is_empty() {
+            return None;
+        }
+        if precise_matches.len() > limit {
+            precise_matches.truncate(limit);
+        }
+        if include_follow_up_structural {
+            Self::populate_navigation_location_follow_up_structural(
+                &corpus.root,
+                &mut precise_matches,
+            );
         }
 
-        let mut corpora = corpora.iter().collect::<Vec<_>>();
-        corpora.sort_by(|left, right| {
-            left.repository_id
-                .cmp(&right.repository_id)
-                .then(left.root.cmp(&right.root))
+        let precision = Self::precise_resolution_precision(precise_graph.coverage_mode).to_owned();
+        let metadata = json!({
+            "precision": precision,
+            "heuristic": false,
+            "target_precise_symbol": precise_target.symbol.clone(),
+            "resolution_source": "location_precise_cache",
+            "precise": Self::precise_note_with_count(
+                precise_graph.coverage_mode,
+                &precise_graph.ingest_stats,
+                "definition_count",
+                precise_matches.len(),
+            )
         });
-
-        for corpus in corpora {
-            if let Some(repository_id_hint) = repository_id_hint
-                && corpus.repository_id != repository_id_hint
-                && corpus.runtime_repository_id != repository_id_hint
-            {
-                continue;
-            }
-            let relative_path = Self::canonicalize_navigation_path(&corpus.root, raw_path);
-            let Ok(cached_precise_graph) = self.precise_graph_for_file(
-                corpus.as_ref(),
-                &relative_path,
-                self.find_references_resource_budgets(),
-            ) else {
-                continue;
-            };
-            let graph = cached_precise_graph.graph;
-            let Some(precise_target) = graph.select_precise_symbol_for_location(
-                &corpus.repository_id,
-                &relative_path,
-                line,
-                column,
-            ) else {
-                continue;
-            };
-
-            let mut precise_matches = graph
-                .precise_definitions_for_symbol(&corpus.repository_id, &precise_target.symbol)
-                .into_iter()
-                .map(|occurrence| NavigationLocation {
-                    match_id: None,
-                    target_ref: None,
-                    stable_symbol_id: None,
-                    symbol: if precise_target.display_name.is_empty() {
-                        precise_target.symbol.clone()
-                    } else {
-                        precise_target.display_name.clone()
-                    },
-                    repository_id: corpus.repository_id.clone(),
-                    path: Self::canonicalize_navigation_path(&corpus.root, &occurrence.path),
-                    line: occurrence.range.start_line,
-                    column: occurrence.range.start_column,
-                    kind: Self::display_symbol_kind(&precise_target.kind),
-                    container: None,
-                    signature: None,
-                    precision: Some(
-                        Self::precise_match_precision(cached_precise_graph.coverage_mode)
-                            .to_owned(),
-                    ),
-                    follow_up_structural: Vec::new(),
-                })
-                .collect::<Vec<_>>();
-            Self::sort_navigation_locations(&mut precise_matches);
-            if precise_matches.is_empty() {
-                continue;
-            }
-            if precise_matches.len() > limit {
-                precise_matches.truncate(limit);
-            }
-            if include_follow_up_structural {
-                Self::populate_navigation_location_follow_up_structural(
-                    &corpus.root,
-                    &mut precise_matches,
-                );
-            }
-
-            let precision =
-                Self::precise_resolution_precision(cached_precise_graph.coverage_mode).to_owned();
-            let metadata = json!({
-                "precision": precision,
-                "heuristic": false,
-                "target_precise_symbol": precise_target.symbol.clone(),
-                "resolution_source": "location_precise_cache",
-                "precise": Self::precise_note_with_count(
-                    cached_precise_graph.coverage_mode,
-                    &cached_precise_graph.ingest_stats,
-                    "definition_count",
+        let metadata = Self::metadata_with_freshness_basis(metadata, freshness_basis);
+        let (metadata, note) = Self::metadata_note_pair(metadata);
+        Some((
+            Json(GoToDefinitionResponse {
+                completeness: FriggMcpServer::navigation_completeness(
+                    ResultUnit::Definition,
                     precise_matches.len(),
-                )
-            });
-            let metadata = Self::metadata_with_freshness_basis(metadata, freshness_basis);
-            let (metadata, note) = Self::metadata_note_pair(metadata);
-            return Ok(Some((
-                Json(GoToDefinitionResponse {
-                    completeness: FriggMcpServer::navigation_completeness(
-                        ResultUnit::Definition,
-                        precise_matches.len(),
-                        Some(precise_matches.len()),
-                        Self::navigation_mode_from_precision_label(Some(&precision)),
-                        false,
-                        None,
-                    ),
-                    matches: precise_matches,
-                    result_handle: None,
-                    handle_scope: None,
-                    handle_expires: None,
-                    mode: Self::navigation_mode_from_precision_label(Some(&precision)),
-                    target_selection: None,
-                    metadata,
-                    note,
-                    location_warning: None,
-                    ambiguous_location: None,
-                    recovery: RecoveryFields::default(),
-                }),
-                corpus.repository_id.clone(),
-                precise_target.symbol,
-                precision,
-            )));
-        }
-
-        Ok(None)
+                    Some(precise_matches.len()),
+                    Self::navigation_mode_from_precision_label(Some(&precision)),
+                    false,
+                    None,
+                ),
+                matches: precise_matches,
+                result_handle: None,
+                handle_scope: None,
+                handle_expires: None,
+                mode: Self::navigation_mode_from_precision_label(Some(&precision)),
+                target_selection: None,
+                metadata,
+                note,
+                location_warning: None,
+                ambiguous_location: None,
+                recovery: RecoveryFields::default(),
+            }),
+            corpus.repository_id.clone(),
+            precise_target.symbol,
+            precision,
+        ))
     }
 
     /// Whether a target only shares its name with the place in the request, or is around it,
@@ -383,28 +358,35 @@ impl FriggMcpServer {
         }
     }
 
-    /// What Frigg's own index says about the name at a place, unless it leaves the name open.
-    ///
-    /// The second part is the same target for tools that need a symbol of the corpus, which has no
-    /// fields, variants, macros or variables of Rust code.
+    /// Loads the precise data for a request about a place, and returns it with what Frigg's own index
+    /// says about the name there, unless that index leaves the name open.
     pub(in crate::mcp::server) fn own_index_target_at(
         &self,
         corpora: &[Arc<RepositorySymbolCorpus>],
+        path: &str,
+        line: usize,
+        column: usize,
+    ) -> (Option<CachedPreciseGraph>, Option<OwnIndexTarget>) {
+        let [corpus] = corpora else {
+            return (None, None);
+        };
+        let budgets = self.find_references_resource_budgets();
+        let precise_graph = self.precise_graph_for_corpus(corpus, budgets).ok();
+        let target = precise_graph.as_ref().and_then(|precise_graph| {
+            Self::target_in_own_index(corpus, precise_graph, path, line, column)
+        });
+        (precise_graph, target)
+    }
+
+    fn target_in_own_index(
+        corpus: &Arc<RepositorySymbolCorpus>,
+        precise_graph: &CachedPreciseGraph,
         raw_path: &str,
         line: usize,
         column: usize,
-    ) -> Option<(
-        DirectPreciseNavigationTarget,
-        Option<ResolvedNavigationTarget>,
-    )> {
-        let [corpus] = corpora else {
-            return None;
-        };
+    ) -> Option<OwnIndexTarget> {
         let path = Self::canonicalize_navigation_path(&corpus.root, raw_path);
-        let cached_precise_graph = self
-            .precise_graph_for_file(corpus, &path, self.find_references_resource_budgets())
-            .ok()?;
-        let graph = cached_precise_graph.graph;
+        let graph = Arc::clone(&precise_graph.graph);
         let repository_id = &corpus.repository_id;
         if !graph.is_file_of_own_index(repository_id, &path) {
             return None;
@@ -434,13 +416,15 @@ impl FriggMcpServer {
                 selected_rank_candidate_count: 1,
             }),
             resolution_source: "location_precise",
+            precise_graph: Some(precise_graph.clone()),
         });
+        let of_file = Self::precise_graph_for_file(precise_graph.clone(), &path);
         let direct = DirectPreciseNavigationTarget {
             repository_id: repository_id.clone(),
             root: corpus.root.clone(),
             precise_target,
-            coverage_mode: cached_precise_graph.coverage_mode,
-            ingest_stats: cached_precise_graph.ingest_stats,
+            coverage_mode: of_file.coverage_mode,
+            ingest_stats: of_file.ingest_stats,
             graph,
             source_files_discovered: corpus.source_paths.len(),
         };

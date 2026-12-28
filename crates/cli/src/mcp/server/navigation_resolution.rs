@@ -51,12 +51,26 @@ impl FriggMcpServer {
                 None => self.resolve_target_ref(corpora, target),
             };
         }
-        if let (None, Some(path), Some(line), Some(column)) = (symbol, path, line, column)
-            && let Some((_, Some(resolved))) = self.own_index_target_at(corpora, path, line, column)
-        {
-            return Ok(resolved);
+        let mut precise_graph = None;
+        if let (None, Some(path), Some(line), Some(column)) = (symbol, path, line, column) {
+            let (loaded, own) = self.own_index_target_at(corpora, path, line, column);
+            if let Some((_, Some(resolved))) = own {
+                return Ok(resolved);
+            }
+            precise_graph = loaded;
         }
-        Self::resolve_navigation_target(corpora, symbol, path, line, column, repository_id_hint)
+        let resolved = Self::resolve_navigation_target(
+            corpora,
+            symbol,
+            path,
+            line,
+            column,
+            repository_id_hint,
+        )?;
+        Ok(ResolvedNavigationTarget {
+            precise_graph,
+            ..resolved
+        })
     }
 
     pub(in crate::mcp::server) fn validate_navigation_target_inputs(
@@ -269,6 +283,7 @@ impl FriggMcpServer {
                         selected_rank_candidate_count: 1,
                     }),
                     resolution_source: "result_match",
+                    precise_graph: None,
                 })
             }
             TargetRef::StableSymbol {
@@ -322,6 +337,7 @@ impl FriggMcpServer {
                         selected_rank_candidate_count: 1,
                     }),
                     resolution_source: "stable_symbol",
+                    precise_graph: None,
                 })
             }
         }
@@ -1722,6 +1738,7 @@ impl FriggMcpServer {
                 symbol_query: query.to_owned(),
                 selection: target,
                 resolution_source: "symbol",
+                precise_graph: None,
             });
         }
 
@@ -1780,6 +1797,7 @@ impl FriggMcpServer {
             symbol_query: query.to_owned(),
             selection: target,
             resolution_source: "symbol",
+            precise_graph: None,
         })
     }
 
@@ -1812,6 +1830,7 @@ impl FriggMcpServer {
                 symbol_query: location_hint.symbol_query,
                 selection: target,
                 resolution_source: location_hint.resolution_source,
+                precise_graph: None,
             });
         }
         let symbol_query = Self::resolve_navigation_symbol_query_from_location(
@@ -1834,6 +1853,7 @@ impl FriggMcpServer {
             symbol_query,
             selection: target,
             resolution_source: "location_enclosing_symbol",
+            precise_graph: None,
         })
     }
 }

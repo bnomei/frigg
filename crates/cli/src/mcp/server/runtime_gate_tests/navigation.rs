@@ -271,23 +271,24 @@ fn precise_definition_fast_path_resolves_location_without_symbol_corpus_rebuild(
         .collect_repository_symbol_corpora(Some(&workspace.repository_id))
         .expect("symbol corpus should build before precise fast path");
 
-    let response = server
-        .try_precise_definition_fast_path(
-            &corpora,
-            Some(&workspace.repository_id),
-            "src/lib.rs",
-            1,
-            Some(13),
-            false,
-            10,
-            &serde_json::json!({
-                "mode": "manifest_only",
-                "cacheable": true,
-                "repositories": []
-            }),
-        )
-        .expect("cached precise fast path should not error")
-        .expect("cached precise fast path should resolve a definition");
+    let precise_graph = server
+        .precise_graph_for_corpus(&corpora[0], server.find_references_resource_budgets())
+        .expect("SCIP fixture should load");
+    let response = FriggMcpServer::try_precise_definition_fast_path(
+        &corpora[0],
+        precise_graph,
+        "src/lib.rs",
+        1,
+        Some(13),
+        false,
+        10,
+        &serde_json::json!({
+            "mode": "manifest_only",
+            "cacheable": true,
+            "repositories": []
+        }),
+    )
+    .expect("cached precise fast path should resolve a definition");
     assert_eq!(response.1, workspace.repository_id);
     assert_eq!(response.2, "scip-rust pkg repo#User");
     assert_eq!(response.3, "precise");

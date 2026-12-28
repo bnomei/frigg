@@ -304,6 +304,9 @@ pub(crate) struct ResolvedNavigationTarget {
     pub symbol_query: String,
     pub selection: NavigationTargetSelection,
     pub resolution_source: &'static str,
+    /// The precise data that the target was looked up in, if it was. The answer has to use the same,
+    /// because Frigg can finish its own index in between.
+    pub precise_graph: Option<CachedPreciseGraph>,
 }
 
 /// Result bundle for `read_file`, including best-effort provenance attribution.

@@ -431,17 +431,31 @@ impl FriggMcpServer {
                                 }
                             }
 
+                            // What follows uses the same data, because Frigg can finish its own
+                            // index in between.
+                            let corpus_and_precise_graph = match corpora.as_slice() {
+                                [corpus] => server
+                                    .precise_graph_for_corpus(corpus, resource_budgets)
+                                    .ok()
+                                    .map(|precise_graph| (corpus, precise_graph)),
+                                _ => None,
+                            };
+                            let fast_path = corpus_and_precise_graph.as_ref().and_then(
+                                |(corpus, precise_graph)| {
+                                    Self::try_precise_definition_fast_path(
+                                        corpus,
+                                        precise_graph.clone(),
+                                        path,
+                                        line,
+                                        params_for_blocking.column,
+                                        include_follow_up_structural,
+                                        limit,
+                                        &cache_freshness.basis,
+                                    )
+                                },
+                            );
                             if let Some((mut response, repository_id, precise_symbol, precision)) =
-                                server.try_precise_definition_fast_path(
-                                    &corpora,
-                                    params_for_blocking.repository_id.as_deref(),
-                                    path,
-                                    line,
-                                    params_for_blocking.column,
-                                    include_follow_up_structural,
-                                    limit,
-                                    &cache_freshness.basis,
-                                )?
+                                fast_path
                             {
                                 scoped_repository_ids = vec![repository_id];
                                 response.0.target_selection = Some(
@@ -533,7 +547,12 @@ impl FriggMcpServer {
                                 selected_symbol_id = Some(target.symbol.stable_id.clone());
                                 let target_corpus = target_resolution.corpus;
 
-                                let cached_precise_graph = server.precise_graph_for_symbol(target_corpus.as_ref(), &target.symbol, resource_budgets)?;
+                                let cached_precise_graph = server.precise_graph_for_symbol(
+                                    corpus_and_precise_graph.map(|(_, precise_graph)| precise_graph),
+                                    target_corpus.as_ref(),
+                                    &target.symbol,
+                                    resource_budgets,
+                                )?;
                                 let precise_coverage = cached_precise_graph.coverage_mode;
                                 let graph = cached_precise_graph.graph;
                                 precise_artifacts_ingested =
@@ -835,7 +854,12 @@ impl FriggMcpServer {
                             selected_symbol_id = Some(target.symbol.stable_id.clone());
                             let target_corpus = target_resolution.corpus;
 
-                            let cached_precise_graph = server.precise_graph_for_symbol(target_corpus.as_ref(), &target.symbol, resource_budgets)?;
+                            let cached_precise_graph = server.precise_graph_for_symbol(
+                                resolved_target.precise_graph,
+                                target_corpus.as_ref(),
+                                &target.symbol,
+                                resource_budgets,
+                            )?;
                             let precise_coverage = cached_precise_graph.coverage_mode;
                             let graph = cached_precise_graph.graph;
                             precise_artifacts_ingested =
@@ -1127,8 +1151,12 @@ impl FriggMcpServer {
                                 selected_symbol_id = Some(target.symbol.stable_id.clone());
                                 let target_corpus = target_resolution.corpus;
 
-                                let cached_precise_graph = server
-                                    .precise_graph_for_symbol(target_corpus.as_ref(), &target.symbol, resource_budgets)?;
+                                let cached_precise_graph = server.precise_graph_for_symbol(
+                                    resolved_target.precise_graph,
+                                    target_corpus.as_ref(),
+                                    &target.symbol,
+                                    resource_budgets,
+                                )?;
                                 let precise_coverage = cached_precise_graph.coverage_mode;
                                 let graph = cached_precise_graph.graph;
                                 precise_artifacts_ingested =
@@ -1729,6 +1757,7 @@ impl FriggMcpServer {
                     let target_corpus = target_resolution.corpus;
 
                     let cached_precise_graph = server.precise_graph_for_symbol(
+                        resolved_target.precise_graph,
                         target_corpus.as_ref(),
                         &target.symbol,
                         resource_budgets,

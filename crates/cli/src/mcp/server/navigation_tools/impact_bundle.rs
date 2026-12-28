@@ -476,7 +476,7 @@ impl FriggMcpServer {
                 }
                 NavigationTargetSelection::DisambiguationRequired(_) => None,
             });
-        let (selected_symbol, (child_target, target)) = resolved_child_target
+        let (selected_symbol, (mut child_target, target)) = resolved_child_target
             .and_then(|child| {
                 let candidate = &child.1.candidate;
                 let selected_symbol = symbols_response.matches.iter().find(|matched| {
@@ -503,14 +503,12 @@ impl FriggMcpServer {
         // otherwise give one section guesses and the next one precise rows.
         let server = self.clone();
         let precise_graph = Self::run_blocking_task("impact_bundle", move || {
-            server.precise_graph_for_symbol(
-                &target.corpus,
-                &target.candidate.symbol,
-                server.find_references_resource_budgets(),
-            )
+            let budgets = server.find_references_resource_budgets();
+            server.precise_graph_for_corpus(&target.corpus, budgets)
         })
         .await??;
-        let child_target = Some((child_target, precise_graph));
+        child_target.precise_graph = Some(precise_graph);
+        let child_target = Some(child_target);
 
         let references_response = self
             .find_references_for_resolved_target_impl(
