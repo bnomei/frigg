@@ -23,6 +23,16 @@ CHANGES = ((20, 0, 0), (20, 5, 5), (200, 20, 20))
 EDIT_PAUSE_S = 0.05
 # Languages that Frigg resolves itself.
 OWN_GENERATORS = ["rust", "lua", "goose"]
+# An answer says this until Frigg has written its own index again, in fields that differ then.
+BEING_WRITTEN = "Frigg is still writing the precise navigation data"
+NOTICE = {
+    "correction_hint",
+    "error_code",
+    "message",
+    "precise_absence_reason",
+    "reason",
+    "zero_hit_reason",
+}
 
 
 def change_files(root: pathlib.Path, sources: dict[str, str], number: int) -> dict:
@@ -128,6 +138,16 @@ def ask_alone(binary, root, env, asked: list[dict], limit: float) -> tuple[list,
     return names, answers
 
 
+def differences(expected: list, pages: list) -> list[dict]:
+    """Return what differs from an answer to a single session, except what may differ."""
+    allowed = NOTICE if BEING_WRITTEN in json.dumps(pages) else ()
+    return [
+        d
+        for d in golden.diff(expected, pages)
+        if not d["diagnostic"] and d["where"].rpartition(".")[2] not in allowed
+    ]
+
+
 def one_round(number, repeats, binary, root, env, sources, queries, sessions, limit, found) -> None:
     """Change files, ask one session of a new server, then ask all sessions the same."""
     finish_generators(sessions[0])
@@ -144,13 +164,7 @@ def one_round(number, repeats, binary, root, env, sources, queries, sessions, li
             sessions, [[asked[turn]] for asked in lists], names, limit
         ):
             found["seconds"].append(seconds)
-            rows = min(
-                (
-                    [d for d in golden.diff(answers[query["id"]], pages) if not d["diagnostic"]]
-                    for answers in expected
-                ),
-                key=len,
-            )
+            rows = min((differences(one[query["id"]], pages) for one in expected), key=len)
             if rows and query["id"] not in different:
                 different.add(query["id"])
                 found["problems"].append((number, query["id"], rows))
