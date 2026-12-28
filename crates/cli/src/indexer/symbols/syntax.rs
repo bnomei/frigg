@@ -195,18 +195,16 @@ impl SyntaxQuery {
         match (self, tree) {
             (Self::TreeSitter(query), SyntaxTree::TreeSitter(tree)) => {
                 let names = query.capture_names();
-                Ok(query
-                    .matches(tree, source.as_bytes())
-                    .map(|captures| {
-                        captures
-                            .into_iter()
-                            .map(|capture| {
-                                let name = &*names[capture.index];
-                                (name, SyntaxNode::TreeSitter(capture.node))
-                            })
-                            .collect()
-                    })
-                    .collect())
+                let mut matches = query.matches(tree, source.as_bytes());
+                let mut rows = Vec::new();
+                while let Some(captures) = matches.next_match() {
+                    let row = captures.map(|capture| {
+                        let name = &*names[capture.index];
+                        (name, SyntaxNode::TreeSitter(capture.node))
+                    });
+                    rows.push(row.collect());
+                }
+                Ok(rows)
             }
             (Self::Blade(query), SyntaxTree::Blade(tree)) => {
                 let names = query.capture_names();

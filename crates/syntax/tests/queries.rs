@@ -14,13 +14,15 @@ fn run(query: &str, source: &str) -> Result<[String; 2], String> {
         let name = &query.capture_names()[capture.index];
         format!("{name} {}", &source[capture.node.byte_range()])
     };
-    let matches: Vec<_> = query
-        .matches(&tree, source.as_bytes())
-        .map(|captures| captures.iter().map(show).collect::<Vec<_>>().join(", "))
-        .collect();
+    let mut matches = query.matches(&tree, source.as_bytes());
+    let mut rows = Vec::new();
+    while let Some(captures) = matches.next_match() {
+        let row: Vec<_> = captures.map(|capture| show(&capture)).collect();
+        rows.push(row.join(", "));
+    }
     let captures = query.captures(&tree, source.as_bytes());
     let captures: Vec<_> = captures.map(|capture| show(&capture)).collect();
-    Ok([matches.join(" | "), captures.join(" | ")])
+    Ok([rows.join(" | "), captures.join(" | ")])
 }
 
 #[test]
@@ -108,10 +110,9 @@ fn an_error_can_be_in_the_place_of_a_renamed_child() {
     // The `*` is an error between the dot and the property.
     let source = "t.*t";
     let tree = Parser::new(language).parse(source).unwrap();
-    let sizes: Vec<_> = query
-        .matches(&tree, source.as_bytes())
-        .map(|captures| captures.len())
-        .collect();
+    let mut matches = query.matches(&tree, source.as_bytes());
+    let sizes: Vec<_> =
+        std::iter::from_fn(|| matches.next_match().map(|captures| captures.len())).collect();
     assert_eq!(sizes, [0, 0, 0, 1, 0, 0, 0, 0]);
 }
 

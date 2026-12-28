@@ -113,7 +113,8 @@ impl Query {
         &self.patterns.captures.0
     }
 
-    /// The captures of each match, in the order in which the matches end.
+    /// The captures of each match, in the order in which the matches end. Read them with
+    /// [`Matches::next_match`].
     #[must_use]
     pub fn matches<'a, 'tree>(&'a self, tree: &'tree Tree, source: &'a [u8]) -> Matches<'a, 'tree> {
         Matches {
@@ -198,11 +199,11 @@ pub struct Matches<'a, 'tree> {
     next: usize,
 }
 
-impl<'tree> Iterator for Matches<'_, 'tree> {
-    type Item = Vec<Capture<'tree>>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        loop {
+impl<'tree> Matches<'_, 'tree> {
+    /// The captures of the next match. They belong to the search, which uses their memory again for
+    /// a later match.
+    pub fn next_match(&mut self) -> Option<impl ExactSizeIterator<Item = Capture<'tree>> + '_> {
+        let state = loop {
             let Some(state) = self.found.get(self.next) else {
                 self.next = 0;
                 if !self.search.next_matches(&mut self.found) {
@@ -212,15 +213,12 @@ impl<'tree> Iterator for Matches<'_, 'tree> {
             };
             self.next += 1;
             if self.query.accepts(&self.search, state, self.source) {
-                let tree = self.search.tree;
-                let captures = self.search.captures_of(state).iter();
-                return Some(
-                    captures
-                        .map(|captured| Capture::new(tree, *captured))
-                        .collect(),
-                );
+                break *state;
             }
-        }
+        };
+        let tree = self.search.tree;
+        let captures = self.search.captures_of(&state).iter();
+        Some(captures.map(|captured| Capture::new(tree, *captured)))
     }
 }
 
