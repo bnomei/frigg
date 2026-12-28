@@ -12,7 +12,8 @@ use crate::domain::model::SymbolMatch;
 use crate::graph::SymbolGraph;
 use crate::indexer::SymbolDefinition;
 use crate::languages::{
-    BladeSourceEvidence, PhpSourceEvidence, RustImplementationFact, RustSymbolContext,
+    BladeSourceEvidence, GooseImport, GooseImports, PhpSourceEvidence, RustImplementationFact,
+    RustSymbolContext,
 };
 use crate::mcp::types::{
     ExploreLineWindow, ExploreResponse, FindReferencesResponse, ReadFileResponse, RuntimeTaskKind,
@@ -63,6 +64,7 @@ pub(crate) struct RepositorySymbolCorpus {
     pub rust_implementation_facts: Vec<RustImplementationFact>,
     pub php_evidence_by_relative_path: BTreeMap<String, PhpSourceEvidence>,
     pub blade_evidence_by_relative_path: BTreeMap<String, BladeSourceEvidence>,
+    pub goose_imports: GooseImports,
     pub diagnostics: RepositoryDiagnosticsSummary,
 }
 
@@ -95,6 +97,7 @@ impl RepositorySymbolCorpus {
             + rust_implementation_fact_vec_bytes(&self.rust_implementation_facts)
             + php_evidence_map_bytes(&self.php_evidence_by_relative_path)
             + blade_evidence_map_bytes(&self.blade_evidence_by_relative_path)
+            + goose_imports_bytes(&self.goose_imports)
     }
 }
 
@@ -160,6 +163,23 @@ fn php_evidence_map_bytes(map: &BTreeMap<String, PhpSourceEvidence>) -> usize {
         + map
             .iter()
             .map(|(path, evidence)| path.len() + php_evidence_bytes(evidence))
+            .sum::<usize>()
+}
+
+fn goose_imports_bytes(imports: &GooseImports) -> usize {
+    imports.by_file.len() * map_slot_bytes::<PathBuf, Vec<GooseImport>>()
+        + imports
+            .leads_to
+            .iter()
+            .map(|files| size_of::<Vec<usize>>() + size_of_val(files.as_slice()))
+            .sum::<usize>()
+        + imports
+            .by_file
+            .iter()
+            .map(|(path, imports)| {
+                let files = imports.iter().map(|import| import.file.len());
+                path_bytes(path) + size_of_val(imports.as_slice()) + files.sum::<usize>()
+            })
             .sum::<usize>()
 }
 

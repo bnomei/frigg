@@ -5756,6 +5756,231 @@ fn impact_section_result_owns_rows_completeness_and_execution_truth() {
 }
 
 #[tokio::test]
+async fn goose_navigation_follows_imports_scopes_and_overloads() {
+    let workspace_root = temp_workspace_root("navigation-goose-programs");
+    // `goose run` accepts all three programs, and `goose lsp` gives the references expected here.
+    for (path, source) in [
+        (
+            "shop/cart.goose",
+            concat!(
+                "namespace cart;\n",
+                "struct Line { price: i64, count: i64 }\n",
+                "enum Status { Open, Paid { by: i64 } }\n",
+                "fn total(line: Line&) -> i64 { line.price * line.count }\n",
+                "fn total(lines: Line[:]) -> i64 {\n",
+                "    var sum = 0;\n",
+                "    for &line in lines { sum += line.total(); }\n",
+                "    sum\n",
+                "}\n",
+                "fn total<F>(lines: Line[:]) -> i64 { F(lines.total()) }\n",
+                "fn is_paid(status: Status&) -> bool { match status { Paid p => true, Open => false } }\n",
+            ),
+        ),
+        (
+            "shop/main.goose",
+            concat!(
+                "import cart;\n",
+                "namespace c = cart;\n",
+                "enum Door { Open, Shut }\n",
+                "fn total(n: i64) -> i64 { n }\n",
+                "fn twice(n: i64) -> i64 { n * 2 }\n",
+                "fn is_open(door: Door) -> bool { match door { Open => true, Shut => false } }\n",
+                "fn main() {\n",
+                "    let line = c::Line { price: 2, count: 3 };\n",
+                "    let status: cart::Status = cart::Status.Open;\n",
+                "    let all = line.total() + total(4) + c::total([line, line]);\n",
+                "    fn check(n: i64) { assert(n > 0); }\n",
+                "    check(all + c::total([line], twice));\n",
+                "    let total = c::total([line]) { it + 1 };\n",
+                "    check(total);\n",
+                "    print(is_open(Door.Open), c::is_paid(status));\n",
+                "}\n",
+            ),
+        ),
+        (
+            "tests/cart_test.goose",
+            concat!(
+                "import cart from \"../shop\";\n",
+                "import cart.tax;\n",
+                "fn check(n: i64) { assert(n > 0); }\n",
+                "fn main() {\n",
+                "    let line = cart::Line { price: 1, count: 1 };\n",
+                "    check(line.total());\n",
+                "    check(taxed(line.total()));\n",
+                "}\n",
+            ),
+        ),
+        ("shop/tax.goose", "fn taxed(n: i64) -> i64 { n + n / 5 }\n"),
+        (
+            "tests/line_test.goose",
+            concat!(
+                "fn check(n: i64) { assert(n > 0); }\n",
+                "fn main() { check(1); }\n",
+            ),
+        ),
+    ] {
+        let path = workspace_root.join(path);
+        fs::create_dir_all(path.parent().expect("fixture should have a parent"))
+            .expect("failed to create temporary fixture");
+        fs::write(path, source).expect("failed to seed temporary fixture source");
+    }
+    let server = server_for_workspace_root(&workspace_root).await;
+    let repository_id = Some("repo-001".to_owned());
+
+    for (query, expected) in [
+        (
+            "cart::total",
+            vec![
+                ("shop/cart.goose", 4, "cart::total"),
+                ("shop/cart.goose", 5, "cart::total"),
+                ("shop/cart.goose", 10, "cart::total"),
+            ],
+        ),
+        ("::total", vec![("shop/main.goose", 4, "total")]),
+        (
+            "Status.Open",
+            vec![("shop/cart.goose", 3, "cart::Status.Open")],
+        ),
+    ] {
+        let found = server
+            .search_symbol(Parameters(SearchSymbolParams {
+                query: query.to_owned(),
+                repository_id: repository_id.clone(),
+                path_class: None,
+                path_regex: None,
+                limit: Some(20),
+                continuation: None,
+                response_mode: Some(ResponseMode::Full),
+            }))
+            .await
+            .expect("search_symbol should resolve a full Goose name")
+            .0;
+        let found = found
+            .matches
+            .iter()
+            .map(|matched| {
+                (
+                    matched.path.as_str(),
+                    matched.line,
+                    matched.signature.as_deref().unwrap_or_default(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(found, expected, "symbols for {query}");
+    }
+
+    const CART: &str = "shop/cart.goose";
+    const MAIN: &str = "shop/main.goose";
+    const CART_TEST: &str = "tests/cart_test.goose";
+    const LINE_TEST: &str = "tests/line_test.goose";
+    for ((path, line, column), expected) in [
+        // Three functions have the name `cart::total`. A loop variable, a slice, and a function as
+        // an argument or in a block tell which one is called.
+        (
+            (CART, 4, 4),
+            vec![
+                (CART, 7, 38),
+                (MAIN, 10, 20),
+                (CART_TEST, 6, 16),
+                (CART_TEST, 7, 22),
+            ],
+        ),
+        ((CART, 5, 4), vec![(CART, 10, 46), (MAIN, 10, 44)]),
+        ((CART, 10, 4), vec![(MAIN, 12, 20), (MAIN, 13, 20)]),
+        // The local `total` in line 13 is none of them.
+        ((MAIN, 4, 4), vec![(MAIN, 10, 30)]),
+        // Both enums have a variant `Open`.
+        ((CART, 3, 15), vec![(CART, 11, 70), (MAIN, 9, 45)]),
+        ((MAIN, 3, 13), vec![(MAIN, 6, 47), (MAIN, 15, 24)]),
+        // Every program has its own `check`, and one of them is inside `main`.
+        ((MAIN, 11, 8), vec![(MAIN, 12, 5), (MAIN, 14, 5)]),
+        (
+            (CART_TEST, 3, 4),
+            vec![(CART_TEST, 6, 5), (CART_TEST, 7, 5)],
+        ),
+        // `cart` is the directory that the import above it names.
+        (("shop/tax.goose", 1, 4), vec![(CART_TEST, 7, 11)]),
+        ((LINE_TEST, 1, 4), vec![(LINE_TEST, 2, 13)]),
+    ] {
+        let references = server
+            .find_references(Parameters(FindReferencesParams {
+                path: Some(path.to_owned()),
+                line: Some(line),
+                column: Some(column),
+                repository_id: repository_id.clone(),
+                include_definition: Some(false),
+                response_mode: Some(ResponseMode::Full),
+                ..Default::default()
+            }))
+            .await
+            .expect("find_references should resolve a Goose declaration")
+            .0;
+        let found = references
+            .matches
+            .iter()
+            .map(|matched| (matched.path.as_str(), matched.line, matched.column))
+            .collect::<Vec<_>>();
+        assert_eq!(found, expected, "references of {path}:{line}:{column}");
+
+        for (from_path, from_line, from_column) in expected {
+            let definition = server
+                .go_to_definition(Parameters(GoToDefinitionParams {
+                    path: Some(from_path.to_owned()),
+                    line: Some(from_line),
+                    column: Some(from_column),
+                    repository_id: repository_id.clone(),
+                    response_mode: Some(ResponseMode::Full),
+                    ..Default::default()
+                }))
+                .await
+                .expect("go_to_definition should resolve a Goose name")
+                .0;
+            let first = &definition.matches[0];
+            assert_eq!(
+                (first.path.as_str(), first.line),
+                (path, line),
+                "definition of {from_path}:{from_line}:{from_column}"
+            );
+        }
+    }
+
+    cleanup_workspace_root(&workspace_root);
+}
+
+#[tokio::test]
+async fn goose_navigation_survives_deep_nesting() {
+    const LEVELS: usize = 60_000;
+    let workspace_root = temp_workspace_root("navigation-goose-deep-nesting");
+    fs::create_dir_all(&workspace_root).expect("failed to create temporary fixture");
+    let nested_type = "[]".repeat(LEVELS);
+    let (opening, closing) = ("(".repeat(LEVELS), ")".repeat(LEVELS));
+    fs::write(
+        workspace_root.join("deep.goose"),
+        format!(
+            "fn f(x: i64) {{}}\nfn f(x: u8{nested_type}) {{}}\nfn main() {{ f({opening}1{closing}); }}\n"
+        ),
+    )
+    .expect("failed to seed temporary fixture source");
+    let server = server_for_workspace_root(&workspace_root).await;
+
+    let references = server
+        .find_references(Parameters(FindReferencesParams {
+            path: Some("deep.goose".to_owned()),
+            line: Some(1),
+            column: Some(4),
+            repository_id: Some("repo-001".to_owned()),
+            include_definition: Some(false),
+            ..Default::default()
+        }))
+        .await
+        .expect("find_references should give up on types that are nested this deep")
+        .0;
+    assert_eq!(references.matches[0].line, 3);
+
+    cleanup_workspace_root(&workspace_root);
+}
+
+#[tokio::test]
 async fn blood_navigation_follows_dotted_names_without_imports() {
     let workspace_root = temp_workspace_root("navigation-blood-dotted-names");
     let src_root = workspace_root.join("shop");

@@ -134,7 +134,7 @@ impl FriggMcpServer {
                                 Some(json!({ "operation": "search_symbol" })),
                             ));
                         }
-                        ranked_matches.extend(Self::ranked_blood_matches(
+                        ranked_matches.extend(Self::ranked_full_name_matches(
                             corpus,
                             &query,
                             path_class_filter,

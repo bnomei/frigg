@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use crate::domain::{FriggError, FriggResult};
 use crate::graph::{HeuristicConfidence, SymbolGraph, SymbolNode};
 use crate::languages::{
-    SymbolLanguage, blood_declarations, blood_mention_can_mean, blood_namespace_at,
-    collect_blade_symbols_from_source, goose_declarations, is_blood_path, parse_blood_declarations,
-    parser_for_path, symbol_from_node,
+    GooseReferences, SymbolLanguage, blood_declarations, blood_mention_can_mean,
+    blood_namespace_at, collect_blade_symbols_from_source, goose_declarations, is_blood_path,
+    parse_blood_declarations, parser_for_path, symbol_from_node,
 };
 use blake3::Hasher;
 use frigg_syntax::{Language, Node, Query, Tree};

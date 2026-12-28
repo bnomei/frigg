@@ -4,6 +4,7 @@
 //! cache reuse.
 
 use super::*;
+use crate::languages::GooseReferences;
 use crate::mcp::server_cache::ContinuationBinding;
 use crate::mcp::types::ResultUnit;
 
@@ -203,6 +204,18 @@ impl FriggMcpServer {
             .heuristic_reference_cache_epoch
             .load(Ordering::Relaxed);
 
+        // Reads the files of all functions with the name.
+        if target_symbol.language == SymbolLanguage::Goose
+            && let Some(target) = target_corpus
+                .symbol_index_by_stable_id
+                .get(&target_symbol.stable_id)
+        {
+            resolver = resolver.for_goose_references(GooseReferences::new(
+                target_corpus.goose_symbols(),
+                *target,
+                |path| target_corpus.source_within_root(path),
+            ));
+        }
         let candidate_source_paths = self.heuristic_reference_candidate_paths(
             target_corpus,
             target_symbol,

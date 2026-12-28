@@ -696,7 +696,7 @@ fn symbol_corpus_outlives_index_runs_but_not_edits_that_keep_size_and_time() {
 
 #[test]
 fn updated_symbol_corpus_equals_one_of_a_new_server_after_every_edit() {
-    const FILES: [(&str, &[&str]); 12] = [
+    const FILES: [(&str, &[&str]); 14] = [
         ("README.md", &["# One\n", "# Two\n"]),
         ("src/a.rs", RUST),
         ("src/b.rs", RUST),
@@ -712,6 +712,8 @@ fn updated_symbol_corpus_equals_one_of_a_new_server_after_every_edit() {
         ),
         ("shop/cart.blood", BLOOD),
         ("shop/total.blood", BLOOD),
+        ("bank/account.goose", GOOSE),
+        ("bank/main.goose", GOOSE),
     ];
     const RUST: &[&str] = &[
         "pub trait Send {}\npub struct Mail;\nimpl Send for Mail {}\n",
@@ -735,6 +737,13 @@ fn updated_symbol_corpus_equals_one_of_a_new_server_after_every_edit() {
         "namespace shop;\n\npub fn free() -> i64 { 0 }\npub fn Cart.total(c: Cart) -> i64 { 0 }\n",
         "namespace shop;\n\npub struct Cart { items: i64 }\npub fn Cart.total(c: Cart) -> i64 { 1 }\n",
         "namespace store;\n\npub struct Basket { items: i64 }\n",
+    ];
+
+    const GOOSE: &[&str] = &[
+        "namespace bank;\nstruct Account { balance: i64 }\nfn total(a: Account&) -> i64 { a.balance }\n",
+        "import account;\nfn main() { fn check() {} check(); }\nfn bank::open() {}\n",
+        "// Only imports.\nimport .account;\nimport main from \"../bank\";\n",
+        "namespace store;\nenum Status { Open, Closed }\n",
     ];
 
     let workspace_root = temp_workspace_root("symbol-corpus-updates");

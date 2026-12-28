@@ -10,8 +10,9 @@ use rayon::prelude::*;
 use super::*;
 use crate::indexer::{SourceEvidence, SourceFacts, StoredSourceFacts};
 use crate::languages::{
-    RustIndexedSourceAnalysis, analyze_rust_indexed_source, assign_blood_containers,
-    blood_symbol_names,
+    GooseImport, GooseSymbols, RustIndexedSourceAnalysis, analyze_rust_indexed_source,
+    assign_blood_containers, assign_goose_containers, blood_symbol_names, goose_imports,
+    goose_symbol_names,
 };
 use crate::manifest_validation::{
     ValidatedManifestSnapshot, latest_validated_manifest_snapshot, recheck_latest_manifest_snapshot,
@@ -45,6 +46,7 @@ enum SourceFileUpdate {
 enum SymbolFacts {
     Rust(RustIndexedSourceAnalysis),
     Blood(Vec<(usize, String)>),
+    Goose(Vec<(usize, String)>, Vec<GooseImport>),
     /// The file is not the one its symbols came from any more.
     Outdated,
 }
@@ -95,6 +97,21 @@ impl RepositorySymbolCorpus {
     pub(super) fn canonical_symbol_name(&self, stable_id: &str) -> Option<&str> {
         let position = self.symbol_index_by_stable_id.get(stable_id)?;
         self.canonical_symbol_names[*position].as_deref()
+    }
+
+    pub(super) fn source_within_root(&self, path: &Path) -> Option<String> {
+        FriggMcpServer::navigation_path_within_root(&self.root, path)
+            .then(|| fs::read_to_string(path).ok())
+            .flatten()
+    }
+
+    pub(super) fn goose_symbols(&self) -> GooseSymbols<'_> {
+        GooseSymbols {
+            symbols: &self.symbols,
+            indices_by_name: &self.symbol_indices_by_name,
+            full_names: &self.canonical_symbol_names,
+            imports: &self.goose_imports,
+        }
     }
 
     /// Brings the corpus to the state of `files`, which are sorted by path. Only changed files are
@@ -165,6 +182,7 @@ impl RepositorySymbolCorpus {
             let relative_path = FriggMcpServer::relative_display_path(&root, path);
             self.php_evidence_by_relative_path.remove(&relative_path);
             self.blade_evidence_by_relative_path.remove(&relative_path);
+            self.goose_imports.by_file.remove(path);
         }
 
         let mut old_symbols = std::mem::take(&mut self.symbols)
@@ -219,11 +237,18 @@ impl RepositorySymbolCorpus {
 
         self.update_indexes(&new_positions, &read_files);
         self.add_symbol_facts(&read_files);
+        self.goose_imports.resolve();
         self.container_symbol_index_by_index = FriggMcpServer::container_symbol_index_by_index(
             &self.symbols,
             &self.symbols_by_relative_path,
         );
         assign_blood_containers(
+            &self.symbols,
+            &self.symbols_by_relative_path,
+            &self.canonical_symbol_names,
+            &mut self.container_symbol_index_by_index,
+        );
+        assign_goose_containers(
             &self.symbols,
             &self.symbols_by_relative_path,
             &self.canonical_symbol_names,
@@ -346,7 +371,7 @@ impl RepositorySymbolCorpus {
                     );
                 }
             });
-            // Only PHP has names at this point. Blood lookups do not need these two.
+            // Only PHP has names at this point. Blood and Goose lookups do not need these two.
             scope.spawn(|_| {
                 follow(&mut self.symbol_indices_by_canonical_name);
                 for position in read_symbols() {
@@ -380,7 +405,7 @@ impl RepositorySymbolCorpus {
         });
     }
 
-    /// Adds the Rust and Blood facts of `read_files`, which refer to positions of symbols.
+    /// Adds the Rust, Blood and Goose facts of `read_files`, which refer to positions of symbols.
     fn add_symbol_facts(&mut self, read_files: &[usize]) {
         for files in read_files.chunks(CORPUS_BATCH_FILES) {
             let batch = files
@@ -401,10 +426,12 @@ impl RepositorySymbolCorpus {
                         self.rust_implementation_facts
                             .splice(place..place, analysis.implementation_facts);
                     }
-                    SymbolFacts::Blood(names) => {
-                        for (position, name) in names {
-                            self.canonical_symbol_names[position] = Some(name.into());
-                        }
+                    SymbolFacts::Blood(names) => self.set_full_names(names),
+                    SymbolFacts::Goose(names, imports) => {
+                        self.set_full_names(names);
+                        self.goose_imports
+                            .by_file
+                            .insert(self.source_paths[file].clone(), imports);
                     }
                     // Without a hash, the next request that hears of the edit reads it again.
                     SymbolFacts::Outdated => self.source_files[file].hash = None,
@@ -413,15 +440,27 @@ impl RepositorySymbolCorpus {
         }
     }
 
+    fn set_full_names(&mut self, names: Vec<(usize, String)>) {
+        for (position, name) in names {
+            self.canonical_symbol_names[position] = Some(name.into());
+        }
+    }
+
     fn symbol_facts(&self, file: usize) -> Option<SymbolFacts> {
         let path = &self.source_paths[file];
         let language = supported_language_for_path(path, LanguageCapability::SymbolCorpus)?;
-        if !matches!(language, SymbolLanguage::Rust | SymbolLanguage::Blood) {
+        if !matches!(
+            language,
+            SymbolLanguage::Rust | SymbolLanguage::Blood | SymbolLanguage::Goose
+        ) {
             return None;
         }
         let file_symbol_indices = self
             .symbols_by_relative_path
-            .get(&FriggMcpServer::relative_display_path(&self.root, path))?;
+            .get(&FriggMcpServer::relative_display_path(&self.root, path))
+            .map(Vec::as_slice)
+            // A Goose file that declares nothing still imports others.
+            .or((language == SymbolLanguage::Goose).then_some(&[]))?;
         if !FriggMcpServer::navigation_path_within_root(&self.root, path) {
             return None;
         }
@@ -435,6 +474,10 @@ impl RepositorySymbolCorpus {
                 &self.symbols,
                 file_symbol_indices,
             )),
+            SymbolLanguage::Goose => SymbolFacts::Goose(
+                goose_symbol_names(&source, &self.symbols, file_symbol_indices),
+                goose_imports(&source),
+            ),
             _ => SymbolFacts::Blood(blood_symbol_names(
                 &source,
                 &self.symbols,

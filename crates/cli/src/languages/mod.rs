@@ -34,7 +34,11 @@ pub(crate) use blood::{
     blood_symbol_names, blood_symbols_named, is_blood_manifest_path, is_blood_path,
     is_blood_test_path, parse_blood_declarations, path_prefix as blood_path_prefix,
 };
-pub(crate) use goose::{goose_declarations, is_goose_path, is_goose_test_path};
+pub(crate) use goose::{
+    GooseImport, GooseImports, GooseReferences, GooseSymbols, assign_goose_containers,
+    goose_declarations, goose_imports, goose_symbol_at, goose_symbol_names, goose_symbols_named,
+    is_goose_path, is_goose_test_path,
+};
 #[allow(unused_imports)]
 pub(crate) use php::{
     PhpDeclarationRelation, PhpLiteralEvidence, PhpSourceEvidence, PhpSymbolLookup,

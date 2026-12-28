@@ -13,6 +13,7 @@ pub struct HeuristicReferenceResolver<'a> {
     symbols_by_path: HashMap<PathBuf, Vec<&'a SymbolDefinition>>,
     by_location: BTreeMap<(PathBuf, usize, usize), HeuristicReference>,
     blood_target: Option<BloodReferenceTarget<'a>>,
+    goose_references: Option<GooseReferences<'a>>,
 }
 
 /// What decides whether a mention in Blood source can mean the target.
@@ -88,6 +89,7 @@ impl<'a> HeuristicReferenceResolver<'a> {
             symbols_by_path,
             by_location,
             blood_target: None,
+            goose_references: None,
         })
     }
 
@@ -117,6 +119,12 @@ impl<'a> HeuristicReferenceResolver<'a> {
         self
     }
 
+    /// Keeps only mentions that the rules of Goose allow to refer to the target.
+    pub(crate) fn for_goose_references(mut self, references: GooseReferences<'a>) -> Self {
+        self.goose_references = Some(references);
+        self
+    }
+
     /// Scans one source file for lexical mentions of the target symbol name.
     pub fn ingest_source(&mut self, path: &Path, source: &str) {
         if !is_identifier_token(&self.target_symbol.name)
@@ -124,6 +132,10 @@ impl<'a> HeuristicReferenceResolver<'a> {
         {
             return;
         }
+        let goose_mentions = self
+            .goose_references
+            .as_ref()
+            .map(|references| references.offsets_in(path, source));
 
         let symbols_for_path = self
             .symbols_by_path
@@ -164,6 +176,13 @@ impl<'a> HeuristicReferenceResolver<'a> {
                                 .is_none_or(|stand_ins| stand_ins.contains(name))
                         },
                     ) {
+                        continue;
+                    }
+                }
+
+                if let Some(mentions) = &goose_mentions {
+                    let line_start = line.as_ptr() as usize - source.as_ptr() as usize;
+                    if !mentions.contains(&(line_start + column - 1)) {
                         continue;
                     }
                 }

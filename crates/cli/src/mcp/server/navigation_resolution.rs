@@ -7,7 +7,7 @@ use super::*;
 use crate::indexer::StoredSourceFacts;
 use crate::languages::{
     BloodNameMatch, blood_namespace_at, blood_path_at, blood_path_prefix, blood_receiver_type,
-    blood_symbols_named,
+    blood_symbols_named, goose_symbol_at, goose_symbols_named,
 };
 use crate::mcp::server::presentation::SessionResultHandleLookup;
 use crate::mcp::server_cache::ResultHandleMatchAnchor;
@@ -624,8 +624,9 @@ impl FriggMcpServer {
         })
     }
 
-    /// Blood symbols that a dotted query such as `View.spring` names, best fit first.
-    pub(in crate::mcp::server) fn ranked_blood_matches(
+    /// Blood and Goose symbols that a query such as `View.spring` or `image::blur` names, best fit
+    /// first.
+    pub(in crate::mcp::server) fn ranked_full_name_matches(
         corpus: &RepositorySymbolCorpus,
         query: &str,
         path_class_filter: Option<SearchSymbolPathClass>,
@@ -638,6 +639,12 @@ impl FriggMcpServer {
             &corpus.canonical_symbol_names,
         )
         .into_iter()
+        .chain(goose_symbols_named(
+            query,
+            &corpus.symbols,
+            &corpus.symbol_indices_by_lower_name,
+            &corpus.canonical_symbol_names,
+        ))
         .filter_map(|(symbol_index, name_match)| {
             Self::build_ranked_symbol_match(
                 corpus,
@@ -701,7 +708,14 @@ impl FriggMcpServer {
                 &corpus.symbols,
                 &corpus.symbol_indices_by_lower_name,
                 &corpus.canonical_symbol_names,
-            ) {
+            )
+            .into_iter()
+            .chain(goose_symbols_named(
+                symbol_query,
+                &corpus.symbols,
+                &corpus.symbol_indices_by_lower_name,
+                &corpus.canonical_symbol_names,
+            )) {
                 if name_match < BloodNameMatch::Prefix {
                     let rank = 1 + name_match as u8;
                     Self::push_symbol_candidate(&mut candidates, corpus, symbol_index, rank);
@@ -1334,6 +1348,36 @@ impl FriggMcpServer {
                     symbol_query: name,
                     relative_path: requested_path,
                     resolution_source: "location_token_blood",
+                    helper_kind: None,
+                    rust_hint: None,
+                });
+            }
+            if language == Some(SymbolLanguage::Goose) {
+                let source = fs::read_to_string(&absolute_path).ok()?;
+                let offset = byte_offset_for_line_column(&source, line, column)?;
+                let symbol = goose_symbol_at(
+                    corpus.goose_symbols(),
+                    &absolute_path,
+                    &source,
+                    offset,
+                    |path| corpus.source_within_root(path),
+                )
+                // For a local, the function it belongs to.
+                .or_else(|| {
+                    let file_symbols = corpus.symbols_by_relative_path.get(&requested_path)?;
+                    let span = |index: &usize| &corpus.symbols[*index].span;
+                    file_symbols
+                        .iter()
+                        .copied()
+                        .filter(|index| {
+                            (span(index).start_byte..span(index).end_byte).contains(&offset)
+                        })
+                        .max_by_key(|index| span(index).start_byte)
+                })?;
+                return Some(NavigationLocationTokenHint {
+                    symbol_query: corpus.symbols[symbol].stable_id.clone(),
+                    relative_path: requested_path,
+                    resolution_source: "location_token_goose",
                     helper_kind: None,
                     rust_hint: None,
                 });
