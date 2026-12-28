@@ -3,8 +3,6 @@
 
 use std::path::{Path, PathBuf};
 
-use notify::EventKind;
-
 use crate::domain::{FriggError, FriggResult};
 use crate::mcp::workspace_registry::AttachedWorkspace;
 use crate::settings::{FriggConfig, SemanticRuntimeConfig, SemanticRuntimeCredentials};
@@ -154,10 +152,6 @@ pub(super) fn startup_refresh_status(
             .then_some(WatchRefreshClass::SemanticFollowup),
         },
     })
-}
-
-pub(super) fn event_kind_is_relevant(kind: &EventKind) -> bool {
-    !matches!(kind, EventKind::Access(_))
 }
 
 pub(super) fn repository_for_path<'a>(

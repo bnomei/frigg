@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{Config, Event, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
@@ -26,7 +26,7 @@ use crate::settings::{
 };
 
 use super::repository::{
-    WatchedRepository, event_kind_is_relevant, repository_for_path, repository_relative_watch_path,
+    WatchedRepository, repository_for_path, repository_relative_watch_path,
     should_ignore_watch_path, startup_refresh_status, watched_repository_for_workspace,
 };
 use super::scheduler::{
@@ -540,20 +540,20 @@ pub fn maybe_start_watch_runtime_with_reporter(
     let queue_snapshots = Arc::new(RwLock::new(BTreeMap::new()));
     let (command_tx, command_rx) = mpsc::unbounded_channel();
     let callback_tx = command_tx.clone();
-    // Linux reports every file open, including Frigg's own reads while it indexes or answers a
-    // query. Those events must not reach the unbounded command queue, where they would pile up.
-    let watcher = notify::recommended_watcher(move |result: notify::Result<Event>| match result {
-        Ok(event) if !event_kind_is_relevant(&event.kind) => {}
-        Ok(event) => {
-            let paths = event.paths.into_iter().collect();
-            let _ = callback_tx.send(SupervisorCommand::PathsChanged(paths));
-        }
-        Err(error) => {
-            let _ = callback_tx.send(SupervisorCommand::NotifyDropped {
-                error: error.to_string(),
+    // Without access events. Linux would report every file that Frigg opens itself, and each write
+    // is reported as a modification before the file is closed.
+    let events = Config::default().with_event_kinds(EventKindMask::CORE);
+    let watcher = RecommendedWatcher::new(
+        move |result: notify::Result<Event>| {
+            let _ = callback_tx.send(match result {
+                Ok(event) => SupervisorCommand::PathsChanged(event.paths.into_iter().collect()),
+                Err(error) => SupervisorCommand::NotifyDropped {
+                    error: error.to_string(),
+                },
             });
-        }
-    })
+        },
+        events,
+    )
     .map_err(|err| FriggError::Internal(format!("failed to create filesystem watcher: {err}")))?;
 
     let watch_config = config.watch.clone();

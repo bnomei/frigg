@@ -52,7 +52,7 @@ icu_normalizer = { version = "2.3.0", default-features = false, features = ["com
 ignore = "0.4.33"
 indicatif = { version = "0.18.6", default-features = false, features = ["unicode-width"] }
 memchr = "2.8.3"
-notify = "8.2.0"
+notify = "9.0.1"
 rayon = "1.12.0"
 regex = "1.13.1"
 regex-syntax = "0.8.11"

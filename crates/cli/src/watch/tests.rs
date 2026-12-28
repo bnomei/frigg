@@ -1,6 +1,7 @@
 //! Unit tests for watch scheduler debouncing, refresh coalescing, repository invalidation, and supervisor-driven index cycles.
 #![allow(clippy::panic)]
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -1771,6 +1772,92 @@ async fn watch_runtime_notify_backend_indexes_after_real_file_change() {
     drop(runtime);
     tokio::time::sleep(Duration::from_millis(25)).await;
     cleanup_workspace(&workspace_root);
+}
+
+/// The changes are not injected, so only the events of the operating system can make it pass.
+#[tokio::test(flavor = "current_thread")]
+async fn watch_runtime_hears_of_every_kind_of_change_but_not_of_reads() {
+    const ALL_FILES: &str = "all files";
+    let root = temp_workspace_root("real-events");
+    fs::create_dir_all(&root).expect("workspace root should be creatable");
+    for name in ["read", "edited", "replaced", "renamed", "deleted"] {
+        fs::write(root.join(format!("{name}.rs")), "fn alpha() {}\n")
+            .expect("source should be writable");
+    }
+    let db_path = init_storage(&root);
+    let mut config = FriggConfig::from_workspace_roots(vec![root.clone()])
+        .expect("config should load from workspace root");
+    config.watch = WatchConfig {
+        mode: WatchMode::On,
+        debounce_ms: 25,
+        retry_ms: 100,
+        ..WatchConfig::default()
+    };
+    let reported = Arc::new(RwLock::new(BTreeSet::new()));
+    let log = Arc::clone(&reported);
+    let runtime = maybe_start_watch_runtime_with_reporter(
+        &config,
+        RuntimeTransportKind::Stdio,
+        test_runtime_task_registry(),
+        test_validated_manifest_candidate_cache(),
+        None,
+        Some(Arc::new(move |event| {
+            let path = match event {
+                WatchEvent::PathAccepted { path, .. } => path.display().to_string(),
+                WatchEvent::NotifyDropped { .. } => ALL_FILES.to_owned(),
+                _ => return,
+            };
+            log.write().expect("log").insert(path);
+        })),
+    )
+    .expect("watch runtime should start")
+    .expect("watch runtime should be enabled");
+    runtime
+        .acquire_lease(&test_attached_workspace(&root, &db_path))
+        .expect("watch lease should acquire");
+    wait_for_snapshot_id(&db_path, "repo-001", Duration::from_secs(10))
+        .await
+        .expect("initial sync should create a manifest snapshot");
+    // macOS can still report the files written before the watch began.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    reported.write().expect("log").clear();
+
+    let source = fs::read_to_string(root.join("read.rs")).expect("source should be readable");
+    fs::write(root.join("edited.rs"), format!("{source}fn beta() {{}}\n"))
+        .expect("source should be writable");
+    fs::write(root.join("replacement.tmp"), "fn beta() {}\n").expect("source should be writable");
+    fs::rename(root.join("replacement.tmp"), root.join("replaced.rs")).expect("replace");
+    fs::rename(root.join("renamed.rs"), root.join("moved.rs")).expect("rename");
+    fs::remove_file(root.join("deleted.rs")).expect("delete");
+    fs::create_dir(root.join("added")).expect("create directory");
+
+    let missing = async |expected: &[&'static str]| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let mut missing = expected.to_vec();
+            missing.retain(|path| !reported.read().expect("log").contains(*path));
+            if missing.is_empty() || Instant::now() >= deadline {
+                return missing;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    };
+    let changed = [
+        "edited.rs",
+        "replaced.rs",
+        "renamed.rs",
+        "moved.rs",
+        "deleted.rs",
+        "added",
+    ];
+    assert_eq!(missing(&changed).await, [""; 0], "changes not reported");
+    for path in ["read.rs", ALL_FILES] {
+        assert!(!reported.read().expect("log").contains(path), "{path}");
+    }
+
+    drop(runtime);
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    cleanup_workspace(&root);
 }
 
 #[tokio::test(flavor = "current_thread")]
