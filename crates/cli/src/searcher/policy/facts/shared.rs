@@ -482,11 +482,16 @@ impl SharedPathFacts {
     }
 
     pub(crate) fn shared_prefix_segments(left: &str, right: &str) -> usize {
-        left.trim_start_matches("./")
-            .split('/')
-            .zip(right.trim_start_matches("./").split('/'))
-            .take_while(|(left, right)| left == right)
-            .count()
+        let [left, right] = [left, right].map(|path| without_current_directory(path).as_bytes());
+        let shared = left
+            .iter()
+            .zip(right)
+            .take_while(|(left, right)| left == right);
+        let shared = shared.count();
+        // The segment behind the last shared slash counts when it ends at the same place in both.
+        let ends = |path: &[u8]| path.get(shared).is_none_or(|byte| *byte == b'/');
+        let slashes = left[..shared].iter().filter(|byte| **byte == b'/');
+        slashes.count() + usize::from(ends(left) && ends(right))
     }
 }
 
@@ -639,6 +644,14 @@ const WORKSPACE_SUBTREE_BOUNDARIES: &[&str] = &[
     "node_modules",
     "wrapper",
 ];
+
+/// Same as `trim_start_matches("./")`, which sets up a string search on every call.
+pub(super) fn without_current_directory(mut path: &str) -> &str {
+    while let Some(rest) = path.strip_prefix("./") {
+        path = rest;
+    }
+    path
+}
 
 fn shared_leading_segments(left: &[String], right: &[String]) -> usize {
     left.iter()

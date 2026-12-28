@@ -417,7 +417,7 @@ pub(in crate::searcher::policy::post_selection) fn apply_mixed_support_visibilit
                     .iter()
                     .any(|selected| selected.document == entry.document)
             })
-            .filter(|entry| is_plain_test_support_path(&entry.document.path))
+            .filter(|entry| ctx.is_plain_test_support(&entry.document.path))
             .map(|entry| GuardrailCandidate::from_match(entry, &state, ctx))
             .max_by(selection_guardrail_cmp);
         let witness_candidate = ctx
@@ -428,7 +428,7 @@ pub(in crate::searcher::policy::post_selection) fn apply_mixed_support_visibilit
                     .iter()
                     .any(|selected| selected.document == hit.document)
             })
-            .filter(|hit| is_plain_test_support_path(&hit.document.path))
+            .filter(|hit| ctx.is_plain_test_support(&hit.document.path))
             .map(|hit| GuardrailCandidate::from_hit(hit, &state, ctx))
             .max_by(selection_guardrail_cmp);
         let candidate = choose_best_candidate(
@@ -479,11 +479,9 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_test_
 
         has_cli_query
             && (matches.iter().any(|entry| {
-                surfaces::is_cli_test_support_path(&entry.document.path)
-                    && specific_witness_overlap(entry)
+                ctx.is_cli_test_support(&entry.document.path) && specific_witness_overlap(entry)
             }) || ctx.witness_hits.iter().any(|hit| {
-                surfaces::is_cli_test_support_path(&hit.document.path)
-                    && specific_witness_hit_overlap(hit)
+                ctx.is_cli_test_support(&hit.document.path) && specific_witness_hit_overlap(hit)
             }))
     };
 
@@ -498,7 +496,7 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_test_
     let selected_best = matches
         .iter()
         .filter(|entry| {
-            is_plain_test_support_path(&entry.document.path)
+            ctx.is_plain_test_support(&entry.document.path)
                 && (!prefer_runtime_adjacent_python
                     || surfaces::is_runtime_adjacent_python_test_path(&entry.document.path))
                 && (!prefer_non_scripts_plain_tests
@@ -511,7 +509,7 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_test_
         matches
             .iter()
             .filter(|entry| {
-                is_plain_test_support_path(&entry.document.path)
+                ctx.is_plain_test_support(&entry.document.path)
                     && (!prefer_non_scripts_plain_tests
                         || !surfaces::is_scripts_ops_path(&entry.document.path))
             })
@@ -562,7 +560,7 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_test_
                 .any(|selected| selected.document == entry.document)
         })
         .filter(|entry| {
-            is_plain_test_support_path(&entry.document.path)
+            ctx.is_plain_test_support(&entry.document.path)
                 && (!prefer_runtime_adjacent_python
                     || surfaces::is_runtime_adjacent_python_test_path(&entry.document.path))
                 && (!prefer_non_scripts_plain_tests
@@ -579,7 +577,7 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_test_
                 .any(|selected| selected.document == hit.document)
         })
         .filter(|hit| {
-            is_plain_test_support_path(&hit.document.path)
+            ctx.is_plain_test_support(&hit.document.path)
                 && (!prefer_runtime_adjacent_python
                     || surfaces::is_runtime_adjacent_python_test_path(&hit.document.path))
                 && (!prefer_non_scripts_plain_tests
@@ -604,7 +602,7 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_test_
                         .iter()
                         .any(|selected| selected.document == entry.document)
                 })
-                .filter(|entry| is_plain_test_support_path(&entry.document.path))
+                .filter(|entry| ctx.is_plain_test_support(&entry.document.path))
                 .map(|entry| GuardrailCandidate::from_match(entry, &state, ctx))
                 .max_by(selection_guardrail_cmp);
             let witness_candidate = ctx
@@ -615,7 +613,7 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_test_
                         .iter()
                         .any(|selected| selected.document == hit.document)
                 })
-                .filter(|hit| is_plain_test_support_path(&hit.document.path))
+                .filter(|hit| ctx.is_plain_test_support(&hit.document.path))
                 .map(|hit| GuardrailCandidate::from_hit(hit, &state, ctx))
                 .max_by(selection_guardrail_cmp);
             choose_best_candidate(
@@ -686,7 +684,7 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_test_
     let test_indices = matches
         .iter()
         .enumerate()
-        .filter(|(_, entry)| is_plain_test_support_path(&entry.document.path))
+        .filter(|(_, entry)| ctx.is_plain_test_support(&entry.document.path))
         .map(|(index, _)| index)
         .collect::<Vec<_>>();
     if test_indices.len() < 2 {

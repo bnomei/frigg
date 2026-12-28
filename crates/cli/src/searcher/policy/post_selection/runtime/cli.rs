@@ -23,7 +23,7 @@ pub(in crate::searcher::policy::post_selection) fn apply_cli_specific_test_visib
 
     let selected_best = matches
         .iter()
-        .filter(|entry| surfaces::is_cli_test_support_path(&entry.document.path))
+        .filter(|entry| ctx.is_cli_test_support(&entry.document.path))
         .map(|entry| GuardrailCandidate::from_match(entry, &state, ctx))
         .filter(has_specific_overlap)
         .max_by(cli_specific_test_guardrail_cmp)
@@ -36,7 +36,7 @@ pub(in crate::searcher::policy::post_selection) fn apply_cli_specific_test_visib
                 .iter()
                 .any(|selected| selected.document == entry.document)
         })
-        .filter(|entry| surfaces::is_cli_test_support_path(&entry.document.path))
+        .filter(|entry| ctx.is_cli_test_support(&entry.document.path))
         .map(|entry| GuardrailCandidate::from_match(entry, &state, ctx))
         .filter(has_specific_overlap)
         .max_by(cli_specific_test_guardrail_cmp);
@@ -48,7 +48,7 @@ pub(in crate::searcher::policy::post_selection) fn apply_cli_specific_test_visib
                 .iter()
                 .any(|selected| selected.document == hit.document)
         })
-        .filter(|hit| surfaces::is_cli_test_support_path(&hit.document.path))
+        .filter(|hit| ctx.is_cli_test_support(&hit.document.path))
         .map(|hit| GuardrailCandidate::from_hit(hit, &state, ctx))
         .filter(has_specific_overlap)
         .max_by(cli_specific_test_guardrail_cmp);

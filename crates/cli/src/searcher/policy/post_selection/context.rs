@@ -140,6 +140,16 @@ impl<'a> PostSelectionContext<'a> {
             .get(path, self.intent, &self.selection_query_context)
     }
 
+    pub(super) fn is_cli_test_support(&self, path: &str) -> bool {
+        self.path_facts(path).shared_path.is_cli_test_support
+    }
+
+    pub(super) fn is_plain_test_support(&self, path: &str) -> bool {
+        let path_facts = self.path_facts(path);
+        let facts = &path_facts.shared_path;
+        facts.is_test_support && !facts.is_example_support && !facts.is_bench_support
+    }
+
     pub(super) fn selection_candidate<'e>(
         &self,
         entry: &'e HybridRankedEvidence,

@@ -14,7 +14,7 @@ use super::super::super::surfaces::HybridSourceClass;
 use super::super::rules;
 use super::shared::{
     CandidateCoverage, SelectionCoverageSnapshot, SelectionCoverageState, SharedExcerptQueryMatch,
-    SharedPathQueryMatch,
+    SharedPathQueryMatch, without_current_directory,
 };
 use super::{PathQualityFacts, PolicyQueryContext, SharedIntentFacts, SharedPathFacts};
 
@@ -178,18 +178,17 @@ impl<'a> SelectionCandidate<'a> {
             .filter_map(|source| parse_path_witness_source_path(source))
             .collect::<Vec<_>>();
         let has_path_witness_source = !path_witness_paths.is_empty();
-        let normalized_candidate_path = evidence.document.path.trim_start_matches("./");
+        let normalized_candidate_path = without_current_directory(&evidence.document.path);
         let path_witness_subtree_affinity = path_witness_paths
             .iter()
             .map(|source_path| {
-                let affinity = SharedPathFacts::workspace_subtree_affinity(
-                    &evidence.document.path,
-                    source_path,
-                );
-                if source_path.trim_start_matches("./") == normalized_candidate_path {
+                if without_current_directory(source_path) == normalized_candidate_path {
                     0
                 } else {
-                    affinity
+                    SharedPathFacts::workspace_subtree_affinity(
+                        &evidence.document.path,
+                        source_path,
+                    )
                 }
             })
             .max()
@@ -220,7 +219,7 @@ impl<'a> SelectionCandidate<'a> {
     }
 }
 
-fn parse_path_witness_source_path(source: &str) -> Option<String> {
+fn parse_path_witness_source_path(source: &str) -> Option<&str> {
     let raw = source.strip_prefix("path_witness:")?;
     let mut parts = raw.rsplitn(3, ':');
     let column = parts.next()?;
@@ -229,7 +228,7 @@ fn parse_path_witness_source_path(source: &str) -> Option<String> {
     if line.parse::<usize>().is_err() || column.parse::<usize>().is_err() {
         return None;
     }
-    Some(path.to_owned())
+    Some(path)
 }
 
 #[derive(Debug, Default)]
