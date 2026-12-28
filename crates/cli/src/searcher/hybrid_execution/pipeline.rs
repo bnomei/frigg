@@ -478,11 +478,15 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
         semantic_channel_result.health.status,
         semantic_channel_result.hits.len(),
     );
+    let stored_path_facts = searcher
+        .projection_store_service
+        .stored_path_facts(&candidate_universe.repositories);
     let (matches, post_selection_trace) = if capture_post_selection_trace {
         apply_post_selection_guardrails_with_trace(
             fusion_result.matches,
             &fusion_result.coverage_grouped_pool,
             &witness_hits,
+            stored_path_facts,
             &ranking_intent,
             &query_text,
             lexical_only_mode,
@@ -494,6 +498,7 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
                 fusion_result.matches,
                 &fusion_result.coverage_grouped_pool,
                 &witness_hits,
+                stored_path_facts,
                 &ranking_intent,
                 &query_text,
                 lexical_only_mode,

@@ -12,10 +12,10 @@ use super::super::super::laravel::{LaravelUiSurfaceClass, laravel_ui_surface_cla
 use super::super::super::query_terms::{
     hybrid_canonical_match_multiplier, hybrid_excerpt_has_build_flow_anchor,
     hybrid_excerpt_has_exact_identifier_anchor, hybrid_excerpt_has_test_double_anchor,
-    hybrid_identifier_tokens, hybrid_overlap_count, hybrid_path_overlap_tokens,
-    hybrid_query_exact_terms, hybrid_query_has_kotlin_android_ui_terms,
-    hybrid_query_mentions_cli_command, hybrid_query_overlap_terms,
-    hybrid_specific_witness_query_terms, path_has_exact_query_term_match,
+    hybrid_identifier_tokens, hybrid_overlap_count, hybrid_query_exact_terms,
+    hybrid_query_has_kotlin_android_ui_terms, hybrid_query_mentions_cli_command,
+    hybrid_query_overlap_terms, hybrid_specific_witness_query_terms,
+    path_has_exact_query_term_match,
 };
 use super::super::super::surfaces::{
     HybridSourceClass, has_generic_runtime_anchor_stem, hybrid_source_class, is_bench_support_path,
@@ -243,10 +243,6 @@ impl PolicyQueryContext {
 
     pub(crate) fn canonical_match_multiplier(&self, path: &str) -> f32 {
         hybrid_canonical_match_multiplier(path, &self.exact_terms)
-    }
-
-    pub(crate) fn match_path(&self, path: &str) -> SharedPathQueryMatch {
-        self.match_projection_path(path, &hybrid_path_overlap_tokens(path))
     }
 }
 

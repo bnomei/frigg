@@ -21,6 +21,7 @@ mod rules;
 mod trace;
 
 use super::intent::HybridRankingIntent;
+use super::path_witness_projection::StoredPathFacts;
 #[cfg(test)]
 use super::path_witness_projection::StoredPathWitnessProjection;
 use facts::PathQualityFacts;
@@ -51,10 +52,12 @@ pub(super) fn hybrid_selection_score_from_context(ctx: &SelectionFacts) -> f32 {
 }
 
 /// Run post-selection guardrails on the final match list up to `limit`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn apply_post_selection_guardrails(
     matches: Vec<super::HybridRankedEvidence>,
     candidate_pool: &[super::HybridRankedEvidence],
     witness_hits: &[super::HybridChannelHit],
+    stored_path_facts: StoredPathFacts,
     intent: &HybridRankingIntent,
     query_text: &str,
     lexical_only_mode: bool,
@@ -67,14 +70,17 @@ pub(super) fn apply_post_selection_guardrails(
         limit,
         candidate_pool,
         witness_hits,
+        stored_path_facts,
     );
     post_selection::apply(matches, &ctx)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_post_selection_guardrails_with_trace(
     matches: Vec<super::HybridRankedEvidence>,
     candidate_pool: &[super::HybridRankedEvidence],
     witness_hits: &[super::HybridChannelHit],
+    stored_path_facts: StoredPathFacts,
     intent: &HybridRankingIntent,
     query_text: &str,
     lexical_only_mode: bool,
@@ -87,6 +93,7 @@ pub(crate) fn apply_post_selection_guardrails_with_trace(
         limit,
         candidate_pool,
         witness_hits,
+        stored_path_facts,
     );
     let final_matches = post_selection::apply(matches, &ctx);
     let trace = ctx.trace_snapshot();

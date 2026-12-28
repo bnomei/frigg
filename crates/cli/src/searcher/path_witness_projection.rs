@@ -4,7 +4,7 @@
 //! path-quality scoring, candidate supplements, and retrieval projection bundle assembly.
 
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use crate::domain::{FriggError, FriggResult, PathClass, SourceClass};
 use crate::path_class::classify_repository_path;
@@ -96,6 +96,21 @@ pub(crate) struct StoredPathWitnessProjection {
     pub(super) subtree_root: Option<String>,
     pub(super) flags: PathWitnessProjectionFlags,
     path_facts: OnceLock<SharedPathFacts>,
+}
+
+/// Cached projections of the searched repositories, each sorted by path, as a source of path facts.
+#[derive(Default)]
+pub(crate) struct StoredPathFacts(pub(super) Vec<Arc<Vec<StoredPathWitnessProjection>>>);
+
+impl StoredPathFacts {
+    pub(super) fn get(&self, path: &str) -> Option<&StoredPathWitnessProjection> {
+        self.0.iter().find_map(|projections| {
+            let position = projections
+                .binary_search_by(|projection| projection.path.as_str().cmp(path))
+                .ok()?;
+            Some(&projections[position])
+        })
+    }
 }
 
 impl StoredPathWitnessProjection {

@@ -7,6 +7,7 @@ use std::rc::Rc;
 use super::super::super::HybridChannelHit;
 use super::super::super::HybridRankedEvidence;
 use super::super::super::intent::HybridRankingIntent;
+use super::super::super::path_witness_projection::StoredPathFacts;
 use super::super::super::query_terms::hybrid_query_exact_terms;
 use super::super::trace::PolicyStage;
 use super::super::{PolicyQueryContext, SelectionCandidate, SelectionPathFacts};
@@ -26,6 +27,7 @@ pub(crate) struct PostSelectionContext<'a> {
     pub(super) limit: usize,
     pub(super) candidate_pool: &'a [HybridRankedEvidence],
     pub(super) witness_hits: &'a [HybridChannelHit],
+    stored_path_facts: StoredPathFacts,
     path_facts: RefCell<HashMap<String, Rc<SelectionPathFacts>>>,
     trace: RefCell<Option<PostSelectionTrace>>,
 }
@@ -46,6 +48,7 @@ impl<'a> PostSelectionContext<'a> {
             limit,
             candidate_pool,
             witness_hits,
+            StoredPathFacts::default(),
         )
     }
 
@@ -56,6 +59,7 @@ impl<'a> PostSelectionContext<'a> {
         limit: usize,
         candidate_pool: &'a [HybridRankedEvidence],
         witness_hits: &'a [HybridChannelHit],
+        stored_path_facts: StoredPathFacts,
     ) -> Self {
         Self::with_trace(
             intent,
@@ -64,6 +68,7 @@ impl<'a> PostSelectionContext<'a> {
             limit,
             candidate_pool,
             witness_hits,
+            stored_path_facts,
             false,
         )
     }
@@ -83,6 +88,7 @@ impl<'a> PostSelectionContext<'a> {
             limit,
             candidate_pool,
             witness_hits,
+            StoredPathFacts::default(),
         )
     }
 
@@ -93,6 +99,7 @@ impl<'a> PostSelectionContext<'a> {
         limit: usize,
         candidate_pool: &'a [HybridRankedEvidence],
         witness_hits: &'a [HybridChannelHit],
+        stored_path_facts: StoredPathFacts,
     ) -> Self {
         Self::with_trace(
             intent,
@@ -101,10 +108,12 @@ impl<'a> PostSelectionContext<'a> {
             limit,
             candidate_pool,
             witness_hits,
+            stored_path_facts,
             true,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn with_trace(
         intent: &'a HybridRankingIntent,
         query_text: &'a str,
@@ -112,6 +121,7 @@ impl<'a> PostSelectionContext<'a> {
         limit: usize,
         candidate_pool: &'a [HybridRankedEvidence],
         witness_hits: &'a [HybridChannelHit],
+        stored_path_facts: StoredPathFacts,
         capture_trace: bool,
     ) -> Self {
         Self {
@@ -123,6 +133,7 @@ impl<'a> PostSelectionContext<'a> {
             limit,
             candidate_pool,
             witness_hits,
+            stored_path_facts,
             path_facts: RefCell::default(),
             trace: RefCell::new(capture_trace.then(PostSelectionTrace::default)),
         }
@@ -133,11 +144,17 @@ impl<'a> PostSelectionContext<'a> {
         if let Some(facts) = self.path_facts.borrow().get(path) {
             return Rc::clone(facts);
         }
-        let facts = Rc::new(SelectionPathFacts::new(
-            path,
-            self.intent,
-            &self.selection_query_context,
-        ));
+        let (intent, query_context) = (self.intent, &self.selection_query_context);
+        let facts = Rc::new(match self.stored_path_facts.get(path) {
+            Some(stored) => SelectionPathFacts::new(
+                path,
+                stored.path_facts().clone(),
+                &stored.path_terms,
+                intent,
+                query_context,
+            ),
+            None => SelectionPathFacts::from_path(path, intent, query_context),
+        });
         self.path_facts
             .borrow_mut()
             .insert(path.to_owned(), Rc::clone(&facts));

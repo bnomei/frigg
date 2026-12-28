@@ -25,8 +25,8 @@ use super::super::overlay_projection::{
     accumulate_test_subject_overlay_boosts, entrypoint_surface_overlay_boost,
 };
 use super::super::path_witness_projection::{
-    GenericWitnessSurfaceFamily, StoredPathWitnessProjection, generic_surface_families_from_bits,
-    generic_surface_family_from_name,
+    GenericWitnessSurfaceFamily, StoredPathFacts, StoredPathWitnessProjection,
+    generic_surface_families_from_bits, generic_surface_family_from_name,
 };
 use super::super::path_witness_search::{PathWitnessCandidate, PathWitnessScores};
 use super::super::retrieval_projection::PATH_RELATION_PROJECTION_HEURISTIC_VERSION;
@@ -191,6 +191,23 @@ impl ProjectionStoreService {
             load_epoch,
         )?;
         Some(graph)
+    }
+
+    pub(in crate::searcher) fn stored_path_facts(
+        &self,
+        repositories: &[RepositoryCandidateUniverse],
+    ) -> StoredPathFacts {
+        StoredPathFacts(
+            repositories
+                .iter()
+                .filter_map(|repository| {
+                    self.load_read_only_path_witness_projections_for_repository(
+                        repository,
+                        repository.snapshot_id.as_deref()?,
+                    )
+                })
+                .collect(),
+        )
     }
 
     /// Scores every candidate of `repository`. `base_repository` holds the same files without the

@@ -6,6 +6,7 @@ use std::rc::Rc;
 use super::super::super::HybridRankedEvidence;
 use super::super::super::intent::HybridRankingIntent;
 use super::super::super::laravel::LaravelUiSurfaceClass;
+use super::super::super::query_terms::hybrid_path_overlap_tokens;
 use super::super::super::surfaces::HybridSourceClass;
 use super::super::rules;
 use super::shared::{SelectionCoverageState, SharedExcerptQueryMatch, SharedPathQueryMatch};
@@ -23,12 +24,27 @@ pub(crate) struct SelectionPathFacts {
 }
 
 impl SelectionPathFacts {
-    pub(crate) fn new(
+    pub(crate) fn from_path(
         path: &str,
         intent: &HybridRankingIntent,
         query_context: &PolicyQueryContext,
     ) -> Self {
-        let shared_path = SharedPathFacts::from_path(path);
+        Self::new(
+            path,
+            SharedPathFacts::from_path(path),
+            &hybrid_path_overlap_tokens(path),
+            intent,
+            query_context,
+        )
+    }
+
+    pub(crate) fn new(
+        path: &str,
+        shared_path: SharedPathFacts,
+        path_terms: &[String],
+        intent: &HybridRankingIntent,
+        query_context: &PolicyQueryContext,
+    ) -> Self {
         let quality_multiplier = rules::path_quality::score(&PathQualityFacts::from_shared(
             path,
             &SharedIntentFacts::from_intent(intent),
@@ -37,7 +53,7 @@ impl SelectionPathFacts {
         Self {
             shared_path,
             workspace_segments: SharedPathFacts::workspace_subtree_segments(path),
-            path_match: query_context.match_path(path),
+            path_match: query_context.match_projection_path(path, path_terms),
             blade_specific_path_overlap: query_context.blade_specific_path_overlap(path),
             canonical_match_multiplier: query_context.canonical_match_multiplier(path),
             quality_multiplier,
@@ -79,7 +95,8 @@ impl<'a> SelectionCandidate<'a> {
         intent: &HybridRankingIntent,
         query_context: &PolicyQueryContext,
     ) -> Self {
-        let path_facts = SelectionPathFacts::new(&evidence.document.path, intent, query_context);
+        let path_facts =
+            SelectionPathFacts::from_path(&evidence.document.path, intent, query_context);
         Self::with_path_facts(evidence, Rc::new(path_facts), intent, query_context)
     }
 
