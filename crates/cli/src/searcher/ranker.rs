@@ -10,20 +10,44 @@ use crate::domain::{EvidenceAnchor, EvidenceChannel, FriggResult};
 
 use super::{HybridChannelHit, HybridChannelWeights, HybridDocumentRef, HybridRankedEvidence};
 
-#[derive(Debug, Clone)]
-struct HybridScoreAccumulator {
-    document: HybridDocumentRef,
-    anchor: EvidenceAnchor,
-    excerpt: Arc<str>,
+struct HybridScoreAccumulator<'a> {
+    excerpt: &'a Arc<str>,
     excerpt_channel_priority: usize,
     lexical_score: f32,
     witness_score: f32,
     graph_score: f32,
     semantic_score: f32,
-    lexical_sources: Vec<String>,
-    witness_sources: Vec<String>,
-    graph_sources: Vec<String>,
-    semantic_sources: Vec<String>,
+    lexical_sources: Vec<&'a String>,
+    witness_sources: Vec<&'a String>,
+    graph_sources: Vec<&'a String>,
+    semantic_sources: Vec<&'a String>,
+}
+
+type HybridScoresByAnchor<'a> =
+    BTreeMap<(&'a HybridDocumentRef, &'a EvidenceAnchor), HybridScoreAccumulator<'a>>;
+
+impl HybridScoreAccumulator<'_> {
+    fn into_evidence(
+        self,
+        (document, anchor): (&HybridDocumentRef, &EvidenceAnchor),
+        blended_score: f32,
+    ) -> HybridRankedEvidence {
+        let owned = |sources: Vec<&String>| sources.into_iter().cloned().collect();
+        HybridRankedEvidence {
+            document: document.clone(),
+            anchor: anchor.clone(),
+            excerpt: Arc::clone(self.excerpt),
+            blended_score,
+            lexical_score: self.lexical_score,
+            witness_score: self.witness_score,
+            graph_score: self.graph_score,
+            semantic_score: self.semantic_score,
+            lexical_sources: owned(self.lexical_sources),
+            witness_sources: owned(self.witness_sources),
+            graph_sources: owned(self.graph_sources),
+            semantic_sources: owned(self.semantic_sources),
+        }
+    }
 }
 
 fn blended_lexical_family_score(lexical_score: f32, witness_score: f32) -> f32 {
@@ -70,26 +94,16 @@ pub(super) fn rank_lexical_hybrid_hits(
     weights: HybridChannelWeights,
 ) -> FriggResult<Vec<HybridRankedEvidence>> {
     let weights = weights.validate()?;
-    let mut by_anchor: BTreeMap<(HybridDocumentRef, EvidenceAnchor), HybridScoreAccumulator> =
-        BTreeMap::new();
+    let mut by_anchor = HybridScoresByAnchor::new();
     apply_hybrid_channel_hits(lexical_hits, &mut by_anchor);
 
     let mut ranked = by_anchor
-        .into_values()
-        .map(|state| HybridRankedEvidence {
-            document: state.document,
-            anchor: state.anchor,
-            excerpt: state.excerpt,
-            blended_score: blended_lexical_family_score(state.lexical_score, state.witness_score)
-                * weights.lexical,
-            lexical_score: state.lexical_score,
-            witness_score: state.witness_score,
-            graph_score: 0.0,
-            semantic_score: 0.0,
-            lexical_sources: state.lexical_sources,
-            witness_sources: state.witness_sources,
-            graph_sources: Vec::new(),
-            semantic_sources: Vec::new(),
+        .into_iter()
+        .map(|(key, state)| {
+            let blended_score =
+                blended_lexical_family_score(state.lexical_score, state.witness_score)
+                    * weights.lexical;
+            state.into_evidence(key, blended_score)
         })
         .collect::<Vec<_>>();
 
@@ -114,35 +128,21 @@ pub(super) fn blend_hybrid_evidence(
     weights: HybridChannelWeights,
 ) -> FriggResult<Vec<HybridRankedEvidence>> {
     let weights = weights.validate()?;
-    let mut by_anchor: BTreeMap<(HybridDocumentRef, EvidenceAnchor), HybridScoreAccumulator> =
-        BTreeMap::new();
+    let mut by_anchor = HybridScoresByAnchor::new();
 
     apply_hybrid_channel_hits(lexical_hits, &mut by_anchor);
     apply_hybrid_channel_hits(graph_hits, &mut by_anchor);
     apply_hybrid_channel_hits(semantic_hits, &mut by_anchor);
 
     let mut ranked = by_anchor
-        .into_values()
-        .map(|state| {
+        .into_iter()
+        .map(|(key, state)| {
             let blended_score =
                 (blended_lexical_family_score(state.lexical_score, state.witness_score)
                     * weights.lexical)
                     + (state.graph_score * weights.graph)
                     + (state.semantic_score * weights.semantic);
-            HybridRankedEvidence {
-                document: state.document,
-                anchor: state.anchor,
-                excerpt: state.excerpt,
-                blended_score,
-                lexical_score: state.lexical_score,
-                witness_score: state.witness_score,
-                graph_score: state.graph_score,
-                semantic_score: state.semantic_score,
-                lexical_sources: state.lexical_sources,
-                witness_sources: state.witness_sources,
-                graph_sources: state.graph_sources,
-                semantic_sources: state.semantic_sources,
-            }
+            state.into_evidence(key, blended_score)
         })
         .collect::<Vec<_>>();
 
@@ -191,16 +191,16 @@ pub(super) fn group_all_hybrid_ranked_evidence(
         representative_anchor_priority(entry, token_count)
     };
 
-    let mut grouped_by_document = BTreeMap::<(String, String), GroupedEvidence>::new();
-    for anchor in ranked_anchors.iter().cloned() {
+    let mut grouped_by_document = BTreeMap::<(&str, &str), GroupedEvidence>::new();
+    for anchor in ranked_anchors {
         let key = (
-            anchor.document.repository_id.clone(),
-            anchor.document.path.clone(),
+            anchor.document.repository_id.as_str(),
+            anchor.document.path.as_str(),
         );
         match grouped_by_document.entry(key) {
             std::collections::btree_map::Entry::Vacant(entry) => {
                 entry.insert(GroupedEvidence {
-                    winner: anchor,
+                    winner: anchor.clone(),
                     corroborating_anchor_count: 0,
                 });
             }
@@ -208,10 +208,7 @@ pub(super) fn group_all_hybrid_ranked_evidence(
                 let grouped = entry.get_mut();
                 let corroborating_anchor_count = grouped.corroborating_anchor_count;
                 let winner = &mut grouped.winner;
-                let replace_representative = anchor_priority(&anchor) > anchor_priority(winner);
-                let representative_document = anchor.document.clone();
-                let representative_anchor = anchor.anchor.clone();
-                let representative_excerpt = anchor.excerpt.clone();
+                let replace_representative = anchor_priority(anchor) > anchor_priority(winner);
                 winner.lexical_score = corroborate_channel_score(
                     winner.lexical_score,
                     anchor.lexical_score,
@@ -237,22 +234,22 @@ pub(super) fn group_all_hybrid_ranked_evidence(
                         * weights.lexical)
                         + (winner.graph_score * weights.graph)
                         + (winner.semantic_score * weights.semantic);
-                for source in anchor.lexical_sources {
-                    insert_sorted_unique(&mut winner.lexical_sources, source);
+                for source in &anchor.lexical_sources {
+                    insert_sorted_unique(&mut winner.lexical_sources, source.clone());
                 }
-                for source in anchor.witness_sources {
-                    insert_sorted_unique(&mut winner.witness_sources, source);
+                for source in &anchor.witness_sources {
+                    insert_sorted_unique(&mut winner.witness_sources, source.clone());
                 }
-                for source in anchor.graph_sources {
-                    insert_sorted_unique(&mut winner.graph_sources, source);
+                for source in &anchor.graph_sources {
+                    insert_sorted_unique(&mut winner.graph_sources, source.clone());
                 }
-                for source in anchor.semantic_sources {
-                    insert_sorted_unique(&mut winner.semantic_sources, source);
+                for source in &anchor.semantic_sources {
+                    insert_sorted_unique(&mut winner.semantic_sources, source.clone());
                 }
                 if replace_representative {
-                    winner.document = representative_document;
-                    winner.anchor = representative_anchor;
-                    winner.excerpt = representative_excerpt;
+                    winner.document = anchor.document.clone();
+                    winner.anchor = anchor.anchor.clone();
+                    winner.excerpt = Arc::clone(&anchor.excerpt);
                 }
                 grouped.corroborating_anchor_count =
                     grouped.corroborating_anchor_count.saturating_add(1);
@@ -337,9 +334,9 @@ fn corroborate_channel_score(
     (1.0 - ((1.0 - current) * (1.0 - supporting * corroboration_weight))).clamp(current, 1.0)
 }
 
-fn apply_hybrid_channel_hits(
-    hits: &[HybridChannelHit],
-    by_anchor: &mut BTreeMap<(HybridDocumentRef, EvidenceAnchor), HybridScoreAccumulator>,
+fn apply_hybrid_channel_hits<'a>(
+    hits: &'a [HybridChannelHit],
+    by_anchor: &mut HybridScoresByAnchor<'a>,
 ) {
     if hits.is_empty() {
         return;
@@ -349,7 +346,7 @@ fn apply_hybrid_channel_hits(
         .iter()
         .map(|hit| hit.raw_score.max(0.0))
         .fold(0.0_f32, f32::max);
-    let mut ordered_hits = hits.to_vec();
+    let mut ordered_hits = hits.iter().collect::<Vec<_>>();
     ordered_hits.sort_by(|left, right| {
         left.document
             .cmp(&right.document)
@@ -362,11 +359,9 @@ fn apply_hybrid_channel_hits(
     for hit in ordered_hits {
         let normalized_score = normalize_channel_score(hit.raw_score, max_raw_score);
         let state = by_anchor
-            .entry((hit.document.clone(), hit.anchor.clone()))
+            .entry((&hit.document, &hit.anchor))
             .or_insert_with(|| HybridScoreAccumulator {
-                document: hit.document.clone(),
-                anchor: hit.anchor.clone(),
-                excerpt: hit.excerpt.clone(),
+                excerpt: &hit.excerpt,
                 excerpt_channel_priority: excerpt_channel_priority(hit.channel),
                 lexical_score: 0.0,
                 witness_score: 0.0,
@@ -382,11 +377,11 @@ fn apply_hybrid_channel_hits(
         if state.excerpt.is_empty()
             || hit_excerpt_priority > state.excerpt_channel_priority
             || (hit_excerpt_priority == state.excerpt_channel_priority
-                && hit.excerpt != state.excerpt
+                && hit.excerpt != *state.excerpt
                 && representative_excerpt_token_count(&hit.excerpt)
-                    > representative_excerpt_token_count(&state.excerpt))
+                    > representative_excerpt_token_count(state.excerpt))
         {
-            state.excerpt = hit.excerpt.clone();
+            state.excerpt = &hit.excerpt;
             state.excerpt_channel_priority = hit_excerpt_priority;
         }
 
@@ -395,7 +390,7 @@ fn apply_hybrid_channel_hits(
                 if normalized_score > state.lexical_score {
                     state.lexical_score = normalized_score;
                 }
-                for provenance_id in hit.provenance_ids {
+                for provenance_id in &hit.provenance_ids {
                     insert_sorted_unique(&mut state.lexical_sources, provenance_id);
                 }
             }
@@ -403,7 +398,7 @@ fn apply_hybrid_channel_hits(
                 if normalized_score > state.witness_score {
                     state.witness_score = normalized_score;
                 }
-                for provenance_id in hit.provenance_ids {
+                for provenance_id in &hit.provenance_ids {
                     insert_sorted_unique(&mut state.witness_sources, provenance_id);
                 }
             }
@@ -411,7 +406,7 @@ fn apply_hybrid_channel_hits(
                 if normalized_score > state.graph_score {
                     state.graph_score = normalized_score;
                 }
-                for provenance_id in hit.provenance_ids {
+                for provenance_id in &hit.provenance_ids {
                     insert_sorted_unique(&mut state.graph_sources, provenance_id);
                 }
             }
@@ -419,7 +414,7 @@ fn apply_hybrid_channel_hits(
                 if normalized_score > state.semantic_score {
                     state.semantic_score = normalized_score;
                 }
-                for provenance_id in hit.provenance_ids {
+                for provenance_id in &hit.provenance_ids {
                     insert_sorted_unique(&mut state.semantic_sources, provenance_id);
                 }
             }
@@ -435,7 +430,7 @@ fn normalize_channel_score(raw_score: f32, max_raw_score: f32) -> f32 {
     (raw_score.max(0.0) / max_raw_score).clamp(0.0, 1.0)
 }
 
-fn insert_sorted_unique(values: &mut Vec<String>, value: String) {
+fn insert_sorted_unique<T: Ord>(values: &mut Vec<T>, value: T) {
     match values.binary_search(&value) {
         Ok(_) => {}
         Err(index) => values.insert(index, value),
