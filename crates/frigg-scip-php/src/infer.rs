@@ -19,17 +19,24 @@ const MAX_DEPTH: usize = 6;
 /// What the type parameters of a call stand for.
 pub(crate) type Solution = Vec<((Scope, Name), Ty)>;
 
+/// What a name can lead to beside the members that were found.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Others {
+    #[default]
+    None,
+    /// Members of classes that the project does not have.
+    Outside,
+    Unknown,
+}
+
 /// The members that a name can lead to.
 #[derive(Debug, Default)]
 pub(crate) struct Targets<'v> {
     /// Each with the type of the object that it was found through.
     pub found: Vec<(Found<'v>, Ty)>,
-    /// Whether there can be others.
-    pub is_open: bool,
+    pub others: Others,
     /// Whether the code names the class, so that it cannot be one below it.
     pub is_exact: bool,
-    /// How many classes outside of the project can have the member.
-    outside: usize,
     /// Whether the search ended early, so that nothing is certain.
     is_cut: bool,
 }
@@ -37,9 +44,18 @@ pub(crate) struct Targets<'v> {
 impl Targets<'_> {
     pub(crate) fn open() -> Self {
         Self {
-            is_open: true,
+            others: Others::Unknown,
             ..Self::default()
         }
+    }
+
+    /// Whether these are all that the name can lead to.
+    pub(crate) fn is_complete(&self) -> bool {
+        self.others == Others::None
+    }
+
+    fn add(&mut self, others: Others) {
+        self.others = self.others.max(others);
     }
 }
 
@@ -102,7 +118,7 @@ impl<'v, 'c> Infer<'v, 'c> {
         self.add_members(ty, space, name, from, bounds, &mut targets, 0);
         if targets.found.len() > MAX_TARGETS || targets.is_cut || self.view.budget.is_spent() {
             targets.found.clear();
-            targets.is_open = true;
+            targets.others = Others::Unknown;
         }
         targets
     }
@@ -130,11 +146,8 @@ impl<'v, 'c> Infer<'v, 'c> {
             Ty::Class((class, arguments)) => {
                 let instance = match self.view.instance(*class, arguments) {
                     Choice::One(instance) => instance,
-                    choice @ (Choice::Unclear | Choice::Nothing) => {
-                        targets.is_open = true;
-                        targets.outside += usize::from(matches!(choice, Choice::Nothing));
-                        return;
-                    }
+                    Choice::Nothing if *ty != Ty::unclear() => return targets.add(Others::Outside),
+                    Choice::Unclear | Choice::Nothing => return targets.add(Others::Unknown),
                 };
                 match self.view.member(&instance, space, name, from) {
                     Lookup::Found(mut found) => {
@@ -145,7 +158,7 @@ impl<'v, 'c> Infer<'v, 'c> {
                             targets.found.push((found, object));
                         }
                     }
-                    Lookup::Open => targets.is_open = true,
+                    Lookup::Open => targets.add(Others::Unknown),
                     Lookup::Missing => {}
                 }
             }
@@ -153,23 +166,24 @@ impl<'v, 'c> Infer<'v, 'c> {
             Ty::Union(parts) => {
                 let mut own = Vec::with_capacity(parts.len());
                 for part in parts {
-                    let (start, outside) = (targets.found.len(), targets.outside);
+                    let start = targets.found.len();
+                    let others = std::mem::take(&mut targets.others);
                     inner(part, targets);
-                    let end = targets.found.len();
-                    own.push((start..end, end > start || targets.outside > outside));
+                    let others = std::mem::replace(&mut targets.others, others);
+                    own.push((start..targets.found.len(), others));
                 }
                 // `$value instanceof Child` says nothing any more where the check is over.
-                for (at, (members, _)) in own.iter().enumerate().rev() {
+                for (at, (members, others)) in own.iter().enumerate().rev() {
                     let is_covered = |other: usize| {
                         let (part, other_part) = (&parts[at], &parts[other]);
-                        own[other].1
+                        let (members, others) = &own[other];
+                        (!members.is_empty() || *others == Others::Outside)
                             && self.has_all_of(other_part, part)
                             && (other < at || !self.has_all_of(part, other_part))
                     };
-                    if !members.is_empty()
-                        && (0..own.len()).any(|other| other != at && is_covered(other))
-                    {
-                        targets.found.drain(members.clone());
+                    match (0..own.len()).any(|other| other != at && is_covered(other)) {
+                        true => drop(targets.found.drain(members.clone())),
+                        false => targets.add(*others),
                     }
                 }
                 self.keep(&mut targets.found, |one, other| self.is_a(one, other));
@@ -179,23 +193,24 @@ impl<'v, 'c> Infer<'v, 'c> {
                 let mut own = Targets::default();
                 parts.iter().for_each(|part| inner(part, &mut own));
                 self.keep(&mut own.found, |one, other| self.is_a(other, one));
-                targets.is_open |= own.is_open && own.found.is_empty();
+                if own.found.is_empty() {
+                    targets.add(own.others);
+                }
                 targets.is_cut |= own.is_cut;
-                targets.outside += own.outside;
                 targets.found.append(&mut own.found);
             }
             Ty::Parameter((scope, name)) => {
                 let mut bounds = bounds.iter().rev();
                 match bounds.find(|((of, known), _)| of == scope && known == name) {
                     Some((_, Some(bound))) => inner(bound, targets),
-                    _ => targets.is_open = true,
+                    _ => targets.add(Others::Unknown),
                 }
             }
             Ty::Conditional(conditional) => {
                 inner(&conditional.yes, targets);
                 inner(&conditional.no, targets);
             }
-            Ty::Unknown | Ty::Static(_) | Ty::Own | Ty::Parent => targets.is_open = true,
+            Ty::Unknown | Ty::Static(_) | Ty::Own | Ty::Parent => targets.add(Others::Unknown),
             Ty::Never
             | Ty::Scalar
             | Ty::AnyText

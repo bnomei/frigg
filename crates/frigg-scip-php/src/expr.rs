@@ -9,7 +9,7 @@ use smallvec::SmallVec;
 use crate::body::Body;
 use crate::facts::{Declares, Parameter, Space};
 use crate::flow::{ANY_PROPERTY, Flow};
-use crate::infer::{Bounds, Passed, Solution, Targets, has_object};
+use crate::infer::{Bounds, Others, Passed, Solution, Targets, has_object};
 use crate::inherit::Found;
 use crate::lower::{literal, literal_place, variable};
 use crate::names::{last_part, name_text};
@@ -1163,7 +1163,7 @@ impl<'v> Body<'v, '_, '_> {
             return;
         }
         let targets = self.members(&object, Space::Method, &text);
-        if targets.is_open {
+        if !targets.is_complete() {
             return;
         }
         for (found, _) in &targets.found {
@@ -1276,23 +1276,25 @@ impl<'v> Body<'v, '_, '_> {
         if self.is_dry() {
             return;
         }
-        if targets.found.is_empty() {
-            return match self.view.is_declared(space, space.name(name)) {
-                true => self.link_open(place),
-                false => self.link_outside(place),
-            };
-        }
         for (found, _) in &targets.found {
             self.link_member(place, found);
         }
-        if targets.is_open && self.view.is_declared(space, space.name(name)) {
+        // An object can have a member that its class does not have.
+        let is_open = match targets.others {
+            Others::None => targets.found.is_empty(),
+            Others::Outside => false,
+            Others::Unknown => true,
+        };
+        if is_open && self.view.is_declared(space, space.name(name)) {
             self.link_open(place);
+        } else if targets.found.is_empty() {
+            self.link_outside(place);
         }
     }
 
     /// The type that all of the members have together.
     fn member_types(&self, targets: &Targets<'v>) -> Ty {
-        if targets.is_open || targets.found.is_empty() {
+        if !targets.is_complete() || targets.found.is_empty() {
             return Ty::Unknown;
         }
         let types = targets.found.iter().map(|(found, receiver)| {
@@ -1438,7 +1440,7 @@ impl<'v> Body<'v, '_, '_> {
         let callees = callees.collect::<Vec<_>>();
         let is_placeholder = is_placeholder(arguments);
         let arguments = self.arguments(arguments, &callees);
-        if targets.is_open || callees.is_empty() {
+        if !targets.is_complete() || callees.is_empty() {
             return Ty::Unknown;
         }
         self.called(&callees, &arguments, is_placeholder)

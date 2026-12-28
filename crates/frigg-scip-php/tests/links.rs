@@ -149,7 +149,8 @@ function g(Last $last) { $last->make()->run(); (new ($last::MODEL))->run(); } //
     ]);
 }
 
-/// A class that is not in the repository can have any member.
+/// A class with a parent that is not in the repository can have any member. The members of a class
+/// that is not there itself are not there either.
 #[test]
 fn names_are_open_when_the_repository_does_not_settle_them() {
     expect(&[
@@ -162,7 +163,8 @@ fn names_are_open_when_the_repository_does_not_settle_them() {
             r"function f(A $a, B $b, \Vendor\C $c, $d) {
     $a->own(); $a->other();          //= A#own(). other?
     $b->other(); $b->own(); $b->hidden(); $b->nobody(); //= B#other(). own? hidden?
-    $c->own(); $d->own(); $d->nobody(); //= own? own?
+    $c->own(); $d->own(); $d->nobody(); //= own?
+    \Vendor\C::own(); \Vendor\C::$own; //=
     $a->$d(); $d(); new $d;          //=
 }
 ",
@@ -217,13 +219,13 @@ function h(Child $a, Child $b) {
 interface Known extends Vendor\Container { function get(); } interface Gets { function get(); } interface Has { function get(); }
 function i(Vendor\Container $a, Gets $b) {
     if ($a instanceof Known) { $a->get(); }  //= Known# Known#get().
-    $a->get();                               //= get?
-    $a instanceof Gets && $a->get(); $a->get(); //= Gets# Gets#get(). get?
+    $a->get();                               //=
+    $a instanceof Gets && $a->get(); $a->get(); //= Gets# Gets#get().
     if ($b instanceof Has) { $b->get(); }    //= Has# Gets#get().|Has#get().
     $b->get();                               //= Gets#get().
     if ($b instanceof Child) { $b->run(); }  //= Child# Child#run().
     $b->run();                               //= Child#run().
-    $any = $b ? $a : new Child; $any->get(); $any->run(); //= Child# get? Child#run().|run?
+    $any = $b ? $a : new Child; $any->get(); $any->run(); //= Child# Child#run().
 }
 ",
         ),
@@ -331,7 +333,9 @@ if (Y) { function twice() {} }
 both(); echo NO; twice();                    //= both? no? twice?
 array_map('App\both', []); array_map('App\twice', []); //= App/both(). twice?
 no()->look(); no(1)->run(); other()->other(); //= App/no(). Sees#look(). App/no(). Base#run().|Child#run(). App/other(). Other#other().
-function f(\Child|\Vendor\Some $one, $any) { //= Child#
+class Half extends \Vendor\Base {}
+function g(\Child|\Vendor\Some $one) { $one->look(); } //= Child# Sees#look().
+function f(\Child|Half $one, $any) {         //= Child# App/Half#
     $one->look();                            //= Sees#look().|look?
     declare(ticks=1) { $one = new \Child; if ($any) { $one = new \Other; } } //= Child# Other#
     $one->run();                             //= Base#run().|Child#run().

@@ -181,11 +181,11 @@ view('up::light'); view('two::light'); view('join::light'); view('no::light'); /
             r"use Illuminate\Support\Facades\{Route, View};       //=
 use Illuminate\Mail\Mailables\Content;                //=
 view('plain', ['x' => 1]); view()->first(['missing', 'plain']); //= `resources/views/plain.php`/ first? missing? `resources/views/plain.php`/
-View::make('layouts.app'); \View::exists('plain'); Route::view('/plain', 'plain'); //= `resources/views/layouts/app.blade.php`/ `resources/views/plain.php`/ view? `resources/views/plain.php`/
+View::make('layouts.app'); \View::exists('plain'); Route::view('/plain', 'plain'); //= `resources/views/layouts/app.blade.php`/ `resources/views/plain.php`/ `resources/views/plain.php`/
 new Content(markdown: 'plain', with: ['plain']); View::composer('*', 'plain'); //= `resources/views/plain.php`/
 response()->view('plain'); $x->view('missing'); $x->make('plain'); view($x); //= view? `resources/views/plain.php`/ x? view? x? x?
 $x->markdown('plain')->text('layouts.app'); $x->text('plain'); //= x? `resources/views/plain.php`/ text? `resources/views/layouts/app.blade.php`/ x? text?
-Mail::send(['html' => 'light', 'text' => 'plain'], []); $x->assertViewIs('light'); //= send? `themes/light/light.blade.php`/ `resources/views/plain.php`/ x? `themes/light/light.blade.php`/
+Mail::send(['html' => 'light', 'text' => 'plain'], []); $x->assertViewIs('light'); //= `themes/light/light.blade.php`/ `resources/views/plain.php`/ x? `themes/light/light.blade.php`/
 class Own { function view($x) {} function f() { $this->view('plain'); } }     //= Own#view().
 ",
         ),
