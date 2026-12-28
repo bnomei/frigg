@@ -231,10 +231,11 @@ def thin(queries: list[dict]) -> list[dict]:
     """Keep a few questions per tool, because one can take half a minute on a large repository.
 
     Questions that name a symbol stay as well: a ranking rule of their own decides their answers.
+    So do whole outlines, which are cheap and the only questions about methods.
     """
     kept, taken = [], collections.Counter()
     for query in sorted(queries, key=lambda q: ("/pinned:" not in q["id"], _order(q["id"]))):
-        if "/named:" in query["id"]:
+        if "/named:" in query["id"] or ":nested:" in query["id"]:
             kept.append(query)
             continue
         taken[query["tool"]] += 1
@@ -447,6 +448,13 @@ def _outlines(add, language, files) -> None:
             f"{language}:{label}",
             "document_symbols",
             {"path": path, "limit": 300, "response_mode": "full"},
+        )
+        # Without the flag Frigg lists only the outermost symbols, so no method.
+        add(
+            f"{language}:nested:{label}",
+            "document_symbols",
+            {"path": path, "top_level_only": False, "limit": 300, "response_mode": "full"},
+            pages=3,
         )
     add(
         f"{language}:top-level",
