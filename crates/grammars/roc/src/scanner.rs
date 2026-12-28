@@ -17,16 +17,39 @@ const TIGHT_BINARY_MINUS: u16 = 11;
 struct Scanner {
     /// The indentation of the blocks around this place, innermost last. The first one is always 0.
     indents: Vec<u16>,
-    /// The commas that the scanner last read about, by position, and whether each one separates
-    /// parameters. This is no state of the scanner, because it depends only on the file.
-    commas: Vec<(usize, bool)>,
+    /// What the file has from the first comma that the scanner was asked about. This is no state of
+    /// the scanner, because it depends only on the file.
+    ahead: Vec<Ahead>,
 }
 
 pub(crate) fn create() -> Box<dyn ExternalScanner> {
     Box::new(Scanner {
         indents: vec![0],
-        commas: Vec::new(),
+        ahead: Vec::new(),
     })
+}
+
+/// A place that matters for what a comma separates.
+struct Ahead {
+    position: usize,
+    kind: Kind,
+    /// Whether an arrow comes before anything else that decides about a comma right before this.
+    before_arrow: bool,
+    /// The place where the bracket ends that is open right before this, by number.
+    closed_at: usize,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Comma,
+    Colon,
+    Arrow,
+    Open,
+    Close,
+    Comment,
+    /// The end of a line, and of a comment.
+    Line,
+    End,
 }
 
 /// The state starts with two bytes that count the string delimiters. They are always 0, but they
@@ -99,60 +122,85 @@ fn else_if(lexer: &mut Lexer<'_>) -> bool {
     true
 }
 
+/// Reads the rest of the file behind a comma once and says for every place in it what a comma
+/// before it separates.
+fn read_ahead(comma: usize, lexer: &mut Lexer<'_>) -> Vec<Ahead> {
+    let mut ahead = Vec::new();
+    let mut add = |position, kind| {
+        ahead.push(Ahead {
+            position,
+            kind,
+            before_arrow: false,
+            closed_at: 0,
+        });
+    };
+    add(comma, Kind::Comma);
+    while !lexer.eof() {
+        let position = lexer.position();
+        let next = u8::try_from(lexer.lookahead()).unwrap_or(b'x');
+        lexer.advance(true);
+        match next {
+            b',' => add(position, Kind::Comma),
+            b':' => add(position, Kind::Colon),
+            b'-' | b'=' if sees(lexer, b'>') => add(position, Kind::Arrow),
+            b'(' | b'[' | b'{' => add(position, Kind::Open),
+            b')' | b']' | b'}' => add(position, Kind::Close),
+            b'#' => add(position, Kind::Comment),
+            0 | b'\n' => add(position, Kind::Line),
+            _ => {}
+        }
+    }
+    add(lexer.position(), Kind::End);
+
+    // From the end, because each place needs to know only what comes behind it.
+    let end = ahead.len() - 1;
+    ahead[end].closed_at = end;
+    let mut line = end;
+    for here in (0..end).rev() {
+        let next = here + 1;
+        let kind = ahead[here].kind;
+        let behind = match kind {
+            Kind::Comment => line,
+            Kind::Open => (ahead[next].closed_at + 1).min(end),
+            _ => next,
+        };
+        ahead[here].before_arrow = match kind {
+            Kind::Arrow => true,
+            Kind::Colon | Kind::Close => false,
+            _ => ahead[behind].before_arrow,
+        };
+        ahead[here].closed_at = match kind {
+            Kind::Close => here,
+            _ => ahead[behind].closed_at,
+        };
+        if kind == Kind::Line {
+            line = here;
+        }
+    }
+    ahead
+}
+
 impl Scanner {
     /// Whether a comma separates the parameters of a function and not the fields of a record. An
     /// arrow follows those parameters, and a colon the name of the next field.
+    ///
+    /// Upstream reads on from every comma until it knows, up to the end of the file. A `#` starts a
+    /// comment for it even in a string, so what one comma sees can differ from what the next sees.
     fn separates_parameters(&mut self, lexer: &mut Lexer<'_>) -> bool {
         let comma = lexer.position();
         lexer.advance(false);
         lexer.mark_end();
-        let known = self.commas.binary_search_by_key(&comma, |known| known.0);
-        let known = known.unwrap_or_else(|_| {
-            self.read_about(comma, lexer);
-            0
-        });
+        if self
+            .ahead
+            .first()
+            .is_none_or(|first| comma < first.position)
+        {
+            self.ahead = read_ahead(comma, lexer);
+        }
         // Upstream reads on as if blank space came before the token, so the token has no length.
         lexer.advance(true);
-        self.commas[known].1
-    }
-
-    /// Reads on until it is known what a comma separates, up to the end of the file. That says it
-    /// for the commas on the way as well. Upstream reads the same text again for each of them.
-    fn read_about(&mut self, comma: usize, lexer: &mut Lexer<'_>) {
-        self.commas.clear();
-        self.commas.push((comma, false));
-        // The commas inside each open bracket that nothing has decided yet.
-        let mut undecided = vec![vec![0]];
-        let mut is_comment = false;
-        // Its own comma is the first one, so the end of a bracket that was open before says enough.
-        while undecided.first().is_some_and(|first| !first.is_empty())
-            && let Some(here) = undecided.last_mut()
-            && !lexer.eof()
-        {
-            let next = u8::try_from(lexer.lookahead()).unwrap_or(b'x');
-            match next {
-                _ if is_comment => is_comment = !matches!(next, 0 | b'\n'),
-                b'#' => is_comment = true,
-                b',' => {
-                    here.push(self.commas.len());
-                    self.commas.push((lexer.position(), false));
-                }
-                b':' => here.clear(),
-                b'(' | b'[' | b'{' => undecided.push(Vec::new()),
-                b')' | b']' | b'}' => drop(undecided.pop()),
-                b'-' | b'=' => {
-                    lexer.advance(true);
-                    if sees(lexer, b'>') {
-                        for comma in here.drain(..) {
-                            self.commas[comma].1 = true;
-                        }
-                    }
-                    continue;
-                }
-                _ => {}
-            }
-            lexer.advance(true);
-        }
+        let place = self.ahead.partition_point(|ahead| ahead.position <= comma);
+        self.ahead[place].before_arrow
     }
 
     fn token(&mut self, lexer: &mut Lexer<'_>, valid_symbols: &[bool]) -> Option<u16> {
