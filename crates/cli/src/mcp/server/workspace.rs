@@ -457,33 +457,28 @@ impl FriggMcpServer {
         if newly_adopted {
             // The lease comes first. A session that releases the repository in the meantime then
             // either keeps the watcher running or drops the caches with it.
-            if let Some(watch_runtime) = self
-                .runtime_state
-                .watch_runtime
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .as_ref()
-                .cloned()
-                && let Err(err) = watch_runtime
-                    .acquire_lease(workspace)
-                    .map_err(Self::map_frigg_error)
-            {
-                {
-                    let mut adopted = self
-                        .session_state
-                        .inner
-                        .adopted_repository_ids
-                        .write()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    adopted.remove(&workspace.repository_id);
+            if let Some(watch_runtime) = self.watch_runtime() {
+                match watch_runtime.acquire_lease(workspace) {
+                    Ok(false) => {}
+                    Ok(true) => self.forget_replaced_repository(workspace),
+                    Err(err) => {
+                        self.session_state
+                            .inner
+                            .adopted_repository_ids
+                            .write()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .remove(&workspace.repository_id);
+                        return Err(Self::map_frigg_error(err));
+                    }
                 }
-                return Err(err);
             }
             self.runtime_state
                 .workspace_registry
                 .write()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .mark_session_adopted(&workspace.repository_id);
+        } else {
+            self.watch_replaced_directory(workspace);
         }
 
         if set_default {
@@ -491,6 +486,37 @@ impl FriggMcpServer {
         }
 
         Ok(WorkspaceAdoption { newly_adopted })
+    }
+
+    fn watch_runtime(&self) -> Option<Arc<crate::watch::WatchRuntime>> {
+        self.runtime_state
+            .watch_runtime
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Watches an adopted repository again when its directory was deleted and created again.
+    pub(super) fn watch_replaced_directory(&self, workspace: &AttachedWorkspace) {
+        let Some(watch_runtime) = self.watch_runtime() else {
+            return;
+        };
+        match watch_runtime.renew_lease(workspace) {
+            Ok(false) => {}
+            Ok(true) => self.forget_replaced_repository(workspace),
+            Err(error) => warn!(
+                repository_id = %workspace.repository_id,
+                error = %error,
+                "failed to watch a repository again"
+            ),
+        }
+    }
+
+    /// Nobody reported what changed between the end of the old watch and the start of the new one.
+    fn forget_replaced_repository(&self, workspace: &AttachedWorkspace) {
+        crate::manifest_validation::forget_file_checks(&workspace.root);
+        self.cache_state
+            .forget_repository(&self.runtime_state, workspace);
     }
 
     /// Path-based attach only: arms a rollback guard so failed attach can reverse adoption.
@@ -631,6 +657,17 @@ impl FriggMcpServer {
     }
 
     pub(super) fn attached_workspaces_for_repository(
+        &self,
+        repository_id: Option<&str>,
+    ) -> Result<Vec<AttachedWorkspace>, ErrorData> {
+        let workspaces = self.adopted_workspaces_for_repository(repository_id)?;
+        for workspace in &workspaces {
+            self.watch_replaced_directory(workspace);
+        }
+        Ok(workspaces)
+    }
+
+    fn adopted_workspaces_for_repository(
         &self,
         repository_id: Option<&str>,
     ) -> Result<Vec<AttachedWorkspace>, ErrorData> {

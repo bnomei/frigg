@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 
-use notify::{Config, Event, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{Config, ErrorKind, Event, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
@@ -26,7 +26,7 @@ use crate::settings::{
 };
 
 use super::repository::{
-    WatchedRepository, repository_for_path, repository_relative_watch_path,
+    DirectoryIdentity, WatchedRepository, repository_for_path, repository_relative_watch_path,
     should_ignore_watch_path, startup_refresh_status, watched_repository_for_workspace,
 };
 use super::scheduler::{
@@ -301,44 +301,81 @@ pub struct WatchRuntime {
 }
 
 impl WatchRuntime {
-    /// Registers a watch lease for one attached workspace and queues startup refresh on first holder.
-    pub(crate) fn acquire_lease(&self, workspace: &AttachedWorkspace) -> FriggResult<usize> {
-        let repository = watched_repository_for_workspace(workspace)?;
-        let repository_id = repository.repository_id.clone();
-        let root = repository.root.clone();
-
+    /// Registers a watch lease for one attached workspace and queues startup refresh on first
+    /// holder. Returns whether the directory has replaced one that was watched before, which makes
+    /// everything known about the repository wrong.
+    pub(crate) fn acquire_lease(&self, workspace: &AttachedWorkspace) -> FriggResult<bool> {
         let mut watcher = self.lock_watcher();
-        let lease_count = self.lease_status(&repository_id).lease_count + 1;
-        if lease_count == 1 {
-            watcher
-                .watch(&root, RecursiveMode::Recursive)
-                .map_err(|err| {
-                    FriggError::Internal(format!(
-                        "failed to register watcher for root {}: {err}",
-                        root.display()
-                    ))
-                })?;
-            self.set_watched(&root, true);
-            self.repositories
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(repository_id.clone(), repository.clone());
-            let _ = self
-                .command_tx
-                .send(SupervisorCommand::LeaseAcquired { repository });
-        }
-        self.set_lease_count(&repository_id, lease_count);
+        let is_replacement = self.watch_current_directory(&mut watcher, workspace)?;
+        let lease_count = self.lease_status(&workspace.repository_id).lease_count + 1;
+        self.set_lease_count(&workspace.repository_id, lease_count);
         drop(watcher);
 
         report_watch_event(
             &self.reporter,
             WatchEvent::LeaseAcquired {
-                repository_id,
+                repository_id: workspace.repository_id.clone(),
                 lease_count,
-                root,
+                root: workspace.root.clone(),
             },
         );
-        Ok(lease_count)
+        Ok(is_replacement)
+    }
+
+    /// Does for the holder of a lease what [`Self::acquire_lease`] does for a new one when the
+    /// directory was deleted and created again.
+    pub(crate) fn renew_lease(&self, workspace: &AttachedWorkspace) -> FriggResult<bool> {
+        // Every call asks this. It must not wait for a watch that starts on another repository.
+        if self.watches_current_directory(workspace) {
+            return Ok(false);
+        }
+        let mut watcher = self.lock_watcher();
+        if !self.lease_status(&workspace.repository_id).active {
+            return Ok(false);
+        }
+        self.watch_current_directory(&mut watcher, workspace)
+    }
+
+    fn watches_current_directory(&self, workspace: &AttachedWorkspace) -> bool {
+        let directory = DirectoryIdentity::of(&workspace.root);
+        self.repositories
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&workspace.repository_id)
+            .is_some_and(|watched| watched.directory == directory)
+    }
+
+    fn watch_current_directory(
+        &self,
+        watcher: &mut RecommendedWatcher,
+        workspace: &AttachedWorkspace,
+    ) -> FriggResult<bool> {
+        if self.watches_current_directory(workspace) {
+            return Ok(false);
+        }
+        let is_replacement = self.lease_status(&workspace.repository_id).active;
+        if is_replacement {
+            self.stop_watching(watcher, &workspace.repository_id);
+        }
+
+        let repository = watched_repository_for_workspace(workspace)?;
+        watcher
+            .watch(&repository.root, RecursiveMode::Recursive)
+            .map_err(|err| {
+                FriggError::Internal(format!(
+                    "failed to register watcher for root {}: {err}",
+                    repository.root.display()
+                ))
+            })?;
+        self.set_watched(&repository.root, true);
+        self.repositories
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(repository.repository_id.clone(), repository.clone());
+        let _ = self
+            .command_tx
+            .send(SupervisorCommand::LeaseAcquired { repository });
+        Ok(is_replacement)
     }
 
     /// Releases one watch lease and unregisters the watcher when the last holder drops.
@@ -348,33 +385,15 @@ impl WatchRuntime {
             return 0;
         };
         self.set_lease_count(repository_id, remaining);
-        let mut repositories = self
-            .repositories
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let repository = if remaining == 0 {
-            repositories.remove(repository_id)
+        let root = if remaining == 0 {
+            self.stop_watching(&mut watcher, repository_id)
         } else {
-            repositories.get(repository_id).cloned()
+            self.repositories
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get(repository_id)
+                .map(|repository| repository.root.clone())
         };
-        drop(repositories);
-        let root = repository.map(|repository| repository.root);
-        if remaining == 0 {
-            if let Some(root) = &root {
-                self.set_watched(root, false);
-                if let Err(error) = watcher.unwatch(root) {
-                    warn!(
-                        repository_id,
-                        root = %root.display(),
-                        error = %error,
-                        "built-in watch mode failed to unregister workspace root"
-                    );
-                }
-            }
-            let _ = self.command_tx.send(SupervisorCommand::LeaseReleased {
-                repository_id: repository_id.to_owned(),
-            });
-        }
         drop(watcher);
 
         report_watch_event(
@@ -386,6 +405,39 @@ impl WatchRuntime {
             },
         );
         remaining
+    }
+
+    /// Returns the root that was watched.
+    fn stop_watching(
+        &self,
+        watcher: &mut RecommendedWatcher,
+        repository_id: &str,
+    ) -> Option<PathBuf> {
+        let root = self
+            .repositories
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(repository_id)
+            .map(|repository| repository.root);
+        if let Some(root) = &root {
+            self.set_watched(root, false);
+        }
+        if let Some(root) = &root
+            && let Err(error) = watcher.unwatch(root)
+            // The system ends the watch of a directory that is deleted.
+            && !matches!(error.kind, ErrorKind::WatchNotFound)
+        {
+            warn!(
+                repository_id,
+                root = %root.display(),
+                error = %error,
+                "built-in watch mode failed to unregister workspace root"
+            );
+        }
+        let _ = self.command_tx.send(SupervisorCommand::LeaseReleased {
+            repository_id: repository_id.to_owned(),
+        });
+        root
     }
 
     /// Whoever changes a lease holds this lock until the watch and the supervisor know about it.

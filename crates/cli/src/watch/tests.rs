@@ -1086,6 +1086,7 @@ fn watch_runtime_fairness_noisy_root_rerun_does_not_starve_other_manifest_fast_w
 fn watch_path_filter_ignores_internal_roots_only() {
     let root = PathBuf::from("/tmp/frigg-root");
     let repository = WatchedRepository {
+        directory: None,
         repository_id: "repo-001".to_owned(),
         storage_repository_id: "repo-001".to_owned(),
         canonical_root: Some(root.clone()),
@@ -1159,6 +1160,7 @@ fn watch_path_filter_respects_root_gitignore_rules() {
         .expect("source file should be writable");
 
     let repository = WatchedRepository {
+        directory: None,
         repository_id: "repo-001".to_owned(),
         storage_repository_id: "repo-001".to_owned(),
         canonical_root: root.canonicalize().ok(),
@@ -1190,6 +1192,7 @@ fn watch_path_filter_respects_nested_gitignore_rules_and_accepts_rule_edits() {
     fs::write(&compiled_view, "<?php").expect("compiled view should be writable");
 
     let repository = WatchedRepository {
+        directory: None,
         repository_id: "repo-001".to_owned(),
         storage_repository_id: "repo-001".to_owned(),
         canonical_root: root.canonicalize().ok(),
@@ -1217,6 +1220,7 @@ fn watch_path_filter_respects_nested_gitignore_rules_and_accepts_rule_edits() {
 #[test]
 fn repository_relative_watch_path_accepts_canonical_root_prefix() {
     let repository = WatchedRepository {
+        directory: None,
         repository_id: "repo-001".to_owned(),
         storage_repository_id: "repo-001".to_owned(),
         root: PathBuf::from("/var/folders/example/frigg-root"),
@@ -1266,6 +1270,7 @@ fn latest_manifest_validation_requires_present_fresh_snapshot() {
         .expect("snapshot should persist");
 
     let repository = WatchedRepository {
+        directory: None,
         repository_id: "repo-001".to_owned(),
         storage_repository_id: "repo-001".to_owned(),
         canonical_root: workspace_root.canonicalize().ok(),
@@ -1302,6 +1307,7 @@ fn startup_refresh_status_requests_semantic_bootstrap_for_valid_manifest_without
     .expect("baseline lexical index should succeed");
 
     let repository = WatchedRepository {
+        directory: None,
         repository_id: "repo-001".to_owned(),
         storage_repository_id: "repo-001".to_owned(),
         canonical_root: workspace_root.canonicalize().ok(),
@@ -1353,6 +1359,7 @@ fn startup_refresh_status_skips_semantic_bootstrap_when_no_eligible_entries_exis
     .expect("baseline lexical index should succeed");
 
     let repository = WatchedRepository {
+        directory: None,
         repository_id: "repo-001".to_owned(),
         storage_repository_id: "repo-001".to_owned(),
         canonical_root: workspace_root.canonicalize().ok(),
@@ -1415,6 +1422,7 @@ fn startup_refresh_status_requests_manifest_refresh_for_missing_retrieval_projec
     delete_retrieval_projection_family(&db_path, "repo-001", &summary.snapshot_id, "path_relation");
 
     let repository = WatchedRepository {
+        directory: None,
         repository_id: "repo-001".to_owned(),
         storage_repository_id: "repo-001".to_owned(),
         canonical_root: workspace_root.canonicalize().ok(),
@@ -1446,6 +1454,7 @@ fn watch_semantic_followup_validation_error_skips_doomed_followup_after_manifest
     let now = Instant::now();
     let root = std::path::PathBuf::from("/nonexistent/frigg-watch-semantic-followup-eval");
     let repository = WatchedRepository {
+        directory: None,
         repository_id: "repo-001".to_owned(),
         storage_repository_id: "repo-001".to_owned(),
         canonical_root: None,
@@ -1866,6 +1875,71 @@ async fn watch_runtime_hears_of_every_kind_of_change_but_not_of_reads() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_directory_created_again_is_watched_for_every_lease() {
+    let root = temp_workspace_root("created-again");
+    let db_path = init_storage(&root);
+    let mut config = FriggConfig::from_workspace_roots(vec![root.clone()])
+        .expect("config should load from workspace root");
+    config.watch.mode = WatchMode::On;
+    let reported = Arc::new(RwLock::new(BTreeSet::new()));
+    let log = Arc::clone(&reported);
+    let runtime = maybe_start_watch_runtime_with_reporter(
+        &config,
+        RuntimeTransportKind::Stdio,
+        test_runtime_task_registry(),
+        test_validated_manifest_candidate_cache(),
+        None,
+        Some(Arc::new(move |event| {
+            if let WatchEvent::PathAccepted { path, .. } = event {
+                log.write().expect("log").insert(path);
+            }
+        })),
+    )
+    .expect("watch runtime should start")
+    .expect("watch runtime should be enabled");
+    let workspace = test_attached_workspace(&root, &db_path);
+    let edit_is_reported = async |name: &str| {
+        fs::write(root.join(name), "fn alpha() {}\n").expect("source should be writable");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !reported.read().expect("log").contains(Path::new(name)) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        true
+    };
+    let create_again = || {
+        fs::remove_dir_all(&root).expect("delete repository");
+        fs::create_dir_all(root.join(".git")).expect("create repository again");
+    };
+
+    assert!(!runtime.acquire_lease(&workspace).expect("first lease"));
+    assert!(!runtime.acquire_lease(&workspace).expect("second lease"));
+    assert!(edit_is_reported("before.rs").await);
+
+    create_again();
+    assert!(runtime.acquire_lease(&workspace).expect("third lease"));
+    assert!(edit_is_reported("new_lease.rs").await);
+
+    fs::remove_dir_all(&root).expect("delete repository");
+    runtime
+        .renew_lease(&workspace)
+        .expect_err("nothing to watch");
+    fs::create_dir_all(root.join(".git")).expect("create repository again");
+    assert!(runtime.renew_lease(&workspace).expect("renewed lease"));
+    assert!(!runtime.renew_lease(&workspace).expect("nothing to renew"));
+    assert!(edit_is_reported("renewed_lease.rs").await);
+
+    for remaining in [2, 1] {
+        assert_eq!(runtime.release_lease("repo-001"), remaining);
+    }
+    assert!(edit_is_reported("last_lease.rs").await);
+    drop(runtime);
+    cleanup_workspace(&root);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn watch_runtime_indexes_every_repository_with_the_same_stored_id() {
     let roots = ["first", "second"].map(|name| {
         let root = temp_workspace_root(&format!("same-stored-id-{name}"));
@@ -1896,10 +1970,13 @@ async fn watch_runtime_indexes_every_repository_with_the_same_stored_id() {
         ..test_attached_workspace(&roots[index], &db_paths[index])
     });
     for workspace in &workspaces {
-        let leases = runtime
+        runtime
             .acquire_lease(workspace)
             .expect("watch lease should acquire");
-        assert_eq!(leases, 1);
+        assert_eq!(
+            runtime.lease_status(&workspace.repository_id).lease_count,
+            1
+        );
     }
 
     for (workspace, db_path) in workspaces.iter().zip(&db_paths) {

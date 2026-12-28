@@ -1045,7 +1045,11 @@ impl FriggMcpServer {
             return Ok(());
         }
 
-        if self.current_repository_id().is_some() || !self.attached_workspaces().is_empty() {
+        let adopted_workspaces = self.attached_workspaces();
+        if self.current_repository_id().is_some() || !adopted_workspaces.is_empty() {
+            for workspace in &adopted_workspaces {
+                self.watch_replaced_directory(workspace);
+            }
             return Ok(());
         }
 

@@ -2,6 +2,7 @@
 //! that decide whether the supervisor should queue an initial index after a lease is acquired.
 
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::domain::{FriggError, FriggResult};
 use crate::mcp::workspace_registry::AttachedWorkspace;
@@ -13,6 +14,30 @@ use crate::workspace_ignores::{
     WorkspaceIgnoreMatcher, build_root_ignore_matcher, is_ignore_rule_file,
 };
 
+/// Creation time of a directory, where the file system knows it. A directory that was deleted and
+/// created again has the old path, but a watcher of the old one does not see it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DirectoryIdentity(Option<SystemTime>);
+
+impl DirectoryIdentity {
+    pub(crate) fn of(root: &Path) -> Option<Self> {
+        let metadata = std::fs::metadata(root).ok()?;
+        metadata.is_dir().then(|| Self(metadata.created().ok()))
+    }
+
+    /// The identity to remember for a repository that is opened. In a container, the first change
+    /// to a directory of the image gives it a new creation time, and Frigg makes that change when
+    /// it creates `.frigg`. Setting the permissions it already has is such a change too. Creating
+    /// `.frigg` this early instead would make calls fail that find no database in it.
+    pub(crate) fn of_opened(root: &Path) -> Option<Self> {
+        let is_indexed = resolve_provenance_db_path(root).is_ok_and(|database| database.is_file());
+        if !is_indexed && let Ok(metadata) = std::fs::metadata(root) {
+            let _ = std::fs::set_permissions(root, metadata.permissions());
+        }
+        Self::of(root)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct WatchedRepository {
     /// Names the root inside this process. Every lease, queue and task is keyed by it.
@@ -20,6 +45,7 @@ pub(super) struct WatchedRepository {
     /// Names the rows inside `db_path`. Other repositories can have the same one.
     pub storage_repository_id: String,
     pub root: PathBuf,
+    pub directory: Option<DirectoryIdentity>,
     pub canonical_root: Option<PathBuf>,
     pub root_ignore_matcher: WorkspaceIgnoreMatcher,
     pub db_path: PathBuf,
@@ -34,6 +60,7 @@ pub(super) fn watched_repository_for_root(
     Ok(WatchedRepository {
         repository_id,
         storage_repository_id,
+        directory: DirectoryIdentity::of_opened(&root),
         canonical_root: root.canonicalize().ok(),
         root_ignore_matcher: build_root_ignore_matcher(&root),
         root,
