@@ -184,8 +184,9 @@ impl<'a> In<'a> {
 
     fn all<T: Stored>(&mut self) -> Option<Vec<T>> {
         let count = self.count()?;
-        // A damaged count must not take memory for values that are not there.
-        let mut values = Vec::with_capacity(count.min(16));
+        // A damaged count must not take memory for values that are not there. In a value that is
+        // complete, only longer lists take more memory than they need.
+        let mut values = Vec::with_capacity(count.min(4096));
         for _ in 0..count {
             values.push(T::read(self)?);
         }
