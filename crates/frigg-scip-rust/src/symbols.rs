@@ -1,6 +1,6 @@
 //! What is said about a file: SCIP symbols, where they are, and what they are.
 //!
-//! Symbols look like `frigg cargo <package> . <target>/module/Type#method().`. They leave the
+//! Symbols look like `frigg rust <package> . <target>/module/Type#method().`. They leave the
 //! version of the package out, because a new version is no reason to write every file again.
 
 use rustc_hash::FxHashMap;
@@ -13,11 +13,11 @@ use crate::stable::{Around, Ids};
 use crate::types::{NO_VARIANT, Target, View};
 
 /// What the symbols of everything that the repository declares start with.
-pub const SYMBOL_PREFIX: &str = "frigg cargo ";
+pub const SYMBOL_PREFIX: &str = "frigg rust ";
 
 /// Symbols that stand for names whose meaning the code does not settle start with this. See
 /// [`open_symbol`].
-pub const OPEN_PREFIX: &str = "frigg . . . open/";
+pub const OPEN_PREFIX: &str = "frigg open rust . ";
 
 /// The symbol of all places in the project where this name could mean something in it, but where it
 /// is not certain what.

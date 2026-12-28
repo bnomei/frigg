@@ -3,8 +3,8 @@
 //! Generator selection keys off manifest path deltas and workspace markers, then invokes external
 //! SCIP tools with bounded timeouts and writes artifacts under `.frigg/`.
 
-use super::rust_index::OWN_RUST_TOOL;
 use super::*;
+use crate::languages::{RESOLVERS, resolver_for};
 
 #[cfg(test)]
 static PRECISE_GENERATION_FORCE_THREAD_SPAWN_FAILURE: std::sync::atomic::AtomicBool =
@@ -72,8 +72,8 @@ impl FriggMcpServer {
         !PRECISE_GENERATION_EXCLUDED_DIRECTORY_NAMES.contains(&directory_name.as_str())
     }
 
-    pub(in crate::mcp::server) fn precise_generator_specs() -> [PreciseGeneratorSpec; 6] {
-        [
+    pub(in crate::mcp::server) fn precise_generator_specs() -> Vec<PreciseGeneratorSpec> {
+        let mut specs = vec![
             PreciseGeneratorSpec {
                 language: SymbolLanguage::Rust,
                 generator_id: "rust",
@@ -184,19 +184,36 @@ impl FriggMcpServer {
                 stdout_artifact_fallback: false,
                 output_flag: None,
             },
-        ]
+        ];
+        // The other languages that Frigg resolves itself have no tool to find or to run.
+        for (language, resolver) in RESOLVERS {
+            if specs.iter().all(|spec| spec.language != *language) {
+                specs.push(PreciseGeneratorSpec {
+                    language: *language,
+                    generator_id: resolver.name(),
+                    tool_name: OWN_TOOL,
+                    tool_candidates: &[],
+                    version_arg_sets: &[],
+                    generate_args: &[],
+                    infer_tsconfig: false,
+                    trigger_markers: &[],
+                    output_artifact_name: "",
+                    stdout_artifact_fallback: false,
+                    output_flag: None,
+                });
+            }
+        }
+        specs
     }
 
     pub(in crate::mcp::server) fn precise_generator_expected_output_path(
         workspace_root: &Path,
         spec: &PreciseGeneratorSpec,
     ) -> PathBuf {
-        let own_rust_index = Self::own_rust_index_path(workspace_root);
-        if spec.language == SymbolLanguage::Rust
-            && own_rust_index.is_file()
-            && !Self::has_other_rust_index(workspace_root)
+        if let Some(own) = OwnIndex::of(workspace_root, spec)
+            && (spec.tool_candidates.is_empty() || own.path().is_file() && !own.is_unwanted())
         {
-            return own_rust_index;
+            return own.path();
         }
         workspace_root
             .join(".frigg/scip")
@@ -305,7 +322,19 @@ impl FriggMcpServer {
             .unwrap_or(0)
     }
 
-    pub(in crate::mcp::server) fn workspace_has_precise_generator_markers(
+    /// Whether a repository has something for a generator.
+    pub(in crate::mcp::server) fn workspace_has_precise_generator_work(
+        spec: &PreciseGeneratorSpec,
+        workspace_root: &Path,
+        files: &RepositoryFiles<'_>,
+    ) -> bool {
+        // Frigg itself does not need a manifest at the root.
+        Self::workspace_has_precise_generator_markers(workspace_root, spec)
+            || OwnIndex::of(workspace_root, spec).is_some_and(|own| own.has_sources(files))
+    }
+
+    /// Whether a repository looks like what the external tool of a generator works on.
+    fn workspace_has_precise_generator_markers(
         workspace_root: &Path,
         spec: &PreciseGeneratorSpec,
     ) -> bool {
@@ -318,11 +347,6 @@ impl FriggMcpServer {
             SymbolLanguage::Python => {
                 has_markers
                     || Self::workspace_contains_source_extensions(workspace_root, &["py"], &[])
-            }
-            // Frigg itself does not need a manifest at the root.
-            SymbolLanguage::Rust => {
-                has_markers
-                    || Self::workspace_contains_source_extensions(workspace_root, &["rs"], &[])
             }
             SymbolLanguage::Kotlin => {
                 has_markers
@@ -533,19 +557,20 @@ impl FriggMcpServer {
         resolved
     }
 
-    /// Finds the tool that a generator runs. For Rust, Frigg stands in when there is none.
+    /// Finds the tool that a generator runs. Frigg stands in for one that does not work or does not
+    /// fit, if it resolves the language itself.
     pub(in crate::mcp::server) fn probe_precise_generator_tool(
         workspace_root: &Path,
         spec: &PreciseGeneratorSpec,
     ) -> Result<(ResolvedPreciseGeneratorTool, String), PreciseToolProbeError> {
         let found = Self::probe_external_precise_generator_tool(workspace_root, spec);
-        if spec.language != SymbolLanguage::Rust || Self::has_other_rust_index(workspace_root) {
+        if OwnIndex::of(workspace_root, spec).is_none_or(|own| own.is_unwanted()) {
             return found;
         }
-        let has_manifest = workspace_root.join("Cargo.toml").exists();
-        found.ok().filter(|_| has_manifest).map_or_else(
+        let fits = Self::workspace_has_precise_generator_markers(workspace_root, spec);
+        found.ok().filter(|_| fits).map_or_else(
             || {
-                let command = OWN_RUST_TOOL.to_owned();
+                let command = OWN_TOOL.to_owned();
                 let display = command.clone();
                 let tool = ResolvedPreciseGeneratorTool { command, display };
                 Ok((tool, env!("CARGO_PKG_VERSION").to_owned()))
@@ -594,7 +619,11 @@ impl FriggMcpServer {
         spec: &PreciseGeneratorSpec,
         path: &str,
     ) -> bool {
-        let normalized = path.replace('\\', "/").to_ascii_lowercase();
+        let path = path.replace('\\', "/");
+        if resolver_for(spec.language).is_some_and(|own| own.role_of(&path).is_some()) {
+            return true;
+        }
+        let normalized = path.to_ascii_lowercase();
         match spec.language {
             SymbolLanguage::Rust => {
                 normalized.ends_with(".rs")
@@ -960,47 +989,54 @@ impl FriggMcpServer {
         spec: &PreciseGeneratorSpec,
         changed_paths: &[String],
         deleted_paths: &[String],
+        files: &RepositoryFiles<'_>,
     ) -> bool {
-        if spec.language == SymbolLanguage::Rust
-            && self
-                .started_rust_generations()
-                .contains_key(&workspace.repository_id)
-        {
+        let key = (workspace.repository_id.clone(), spec.generator_id);
+        let started = &self.runtime_state.started_own_generations;
+        if symbol_index::lock(started).contains_key(&key) {
             return true;
+        }
+        let mut dirty_paths = changed_paths.iter().chain(deleted_paths).peekable();
+        let is_about_paths = dirty_paths.peek().is_some();
+        if is_about_paths && !dirty_paths.any(|path| Self::generator_dirty_path_matches(spec, path))
+        {
+            return false;
         }
         let precise_config = Self::load_workspace_precise_config(&workspace.root);
         if Self::workspace_precise_generator_disabled(&precise_config, spec.generator_id) {
             return false;
         }
-        if !Self::workspace_has_precise_generator_markers(&workspace.root, spec) {
+        if !Self::workspace_has_precise_generator_work(spec, &workspace.root, files) {
             return false;
+        }
+        let own = OwnIndex::of(&workspace.root, spec);
+        if spec.tool_candidates.is_empty() && own.is_none_or(|own| own.is_unwanted()) {
+            return false;
+        }
+        let expected_artifact = Self::precise_generator_expected_output_path(&workspace.root, spec);
+        let own = own.filter(|own| expected_artifact == own.path());
+        // The index tells what it was made from, so this also knows the changes that an earlier run
+        // has seen.
+        if is_about_paths && let Some(own) = own {
+            return !own.is_current(files);
         }
         let generation_matcher = Self::compile_workspace_precise_exclude_matcher(
             &workspace.root,
             &precise_config.generation_excludes,
         );
-        if changed_paths.is_empty() && deleted_paths.is_empty() {
-            let expected_artifact =
-                Self::precise_generator_expected_output_path(&workspace.root, spec);
+        if !is_about_paths {
             return match self.scip_cached_workspace_precise_generation(
                 &workspace.repository_id,
                 spec.generator_id,
             ) {
-                None if expected_artifact == Self::own_rust_index_path(&workspace.root) => {
-                    !Self::own_rust_index_is_complete(&workspace.root)
-                }
-                None => !expected_artifact.is_file(),
+                None => own.map_or_else(|| !expected_artifact.is_file(), |own| !own.is_complete()),
                 Some(summary) => match summary.status {
                     WorkspacePreciseGenerationStatus::Failed
                     | WorkspacePreciseGenerationStatus::MissingTool
                     | WorkspacePreciseGenerationStatus::Timeout => true,
-                    WorkspacePreciseGenerationStatus::Succeeded
-                        if expected_artifact == Self::own_rust_index_path(&workspace.root) =>
-                    {
-                        !Self::own_rust_index_is_current(&workspace.root)
-                    }
-                    WorkspacePreciseGenerationStatus::Succeeded => {
-                        summary.artifact_path.as_deref().is_some_and(|path| {
+                    WorkspacePreciseGenerationStatus::Succeeded => match own {
+                        Some(own) => !own.is_current(files),
+                        None => summary.artifact_path.as_deref().is_some_and(|path| {
                             let path = Path::new(path);
                             let path = if path.is_absolute() {
                                 path.to_path_buf()
@@ -1008,8 +1044,8 @@ impl FriggMcpServer {
                                 workspace.root.join(path)
                             };
                             !path.is_file()
-                        })
-                    }
+                        }),
+                    },
                     WorkspacePreciseGenerationStatus::Skipped
                     | WorkspacePreciseGenerationStatus::Unsupported
                     | WorkspacePreciseGenerationStatus::NotConfigured => false,
@@ -1048,6 +1084,7 @@ impl FriggMcpServer {
         changed_paths: &[String],
         deleted_paths: &[String],
     ) -> Vec<PreciseGeneratorSpec> {
+        let files = RepositoryFiles::new(&workspace.root);
         Self::precise_generator_specs()
             .into_iter()
             .filter(|spec| {
@@ -1056,6 +1093,7 @@ impl FriggMcpServer {
                     spec,
                     changed_paths,
                     deleted_paths,
+                    &files,
                 )
             })
             .collect()
@@ -1378,7 +1416,8 @@ impl FriggMcpServer {
                 detail: Some("disabled_by_workspace_precise_config".to_owned()),
             });
         }
-        if !Self::workspace_has_precise_generator_markers(&workspace.root, spec) {
+        let files = RepositoryFiles::new(&workspace.root);
+        if !Self::workspace_has_precise_generator_work(spec, &workspace.root, &files) {
             return finish(WorkspacePreciseGenerationSummary {
                 status: WorkspacePreciseGenerationStatus::NotConfigured,
                 generated_at_ms,
@@ -1393,6 +1432,10 @@ impl FriggMcpServer {
             });
         }
 
+        let started = self.finish_started_own_generation(&workspace.repository_id, spec);
+        if let Some(summary) = started {
+            return finish(summary);
+        }
         let (tool, version) = match Self::probe_precise_generator_tool(&workspace.root, spec) {
             Ok((tool, version)) => (tool, version),
             Err(PreciseToolProbeError::MissingTool) => {
@@ -1418,24 +1461,12 @@ impl FriggMcpServer {
                 return finish(Self::precise_failed_summary(generated_at_ms, None, error));
             }
         };
-        self.runtime_state
-            .runtime_task_registry
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .set_active_phase(
-                crate::mcp::types::RuntimeTaskKind::PreciseGenerate,
-                &workspace.repository_id,
-                "precise_generation",
-            );
+        self.end_precise_tool_lookup(&workspace.repository_id);
 
-        if spec.language == SymbolLanguage::Rust && tool.command == OWN_RUST_TOOL {
-            let started = self
-                .started_rust_generations()
-                .remove(&workspace.repository_id);
-            let summary = started.and_then(|run| run.join().ok()).unwrap_or_else(|| {
-                Self::run_own_rust_generation(&workspace.root, generated_at_ms, threads)
-            });
-            return finish(summary);
+        if tool.command == OWN_TOOL
+            && let Some(own) = OwnIndex::of(&workspace.root, spec)
+        {
+            return finish(own.run(generated_at_ms, threads));
         }
 
         let output_dir = workspace.root.join(".frigg").join("scip");
@@ -1613,13 +1644,26 @@ impl FriggMcpServer {
         if any_success {
             self.refresh_projections_for_generated_scip(&workspace);
             self.invalidate_repository_navigation_caches(&workspace.repository_id);
-            self.forget_whether_own_index_is_current(&workspace.repository_id);
+            self.forget_whether_own_indexes_are_current(&workspace.repository_id);
         }
 
         Ok(WorkspacePreciseGenerationRunSummary {
             action: WorkspacePreciseGenerationAction::Triggered,
             generators,
         })
+    }
+
+    /// From here on `workspace` can promise precise data.
+    pub(super) fn end_precise_tool_lookup(&self, repository_id: &str) {
+        self.runtime_state
+            .runtime_task_registry
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .set_active_phase(
+                crate::mcp::types::RuntimeTaskKind::PreciseGenerate,
+                repository_id,
+                "precise_generation",
+            );
     }
 
     #[cfg(test)]
@@ -1798,7 +1842,7 @@ impl FriggMcpServer {
                     server.refresh_projections_for_generated_scip(&workspace);
                 }
                 server.invalidate_repository_navigation_caches(&workspace.repository_id);
-                server.forget_whether_own_index_is_current(&workspace.repository_id);
+                server.forget_whether_own_indexes_are_current(&workspace.repository_id);
                 server.maybe_spawn_workspace_runtime_prewarm(&workspace);
                 let detail = Some(format!(
                     "generators={} succeeded={} failed={}",

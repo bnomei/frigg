@@ -4,6 +4,7 @@
 //! index or attach.
 
 use super::*;
+use crate::mcp::server::precise_graph::RepositoryFiles;
 use std::process::{Command, Stdio};
 use std::thread;
 
@@ -275,9 +276,12 @@ impl FriggMcpServer {
         workspace: &AttachedWorkspace,
     ) -> Vec<WorkspacePreciseGeneratorSummary> {
         let precise_config = Self::load_workspace_precise_config(&workspace.root);
+        let files = RepositoryFiles::new(&workspace.root);
         Self::precise_generator_specs()
             .into_iter()
-            .filter(|spec| Self::workspace_has_precise_generator_markers(&workspace.root, spec))
+            .filter(|spec| {
+                Self::workspace_has_precise_generator_work(spec, &workspace.root, &files)
+            })
             .map(|spec| {
                 if Self::workspace_precise_generator_disabled(&precise_config, spec.generator_id) {
                     return WorkspacePreciseGeneratorSummary {

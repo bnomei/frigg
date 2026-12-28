@@ -6,7 +6,6 @@
 
 use std::borrow::Cow;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::Path;
 use std::time::Instant;
 
 use rayon::prelude::*;
@@ -40,18 +39,13 @@ struct ScipDocumentJson<'a> {
     symbols: Vec<ScipSymbolRecord<'a>>,
 }
 
-/// Whether an index has documents for files with an extension. Of a protobuf index, only one
+/// Whether an index has a document for a file that is meant. Of a protobuf index, only one
 /// document at a time is in memory, up to the first that answers the question.
 pub(crate) fn scip_index_covers(
     encoding: ScipEncoding,
     mut payload: impl Read + Seek,
-    extension: &str,
+    is_meant: impl Fn(&str) -> bool,
 ) -> Result<bool, ScipReadError> {
-    let is_meant = |path: &str| {
-        Path::new(path)
-            .extension()
-            .is_some_and(|own| own == extension)
-    };
     let mut bytes = Vec::new();
     if encoding == ScipEncoding::Json {
         payload.read_to_end(&mut bytes)?;

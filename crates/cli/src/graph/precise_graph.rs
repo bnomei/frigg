@@ -4,6 +4,7 @@
 //! tools and graph-channel expansion can prefer precise anchors when they are available.
 
 use super::*;
+use crate::languages::resolver_of_symbol;
 
 impl SymbolGraph {
     fn precise_parts(&self, repository_id: &str) -> impl Iterator<Item = &PreciseRepository> {
@@ -211,10 +212,8 @@ impl SymbolGraph {
         repository_id: &str,
         target: &PreciseSymbolRecord,
     ) -> Option<usize> {
-        is_symbol_of_own_index(&target.symbol).then(|| {
-            let open = frigg_scip_rust::open_symbol(&target.display_name);
-            self.occurrences_of(repository_id, &open, |_| true).count()
-        })
+        let open = resolver_of_symbol(&target.symbol)?.open_symbol(&target.display_name);
+        Some(self.occurrences_of(repository_id, &open, |_| true).count())
     }
 
     /// Outgoing precise relationships from a SCIP symbol (definition/reference/implementation/…).
@@ -300,12 +299,12 @@ impl SymbolGraph {
 
 /// Whether an index that Frigg made itself declares a symbol.
 pub(crate) fn is_symbol_of_own_index(symbol: &str) -> bool {
-    symbol.starts_with(frigg_scip_rust::SYMBOL_PREFIX)
+    resolver_of_symbol(symbol).is_some()
 }
 
 /// Whether a symbol stands for places that an index that Frigg made itself leaves open.
 pub(crate) fn is_open_in_own_index(symbol: &str) -> bool {
-    symbol.starts_with(frigg_scip_rust::OPEN_PREFIX)
+    symbol.starts_with(frigg_scip::OPEN_PREFIX)
 }
 
 fn is_definition(roles: u32) -> bool {

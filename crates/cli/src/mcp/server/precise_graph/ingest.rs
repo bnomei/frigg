@@ -269,10 +269,10 @@ impl FriggMcpServer {
             processed_bytes = projected_processed_bytes;
 
             let opened = fs::File::open(&artifact_digest.path).and_then(|mut file| {
-                if artifact_digest.path == Self::own_rust_index_path(workspace_root)
-                    && !Self::own_rust_index_is_intact(workspace_root, &mut file)
+                if let Some(own) = OwnIndex::at(workspace_root, &artifact_digest.path)
+                    && !own.is_intact(&mut file)
                 {
-                    Self::discard_damaged_own_rust_index(workspace_root)?;
+                    own.discard_if_damaged()?;
                     return Err(std::io::Error::other("the index is damaged"));
                 }
                 file.metadata().map(|metadata| (file, metadata.len()))
@@ -404,6 +404,14 @@ impl FriggMcpServer {
         ))
     }
 
+    /// The SCIP files that Frigg did not make itself.
+    pub(super) fn other_scip_files(root: &Path) -> ScipFileSet {
+        ScipFileSet {
+            discovery: Self::collect_scip_artifact_digests(root),
+            config_digest: Self::precise_config_digest(root),
+        }
+    }
+
     /// The SCIP files that a request can use now, in the sets that are loaded together.
     ///
     /// `corpus_signature` tells the state of the source files. Without it, the files are looked at.
@@ -413,18 +421,14 @@ impl FriggMcpServer {
         root: &Path,
         corpus_signature: Option<&str>,
     ) -> Vec<ScipFileSet> {
-        let config_digest = Self::precise_config_digest(root);
-        let found = ScipFileSet {
-            discovery: Self::collect_scip_artifact_digests(root),
+        let others = Self::other_scip_files(root);
+        let config_digest = others.config_digest;
+        let own = self.usable_own_indexes(repository_id, root, corpus_signature, &others);
+        let own = own.into_iter().map(|discovery| ScipFileSet {
+            discovery,
             config_digest,
-        };
-        let own = self
-            .usable_own_rust_index(repository_id, root, corpus_signature, &found)
-            .map(|discovery| ScipFileSet {
-                discovery,
-                config_digest,
-            });
-        std::iter::once(found).chain(own).collect()
+        });
+        std::iter::once(others).chain(own).collect()
     }
 
     /// Every SCIP file that a request can use now.

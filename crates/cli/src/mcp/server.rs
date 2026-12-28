@@ -367,9 +367,12 @@ pub(in crate::mcp::server) struct NavigationLocationTokenHint {
 pub type FriggMcpService = StreamableHttpService<FriggMcpServer, LocalSessionManager>;
 
 type PendingPreciseDirtyPathSets = (BTreeSet<String>, BTreeSet<String>);
-/// Runs by repository that began before the generation they belong to.
-type StartedRustGenerations =
-    BTreeMap<String, std::thread::JoinHandle<WorkspacePreciseGenerationSummary>>;
+/// Runs by repository and generator that began before the generation they belong to. They return
+/// nothing if an external tool does the work.
+type StartedOwnGenerations = BTreeMap<
+    (String, &'static str),
+    std::thread::JoinHandle<Option<WorkspacePreciseGenerationSummary>>,
+>;
 type PendingPreciseDirtyPathMap = Arc<RwLock<BTreeMap<String, PendingPreciseDirtyPathSets>>>;
 
 /// Orchestrates Frigg's public MCP tool surface over shared config, caches, session state,
@@ -401,7 +404,7 @@ struct FriggMcpRuntimeState {
     precise_generation_status_cache:
         Arc<RwLock<BTreeMap<String, CachedWorkspacePreciseGeneration>>>,
     precise_generation_pending_dirty_paths: PendingPreciseDirtyPathMap,
-    started_rust_generations: Arc<Mutex<StartedRustGenerations>>,
+    started_own_generations: Arc<Mutex<StartedOwnGenerations>>,
     tool_call_display_sink: Arc<RwLock<Option<ToolCallDisplaySink>>>,
     /// Live session `result_handle` caches (Weak so closed HTTP sessions drop cleanly).
     /// Watch invalidation fans out here so multi-session HTTP clients stay honest.
@@ -456,7 +459,7 @@ struct SymbolCorpusBuilds {
     signature: Mutex<(std::sync::Weak<Vec<FileMetadataDigest>>, String)>,
     /// Held while the repository's SCIP files are loaded.
     precise_graph_load: Mutex<()>,
-    own_rust_index: Mutex<precise_graph::OwnIndexChecks>,
+    own_indexes: Mutex<precise_graph::OwnIndexChecks>,
 }
 
 /// Files that may have changed since the cached corpus read them.
@@ -614,7 +617,7 @@ impl FriggMcpServer {
             runtime_cache_telemetry: Arc::new(RwLock::new(BTreeMap::new())),
             precise_generation_status_cache: Arc::new(RwLock::new(BTreeMap::new())),
             precise_generation_pending_dirty_paths: Arc::new(RwLock::new(BTreeMap::new())),
-            started_rust_generations: Arc::default(),
+            started_own_generations: Arc::default(),
             tool_call_display_sink: Arc::new(RwLock::new(None)),
             session_result_handle_caches: Arc::new(RwLock::new(Vec::new())),
         };

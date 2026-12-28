@@ -73,6 +73,7 @@ impl FriggMcpServer {
                 }
                 Some(paths) => {
                     server.invalidate_session_result_handles_for_paths(&[repository_id], paths);
+                    server.refresh_own_indexes_after_edit(repository_id, paths);
                 }
             }
         })

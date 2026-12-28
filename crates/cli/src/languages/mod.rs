@@ -16,6 +16,7 @@ mod nim;
 mod php;
 mod python;
 mod registry;
+mod resolvers;
 mod roc;
 mod rust;
 mod typescript;
@@ -57,6 +58,7 @@ pub(crate) use registry::{
     semantic_chunk_language_for_path, supported_language_for_path, symbol_from_node,
     tree_sitter_language_for_path,
 };
+pub(crate) use resolvers::{RESOLVERS, Resolver, resolver_for, resolver_of_symbol};
 #[allow(unused_imports)]
 pub(crate) use rust::{
     ImplementationMatchCandidate, RustEnclosingSymbolContext, RustImplementationFact,

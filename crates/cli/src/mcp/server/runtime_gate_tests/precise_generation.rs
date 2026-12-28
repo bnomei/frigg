@@ -2410,12 +2410,20 @@ fn a_rust_index_that_began_early_is_reported_once() {
             results.collect::<Vec<_>>()
         };
 
-        server.start_own_rust_generation(repository_id, 2);
+        server.start_own_generations(repository_id, 2);
         // A second run would only find the index up to date.
         let detail = Some("files=1 read=1 resolved=1".to_owned());
         let status = crate::mcp::types::WorkspacePreciseGenerationStatus::Succeeded;
         assert_eq!(generate(), [(status, detail)]);
         assert!(generate().is_empty());
+
+        // With a tool there is nothing to begin early.
+        fs::remove_dir_all(workspace_root.join(".frigg")).expect("failed to remove the index");
+        write_fake_precise_generator_script(&bin_dir, "rust-analyzer", "rust-analyzer 1", "scip");
+        server.start_own_generations(repository_id, 2);
+        let [(_, detail)] = <[_; 1]>::try_from(generate()).expect("one generator should run");
+        assert!(detail.is_some_and(|detail| detail.contains("version=rust-analyzer 1")));
+        assert!(!workspace_root.join(".frigg/rust").exists());
     });
 
     let _ = fs::remove_dir_all(workspace_root);
@@ -2537,6 +2545,210 @@ fn an_edit_loads_only_the_scip_data_that_it_makes_outdated() {
         let other = load(&corpus());
         assert_eq!(other.parts.len(), 1);
         assert_eq!(other.graph.precise_counts().occurrences, 1);
+    });
+
+    let _ = fs::remove_dir_all(workspace_root);
+    let _ = fs::remove_dir_all(bin_dir);
+}
+
+/// One of the languages has no external tool, no manifest at the root, and no symbols that the rest
+/// of Frigg knows.
+#[test]
+fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
+    // On macOS the temporary directory is behind a symlink, and the plan shows where that leads.
+    let workspace_root = temp_workspace_root("own-indexes")
+        .canonicalize()
+        .expect("workspace root should canonicalize");
+    let bin_dir = temp_workspace_root("own-indexes-bin");
+    let write = |path: &str, contents: &str| {
+        let path = workspace_root.join(path);
+        fs::create_dir_all(path.parent().expect("the file has a parent"))
+            .expect("failed to create fixture directory");
+        fs::write(path, contents).expect("failed to write fixture");
+    };
+    write("Cargo.toml", "[package]\nname = \"demo\"\n");
+    write("src/lib.rs", "pub fn run() {}\n");
+    write("toys/one.toy", "type One\n  two : One\n");
+    let app = "use one\nstart() : One\n  do start().two\n  do missing.two\n";
+    write("toys/app.toy", app);
+
+    with_fake_precise_generator_path(&bin_dir, || {
+        let server = FriggMcpServer::new(
+            FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
+                .expect("workspace root must produce valid config"),
+        );
+        let workspace = server.known_workspaces().remove(0);
+        server
+            .adopt_workspace(&workspace, true)
+            .expect("server should adopt known workspace");
+        let repository_id = &workspace.repository_id;
+        let generate = |changed: &[&str]| {
+            let changed = changed.iter().map(|path| (*path).to_owned());
+            let changed = changed.collect::<Vec<_>>();
+            let run = server.run_precise_generation_for_repository(repository_id, &changed, &[]);
+            let run = run.expect("the generation should run").generators;
+            let results = run.into_iter().map(|item| {
+                assert_eq!(
+                    item.summary.artifact_path.as_ref(),
+                    Some(&item.expected_output_path)
+                );
+                let detail = item.summary.detail.unwrap_or_default();
+                format!("{} {detail}", item.generator_id)
+            });
+            results.collect::<Vec<_>>()
+        };
+        let load = || {
+            let corpora = server.collect_repository_symbol_corpora(Some(repository_id));
+            let corpus = corpora.expect("symbol corpus should build").remove(0);
+            server
+                .precise_graph_for_corpus(&corpus, server.find_references_resource_budgets())
+                .expect("SCIP data should load")
+        };
+        let states = || {
+            ["rust", "toy"].map(|language| {
+                let sources = workspace_root.join(".frigg").join(language);
+                fs::read_to_string(sources.join("index.sources")).unwrap_or_default()
+            })
+        };
+
+        let toy_index = workspace_root.join(".frigg/toy/index.scip");
+        let plan = server.precise_generation_plan_for_repository(repository_id, &[], &[]);
+        let mut planned = plan.expect("there should be a plan").generators.into_iter();
+        let planned = planned.find(|item| item.generator_id == "toy");
+        assert_eq!(
+            planned.map(|item| item.expected_output_path),
+            Some(toy_index.display().to_string())
+        );
+        server.start_own_generations(repository_id, 2);
+        let all = [
+            "rust files=1 read=1 resolved=1",
+            "toy files=2 read=2 resolved=2",
+        ];
+        assert_eq!(generate(&[]), all);
+        assert!(generate(&[]).is_empty());
+        assert!(generate(&["toys/one.toy", "src/lib.rs"]).is_empty());
+        let first = load();
+        let [_, rust, toy] = first.parts.as_slice() else {
+            panic!("each index should be a part of its own");
+        };
+        let two = |graph: &crate::graph::SymbolGraph, line: usize| {
+            let path = "toys/app.toy";
+            let target =
+                graph.select_precise_symbol_for_location(repository_id, path, line, Some(14));
+            let target = target.expect("the name should be linked");
+            let definitions = graph.precise_definitions_for_symbol(repository_id, &target.symbol);
+            let places = definitions.into_iter().map(|place| place.path);
+            let open = graph.open_places_with_name_of(repository_id, &target);
+            (places.collect::<Vec<_>>(), open)
+        };
+        // What `missing` means is not known, so it could have the same member.
+        let answer = (vec!["toys/one.toy".to_owned()], Some(1));
+        assert_eq!(two(&first.graph, 3), answer);
+
+        // The watcher reports an edit, and nobody has to ask for the index first. The other one
+        // stays as it is.
+        let before = states();
+        let report = server.repository_cache_invalidation_callback();
+        std::thread::sleep(Duration::from_millis(20));
+        write("toys/app.toy", &format!("\n{app}"));
+        for paths in [["src/lib.rs"], ["toys/app.toy"]] {
+            let paths = paths.map(str::to_owned);
+            report(
+                repository_id,
+                RepositoryCacheInvalidation::FilesChanged(&paths),
+            );
+        }
+        for _ in 0..400 {
+            let [_, toy] = states();
+            if !toy.is_empty() && toy != before[1] {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(states()[0], before[0]);
+        let second = load();
+        assert!(Arc::ptr_eq(&second.parts[1], rust));
+        assert!(!Arc::ptr_eq(&second.parts[2], toy));
+        assert_eq!(two(&second.graph, 4), answer);
+
+        // An index from the user wins, also where there is no tool that could have made it.
+        let place = serde_json::json!({"symbol": "other . . . app/", "range": [0, 0, 3]});
+        let document = serde_json::json!({"relative_path": "toys/app.toy", "occurrences": [place]});
+        let other = serde_json::json!({ "documents": [document] }).to_string();
+        write(".frigg/scip/other.json", &other);
+        write("toys/app.toy", app);
+        write("src/lib.rs", "\npub fn run() {}\n");
+        assert_eq!(load().parts.len(), 1);
+        for _ in 0..400 {
+            if load().parts.len() == 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(generate(&[]).is_empty());
+        fs::remove_file(workspace_root.join(".frigg/scip/other.json"))
+            .expect("failed to remove an index");
+        assert!(generate(&["src/lib.rs"]).is_empty());
+        let renewed = ["toy files=2 read=1 resolved=1"];
+        assert_eq!(generate(&["toys/app.toy"]), renewed);
+        assert_eq!(load().parts.len(), 3);
+
+        // A damaged index is not read, and a later request has it written again.
+        let intact = fs::read(&toy_index).expect("there should be an index");
+        let mut damaged = intact.clone();
+        damaged[intact.len() / 2] ^= 1;
+        fs::write(&toy_index, damaged).expect("failed to damage the index");
+        assert_eq!(load().ingest_stats.artifacts_failed, 1);
+        for _ in 0..400 {
+            if load().parts.len() == 3 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(load().ingest_stats.artifacts_ingested, 2);
+        assert!(fs::read(&toy_index).is_ok_and(|bytes| bytes == intact));
+
+        // A run that failed is repeated after the next edit, and not for every request.
+        let runs = || {
+            for _ in 0..400 {
+                let registry = server.runtime_state.runtime_task_registry.read();
+                let registry = registry.expect("runtime task registry should not be poisoned");
+                let kind = RuntimeTaskKind::PreciseGenerate;
+                if !registry.has_active_task_for_repository(kind, repository_id) {
+                    let mut tasks = registry.recent_tasks();
+                    tasks.retain(|task| task.kind == kind);
+                    let tasks = tasks.into_iter().map(|task| (task.task_id, task.status));
+                    return tasks.collect::<Vec<_>>();
+                }
+                drop(registry);
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            panic!("the run should have ended");
+        };
+        let in_the_way = workspace_root.join(".frigg/toy-index.scip.unfinished");
+        fs::create_dir(&in_the_way).expect("failed to create a directory");
+        std::thread::sleep(Duration::from_millis(20));
+        write("toys/app.toy", &format!("\n{app}"));
+        assert_eq!(load().parts.len(), 2);
+        let failed = runs();
+        assert_eq!(failed[0].1, RuntimeTaskStatus::Failed);
+        assert_eq!(load().parts.len(), 2);
+        assert_eq!(runs(), failed);
+        fs::remove_dir(&in_the_way).expect("failed to remove a directory");
+        let paths = ["toys/app.toy".to_owned()];
+        report(
+            repository_id,
+            RepositoryCacheInvalidation::FilesChanged(&paths),
+        );
+        assert_ne!(runs(), failed);
+        assert_eq!(load().parts.len(), 3);
+
+        // An index that is there does not count when its generator is switched off.
+        write(
+            ".frigg/precise.json",
+            r#"{"precise": {"disabled_generators": ["toy"]}}"#,
+        );
+        assert_eq!(load().parts.len(), 2);
     });
 
     let _ = fs::remove_dir_all(workspace_root);

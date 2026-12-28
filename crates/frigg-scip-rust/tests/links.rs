@@ -68,7 +68,7 @@ fn links(files: &[(&str, &str)]) -> Vec<String> {
             "two links at {path}:{line}:{column}"
         );
         let symbol = &document.symbols[occurrence.symbol as usize];
-        match symbol.strip_prefix("frigg cargo demo . ") {
+        match symbol.strip_prefix("frigg rust demo . ") {
             Some(symbol) => symbol.to_owned(),
             None => symbol
                 .split(['/', ' '])
