@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::domain::{FriggError, FriggResult};
 use crate::graph::{HeuristicConfidence, SymbolGraph, SymbolNode};

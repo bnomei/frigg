@@ -119,7 +119,11 @@ pub(crate) fn symbol_vec_bytes(symbols: &[SymbolDefinition]) -> usize {
     size_of_val(symbols)
         + symbols
             .iter()
-            .map(|symbol| symbol.stable_id.len() + symbol.name.len() + path_bytes(&symbol.path))
+            .map(|symbol| symbol.stable_id.len() + symbol.name.len())
+            .sum::<usize>()
+        + symbols
+            .chunk_by(|left, right| Arc::ptr_eq(&left.path, &right.path))
+            .map(|file| file[0].path.as_os_str().len())
             .sum::<usize>()
 }
 

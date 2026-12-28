@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,7 @@ use crate::indexer::{
 use super::registry::SymbolLanguage;
 
 pub(crate) fn collect_symbols_from_source(
-    path: &Path,
+    path: &Arc<Path>,
     source: &str,
     symbols: &mut Vec<SymbolDefinition>,
 ) {
@@ -392,7 +392,7 @@ pub(crate) fn classify_tag_name(raw_tag_name: &str) -> Option<(SymbolKind, Strin
 
 fn collect_property_symbols(
     source: &str,
-    path: &Path,
+    path: &Arc<Path>,
     symbols: &mut Vec<SymbolDefinition>,
     directive: &str,
 ) {

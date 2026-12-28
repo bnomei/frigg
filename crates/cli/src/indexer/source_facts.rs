@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::Arc;
 
 use frigg_syntax::Tree;
 use serde::{Deserialize, Serialize};
@@ -268,6 +269,7 @@ impl SourceFacts {
             });
         }
         let encoded = serde_json::from_slice::<EncodedFacts<String>>(bytes).ok()?;
+        let path = Arc::<Path>::from(path);
         let mut symbols = encoded
             .symbols
             .into_iter()
@@ -285,7 +287,7 @@ impl SourceFacts {
                     language,
                     kind,
                     name,
-                    path: path.to_path_buf(),
+                    path: Arc::clone(&path),
                     line: start_line,
                     span: SourceSpan {
                         start_byte,

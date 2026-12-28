@@ -213,7 +213,7 @@ pub(crate) fn goose_symbol_at(
             if !fitting.is_empty() {
                 targets = fitting;
             }
-            let is_elsewhere = |target: &usize| symbols.symbols[*target].path != path;
+            let is_elsewhere = |target: &usize| *symbols.symbols[*target].path != *path;
             targets.into_iter().min_by_key(is_elsewhere)
         })
     })
@@ -244,7 +244,7 @@ impl<'a> Lookup<'a> {
 
     fn named(&self, name: &str) -> impl Iterator<Item = usize> {
         self.symbols.by_name.named(name).filter(|index| {
-            let path = self.symbols.symbols[*index].path.as_path();
+            let path = self.symbols.symbols[*index].path.as_ref();
             self.files.contains(path)
         })
     }
@@ -288,7 +288,7 @@ impl<'a> Lookup<'a> {
                     symbol.kind == SymbolKind::Module && symbol.name == *name
                 }
                 Mention::Nested(starts, _) => {
-                    symbol.path == path && starts.binary_search(&symbol.span.start_byte).is_ok()
+                    *symbol.path == *path && starts.binary_search(&symbol.span.start_byte).is_ok()
                 }
                 _ => false,
             };

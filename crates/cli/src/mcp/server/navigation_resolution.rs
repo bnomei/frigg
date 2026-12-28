@@ -1839,7 +1839,7 @@ mod tests {
                     language: SymbolLanguage::Rust,
                     kind: SymbolKind::Function,
                     name: format!("symbol_{index}"),
-                    path: PathBuf::from("src/lib.rs"),
+                    path: Path::new("src/lib.rs").into(),
                     line: *start_line,
                     span: SourceSpan {
                         start_byte: start_line.saturating_mul(1_000) + start_column,

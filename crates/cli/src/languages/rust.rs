@@ -892,7 +892,7 @@ fn rust_has_ancestor_kind(node: Node<'_>, expected_kinds: &[&str]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use crate::languages::SymbolLanguage;
 
@@ -1113,7 +1113,7 @@ mod tests {
             language: SymbolLanguage::Rust,
             kind: SymbolKind::Method,
             name: "render".to_owned(),
-            path: PathBuf::from("src/lib.rs"),
+            path: Path::new("src/lib.rs").into(),
             line: 12,
             span: SourceSpan {
                 start_byte: 120,
@@ -1130,7 +1130,7 @@ mod tests {
                 language: SymbolLanguage::Rust,
                 kind: SymbolKind::Trait,
                 name: "Renderer".to_owned(),
-                path: PathBuf::from("src/lib.rs"),
+                path: Path::new("src/lib.rs").into(),
                 line: 1,
                 span: SourceSpan {
                     start_byte: 0,
@@ -1146,7 +1146,7 @@ mod tests {
                 language: SymbolLanguage::Rust,
                 kind: SymbolKind::Impl,
                 name: "impl Renderer for App".to_owned(),
-                path: PathBuf::from("src/lib.rs"),
+                path: Path::new("src/lib.rs").into(),
                 line: 10,
                 span: SourceSpan {
                     start_byte: 100,
@@ -1190,7 +1190,7 @@ mod tests {
             language: SymbolLanguage::Rust,
             kind,
             name: name.to_owned(),
-            path: PathBuf::from("src/lib.rs"),
+            path: Path::new("src/lib.rs").into(),
             line,
             span: SourceSpan {
                 start_byte: 0,

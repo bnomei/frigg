@@ -204,7 +204,7 @@ fn navigation_symbol_target_rank_is_stable_and_precedence_ordered() {
         language: SymbolLanguage::Rust,
         kind: SymbolKind::Struct,
         name: "User".to_owned(),
-        path: PathBuf::from("src/lib.rs"),
+        path: Path::new("src/lib.rs").into(),
         line: 1,
         span: SourceSpan {
             start_byte: 0,

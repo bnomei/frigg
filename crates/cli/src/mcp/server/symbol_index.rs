@@ -958,7 +958,7 @@ mod tests {
                 language: SymbolLanguage::Rust,
                 kind: SymbolKind::Function,
                 name: id.to_owned(),
-                path: PathBuf::from(path),
+                path: Path::new(path).into(),
                 line: start,
                 span: SourceSpan {
                     start_byte: start,

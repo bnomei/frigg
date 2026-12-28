@@ -42,6 +42,7 @@ pub(crate) fn extract_symbols_and_tree(
     source: &str,
 ) -> FriggResult<(Vec<SymbolDefinition>, Option<Tree>)> {
     let mut symbols = Vec::new();
+    let path = &Arc::from(path);
     let tree = if language == SymbolLanguage::Blade {
         // Blade symbols are scanned from the text, so a syntax tree would go unused.
         collect_blade_symbols_from_source(path, source, &mut symbols);
@@ -172,7 +173,7 @@ pub(crate) fn assign_repository_relative_symbol_identities(
                 relative_symbols.push(symbol);
             }
             Ok(_) | Err(_) => output.diagnostics.push(SymbolExtractionDiagnostic {
-                path: symbol.path.clone(),
+                path: symbol.path.to_path_buf(),
                 language: Some(symbol.language),
                 message: format!(
                     "source path {} is not a repository-relative child of {}",
@@ -194,7 +195,7 @@ pub(crate) fn assign_repository_relative_symbol_identities(
 
 fn collect_symbols_from_tree(
     language: SymbolLanguage,
-    path: &Path,
+    path: &Arc<Path>,
     source: &str,
     tree: &Tree,
     symbols: &mut Vec<SymbolDefinition>,
@@ -206,7 +207,7 @@ fn collect_symbols_from_tree(
             language,
             kind,
             name,
-            path: path.to_path_buf(),
+            path: Arc::clone(path),
             line: span.start_line,
             span,
         });
@@ -242,7 +243,7 @@ pub(crate) fn push_symbol_definition(
     symbols: &mut Vec<SymbolDefinition>,
     language: SymbolLanguage,
     kind: SymbolKind,
-    path: &Path,
+    path: &Arc<Path>,
     name: &str,
     span: SourceSpan,
 ) {
@@ -259,7 +260,7 @@ pub(crate) fn push_symbol_definition(
         language,
         kind,
         name: trimmed_name.to_owned(),
-        path: path.to_path_buf(),
+        path: Arc::clone(path),
         line: span.start_line,
         span,
     });

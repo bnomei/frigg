@@ -102,7 +102,8 @@ pub struct SymbolDefinition {
     pub language: SymbolLanguage,
     pub kind: SymbolKind,
     pub name: String,
-    pub path: PathBuf,
+    /// One allocation for all symbols of a file.
+    pub path: Arc<Path>,
     pub line: usize,
     pub span: SourceSpan,
 }

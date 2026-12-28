@@ -51,7 +51,7 @@ fn symbols_rust_php_extracts_rust_definition_metadata() -> FriggResult<()> {
         helper.stable_id.starts_with("sym-"),
         "expected stable symbol id prefix"
     );
-    assert_eq!(helper.path, PathBuf::from("fixtures/rust_symbols.rs"));
+    assert_eq!(*helper.path, *Path::new("fixtures/rust_symbols.rs"));
     assert_eq!(helper.line, helper.span.start_line);
 
     Ok(())
@@ -1085,7 +1085,7 @@ fn php_source_evidence_resolves_nested_callable_literal_edges() -> FriggResult<(
         .find(|symbol| {
             symbol.kind == SymbolKind::Method
                 && symbol.name == "handle"
-                && symbol.path == handler_path
+                && *symbol.path == *handler_path
         })
         .expect("expected handler method symbol");
     let listener_method = symbols
@@ -1093,7 +1093,7 @@ fn php_source_evidence_resolves_nested_callable_literal_edges() -> FriggResult<(
         .find(|symbol| {
             symbol.kind == SymbolKind::Method
                 && symbol.name == "handlers"
-                && symbol.path == listener_path
+                && *symbol.path == *listener_path
         })
         .expect("expected listener method symbol");
 
@@ -1305,12 +1305,12 @@ fn symbols_repository_relative_identity_is_root_independent_but_path_sensitive()
     let first_lib = first
         .symbols
         .iter()
-        .find(|symbol| symbol.path == first_root.join("src/lib.rs"))
+        .find(|symbol| *symbol.path == first_root.join("src/lib.rs"))
         .expect("first repository lib symbol");
     let first_other = first
         .symbols
         .iter()
-        .find(|symbol| symbol.path == first_root.join("src/other.rs"))
+        .find(|symbol| *symbol.path == first_root.join("src/other.rs"))
         .expect("first repository other symbol");
     let second_lib = second
         .symbols
@@ -1353,7 +1353,7 @@ fn symbols_rust_php_path_batch_reports_diagnostics_and_continues() -> FriggResul
 
     assert!(
         output.symbols.iter().any(|symbol| {
-            symbol.path == workspace_root.join("src/lib.rs")
+            *symbol.path == workspace_root.join("src/lib.rs")
                 && symbol.kind == SymbolKind::Function
                 && symbol.name == "helper"
         }),
@@ -1361,7 +1361,7 @@ fn symbols_rust_php_path_batch_reports_diagnostics_and_continues() -> FriggResul
     );
     assert!(
         output.symbols.iter().any(|symbol| {
-            symbol.path == workspace_root.join("src/known.php")
+            *symbol.path == workspace_root.join("src/known.php")
                 && symbol.kind == SymbolKind::Function
                 && symbol.name == "top_level"
         }),

@@ -1522,7 +1522,7 @@ mod tests {
             language: SymbolLanguage::Rust,
             kind: SymbolKind::Function,
             name: "f".to_owned(),
-            path: PathBuf::from("a.rs"),
+            path: Path::new("a.rs").into(),
             line: 1,
             span: SourceSpan {
                 start_byte: start,

@@ -246,7 +246,7 @@ pub(crate) fn assign_blood_containers(
             && let Some(name) = full_names[index].as_deref()
         {
             owners.entry(name).or_insert(index);
-            let in_file = (symbol.path.as_path(), name);
+            let in_file = (&*symbol.path, name);
             owners_in_file.entry(in_file).or_insert(index);
         }
     }
@@ -270,7 +270,7 @@ pub(crate) fn assign_blood_containers(
                 .map(|(owner, _)| owner);
             container_by_index[index] = owner
                 .and_then(|owner| {
-                    let in_file = owners_in_file.get(&(symbol.path.as_path(), owner));
+                    let in_file = owners_in_file.get(&(&*symbol.path, owner));
                     in_file.or_else(|| owners.get(owner)).copied()
                 })
                 .or(namespace_index);

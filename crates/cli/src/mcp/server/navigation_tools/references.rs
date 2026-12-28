@@ -98,8 +98,8 @@ impl FriggMcpServer {
             .cloned()
             .collect::<BTreeSet<_>>();
         let mut candidate_paths = BTreeSet::new();
-        if available_source_paths.contains(&target_symbol.path) {
-            candidate_paths.insert(target_symbol.path.clone());
+        if available_source_paths.contains(target_symbol.path.as_ref()) {
+            candidate_paths.insert(target_symbol.path.to_path_buf());
         }
 
         let probe_terms = Self::heuristic_reference_probe_terms(target_corpus, target_symbol);
@@ -1519,7 +1519,7 @@ mod tests {
             language: SymbolLanguage::Rust,
             kind: SymbolKind::Function,
             name: "Target".to_owned(),
-            path,
+            path: path.into(),
             line: 1,
             span: SourceSpan {
                 start_byte: 0,

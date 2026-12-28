@@ -12,7 +12,7 @@ pub struct HeuristicReferenceResolver<'a> {
     repository_id: &'a str,
     target_symbol: &'a SymbolDefinition,
     relation_hint_by_source: HashMap<String, (HeuristicReferenceConfidence, String)>,
-    symbols_by_path: HashMap<PathBuf, Vec<&'a SymbolDefinition>>,
+    symbols_by_path: HashMap<&'a Path, Vec<&'a SymbolDefinition>>,
     by_location: BTreeMap<(PathBuf, usize, usize), HeuristicReference>,
     blood_target: Option<BloodReferenceTarget<'a>>,
     goose_references: Option<GooseReferences<'a>>,
@@ -55,7 +55,7 @@ impl<'a> HeuristicReferenceResolver<'a> {
         let mut by_location = BTreeMap::new();
         for hint in relation_hints {
             let path = PathBuf::from(&hint.source_symbol.path);
-            if path == target_symbol.path && hint.source_symbol.line == target_symbol.line {
+            if path == *target_symbol.path && hint.source_symbol.line == target_symbol.line {
                 continue;
             }
             upsert_heuristic_reference(
@@ -77,10 +77,10 @@ impl<'a> HeuristicReferenceResolver<'a> {
             );
         }
 
-        let mut symbols_by_path: HashMap<PathBuf, Vec<&'a SymbolDefinition>> = HashMap::new();
+        let mut symbols_by_path: HashMap<&'a Path, Vec<&'a SymbolDefinition>> = HashMap::new();
         for symbol in symbols {
             symbols_by_path
-                .entry(symbol.path.clone())
+                .entry(&symbol.path)
                 .or_default()
                 .push(symbol);
         }
@@ -169,9 +169,7 @@ impl<'a> HeuristicReferenceResolver<'a> {
                 {
                     return;
                 }
-                if path == self.target_symbol.path.as_path()
-                    && line_number == self.target_symbol.line
-                {
+                if *path == *self.target_symbol.path && line_number == self.target_symbol.line {
                     continue;
                 }
                 if let Some(target) = &self.blood_target {

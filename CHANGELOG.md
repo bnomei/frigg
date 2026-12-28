@@ -48,6 +48,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   one PHP and Blade graph per repository, matched lines are copied only for the rows that are
   returned, file-open events stay out of the watch queue, and on Linux with glibc freed memory goes
   back to the system, also during `frigg index`.
+- The symbols that `frigg serve` keeps for `search_symbol` and navigation take about half the memory:
+  118 instead of 264 MB for Symfony, 69 instead of 125 MB for VS Code. The first such call on a new
+  server takes a fifth to a third less time.
 - Upgraded `rmcp`, the MCP library, from 2.2.0 to 3.17.0. The old version kept about 4 KB per
   request until the session ended. The upgrade changes no tool name, description, input schema or
   tool answer. Clients can notice this:
