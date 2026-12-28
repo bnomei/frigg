@@ -26,7 +26,7 @@ impl FriggMcpServer {
     pub(super) fn clone_for_new_session(&self) -> Self {
         Self {
             config: Arc::clone(&self.config),
-            tool_router: self.tool_router.clone(),
+            tool_router: Arc::clone(&self.tool_router),
             tool_surface_profile: self.tool_surface_profile,
             runtime_state: self.runtime_state.clone(),
             session_state: FriggMcpSessionState::new(

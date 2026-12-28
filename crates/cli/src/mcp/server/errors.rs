@@ -23,7 +23,7 @@ pub(super) struct FriggErrorTranslation {
 
 impl FriggMcpServer {
     pub(super) fn filtered_tool_router(profile: ToolSurfaceProfile) -> ToolRouter<Self> {
-        let mut router = Self::tool_router();
+        let mut router = Self::all_tools();
         let allowed_tools = manifest_for_tool_surface_profile(profile)
             .tool_names
             .into_iter()

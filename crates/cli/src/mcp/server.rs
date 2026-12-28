@@ -370,7 +370,8 @@ type PendingPreciseDirtyPathMap = Arc<RwLock<BTreeMap<String, PendingPreciseDirt
 #[derive(Clone)]
 pub struct FriggMcpServer {
     config: Arc<FriggConfig>,
-    tool_router: ToolRouter<Self>,
+    /// Built when a client first needs it, because commands such as `index` have no client.
+    tool_router: Arc<OnceLock<ToolRouter<Self>>>,
     tool_surface_profile: ToolSurfaceProfile,
     runtime_state: FriggMcpRuntimeState,
     session_state: FriggMcpSessionState,
@@ -588,10 +589,7 @@ impl FriggMcpServer {
         let session_result_handle_caches = Arc::new(RwLock::new(Vec::new()));
         Self {
             config: Arc::new(config),
-            tool_router: Self::with_optional_playbook_tools(
-                Self::filtered_tool_router(tool_surface_profile),
-                tool_surface_profile,
-            ),
+            tool_router: Arc::default(),
             tool_surface_profile,
             runtime_state: FriggMcpRuntimeState {
                 runtime_profile,
@@ -659,7 +657,7 @@ impl FriggMcpServer {
 
     /// Tool names currently registered on this process's MCP tool router (profile-filtered).
     pub fn runtime_registered_tool_names(&self) -> Vec<String> {
-        self.tool_router
+        self.tool_router()
             .list_all()
             .into_iter()
             .map(|tool| tool.name.into_owned())
@@ -1073,7 +1071,7 @@ impl FriggMcpServer {
     }
 }
 
-#[tool_router(router = tool_router)]
+#[tool_router(router = all_tools)]
 impl FriggMcpServer {
     /// Session adoption + workspace freshness gate: compact status, optional path/`repository_id`
     /// adopt, and auto-adopt when detached. Prefer this before repo-aware tools in multi-root work.
@@ -2322,6 +2320,16 @@ impl FriggMcpServer {
 }
 
 impl FriggMcpServer {
+    /// The tools of this server's profile. All sessions of a process share them.
+    fn tool_router(&self) -> &ToolRouter<Self> {
+        self.tool_router.get_or_init(|| {
+            Self::with_optional_playbook_tools(
+                Self::filtered_tool_router(self.tool_surface_profile),
+                self.tool_surface_profile,
+            )
+        })
+    }
+
     fn with_optional_playbook_tools(
         router: ToolRouter<Self>,
         profile: ToolSurfaceProfile,
@@ -2411,7 +2419,7 @@ fn require_session(
     }
 }
 
-#[tool_handler(router = self.tool_router)]
+#[tool_handler(router = self.tool_router())]
 impl ServerHandler for FriggMcpServer {
     fn get_info(&self) -> ServerConfig {
         let tool_surface_profile = self.tool_surface_profile.as_str();
@@ -2470,7 +2478,7 @@ impl ServerHandler for FriggMcpServer {
         require_session(&context)?;
         reject_cursor(request.as_ref())?;
         Ok(rmcp::model::ListToolsResult::with_all_items(
-            self.tool_router.list_all(),
+            self.tool_router().list_all(),
         ))
     }
 
@@ -2480,7 +2488,7 @@ impl ServerHandler for FriggMcpServer {
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
         require_session(&context)?;
-        self.tool_router
+        self.tool_router()
             .call(ToolCallContext::new(self, request, context))
             .await
     }

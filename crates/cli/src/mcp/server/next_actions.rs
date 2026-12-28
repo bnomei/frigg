@@ -25,7 +25,7 @@ impl FriggMcpServer {
         &self,
         actions: impl IntoIterator<Item = NextAction>,
     ) -> Vec<NextAction> {
-        validate_next_actions_for_router(&self.tool_router, actions)
+        validate_next_actions_for_router(self.tool_router(), actions)
     }
 
     /// Finalize a recovery payload after its producer has assembled canonical actions.
