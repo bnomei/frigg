@@ -1,0 +1,104 @@
+//! What a caller sees of a tree.
+#![allow(clippy::unwrap_used)]
+
+mod json;
+
+use frigg_syntax::{Node, Parser, Point, Tree};
+use frigg_syntax_tables::LanguageFn;
+
+const SOURCE: &str = "[\n  {\"é\": 1}, // one\n  null]";
+
+fn kinds<'a>(nodes: impl Iterator<Item = Node<'a>>) -> Vec<&'static str> {
+    nodes.map(|node| node.kind()).collect()
+}
+
+fn find<'a>(tree: &'a Tree, kind: &str) -> Node<'a> {
+    let mut nodes = tree.root_node().descendants();
+    nodes.find(|node| node.kind() == kind).unwrap()
+}
+
+#[test]
+fn nodes_know_their_relatives() {
+    let tree = json::parse(SOURCE);
+    let array = tree.root_node().children().next().unwrap();
+    let children: Vec<_> = array.children().collect();
+    assert_eq!(
+        kinds(array.children()),
+        ["[", "object", ",", "comment", "null", "]"]
+    );
+    assert_eq!(kinds(array.named_children()), ["object", "comment", "null"]);
+    assert!(children.iter().all(|child| child.parent() == Some(array)));
+    assert!(children[3].is_extra() && children[3].is_named());
+    assert_eq!(tree.root_node().parent(), None);
+    assert_eq!(kinds(children[1].descendants()).len(), 10);
+    assert_eq!(kinds(children[5].descendants()), ["]"]);
+}
+
+#[test]
+fn fields_name_children_through_hidden_nodes() {
+    let tree = json::parse(SOURCE);
+    let pair = find(&tree, "pair");
+    assert_eq!(pair.child_by_field_name("key").unwrap().kind(), "string");
+    // The value is below the hidden `_value`.
+    let value = pair.child_by_field_name("value").unwrap();
+    assert_eq!(
+        (value.kind(), value.field_name()),
+        ("number", Some("value"))
+    );
+    assert_eq!(pair.child_by_field_name("keys"), None);
+    assert_eq!(kinds(pair.children_by_field_name("value")), ["number"]);
+}
+
+/// The places where [`Node::child_by_field_name`] finds something else than the field names of the
+/// children say.
+#[test]
+fn a_field_leads_to_the_node_of_c() {
+    let field = |language: LanguageFn, source: &str, kind: &str, field: &str| {
+        let tree = Parser::new(language.into()).parse(source).unwrap();
+        let node = find(&tree, kind);
+        let found = node.child_by_field_name(field);
+        let named = node.children().find(|c| c.field_name() == Some(field));
+        [found, named].map(|node| node.map(|node| source[node.byte_range()].to_owned()))
+    };
+    let some = |text: &str| Some(text.to_owned());
+    let lua = frigg_grammar_lua::LANGUAGE;
+    // The list of names is a hidden rule with an alias.
+    assert_eq!(
+        field(lua, "a, b = 1, 2", "assignment_statement", "name"),
+        [some("a"), None]
+    );
+    // The declaration is below a supertype, and the grammar lists no fields for those.
+    assert_eq!(
+        field(lua, "local a = 1", "chunk", "local_declaration"),
+        [None, some("local a = 1")]
+    );
+    // An error has fields only for a walk.
+    let java = frigg_grammar_java::LANGUAGE;
+    assert_eq!(
+        field(java, "class A { int a( }", "ERROR", "type"),
+        [None, None]
+    );
+}
+
+#[test]
+fn positions_count_bytes() {
+    let tree = json::parse(SOURCE);
+    let value = find(&tree, "number");
+    assert_eq!(value.utf8_text(SOURCE.as_bytes()), Ok("1"));
+    assert_eq!(value.start_position(), Point::new(1, 9));
+    assert_eq!(tree.root_node().end_position(), Point::new(2, 7));
+    // The root of a file covers the blank space at its end, but not at its start.
+    let tree = json::parse("\n 1 \n");
+    assert_eq!(tree.root_node().byte_range(), 2..5);
+}
+
+#[test]
+fn a_parser_forgets_the_last_file() {
+    let mut parser = Parser::new(json::language());
+    let long = format!("[{}]", "[1, {\"a\": 2}, x], ".repeat(500));
+    let first = parser.parse(&long).unwrap();
+    let second = parser.parse("[1]").unwrap();
+    assert!(first.root_node().has_error() && !second.root_node().has_error());
+    assert_eq!(second.root_node().descendants().len(), 5);
+    assert_eq!(first.root_node().end_byte(), long.len());
+}

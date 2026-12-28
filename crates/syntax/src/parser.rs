@@ -1,0 +1,1180 @@
+//! The parser (`parser.c`): a table-driven LR parser that follows several versions of the stack
+//! where the grammar is ambiguous or the file has errors.
+
+use std::cmp::Ordering;
+
+use frigg_syntax_tables::{
+    BUILTIN_SYM_END, BUILTIN_SYM_ERROR, ExternalScanner, LanguageTables, Lexer, ParseAction,
+    SERIALIZATION_BUFFER_SIZE, StateId, Symbol, skip_byte_order_mark,
+};
+
+use crate::arena::{
+    Arena, EXTERNAL, EXTRA, KEYWORD, MISSING, NAMED, NEW_STATE, NodeId, Parent, Totals, VISIBLE,
+};
+use crate::language::{
+    BUILTIN_SYM_ERROR_REPEAT, ERROR_COST_PER_SKIPPED_CHAR, ERROR_COST_PER_SKIPPED_LINE,
+    ERROR_COST_PER_SKIPPED_TREE, ERROR_STATE, Language, Productions, TableEntry, alias_sequence,
+    has_actions, has_reduce_action, is_reserved_word, lex_mode, next_state, symbol_flags,
+    table_entry,
+};
+use crate::lines::Lines;
+use crate::stack::{Slice, Stack};
+use crate::tree::{Builder, Tree};
+
+const START_STATE: StateId = 1;
+const MAX_VERSION_COUNT: usize = 6;
+const MAX_VERSION_COUNT_OVERFLOW: usize = 4;
+const MAX_SUMMARY_DEPTH: u32 = 16;
+const MAX_COST_DIFFERENCE: u32 = 18 * ERROR_COST_PER_SKIPPED_TREE;
+
+/// The lex state of a parse state that must reduce without a lookahead, at the end of an extra that
+/// is not a token.
+const NO_LOOKAHEAD: u16 = u16::MAX;
+
+/// A longer file has no tree. Offsets and node numbers have 32 bits, and a node needs up to eight
+/// words.
+const MAX_SOURCE_LENGTH: usize = 256 << 20;
+
+/// The memory that a parser keeps for the next file, for each of its two large arrays.
+const KEPT_BYTES: usize = 2 << 20;
+
+/// Parses files of one grammar.
+pub struct Parser {
+    language: Language,
+    productions: Productions,
+    arena: Arena,
+    stack: Stack,
+    builder: Builder,
+    scratch: Scratch,
+}
+
+struct Scratch {
+    extras: Vec<NodeId>,
+    other_extras: Vec<NodeId>,
+    reductions: Vec<Reduction>,
+    /// The state that the external scanner writes after a token.
+    serialized: [u8; SERIALIZATION_BUFFER_SIZE],
+}
+
+/// A reduce action without its place in the table.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Reduction {
+    symbol: Symbol,
+    count: u32,
+    dynamic_precedence: i32,
+    production: u16,
+}
+
+/// The token that the lexer returned last. Another version of the stack can use it too.
+#[derive(Clone, Copy)]
+struct CachedToken {
+    token: NodeId,
+    position: u32,
+    /// The state of the external scanner before the token.
+    scanner_state: u32,
+    /// The parse state that the lexer read it for.
+    parse_state: StateId,
+}
+
+#[derive(Clone, Copy)]
+struct ErrorStatus {
+    cost: u32,
+    node_count: u32,
+    dynamic_precedence: i32,
+    is_in_error: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Comparison {
+    TakeLeft,
+    PreferLeft,
+    None,
+    PreferRight,
+    TakeRight,
+}
+
+/// The parse of one file.
+struct Parse<'a> {
+    language: &'static LanguageTables,
+    productions: &'a Productions,
+    source: &'a [u8],
+    lines: Lines<'a>,
+    /// For the external scanner. The grammar's own lexer needs no state.
+    lexer: Lexer<'a>,
+    scanner: Option<Box<dyn ExternalScanner>>,
+    arena: &'a mut Arena,
+    stack: &'a mut Stack,
+    scratch: &'a mut Scratch,
+    cached: CachedToken,
+    finished: Option<NodeId>,
+    accept_count: usize,
+}
+
+impl Parser {
+    #[must_use]
+    pub fn new(language: Language) -> Self {
+        Self {
+            language,
+            productions: Productions::new(language.tables),
+            arena: Arena::new(),
+            stack: Stack::new(),
+            builder: Builder::new(language.tables),
+            scratch: Scratch {
+                extras: Vec::new(),
+                other_extras: Vec::new(),
+                reductions: Vec::new(),
+                serialized: [0; SERIALIZATION_BUFFER_SIZE],
+            },
+        }
+    }
+
+    #[must_use]
+    pub fn language(&self) -> Language {
+        self.language
+    }
+
+    /// Parses a file. Text that the grammar does not allow becomes `ERROR` nodes. Returns `None` for
+    /// a file of more than 256 MiB.
+    #[must_use]
+    pub fn parse(&mut self, source: impl AsRef<[u8]>) -> Option<Tree> {
+        self.parse_bytes(source.as_ref())
+    }
+
+    fn parse_bytes(&mut self, source: &[u8]) -> Option<Tree> {
+        if source.len() > MAX_SOURCE_LENGTH {
+            return None;
+        }
+        let tables = self.language.tables;
+        let mut parse = Parse {
+            language: tables,
+            productions: &self.productions,
+            source,
+            lines: Lines::new(source),
+            lexer: Lexer::new(source),
+            scanner: tables.external_scanner.as_ref().map(|s| (s.create)()),
+            arena: &mut self.arena,
+            stack: &mut self.stack,
+            scratch: &mut self.scratch,
+            cached: CachedToken {
+                token: NodeId::NONE,
+                position: 0,
+                scanner_state: 0,
+                parse_state: 0,
+            },
+            finished: None,
+            accept_count: 0,
+        };
+        let root = parse.run();
+        let lines = parse.lines.finish();
+        let tree = self
+            .builder
+            .build(self.language, &self.productions, &self.arena, root, lines);
+        self.arena.clear(KEPT_BYTES);
+        self.stack.clear(KEPT_BYTES);
+        Some(tree)
+    }
+}
+
+impl Parse<'_> {
+    fn run(&mut self) -> NodeId {
+        let mut last_position = 0;
+        loop {
+            let mut version = 0;
+            while version < self.stack.version_count() {
+                while self.stack.is_active(version) {
+                    self.advance(version);
+                    let position = self.stack.position(version);
+                    if position > last_position || (version > 0 && position == last_position) {
+                        last_position = position;
+                        break;
+                    }
+                }
+                version += 1;
+            }
+            let min_error_cost = self.condense_stack();
+            if let Some(finished) = self.finished
+                && self.arena.error_cost(finished) < min_error_cost
+            {
+                self.stack.remove_all_versions();
+                return finished;
+            }
+            if version == 0 {
+                return self.finished.expect("each version ends in a tree");
+            }
+        }
+    }
+
+    // ---- Versions
+
+    fn version_status(&mut self, version: usize) -> ErrorStatus {
+        let is_paused = self.stack.is_paused(version);
+        let mut cost = self.stack.error_cost(version);
+        if is_paused {
+            cost += ERROR_COST_PER_SKIPPED_TREE;
+        }
+        ErrorStatus {
+            cost,
+            node_count: self.stack.node_count_since_error(version),
+            dynamic_precedence: self.stack.dynamic_precedence(version),
+            is_in_error: is_paused || self.stack.state(version) == ERROR_STATE,
+        }
+    }
+
+    /// Whether another version makes it pointless to go on with one that has these costs.
+    fn better_version_exists(&mut self, version: usize, is_in_error: bool, cost: u32) -> bool {
+        if let Some(finished) = self.finished
+            && self.arena.error_cost(finished) <= cost
+        {
+            return true;
+        }
+        let position = self.stack.position(version);
+        let status = ErrorStatus {
+            cost,
+            is_in_error,
+            dynamic_precedence: self.stack.dynamic_precedence(version),
+            node_count: self.stack.node_count_since_error(version),
+        };
+        (0..self.stack.version_count()).any(|other| {
+            if other == version
+                || !self.stack.is_active(other)
+                || self.stack.position(other) < position
+            {
+                return false;
+            }
+            match compare(status, self.version_status(other)) {
+                Comparison::TakeRight => true,
+                Comparison::PreferRight => self.stack.can_merge(self.arena, other, version),
+                _ => false,
+            }
+        })
+    }
+
+    /// Sorts the versions, merges and removes some, and starts the recovery of a version that has no
+    /// valid lookahead. Returns the lowest cost of a version that is not in an error.
+    fn condense_stack(&mut self) -> u32 {
+        let mut min_error_cost = u32::MAX;
+        let mut i = 0;
+        while i < self.stack.version_count() {
+            if self.stack.is_halted(i) {
+                self.stack.remove_version(i);
+                continue;
+            }
+            let status = self.version_status(i);
+            if !status.is_in_error && status.cost < min_error_cost {
+                min_error_cost = status.cost;
+            }
+            // `i` can become smaller here, down to -1 in C.
+            let mut j = 0;
+            let mut end = i;
+            while j < end {
+                let other = self.version_status(j);
+                match compare(other, status) {
+                    Comparison::TakeLeft => {
+                        self.stack.remove_version(end);
+                        i -= 1;
+                        break;
+                    }
+                    Comparison::PreferLeft | Comparison::None => {
+                        if self.stack.merge(self.arena, j, end) {
+                            i -= 1;
+                            break;
+                        }
+                    }
+                    Comparison::PreferRight => {
+                        if self.stack.merge(self.arena, j, end) {
+                            i -= 1;
+                            break;
+                        }
+                        self.stack.swap_versions(end, j);
+                    }
+                    Comparison::TakeRight => {
+                        self.stack.remove_version(j);
+                        i -= 1;
+                        end -= 1;
+                        continue;
+                    }
+                }
+                j += 1;
+            }
+            i += 1;
+        }
+        while self.stack.version_count() > MAX_VERSION_COUNT {
+            self.stack.remove_version(MAX_VERSION_COUNT);
+        }
+
+        let mut has_unpaused_version = false;
+        let mut count = self.stack.version_count();
+        let mut i = 0;
+        while i < count {
+            if !self.stack.is_paused(i) {
+                has_unpaused_version = true;
+            } else if !has_unpaused_version && self.accept_count < MAX_VERSION_COUNT {
+                min_error_cost = self.stack.error_cost(i);
+                let lookahead = self.stack.resume(i);
+                self.handle_error(i, lookahead);
+                has_unpaused_version = true;
+            } else {
+                self.stack.remove_version(i);
+                count -= 1;
+                continue;
+            }
+            i += 1;
+        }
+        min_error_cost
+    }
+
+    // ---- Tokens
+
+    /// The last token, if the lexer would return it here too.
+    fn cached_token(&self, version: usize, state: StateId) -> Option<(NodeId, TableEntry)> {
+        let CachedToken {
+            token,
+            position,
+            scanner_state,
+            parse_state,
+        } = self.cached;
+        if token.is_none()
+            || position != self.stack.position(version)
+            || !self
+                .arena
+                .scanner_states
+                .equal(scanner_state, self.stack.scanner_state(version))
+        {
+            return None;
+        }
+        let symbol = self.arena.symbol(token);
+        let entry = table_entry(self.language, state, symbol);
+        let mode = lex_mode(self.language, state);
+        if mode.lex_state == NO_LOOKAHEAD {
+            return None;
+        }
+        // A state with the same lexer finds the same token. The word token is an exception, because
+        // the valid keywords depend on the state.
+        let is_same = !entry.actions.is_empty()
+            && lex_mode(self.language, parse_state) == mode
+            && (symbol != self.language.keyword_capture_token
+                || (self.arena.flags(token) & KEYWORD == 0 && parse_state == state));
+        let is_empty = self.arena.start(token) == self.arena.end(token);
+        let is_reusable = (!is_empty || symbol == BUILTIN_SYM_END)
+            && mode.external_lex_state == 0
+            && entry.is_reusable;
+        (is_same || is_reusable).then_some((token, entry))
+    }
+
+    /// Reads the token after `version`. Returns [`NodeId::NONE`] if the state allows no lookahead.
+    fn lex(&mut self, version: usize, state: StateId) -> NodeId {
+        let mode = lex_mode(self.language, state);
+        if mode.lex_state == NO_LOOKAHEAD {
+            return NodeId::NONE;
+        }
+        let position = self.stack.position(version);
+        if mode.external_lex_state != 0
+            && let Some(token) = self.scan(
+                version,
+                state,
+                position,
+                mode.external_lex_state,
+                state == ERROR_STATE,
+            )
+        {
+            return token;
+        }
+        let start = match position {
+            0 => skip_byte_order_mark(self.source),
+            position => position as usize,
+        };
+        let found = self.language.lexer.run(self.source, start, mode.lex_state);
+        if found.is_token() {
+            self.finish_token(found.symbol, state, (found.start, found.end))
+        } else {
+            self.lex_in_error_mode(version, state, position)
+        }
+    }
+
+    /// Creates a token that the grammar's lexer found. A word can be a keyword.
+    #[inline]
+    fn finish_token(
+        &mut self,
+        mut symbol: Symbol,
+        state: StateId,
+        (start, end): (usize, usize),
+    ) -> NodeId {
+        let mut flags = 0;
+        if symbol == self.language.keyword_capture_token
+            && symbol != 0
+            && let Some(keywords) = &self.language.keyword_lexer
+        {
+            let keyword = keywords.run(self.source, start, 0);
+            if keyword.is_token() {
+                flags = KEYWORD;
+                if keyword.end == end
+                    && (has_actions(self.language, state, keyword.symbol)
+                        || is_reserved_word(self.language, state, keyword.symbol))
+                {
+                    symbol = keyword.symbol;
+                }
+            }
+        }
+        flags |= token_flags(self.language, symbol);
+        self.arena
+            .push_token(symbol, flags, (start as u32, end as u32), 0)
+    }
+
+    /// Runs the external scanner at `position`.
+    fn scan(
+        &mut self,
+        version: usize,
+        state: StateId,
+        position: u32,
+        external_state: u16,
+        is_error: bool,
+    ) -> Option<NodeId> {
+        let scanner = self.scanner.as_mut()?;
+        let tables = self.language.external_scanner.as_ref()?;
+        let count = self.language.external_token_count as usize;
+        let valid = &tables.states[usize::from(external_state) * count..][..count];
+        let before = self.stack.scanner_state(version);
+        self.lexer.reset(position as usize);
+        self.lexer.start();
+        scanner.deserialize(self.arena.scanner_states.get(before));
+        if !scanner.scan(&mut self.lexer, valid) {
+            return None;
+        }
+        let length = scanner.serialize(&mut self.scratch.serialized);
+        let bytes = &self.scratch.serialized[..length];
+        let is_new_state = self.arena.scanner_states.get(before) != bytes;
+        let (start, end) = self.lexer.finish();
+        let symbol = tables.symbol_map[usize::from(self.lexer.result_symbol())];
+        // An empty token that changes nothing can come again and again. So it does not count while
+        // the parser recovers from an error, where it accepts all tokens, or if it is an extra.
+        if end <= position as usize
+            && !is_new_state
+            && (is_error
+                || !self.stack.has_advanced_since_error(self.arena, version)
+                || next_state(self.language, state, symbol) == state)
+        {
+            return None;
+        }
+        let after = if is_new_state {
+            self.arena.scanner_states.add(bytes)
+        } else {
+            before
+        };
+        let mut flags = token_flags(self.language, symbol) | EXTERNAL;
+        if is_new_state {
+            flags |= NEW_STATE;
+        }
+        let span = (start as u32, end as u32);
+        Some(self.arena.push_token(symbol, flags, span, after))
+    }
+
+    /// Looks for any token of the grammar, and skips the characters that start none. The skipped
+    /// characters become an error token.
+    #[cold]
+    fn lex_in_error_mode(&mut self, version: usize, state: StateId, start: u32) -> NodeId {
+        let mode = lex_mode(self.language, ERROR_STATE);
+        let mut skipped: Option<(u32, u32)> = None;
+        let mut position = start;
+        loop {
+            if mode.external_lex_state != 0
+                && let Some(token) =
+                    self.scan(version, state, position, mode.external_lex_state, true)
+            {
+                return skipped.map_or(token, |span| self.push_error_token(span));
+            }
+            let from = match position {
+                0 => skip_byte_order_mark(self.source),
+                position => position as usize,
+            };
+            let found = self.language.lexer.run(self.source, from, mode.lex_state);
+            if found.is_token() {
+                return match skipped {
+                    Some(span) => self.push_error_token(span),
+                    None => self.finish_token(found.symbol, state, (found.start, found.end)),
+                };
+            }
+            let (_, end) = skipped.get_or_insert((found.start as u32, found.start as u32));
+            position = found.position as u32;
+            if position == *end {
+                if position as usize >= self.source.len() {
+                    let span = skipped.unwrap_or_default();
+                    return self.push_error_token(span);
+                }
+                self.lexer.reset(position as usize);
+                self.lexer.advance(false);
+                position = self.lexer.position() as u32;
+            }
+            *end = position;
+        }
+    }
+
+    fn push_error_token(&mut self, span: (u32, u32)) -> NodeId {
+        self.arena
+            .push_token(BUILTIN_SYM_ERROR, VISIBLE | NAMED, span, 0)
+    }
+    // ---- Actions
+
+    /// Processes one token in `version`: all reductions before it, and then the token.
+    fn advance(&mut self, version: usize) {
+        let mut state = self.stack.state(version);
+        let (mut lookahead, mut entry) = match self.cached_token(version, state) {
+            Some(cached) => cached,
+            None => self.read_token(version, state),
+        };
+        loop {
+            // An ambiguous state has several actions. Each reduction creates a version of the
+            // stack, and a shift changes this version and ends the loop.
+            let mut did_reduce = false;
+            let mut last_reduction = None;
+            for action in entry.actions.iter() {
+                match action {
+                    ParseAction::Shift {
+                        repetition: true, ..
+                    } => {}
+                    ParseAction::Shift {
+                        state: next, extra, ..
+                    } => {
+                        let next = if extra { state } else { next };
+                        self.shift(version, lookahead, next, extra);
+                        return;
+                    }
+                    ParseAction::Reduce {
+                        symbol,
+                        child_count,
+                        dynamic_precedence,
+                        production_id,
+                    } => {
+                        let reduction = Reduction {
+                            symbol,
+                            count: u32::from(child_count),
+                            dynamic_precedence: i32::from(dynamic_precedence),
+                            production: production_id,
+                        };
+                        let ends_extra = lookahead.is_none();
+                        did_reduce = true;
+                        if entry.actions.len() == 1
+                            && self.reduce_only_version(reduction, ends_extra)
+                        {
+                            last_reduction = Some(version);
+                        } else {
+                            last_reduction = self
+                                .reduce(version, reduction, ends_extra)
+                                .or(last_reduction);
+                        }
+                    }
+                    ParseAction::Accept => {
+                        self.accept(version, lookahead);
+                        return;
+                    }
+                    ParseAction::Recover => {
+                        self.recover(version, lookahead);
+                        return;
+                    }
+                }
+            }
+            if let Some(reduction) = last_reduction {
+                if reduction != version {
+                    self.stack.renumber_version(reduction, version);
+                    self.stack.compact();
+                }
+                state = self.stack.state(version);
+                if lookahead.is_none() {
+                    // An extra ended here. The state below it can have a lookahead.
+                    (lookahead, entry) = self.read_token(version, state);
+                } else {
+                    entry = table_entry(self.language, state, self.arena.symbol(lookahead));
+                }
+                continue;
+            }
+            if did_reduce {
+                // The new version merged into another one.
+                self.stack.halt(version);
+                return;
+            }
+            // A keyword that is not valid here can be a plain word.
+            let symbol = self.arena.symbol(lookahead);
+            let word = self.language.keyword_capture_token;
+            if self.arena.flags(lookahead) & KEYWORD != 0
+                && symbol != word
+                && !is_reserved_word(self.language, state, symbol)
+            {
+                entry = table_entry(self.language, state, word);
+                if !entry.actions.is_empty() {
+                    let kept = self.arena.flags(lookahead) & !(VISIBLE | NAMED);
+                    let flags = kept | symbol_flags(self.language, word);
+                    lookahead = self.arena.copy_token(lookahead, word, flags);
+                    continue;
+                }
+            }
+            if state == ERROR_STATE {
+                self.recover(version, lookahead);
+            } else {
+                // Other versions may do better, so the recovery waits for them.
+                self.stack.pause(version, lookahead);
+            }
+            return;
+        }
+    }
+
+    /// Reads a token and finds its actions. Without a lookahead, the actions are those for the end
+    /// of the file.
+    #[inline]
+    fn read_token(&mut self, version: usize, state: StateId) -> (NodeId, TableEntry) {
+        let token = self.lex(version, state);
+        let mut symbol = BUILTIN_SYM_END;
+        if !token.is_none() {
+            symbol = self.arena.symbol(token);
+            self.cached = CachedToken {
+                token,
+                position: self.stack.position(version),
+                scanner_state: self.stack.scanner_state(version),
+                parse_state: state,
+            };
+        }
+        (token, table_entry(self.language, state, symbol))
+    }
+
+    #[inline]
+    fn shift(&mut self, version: usize, token: NodeId, state: StateId, is_extra: bool) {
+        let mut token = token;
+        let flags = self.arena.flags(token);
+        if is_extra != (flags & EXTRA != 0) {
+            token = self
+                .arena
+                .copy_token(token, self.arena.symbol(token), flags ^ EXTRA);
+        }
+        self.stack.push(self.arena, version, token, state);
+        if flags & EXTERNAL != 0 {
+            let after = self.arena.scanner_state(token);
+            self.stack.set_scanner_state(version, after);
+        }
+    }
+
+    /// Reduces the only version in place. Returns `false`, without a change, if there are several
+    /// versions or if the version is not a simple list at its end.
+    #[inline]
+    fn reduce_only_version(&mut self, reduction: Reduction, ends_extra: bool) -> bool {
+        let Some(run) = self.stack.run(reduction.count) else {
+            return false;
+        };
+        let (base, last) = (*self.stack.node(run.base), *self.stack.node(run.last));
+        let trees = self.stack.nodes(run.base + 1..=run.last);
+        // Each stack node has the totals of all trees below it. An alias can make a hidden child
+        // visible, which they do not count.
+        let mut totals = last.totals.minus(base.totals);
+        if self.productions.has_aliases(reduction.production) {
+            let aliases = alias_sequence(self.language, reduction.production);
+            let children = trees.iter().filter(|node| !node.is_extra).zip(aliases);
+            totals.node_count += children
+                .filter(|(node, alias)| **alias != 0 && self.arena.flags(node.tree) & VISIBLE == 0)
+                .count() as u32;
+        }
+        totals.dynamic_precedence += reduction.dynamic_precedence;
+        let state = next_state(self.language, base.state, reduction.symbol);
+        let mut flags = symbol_flags(self.language, reduction.symbol);
+        if ends_extra && state == base.state {
+            flags |= EXTRA;
+        }
+        let start = match trees {
+            [] => base.position,
+            [first, ..] => self.arena.start(first.tree),
+        };
+        let parent = Parent {
+            symbol: reduction.symbol,
+            flags,
+            production: reduction.production,
+            start,
+            end: last.position,
+            totals,
+        };
+        let parent = self
+            .arena
+            .push_parent(parent, trees.iter().map(|node| node.tree));
+        self.scratch.extras.clear();
+        if run.last != run.top {
+            let extras = self.stack.nodes(run.last + 1..=run.top);
+            self.scratch
+                .extras
+                .extend(extras.iter().map(|node| node.tree));
+        }
+        self.stack.truncate(run.base);
+        self.stack.push(self.arena, 0, parent, state);
+        for &extra in &self.scratch.extras {
+            self.stack.push(self.arena, 0, extra, state);
+        }
+        true
+    }
+
+    /// Reduces `version` into new versions, one for each stack node below the reduced trees. Returns
+    /// the first one, if none merged into an existing version.
+    fn reduce(&mut self, version: usize, reduction: Reduction, ends_extra: bool) -> Option<usize> {
+        let initial_count = self.stack.version_count();
+        let mut slices = self
+            .stack
+            .pop_count(self.arena, version, reduction.count)
+            .into_iter()
+            .peekable();
+        let halted = self.stack.halted_version_count();
+        let mut removed = 0;
+        while let Some(slice) = slices.next() {
+            let new_version = slice.version - removed;
+            if new_version > MAX_VERSION_COUNT + MAX_VERSION_COUNT_OVERFLOW + halted {
+                self.stack.remove_version(new_version);
+                removed += 1;
+                while slices
+                    .next_if(|next| next.version == slice.version)
+                    .is_some()
+                {}
+                continue;
+            }
+            let mut children = slice.trees;
+            self.take_trailing_extras(&mut children, false);
+            let mut totals = self.summarize(reduction.symbol, reduction.production, &children);
+            // Several paths can lead to the same node. The best one makes the parent.
+            while let Some(next) = slices.next_if(|next| next.version == slice.version) {
+                let mut others = next.trees;
+                self.take_trailing_extras(&mut others, true);
+                let other_totals = self.summarize(reduction.symbol, 0, &others);
+                if select_right(totals, other_totals, || {
+                    self.arena.compare(&children, &others)
+                }) {
+                    std::mem::swap(&mut children, &mut others);
+                    std::mem::swap(&mut self.scratch.extras, &mut self.scratch.other_extras);
+                    totals = self.summarize(reduction.symbol, reduction.production, &children);
+                }
+                self.stack.recycle(others);
+            }
+            totals.dynamic_precedence += reduction.dynamic_precedence;
+            let below = self.stack.state(new_version);
+            let state = next_state(self.language, below, reduction.symbol);
+            let mut flags = symbol_flags(self.language, reduction.symbol);
+            if ends_extra && state == below {
+                flags |= EXTRA;
+            }
+            let position = self.stack.position(new_version);
+            let parent = self.push_node(
+                (reduction.symbol, flags, reduction.production),
+                totals,
+                &children,
+                position,
+            );
+            self.stack.recycle(children);
+            self.stack.push(self.arena, new_version, parent, state);
+            for &extra in &self.scratch.extras {
+                self.stack.push(self.arena, new_version, extra, state);
+            }
+            for other in 0..new_version {
+                if other != version && self.stack.merge(self.arena, other, new_version) {
+                    removed += 1;
+                    break;
+                }
+            }
+        }
+        (self.stack.version_count() > initial_count).then_some(initial_count)
+    }
+
+    /// Moves the extras at the end of `trees` to the scratch arrays.
+    fn take_trailing_extras(&mut self, trees: &mut Vec<NodeId>, into_other: bool) {
+        let extras = if into_other {
+            &mut self.scratch.other_extras
+        } else {
+            &mut self.scratch.extras
+        };
+        let is_extra = |tree: &&NodeId| self.arena.is_extra(**tree);
+        let count = trees.iter().rev().take_while(is_extra).count();
+        extras.clear();
+        extras.extend(trees.drain(trees.len() - count..));
+    }
+
+    fn summarize(&mut self, symbol: Symbol, production: u16, children: &[NodeId]) -> Totals {
+        self.arena
+            .summarize(self.language, &mut self.lines, symbol, production, children)
+    }
+
+    fn push_node(
+        &mut self,
+        (symbol, flags, production): (Symbol, u16, u16),
+        totals: Totals,
+        children: &[NodeId],
+        position: u32,
+    ) -> NodeId {
+        let (start, end) = self.arena.span(children, position);
+        let parent = Parent {
+            symbol,
+            flags,
+            production,
+            start,
+            end,
+            totals,
+        };
+        self.arena.push_parent(parent, children.iter().copied())
+    }
+
+    /// Finishes a tree with all that is on the stack of `version`.
+    fn accept(&mut self, version: usize, lookahead: NodeId) {
+        self.stack.push(self.arena, version, lookahead, START_STATE);
+        let slices = self.stack.pop_all(self.arena, version);
+        let popped_version = slices[0].version;
+        for slice in slices {
+            let mut trees = slice.trees;
+            // The extras before and after the start symbol become its children.
+            let place = trees
+                .iter()
+                .rposition(|&tree| !self.arena.is_extra(tree))
+                .expect("the stack holds a tree");
+            let start = trees[place];
+            let (symbol, production) = (self.arena.symbol(start), self.arena.production(start));
+            trees.splice(place..=place, self.arena.children(start).iter().copied());
+            let totals = self.summarize(symbol, production, &trees);
+            let flags = symbol_flags(self.language, symbol);
+            let root = self.push_node((symbol, flags, production), totals, &trees, 0);
+            self.stack.recycle(trees);
+            self.accept_count += 1;
+            let is_better = self.finished.is_none_or(|finished| {
+                select_right(self.arena.totals(finished), self.arena.totals(root), || {
+                    self.arena.compare(&[finished], &[root])
+                })
+            });
+            if is_better {
+                self.finished = Some(root);
+            }
+        }
+        self.stack.remove_version(popped_version);
+        self.stack.halt(version);
+    }
+
+    // ---- Errors
+
+    /// Makes all reductions that `lookahead` allows, or any token if `lookahead` is 0. That is also
+    /// the end of the file, and C does not tell the two apart. Returns whether a version can shift
+    /// the token then.
+    fn do_all_potential_reductions(&mut self, starting_version: usize, lookahead: Symbol) -> bool {
+        let initial_count = self.stack.version_count();
+        let mut can_shift = false;
+        let mut version = starting_version;
+        let mut iteration = 0;
+        while version < self.stack.version_count() {
+            let count = self.stack.version_count();
+            iteration += 1;
+            if (initial_count..version).any(|other| self.stack.merge(self.arena, other, version)) {
+                continue;
+            }
+            let state = self.stack.state(version);
+            let symbols = match lookahead {
+                0 => 1..self.language.token_count as Symbol,
+                symbol => symbol..symbol + 1,
+            };
+            let mut reductions = std::mem::take(&mut self.scratch.reductions);
+            reductions.clear();
+            let mut has_shift = false;
+            for symbol in symbols {
+                for action in table_entry(self.language, state, symbol).actions.iter() {
+                    match action {
+                        ParseAction::Shift {
+                            extra, repetition, ..
+                        } => has_shift |= !extra && !repetition,
+                        ParseAction::Recover => has_shift = true,
+                        ParseAction::Reduce {
+                            symbol,
+                            child_count: count @ 1..,
+                            dynamic_precedence,
+                            production_id,
+                        } => {
+                            let reduction = Reduction {
+                                symbol,
+                                count: u32::from(count),
+                                dynamic_precedence: i32::from(dynamic_precedence),
+                                production: production_id,
+                            };
+                            // C compares only the symbol and the count.
+                            let is_new = !reductions.iter().any(|other: &Reduction| {
+                                (other.symbol, other.count) == (reduction.symbol, reduction.count)
+                            });
+                            if is_new {
+                                reductions.push(reduction);
+                            }
+                        }
+                        ParseAction::Reduce { .. } | ParseAction::Accept => {}
+                    }
+                }
+            }
+            let mut reduced = None;
+            for &reduction in &reductions {
+                reduced = self.reduce(version, reduction, false);
+            }
+            self.scratch.reductions = reductions;
+            if has_shift {
+                can_shift = true;
+            } else if let Some(reduced) = reduced
+                && iteration <= MAX_VERSION_COUNT
+            {
+                self.stack.renumber_version(reduced, version);
+                continue;
+            } else if lookahead != 0 {
+                self.stack.remove_version(version);
+            }
+            version = if version == starting_version {
+                count
+            } else {
+                version + 1
+            };
+        }
+        can_shift
+    }
+
+    /// Starts the recovery of a version that has no valid lookahead.
+    #[cold]
+    fn handle_error(&mut self, version: usize, lookahead: NodeId) {
+        let previous_count = self.stack.version_count();
+        // After skipped tokens, a token may come that a reduction makes valid.
+        self.do_all_potential_reductions(version, 0);
+        let count = self.stack.version_count();
+        let position = self.stack.position(version);
+        let symbol = self.arena.symbol(lookahead);
+        let mut did_insert = false;
+        let mut current = version;
+        while current < count {
+            if !did_insert {
+                did_insert = self.insert_missing_token(current, symbol, position);
+            }
+            self.stack
+                .push(self.arena, current, NodeId::NONE, ERROR_STATE);
+            current = if current == version {
+                previous_count
+            } else {
+                current + 1
+            };
+        }
+        for _ in previous_count..count {
+            let did_merge = self.stack.merge(self.arena, version, previous_count);
+            assert!(did_merge, "versions in the error state merge");
+        }
+        self.stack
+            .record_summary(self.arena, version, MAX_SUMMARY_DEPTH);
+        self.recover(version, lookahead);
+    }
+
+    /// Tries to go on with one more token before the lookahead, in a new version.
+    fn insert_missing_token(&mut self, version: usize, lookahead: Symbol, position: u32) -> bool {
+        let state = self.stack.state(version);
+        for missing in 1..self.language.token_count as Symbol {
+            let after = next_state(self.language, state, missing);
+            if after == 0 || after == state || !has_reduce_action(self.language, after, lookahead) {
+                continue;
+            }
+            let with_missing = self.stack.copy_version(version);
+            let flags = symbol_flags(self.language, missing) | MISSING;
+            let token = self
+                .arena
+                .push_token(missing, flags, (position, position), 0);
+            self.stack.push(self.arena, with_missing, token, after);
+            if self.do_all_potential_reductions(with_missing, lookahead) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Goes back to a state in which `lookahead` is valid, in a new version, and also skips the
+    /// token in this version.
+    #[cold]
+    fn recover(&mut self, version: usize, lookahead: NodeId) {
+        let mut did_recover = false;
+        let previous_count = self.stack.version_count();
+        let position = self.stack.position(version);
+        let node_count = self.stack.node_count_since_error(version);
+        let current_cost = self.stack.error_cost(version);
+        let symbol = self.arena.symbol(lookahead);
+        if symbol != BUILTIN_SYM_ERROR {
+            let summary = self.stack.summary(version).to_vec();
+            for entry in summary {
+                if entry.state == ERROR_STATE || entry.position == position {
+                    continue;
+                }
+                let depth = entry.depth + u32::from(node_count > 0);
+                let would_merge = (0..previous_count).any(|other| {
+                    self.stack.state(other) == entry.state && self.stack.position(other) == position
+                });
+                if would_merge {
+                    continue;
+                }
+                let cost = current_cost
+                    + entry.depth * ERROR_COST_PER_SKIPPED_TREE
+                    + (position - entry.position) * ERROR_COST_PER_SKIPPED_CHAR
+                    + self.lines.between(entry.position, position) * ERROR_COST_PER_SKIPPED_LINE;
+                if self.better_version_exists(version, false, cost) {
+                    break;
+                }
+                if has_actions(self.language, entry.state, symbol)
+                    && self.recover_to_state(version, depth, entry.state)
+                {
+                    did_recover = true;
+                    break;
+                }
+            }
+        }
+        let mut other = previous_count;
+        while other < self.stack.version_count() {
+            if self.stack.is_active(other) {
+                other += 1;
+            } else {
+                self.stack.remove_version(other);
+            }
+        }
+
+        if symbol == BUILTIN_SYM_END {
+            // The error goes on to the end of the file.
+            let error = self.push_error(&[], false, position);
+            self.stack.push(self.arena, version, error, START_STATE);
+            self.accept(version, lookahead);
+            return;
+        }
+        let end = self.arena.end(lookahead);
+        let cost = current_cost
+            + ERROR_COST_PER_SKIPPED_TREE
+            + (end - position) * ERROR_COST_PER_SKIPPED_CHAR
+            + self.lines.between(position, end) * ERROR_COST_PER_SKIPPED_LINE;
+        let flags = self.arena.flags(lookahead);
+        if (did_recover
+            && (self.stack.version_count() > MAX_VERSION_COUNT || flags & NEW_STATE != 0))
+            || self.better_version_exists(version, false, cost)
+        {
+            self.stack.halt(version);
+            return;
+        }
+
+        // An extra costs nothing.
+        let mut skipped = lookahead;
+        let actions = table_entry(self.language, START_STATE, symbol).actions;
+        if let Some(ParseAction::Shift { extra: true, .. }) = actions.last() {
+            skipped = self.arena.copy_token(lookahead, symbol, flags | EXTRA);
+        }
+        let mut error = self.push_error_repeat(&[skipped], position);
+        if node_count > 0 {
+            // The tokens skipped before are at the top of the stack.
+            let mut slices = self.stack.pop_count(self.arena, version, 1).into_iter();
+            let first = slices.next().expect("the stack holds the skipped tokens");
+            for other in slices {
+                self.stack.recycle(other.trees);
+            }
+            while self.stack.version_count() > first.version + 1 {
+                self.stack.remove_version(first.version + 1);
+            }
+            self.stack.renumber_version(first.version, version);
+            let mut trees = first.trees;
+            trees.push(error);
+            error = self.push_error_repeat(&trees, position);
+            self.stack.recycle(trees);
+        }
+        self.stack.push(self.arena, version, error, ERROR_STATE);
+        if flags & EXTERNAL != 0 {
+            let after = self.arena.scanner_state(lookahead);
+            self.stack.set_scanner_state(version, after);
+        }
+    }
+
+    /// Creates versions that go on in `goal`, `depth` trees below the top. An error node holds these
+    /// trees.
+    fn recover_to_state(&mut self, version: usize, depth: u32, goal: StateId) -> bool {
+        let slices = self.stack.pop_count(self.arena, version, depth);
+        let mut previous = None;
+        for slice in slices {
+            let Slice { version, mut trees } = slice;
+            if previous == Some(version) {
+                self.stack.recycle(trees);
+                continue;
+            }
+            if self.stack.state(version) != goal {
+                self.stack.halt(version);
+                self.stack.recycle(trees);
+                continue;
+            }
+            // An error before this one becomes a part of it.
+            if let Some(errors) = self.stack.pop_error(self.arena, version) {
+                let children = self.arena.children(errors[0]).to_vec();
+                if !children.is_empty() {
+                    let nested = self.push_error_repeat(&children, 0);
+                    trees.insert(0, nested);
+                }
+                self.stack.recycle(errors);
+            }
+            self.take_trailing_extras(&mut trees, false);
+            if !trees.is_empty() {
+                let position = self.stack.position(version);
+                let error = self.push_error(&trees, true, position);
+                self.stack.push(self.arena, version, error, goal);
+            }
+            self.stack.recycle(trees);
+            for &extra in &self.scratch.extras {
+                self.stack.push(self.arena, version, extra, goal);
+            }
+            previous = Some(version);
+        }
+        previous.is_some()
+    }
+
+    fn push_error(&mut self, children: &[NodeId], is_extra: bool, position: u32) -> NodeId {
+        let totals = self.summarize(BUILTIN_SYM_ERROR, 0, children);
+        let flags = VISIBLE | NAMED | if is_extra { EXTRA } else { 0 };
+        self.push_node((BUILTIN_SYM_ERROR, flags, 0), totals, children, position)
+    }
+
+    fn push_error_repeat(&mut self, children: &[NodeId], position: u32) -> NodeId {
+        let totals = self.summarize(BUILTIN_SYM_ERROR_REPEAT, 0, children);
+        self.push_node((BUILTIN_SYM_ERROR_REPEAT, 0, 0), totals, children, position)
+    }
+}
+
+/// The flags of a token from its symbol. The end of the file is an extra.
+#[inline]
+fn token_flags(language: &LanguageTables, symbol: Symbol) -> u16 {
+    let flags = symbol_flags(language, symbol);
+    if symbol == BUILTIN_SYM_END {
+        flags | EXTRA
+    } else {
+        flags
+    }
+}
+
+/// Whether the right one of two trees for the same text is the better one. `order` compares them if
+/// their totals decide nothing.
+fn select_right(left: Totals, right: Totals, order: impl FnOnce() -> Ordering) -> bool {
+    left.error_cost
+        .cmp(&right.error_cost)
+        .then(right.dynamic_precedence.cmp(&left.dynamic_precedence))
+        .then_with(|| {
+            if left.error_cost > 0 {
+                Ordering::Greater
+            } else {
+                order()
+            }
+        })
+        .is_gt()
+}
+
+fn compare(left: ErrorStatus, right: ErrorStatus) -> Comparison {
+    if left.is_in_error != right.is_in_error {
+        // A version outside of an error wins if it costs less.
+        return match (left.is_in_error, left.cost.cmp(&right.cost)) {
+            (false, Ordering::Less) => Comparison::TakeLeft,
+            (false, _) => Comparison::PreferLeft,
+            (true, Ordering::Greater) => Comparison::TakeRight,
+            (true, _) => Comparison::PreferRight,
+        };
+    }
+    // The cost difference counts more, the further the cheaper version has come.
+    let is_clear = |cheap: ErrorStatus, other: ErrorStatus| {
+        (other.cost - cheap.cost).wrapping_mul(1 + cheap.node_count) > MAX_COST_DIFFERENCE
+    };
+    match left.cost.cmp(&right.cost) {
+        Ordering::Less if is_clear(left, right) => Comparison::TakeLeft,
+        Ordering::Less => Comparison::PreferLeft,
+        Ordering::Greater if is_clear(right, left) => Comparison::TakeRight,
+        Ordering::Greater => Comparison::PreferRight,
+        Ordering::Equal => match left.dynamic_precedence.cmp(&right.dynamic_precedence) {
+            Ordering::Greater => Comparison::PreferLeft,
+            Ordering::Less => Comparison::PreferRight,
+            Ordering::Equal => Comparison::None,
+        },
+    }
+}

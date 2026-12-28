@@ -1,0 +1,602 @@
+//! The syntax tree of a file: a list of the nodes that callers see.
+//!
+//! The nodes are in the order in which a walk enters them, so the first child follows its parent.
+//! Each node knows where its subtree ends, its parent, its field and its supertypes. C keeps the
+//! hidden nodes too, and looks the names, fields and positions up during a walk.
+
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::ops::Range;
+use std::str::Utf8Error;
+
+use frigg_syntax_tables::{BUILTIN_SYM_ERROR, FieldId, LanguageTables, Symbol};
+
+use crate::arena::{Arena, ChildRange, EXTRA, MISSING, NodeId, VISIBLE};
+use crate::language::{
+    Language, Productions, alias_at, alias_sequence, field_id_for_name, field_map, public_symbol,
+    symbol_metadata,
+};
+use crate::lines::{LineStarts, Point};
+
+/// A node in 20 bytes.
+#[derive(Clone, Copy)]
+pub(crate) struct Record {
+    pub(crate) start: u32,
+    pub(crate) end: u32,
+    /// The node after this one and its descendants.
+    pub(crate) next: u32,
+    pub(crate) parent: u32,
+    pub(crate) info: Info,
+}
+
+/// The kind, the field, the supertypes and the flags of a node.
+///
+/// The kind has 10 bits, the field 6 and the supertypes 8. [`Builder::new`] checks that a grammar
+/// has no more of them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Info(u32);
+
+impl Info {
+    const KIND_BITS: u32 = 10;
+    const FIELD_SHIFT: u32 = Self::KIND_BITS;
+    const FIELD_BITS: u32 = 6;
+    const SUPERTYPE_SHIFT: u32 = Self::FIELD_SHIFT + Self::FIELD_BITS;
+    const SUPERTYPE_BITS: u32 = 8;
+    const NAMED: u32 = 1 << 24;
+    const EXTRA: u32 = 1 << 25;
+    const MISSING: u32 = 1 << 26;
+    /// The node or a descendant is an error or a missing token.
+    const HAS_ERROR: u32 = 1 << 27;
+    /// The grammar allows a later sibling with the same field.
+    const FIELD_CONTINUES: u32 = 1 << 28;
+    /// The field comes from a hidden node, and the grammar does not list it for the parent. So the
+    /// parent does not find the node by its field.
+    const FIELD_IS_UNLISTED: u32 = 1 << 29;
+    /// The grammar lists the fields of the node's children for the parent as well. It does so for a
+    /// hidden rule, also where an alias makes the rule visible.
+    const LENDS_FIELDS: u32 = 1 << 30;
+    /// An error in a place where the grammar renames the child.
+    const IS_RENAMED_ERROR: u32 = 1 << 31;
+
+    /// Stands for [`BUILTIN_SYM_ERROR`]. The symbol 0 is the end of the file, which is hidden.
+    const ERROR_KIND: u32 = 0;
+
+    /// The kind of a node with this symbol or alias.
+    fn new(language: &LanguageTables, symbol: Symbol) -> Self {
+        let metadata = symbol_metadata(language, symbol);
+        let named = if metadata.named { Self::NAMED } else { 0 };
+        Self(u32::from(public_symbol(language, symbol)) | named)
+    }
+
+    #[inline]
+    fn has(self, flag: u32) -> bool {
+        self.0 & flag != 0
+    }
+
+    /// The symbol, or 0 for an error.
+    #[inline]
+    pub(crate) fn kind(self) -> usize {
+        (self.0 & ((1 << Self::KIND_BITS) - 1)) as usize
+    }
+
+    #[inline]
+    fn field(self) -> FieldId {
+        (self.0 >> Self::FIELD_SHIFT & ((1 << Self::FIELD_BITS) - 1)) as FieldId
+    }
+
+    #[inline]
+    fn supertypes(self) -> u32 {
+        self.0 >> Self::SUPERTYPE_SHIFT & ((1 << Self::SUPERTYPE_BITS) - 1)
+    }
+}
+
+/// The syntax tree of a file.
+#[derive(Clone)]
+pub struct Tree {
+    language: Language,
+    pub(crate) nodes: Box<[Record]>,
+    lines: LineStarts,
+}
+
+impl fmt::Debug for Tree {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{{Tree {:?}}}", self.root_node())
+    }
+}
+
+impl Tree {
+    #[must_use]
+    pub fn root_node(&self) -> Node<'_> {
+        self.node(0)
+    }
+
+    #[inline]
+    pub(crate) fn node(&self, index: u32) -> Node<'_> {
+        Node { tree: self, index }
+    }
+}
+
+/// A node of a [`Tree`]. It is as cheap to copy as a slice.
+#[derive(Clone, Copy)]
+pub struct Node<'tree> {
+    tree: &'tree Tree,
+    index: u32,
+}
+
+impl PartialEq for Node<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.index == other.index && std::ptr::eq(self.tree, other.tree)
+    }
+}
+
+impl Eq for Node<'_> {}
+
+impl Hash for Node<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.index.hash(state);
+    }
+}
+
+impl fmt::Debug for Node<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (start, end) = (self.start_position(), self.end_position());
+        write!(f, "{{Node {} {start} - {end}}}", self.kind())
+    }
+}
+
+impl<'tree> Node<'tree> {
+    #[inline]
+    fn record(&self) -> &'tree Record {
+        &self.tree.nodes[self.index as usize]
+    }
+
+    #[inline]
+    fn info(&self) -> Info {
+        self.record().info
+    }
+
+    /// A number that no other node of the tree has.
+    #[inline]
+    #[must_use]
+    pub fn id(&self) -> usize {
+        self.index as usize
+    }
+
+    /// The name of the node in the grammar. Tokens without a name have their text.
+    #[inline]
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match self.info().kind() {
+            0 => "ERROR",
+            kind => self.tree.language.tables.symbol_names[kind],
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn kind_id(&self) -> u16 {
+        match self.info().kind() {
+            0 => BUILTIN_SYM_ERROR,
+            kind => kind as u16,
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn is_named(&self) -> bool {
+        self.info().has(Info::NAMED)
+    }
+
+    /// Whether the grammar allows the node anywhere, such as a comment.
+    #[inline]
+    #[must_use]
+    pub fn is_extra(&self) -> bool {
+        self.info().has(Info::EXTRA)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn is_error(&self) -> bool {
+        self.info().kind() == Info::ERROR_KIND as usize
+    }
+
+    /// Whether the parser inserted the token to recover from an error.
+    #[inline]
+    #[must_use]
+    pub fn is_missing(&self) -> bool {
+        self.info().has(Info::MISSING)
+    }
+
+    /// Whether the node or a descendant is an error with children or a missing token.
+    #[inline]
+    #[must_use]
+    pub fn has_error(&self) -> bool {
+        self.info().has(Info::HAS_ERROR)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn start_byte(&self) -> usize {
+        self.record().start as usize
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn end_byte(&self) -> usize {
+        self.record().end as usize
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn byte_range(&self) -> Range<usize> {
+        self.start_byte()..self.end_byte()
+    }
+
+    #[must_use]
+    pub fn start_position(&self) -> Point {
+        self.tree.lines.point(self.record().start)
+    }
+
+    #[must_use]
+    pub fn end_position(&self) -> Point {
+        self.tree.lines.point(self.record().end)
+    }
+
+    /// The text of the node in the file.
+    pub fn utf8_text<'a>(&self, source: &'a [u8]) -> Result<&'a str, Utf8Error> {
+        std::str::from_utf8(&source[self.byte_range()])
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn parent(&self) -> Option<Self> {
+        (self.index != 0).then(|| Self {
+            tree: self.tree,
+            index: self.record().parent,
+        })
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn children(&self) -> Children<'tree> {
+        Children {
+            tree: self.tree,
+            next: self.index + 1,
+            end: self.record().next,
+        }
+    }
+
+    pub fn named_children(&self) -> impl Iterator<Item = Self> + use<'tree> {
+        self.children().filter(Self::is_named)
+    }
+
+    /// The field that the node has in its parent.
+    #[must_use]
+    pub fn field_name(&self) -> Option<&'static str> {
+        let names = &self.tree.language.tables.field_names;
+        names.get(usize::from(self.info().field())).copied()?
+    }
+
+    /// The first child with a field.
+    ///
+    /// As in C, this can be a node below a child that is a hidden rule with an alias, and an error
+    /// has no children with fields.
+    #[must_use]
+    pub fn child_by_field_name(&self, name: &str) -> Option<Self> {
+        let field = self.field_id_for_name(name);
+        if field == 0 {
+            return None;
+        }
+        let is_listed =
+            |node: &Self| node.info().field() == field && !node.info().has(Info::FIELD_IS_UNLISTED);
+        // A child lends its own fields, and not those that only its children lend to it.
+        let lends = |node: &Self| {
+            node.info().has(Info::LENDS_FIELDS) && node.children().any(|child| is_listed(&child))
+        };
+        let mut parent = *self;
+        loop {
+            let found = parent.children().find(|c| is_listed(c) || lends(c))?;
+            if is_listed(&found) {
+                return Some(found);
+            }
+            parent = found;
+        }
+    }
+
+    pub fn children_by_field_name(&self, name: &str) -> impl Iterator<Item = Self> + use<'tree> {
+        let field = self.field_id_for_name(name);
+        self.children()
+            .filter(move |child| field != 0 && child.field_id() == field)
+    }
+
+    fn field_id_for_name(&self, name: &str) -> FieldId {
+        field_id_for_name(self.tree.language.tables, name.as_bytes())
+    }
+
+    pub(crate) fn next_sibling(&self) -> Option<Self> {
+        let next = self.record().next;
+        let end = self.parent()?.record().next;
+        (next < end).then_some(Self {
+            tree: self.tree,
+            index: next,
+        })
+    }
+
+    /// The node and all nodes below it, each before its children.
+    pub fn descendants(&self) -> impl ExactSizeIterator<Item = Self> + use<'tree> {
+        let tree = self.tree;
+        (self.index..self.record().next).map(move |index| Self { tree, index })
+    }
+
+    #[inline]
+    pub(crate) fn field_id(&self) -> FieldId {
+        self.info().field()
+    }
+
+    /// Whether the grammar allows a later sibling with the same field.
+    pub(crate) fn field_continues(&self) -> bool {
+        self.info().has(Info::FIELD_CONTINUES)
+    }
+
+    /// Whether the node is an error for a query that looks at its children. C 0.26.13 takes an error
+    /// in the place of a renamed child for a node with that name.
+    pub(crate) fn is_error_for_children(&self) -> bool {
+        self.is_error() && !self.info().has(Info::IS_RENAMED_ERROR)
+    }
+
+    /// The hidden supertypes between this node and its parent, as a set of bits. The bit of a
+    /// supertype comes from [`supertype_bit`].
+    pub(crate) fn supertypes(&self) -> u32 {
+        self.info().supertypes()
+    }
+}
+
+/// The children of a node.
+#[derive(Clone)]
+pub struct Children<'tree> {
+    tree: &'tree Tree,
+    next: u32,
+    end: u32,
+}
+
+impl<'tree> Iterator for Children<'tree> {
+    type Item = Node<'tree>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.next >= self.end {
+            return None;
+        }
+        let node = Node {
+            tree: self.tree,
+            index: self.next,
+        };
+        self.next = node.record().next;
+        Some(node)
+    }
+}
+
+/// The bit of a supertype in [`Node::supertypes`], or 0 if `symbol` is no supertype.
+pub(crate) fn supertype_bit(language: &LanguageTables, symbol: Symbol) -> u32 {
+    let is_supertype = |symbol: usize| language.symbol_metadata[symbol].supertype;
+    let symbol = usize::from(symbol);
+    if is_supertype(symbol) {
+        1 << (0..symbol).filter(|&symbol| is_supertype(symbol)).count()
+    } else {
+        0
+    }
+}
+
+/// Copies the visible nodes of a parse into a [`Tree`].
+pub(crate) struct Builder {
+    /// What each symbol adds to the [`Info`] of its node, or of the nodes below a hidden one.
+    infos: Box<[Info]>,
+    frames: Vec<Frame>,
+}
+
+/// A node whose children the builder is copying.
+#[derive(Clone, Copy)]
+struct Frame {
+    /// The places of the children in the arena.
+    children: ChildRange,
+    production: u16,
+    is_visible: bool,
+    /// The index of the next child without the extras.
+    structural_index: u32,
+    /// The visible node that gets the children. It is the frame's own node if that is visible.
+    parent: u32,
+    /// The bits of [`Info`] that the children get from hidden nodes: a field and supertypes.
+    inherited: u32,
+}
+
+const FIELD_MASK: u32 = ((1 << Info::FIELD_BITS) - 1) << Info::FIELD_SHIFT
+    | Info::FIELD_CONTINUES
+    | Info::FIELD_IS_UNLISTED;
+const SUPERTYPE_MASK: u32 = ((1 << Info::SUPERTYPE_BITS) - 1) << Info::SUPERTYPE_SHIFT;
+
+impl Builder {
+    pub(crate) fn new(language: &LanguageTables) -> Self {
+        let symbols = language.symbol_metadata.len();
+        let supertypes = language.symbol_metadata.iter().filter(|m| m.supertype);
+        assert!(
+            symbols <= 1 << Info::KIND_BITS
+                && language.field_count < 1 << Info::FIELD_BITS
+                && supertypes.count() <= Info::SUPERTYPE_BITS as usize,
+            "the grammar has more symbols, fields or supertypes than a node can store"
+        );
+        let infos = (0..symbols as Symbol).map(|symbol| match supertype_bit(language, symbol) {
+            0 => Info::new(language, symbol),
+            bit => Info(bit << Info::SUPERTYPE_SHIFT),
+        });
+        Self {
+            infos: infos.collect(),
+            frames: Vec::new(),
+        }
+    }
+
+    pub(crate) fn build(
+        &mut self,
+        language: Language,
+        productions: &Productions,
+        arena: &Arena,
+        root: NodeId,
+        lines: LineStarts,
+    ) -> Tree {
+        let count = arena.totals(root).node_count as usize;
+        let mut nodes: Vec<Record> = Vec::with_capacity(count);
+        nodes.push(self.record(arena, root, arena.symbol(root), (0, 0), 0));
+        self.frames.clear();
+        self.frames.push(Frame {
+            children: arena.child_range(root),
+            production: arena.production(root),
+            is_visible: true,
+            structural_index: 0,
+            parent: 0,
+            inherited: 0,
+        });
+        while let Some(frame) = self.frames.last_mut() {
+            let Some(child) = arena.next_child(&mut frame.children) else {
+                if frame.is_visible {
+                    nodes[frame.parent as usize].next = nodes.len() as u32;
+                }
+                self.frames.pop();
+                continue;
+            };
+            let flags = arena.flags(child);
+            let mut symbol = arena.symbol(child);
+            let mut is_visible = flags & VISIBLE != 0;
+            let (production, mut parent) = (frame.production, frame.parent);
+            let mut inherited = frame.inherited;
+            let mut lends_fields = 0;
+            if flags & EXTRA != 0 {
+                // An extra belongs to no field.
+                inherited &= !FIELD_MASK;
+                let index = frame.structural_index;
+                if symbol == BUILTIN_SYM_ERROR && alias_at(language.tables, production, index) != 0
+                {
+                    inherited |= Info::IS_RENAMED_ERROR;
+                }
+            } else {
+                let index = frame.structural_index;
+                frame.structural_index += 1;
+                if !productions.is_plain(production) {
+                    let aliases = alias_sequence(language.tables, production);
+                    if let Some(&alias) = aliases.get(index as usize)
+                        && alias != 0
+                    {
+                        (symbol, is_visible) = (alias, true);
+                    }
+                    // In reverse, because the first field counts.
+                    let entries = field_map(language.tables, production).iter().rev();
+                    for entry in entries.filter(|entry| u32::from(entry.child_index) == index) {
+                        if entry.inherited {
+                            if self.is_listed(language.tables, entry.field_id) {
+                                lends_fields = Info::LENDS_FIELDS;
+                            }
+                        } else {
+                            let field = self.field(language.tables, entry.field_id);
+                            inherited = inherited & !FIELD_MASK | field;
+                        }
+                    }
+                }
+            }
+            if is_visible {
+                let index = nodes.len() as u32;
+                let info = inherited | lends_fields;
+                nodes.push(self.record(arena, child, symbol, (index, parent), info));
+                (parent, inherited) = (index, 0);
+            } else if let Some(info) = self.infos.get(usize::from(symbol)) {
+                inherited |= info.0 & SUPERTYPE_MASK;
+            }
+            let children = arena.child_range(child);
+            if !children.is_empty() {
+                self.frames.push(Frame {
+                    children,
+                    production: arena.production(child),
+                    is_visible,
+                    structural_index: 0,
+                    parent,
+                    inherited,
+                });
+            }
+        }
+        debug_assert_eq!(nodes.len(), count);
+        Tree {
+            language,
+            nodes: nodes.into_boxed_slice(),
+            lines,
+        }
+    }
+
+    /// The bits of [`Info`] for a field that the last frame gives to its current child.
+    fn field(&self, language: &LanguageTables, field: FieldId) -> u32 {
+        let mut info = u32::from(field) << Info::FIELD_SHIFT;
+        let has_later = |frame: &Frame| {
+            field_map(language, frame.production).iter().any(|later| {
+                later.field_id == field && u32::from(later.child_index) >= frame.structural_index
+            })
+        };
+        if self.parents().iter().any(has_later) {
+            info |= Info::FIELD_CONTINUES;
+        }
+        if !self.is_listed(language, field) {
+            info |= Info::FIELD_IS_UNLISTED;
+        }
+        info
+    }
+
+    /// Whether each hidden node above the last frame passes a field on to its parent.
+    fn is_listed(&self, language: &LanguageTables, field: FieldId) -> bool {
+        let [parents @ .., _] = self.parents() else {
+            return true;
+        };
+        parents.iter().all(|frame| {
+            field_map(language, frame.production).iter().any(|entry| {
+                entry.inherited
+                    && entry.field_id == field
+                    && u32::from(entry.child_index) + 1 == frame.structural_index
+            })
+        })
+    }
+
+    /// The frames from the last visible one on: the visible parent of the current child, and the
+    /// hidden nodes between them.
+    fn parents(&self) -> &[Frame] {
+        let visible = self.frames.iter().rposition(|frame| frame.is_visible);
+        &self.frames[visible.unwrap_or(0)..]
+    }
+
+    /// A node without descendants.
+    #[inline]
+    fn record(
+        &self,
+        arena: &Arena,
+        node: NodeId,
+        symbol: Symbol,
+        (index, parent): (u32, u32),
+        inherited: u32,
+    ) -> Record {
+        let flags = arena.flags(node);
+        let mut info = inherited;
+        info |= match symbol {
+            BUILTIN_SYM_ERROR => Info::ERROR_KIND | Info::NAMED,
+            _ => self.infos[usize::from(symbol)].0,
+        };
+        if flags & EXTRA != 0 {
+            info |= Info::EXTRA;
+        }
+        if flags & MISSING != 0 {
+            info |= Info::MISSING;
+        }
+        if arena.error_cost(node) != 0 {
+            info |= Info::HAS_ERROR;
+        }
+        Record {
+            start: arena.start(node),
+            end: arena.end(node),
+            next: index + 1,
+            parent,
+            info: Info(info),
+        }
+    }
+}

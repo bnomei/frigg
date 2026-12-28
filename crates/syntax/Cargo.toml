@@ -1,0 +1,30 @@
+[package]
+name = "frigg-syntax"
+description = "Frigg's syntax tree runtime: parser, trees and queries for Tree-sitter grammars."
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license = "MIT"
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+frigg-syntax-tables = { path = "../syntax-tables", version = "0.11.0" }
+memchr.workspace = true
+regex.workspace = true
+
+[dev-dependencies]
+frigg-grammar-blood = { path = "../grammars/blood" }
+frigg-grammar-go = { path = "../grammars/go" }
+frigg-grammar-java = { path = "../grammars/java" }
+frigg-grammar-kotlin = { path = "../grammars/kotlin" }
+frigg-grammar-lua = { path = "../grammars/lua" }
+frigg-grammar-nim = { path = "../grammars/nim" }
+frigg-grammar-php = { path = "../grammars/php" }
+frigg-grammar-python = { path = "../grammars/python" }
+frigg-grammar-roc = { path = "../grammars/roc" }
+frigg-grammar-rust = { path = "../grammars/rust" }
+frigg-grammar-typescript = { path = "../grammars/typescript" }

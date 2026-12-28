@@ -834,6 +834,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "frigg-syntax"
+version = "0.11.0"
+dependencies = [
+ "frigg-grammar-blood",
+ "frigg-grammar-go",
+ "frigg-grammar-java",
+ "frigg-grammar-kotlin",
+ "frigg-grammar-lua",
+ "frigg-grammar-nim",
+ "frigg-grammar-php",
+ "frigg-grammar-python",
+ "frigg-grammar-roc",
+ "frigg-grammar-rust",
+ "frigg-grammar-typescript",
+ "frigg-syntax-tables",
+ "memchr",
+ "regex",
+]
+
+[[package]]
 name = "frigg-syntax-tables"
 version = "0.11.0"
 
