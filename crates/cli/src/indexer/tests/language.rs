@@ -1082,7 +1082,7 @@ fn php_source_evidence_resolves_nested_callable_literal_edges() -> FriggResult<(
 
     let edges = resolve_php_target_evidence_edges(
         &symbols,
-        &symbol_index_by_stable_id,
+        |id| symbol_index_by_stable_id.get(id).copied(),
         &symbol_indices_by_canonical_name,
         &symbol_indices_by_lower_canonical_name,
         &listener_evidence,

@@ -538,14 +538,12 @@ impl FriggMcpServer {
                 )
             }
             Some(HeuristicImplementationStrategy::BloodImplsAndLayers) => {
-                let Some(target_index) = target_corpus
-                    .symbol_index_by_stable_id
-                    .get(&target_symbol.stable_id)
+                let Some(target_index) = target_corpus.symbol_index(&target_symbol.stable_id)
                 else {
                     return Vec::new();
                 };
                 let candidates = blood_implementation_candidates(
-                    *target_index,
+                    target_index,
                     &target_corpus.symbols,
                     &target_corpus.symbols_by_relative_path,
                     &target_corpus.canonical_symbol_names,

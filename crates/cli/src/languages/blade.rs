@@ -288,7 +288,7 @@ pub(crate) fn extract_source_evidence_from_source(
 /// Resolves Blade relation evidence into graph edges between indexed symbols.
 pub(crate) fn resolve_relation_evidence_edges(
     symbols: &[SymbolDefinition],
-    symbol_index_by_stable_id: &BTreeMap<String, usize>,
+    symbol_index_by_stable_id: impl Fn(&str) -> Option<usize>,
     symbol_indices_by_name: &BTreeMap<String, Vec<usize>>,
     symbol_indices_by_lower_name: &BTreeMap<String, Vec<usize>>,
     evidence: &BladeSourceEvidence,
@@ -298,8 +298,7 @@ pub(crate) fn resolve_relation_evidence_edges(
         let Some(source_symbol_id) = relation.owner_symbol_id.as_ref() else {
             continue;
         };
-        let Some(source_symbol_index) = symbol_index_by_stable_id.get(source_symbol_id).copied()
-        else {
+        let Some(source_symbol_index) = symbol_index_by_stable_id(source_symbol_id) else {
             continue;
         };
         let Some(target_symbol_index) = resolve_relation_target_symbol_index(

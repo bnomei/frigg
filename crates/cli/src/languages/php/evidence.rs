@@ -136,7 +136,7 @@ pub(crate) fn extract_source_evidence_from_tree(
 /// Resolves PHP target-evidence records into concrete graph relation edges.
 pub(crate) fn resolve_target_evidence_edges(
     symbols: &[SymbolDefinition],
-    symbol_index_by_stable_id: &BTreeMap<String, usize>,
+    symbol_index_by_stable_id: impl Fn(&str) -> Option<usize>,
     symbol_indices_by_canonical_name: &BTreeMap<String, Vec<usize>>,
     symbol_indices_by_lower_canonical_name: &BTreeMap<String, Vec<usize>>,
     evidence: &PhpSourceEvidence,
@@ -146,8 +146,7 @@ pub(crate) fn resolve_target_evidence_edges(
         let Some(source_symbol_id) = target.owner_symbol_id.as_ref() else {
             continue;
         };
-        let Some(source_symbol_index) = symbol_index_by_stable_id.get(source_symbol_id).copied()
-        else {
+        let Some(source_symbol_index) = symbol_index_by_stable_id(source_symbol_id) else {
             continue;
         };
         let Some(target_symbol_index) = resolve_target_symbol_index(

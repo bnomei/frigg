@@ -243,7 +243,7 @@ pub(super) fn push_symbol_relations(
     for evidence in &php_evidence {
         push_edges(resolve_php_target_evidence_edges(
             &symbols,
-            &symbol_index_by_stable_id,
+            |id| symbol_index_by_stable_id.get(id).copied(),
             &symbol_indices_by_canonical_name,
             &symbol_indices_by_lower_canonical_name,
             evidence,
@@ -255,7 +255,7 @@ pub(super) fn push_symbol_relations(
         for evidence in &blade_evidence {
             push_edges(resolve_blade_relation_evidence_edges(
                 &symbols,
-                &symbol_index_by_stable_id,
+                |id| symbol_index_by_stable_id.get(id).copied(),
                 &symbol_indices_by_name,
                 &symbol_indices_by_lower_name,
                 evidence,

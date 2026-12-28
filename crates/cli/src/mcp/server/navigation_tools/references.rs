@@ -205,13 +205,11 @@ impl FriggMcpServer {
 
         // Reads the files of all functions with the name.
         if target_symbol.language == SymbolLanguage::Goose
-            && let Some(target) = target_corpus
-                .symbol_index_by_stable_id
-                .get(&target_symbol.stable_id)
+            && let Some(target) = target_corpus.symbol_index(&target_symbol.stable_id)
         {
             resolver = resolver.for_goose_references(GooseReferences::new(
                 target_corpus.goose_symbols(),
-                *target,
+                target,
                 |path| target_corpus.source_within_root(path),
             ));
         }

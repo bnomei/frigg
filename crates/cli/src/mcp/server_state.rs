@@ -52,7 +52,8 @@ pub(crate) struct RepositorySymbolCorpus {
     pub symbols: Vec<SymbolDefinition>,
     pub container_symbol_index_by_index: Vec<Option<usize>>,
     pub symbols_by_relative_path: BTreeMap<String, Vec<usize>>,
-    pub symbol_index_by_stable_id: BTreeMap<String, usize>,
+    /// Positions of all symbols, ordered by stable id and position.
+    pub positions_by_stable_id: Vec<usize>,
     pub symbol_indices_by_name: BTreeMap<String, Vec<usize>>,
     pub symbol_indices_by_lower_name: BTreeMap<String, Vec<usize>>,
     /// Full name of each symbol, such as `App\\Report::send`, where its language has one.
@@ -82,7 +83,7 @@ impl RepositorySymbolCorpus {
             + symbol_vec_bytes(&self.symbols)
             + self.container_symbol_index_by_index.capacity() * size_of::<Option<usize>>()
             + string_vec_map_bytes(&self.symbols_by_relative_path)
-            + string_usize_map_bytes(&self.symbol_index_by_stable_id)
+            + size_of_val(self.positions_by_stable_id.as_slice())
             + string_vec_map_bytes(&self.symbol_indices_by_name)
             + string_vec_map_bytes(&self.symbol_indices_by_lower_name)
             + size_of_val(self.canonical_symbol_names.as_slice())
@@ -129,10 +130,6 @@ pub(crate) fn string_vec_map_bytes(map: &BTreeMap<String, Vec<usize>>) -> usize 
             .iter()
             .map(|(key, values)| key.len() + values.capacity() * size_of::<usize>())
             .sum::<usize>()
-}
-
-fn string_usize_map_bytes(map: &BTreeMap<String, usize>) -> usize {
-    map.len() * map_slot_bytes::<String, usize>() + map.keys().map(String::len).sum::<usize>()
 }
 
 fn optional_string_bytes(value: &Option<String>) -> usize {

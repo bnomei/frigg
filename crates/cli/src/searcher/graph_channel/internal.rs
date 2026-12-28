@@ -1247,7 +1247,7 @@ fn register_search_php_target_evidence_relations(
         for (source_symbol_index, target_symbol_index, relation) in
             resolve_php_target_evidence_edges(
                 symbols,
-                symbol_index_by_stable_id,
+                |id| symbol_index_by_stable_id.get(id).copied(),
                 &symbol_indices_by_canonical_name,
                 &symbol_indices_by_lower_canonical_name,
                 evidence,
@@ -1287,7 +1287,7 @@ fn register_search_blade_relation_evidence(
         for (source_symbol_index, target_symbol_index, relation) in
             resolve_blade_relation_evidence_edges(
                 symbols,
-                symbol_index_by_stable_id,
+                |id| symbol_index_by_stable_id.get(id).copied(),
                 &symbol_indices_by_name,
                 &symbol_indices_by_lower_name,
                 evidence,

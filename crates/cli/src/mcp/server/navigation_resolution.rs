@@ -315,17 +315,13 @@ impl FriggMcpServer {
                         "Issue a fresh symbol result from the current repository snapshot.",
                     ));
                 }
-                let index = corpus
-                    .symbol_index_by_stable_id
-                    .get(stable_symbol_id)
-                    .copied()
-                    .ok_or_else(|| {
-                        Self::target_not_found(
-                            "TARGET_NOT_FOUND",
-                            "target symbol was not found",
-                            "Issue a fresh symbol result.",
-                        )
-                    })?;
+                let index = corpus.symbol_index(stable_symbol_id).ok_or_else(|| {
+                    Self::target_not_found(
+                        "TARGET_NOT_FOUND",
+                        "target symbol was not found",
+                        "Issue a fresh symbol result.",
+                    )
+                })?;
                 let mut candidates = Vec::new();
                 Self::push_symbol_candidate(&mut candidates, corpus, index, 0);
                 Ok(ResolvedNavigationTarget {
@@ -417,7 +413,7 @@ impl FriggMcpServer {
         anchor: &ResultHandleMatchAnchor,
     ) -> Option<usize> {
         match anchor.stable_symbol_id.as_deref() {
-            Some(id) => corpus.symbol_index_by_stable_id.get(id).copied(),
+            Some(id) => corpus.symbol_index(id),
             None => Self::unique_coordinate_symbol_index(
                 corpus,
                 &anchor.path,
@@ -562,9 +558,8 @@ impl FriggMcpServer {
         stable_id: &str,
     ) -> (Option<String>, Option<String>) {
         corpus
-            .symbol_index_by_stable_id
-            .get(stable_id)
-            .map(|symbol_index| Self::symbol_context_for_index(corpus, *symbol_index))
+            .symbol_index(stable_id)
+            .map(|symbol_index| Self::symbol_context_for_index(corpus, symbol_index))
             .unwrap_or((None, None))
     }
 
@@ -707,8 +702,8 @@ impl FriggMcpServer {
             || symbol_query.contains("::")
             || symbol_query.contains('$');
         for corpus in corpora {
-            if let Some(symbol_index) = corpus.symbol_index_by_stable_id.get(symbol_query) {
-                Self::push_symbol_candidate(&mut candidates, corpus, *symbol_index, 0);
+            if let Some(symbol_index) = corpus.symbol_index(symbol_query) {
+                Self::push_symbol_candidate(&mut candidates, corpus, symbol_index, 0);
             }
             for (symbol_index, name_match) in blood_symbols_named(
                 symbol_query,
@@ -784,12 +779,11 @@ impl FriggMcpServer {
                 corpora.iter().any(|corpus| {
                     corpus.repository_id == candidate.repository_id
                         && corpus
-                            .symbol_index_by_stable_id
-                            .get(candidate.symbol.stable_id.as_str())
+                            .symbol_index(&candidate.symbol.stable_id)
                             .is_some_and(|symbol_index| {
                                 Self::build_ranked_symbol_match(
                                     corpus,
-                                    *symbol_index,
+                                    symbol_index,
                                     candidate.rank,
                                     Some(path_class_filter),
                                     None,
@@ -1902,11 +1896,7 @@ mod tests {
                 "src/lib.rs".to_owned(),
                 (0..symbols.len()).collect(),
             )]),
-            symbol_index_by_stable_id: symbols
-                .iter()
-                .enumerate()
-                .map(|(index, symbol)| (symbol.stable_id.clone(), index))
-                .collect(),
+            positions_by_stable_id: (0..symbols.len()).collect(),
             rust_symbol_context_by_index: vec![None; symbols.len()],
             symbols,
             ..RepositorySymbolCorpus::default()

@@ -95,9 +95,17 @@ fn insert_position<'a, T: Ord>(
 }
 
 impl RepositorySymbolCorpus {
+    /// Position of the symbol with this id. Of symbols that share an id, the last counts.
+    pub(super) fn symbol_index(&self, stable_id: &str) -> Option<usize> {
+        let positions = &self.positions_by_stable_id;
+        let id = |position: usize| self.symbols[position].stable_id.as_str();
+        let end = positions.partition_point(|position| id(*position) <= stable_id);
+        let position = *positions[..end].last()?;
+        (id(position) == stable_id).then_some(position)
+    }
+
     pub(super) fn canonical_symbol_name(&self, stable_id: &str) -> Option<&str> {
-        let position = self.symbol_index_by_stable_id.get(stable_id)?;
-        self.canonical_symbol_names[*position].as_deref()
+        self.canonical_symbol_names[self.symbol_index(stable_id)?].as_deref()
     }
 
     pub(super) fn source_within_root(&self, path: &Path) -> Option<String> {
@@ -132,7 +140,7 @@ impl RepositorySymbolCorpus {
             let php_targets = php.values().flat_map(|evidence| {
                 resolve_php_target_evidence_edges(
                     &self.symbols,
-                    &self.symbol_index_by_stable_id,
+                    |id| self.symbol_index(id),
                     &self.symbol_indices_by_canonical_name,
                     &self.symbol_indices_by_lower_canonical_name,
                     evidence,
@@ -142,7 +150,7 @@ impl RepositorySymbolCorpus {
             let blade_targets = blade.flat_map(|evidence| {
                 resolve_blade_relation_evidence_edges(
                     &self.symbols,
-                    &self.symbol_index_by_stable_id,
+                    |id| self.symbol_index(id),
                     &self.symbol_indices_by_name,
                     &self.symbol_indices_by_lower_name,
                     evidence,
@@ -161,10 +169,10 @@ impl RepositorySymbolCorpus {
             positions.sort_unstable();
             positions.dedup();
             let mut graph = SymbolGraph::default();
-            // Of symbols that share an id, the index holds the last.
+            // Of symbols that share an id, the last counts.
             let symbols = positions
                 .into_iter()
-                .map(|position| &self.symbols[self.symbol_index_by_stable_id[id(position)]]);
+                .filter_map(|position| Some(&self.symbols[self.symbol_index(id(position))?]));
             register_symbol_definitions(&mut graph, &self.repository_id, symbols);
             for (source, target, relation) in edges {
                 let _ = graph.add_relation(id(source), id(target), relation);
@@ -417,15 +425,25 @@ impl RepositorySymbolCorpus {
                 }
             });
             scope.spawn(|_| {
+                let mut added = read_symbols().collect::<Vec<_>>();
+                added.sort_unstable_by_key(|position| (stable_id(*position), *position));
+                let mut old = std::mem::take(&mut self.positions_by_stable_id);
                 if moved {
-                    self.symbol_index_by_stable_id.retain(|_, position| {
+                    old.retain_mut(|position| {
                         *position = new_positions[*position];
                         *position != REMOVED
                     });
                 }
-                self.symbol_index_by_stable_id.extend(
-                    read_symbols().map(|position| (stable_id(position).to_owned(), position)),
-                );
+                let mut old = old.as_slice();
+                self.positions_by_stable_id.reserve_exact(symbols.len());
+                for position in added {
+                    let key = (stable_id(position), position);
+                    let before = old.partition_point(|other| (stable_id(*other), *other) < key);
+                    self.positions_by_stable_id.extend(&old[..before]);
+                    self.positions_by_stable_id.push(position);
+                    old = &old[before..];
+                }
+                self.positions_by_stable_id.extend(old);
             });
             scope.spawn(|_| {
                 follow(&mut self.symbol_indices_by_name);
