@@ -107,7 +107,10 @@ impl FriggMcpServer {
                         .ok()
                 })
                 .as_ref()
-                .is_some_and(|corpora| self.resolve_target_ref(corpora, target).is_ok())
+                .is_some_and(|corpora| {
+                    self.target_names_symbol(corpora, target)
+                        && self.resolve_target_ref(corpora, target).is_ok()
+                })
         })
     }
 
@@ -585,7 +588,6 @@ impl FriggMcpServer {
 
     /// Resolve a public result target, rejecting foreign session scopes before consulting the
     /// handle cache. The legacy lookup remains available for `read_match` compatibility.
-    #[allow(dead_code)]
     pub(super) fn session_result_target_lookup(
         &self,
         target: &crate::mcp::types::TargetRef,

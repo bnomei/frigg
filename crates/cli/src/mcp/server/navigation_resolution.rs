@@ -9,6 +9,7 @@ use crate::languages::{
     blood_symbols_named,
 };
 use crate::mcp::server::presentation::SessionResultHandleLookup;
+use crate::mcp::server_cache::ResultHandleMatchAnchor;
 use crate::mcp::types::TargetRef;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -227,33 +228,21 @@ impl FriggMcpServer {
                             "Attach the target repository and issue a fresh result.",
                         )
                     })?;
-                let index = if let Some(stable_symbol_id) = anchor.stable_symbol_id.as_deref() {
-                    corpus
-                        .symbol_index_by_stable_id
-                        .get(stable_symbol_id)
-                        .copied()
-                        .ok_or_else(|| {
-                            Self::target_not_found(
-                                "TARGET_NOT_FOUND",
-                                "target symbol was not found",
-                                "Issue a fresh symbol-bearing result.",
-                            )
-                        })?
-                } else {
-                    Self::unique_coordinate_symbol_index(
-                        corpus,
-                        &anchor.path,
-                        anchor.line,
-                        anchor.column,
-                    )
-                    .ok_or_else(|| {
+                let index = Self::anchor_symbol_index(corpus, &anchor).ok_or_else(|| {
+                    if anchor.stable_symbol_id.is_some() {
+                        Self::target_not_found(
+                            "TARGET_NOT_FOUND",
+                            "target symbol was not found",
+                            "Issue a fresh symbol-bearing result.",
+                        )
+                    } else {
                         Self::target_invalid_params(
                             "TARGET_ANCHOR_INSUFFICIENT",
                             "target anchor cannot be resolved exactly",
                             "Issue a fresh result with an exact symbol target.",
                         )
-                    })?
-                };
+                    }
+                })?;
                 let mut candidates = Vec::new();
                 Self::push_symbol_candidate(&mut candidates, corpus, index, 0);
                 Ok(ResolvedNavigationTarget {
@@ -320,6 +309,38 @@ impl FriggMcpServer {
                     resolution_source: "stable_symbol",
                 })
             }
+        }
+    }
+
+    /// Whether a target of this session names one symbol. [`Self::resolve_target_ref`] also reads
+    /// the file, to check that it is still the one the result came from.
+    pub(super) fn target_names_symbol(
+        &self,
+        corpora: &[Arc<RepositorySymbolCorpus>],
+        target: &TargetRef,
+    ) -> bool {
+        let SessionResultHandleLookup::Found(anchor) = self.session_result_target_lookup(target)
+        else {
+            return matches!(target, TargetRef::StableSymbol { .. });
+        };
+        corpora
+            .iter()
+            .find(|corpus| corpus.repository_id == anchor.repository_id)
+            .is_some_and(|corpus| Self::anchor_symbol_index(corpus, &anchor).is_some())
+    }
+
+    fn anchor_symbol_index(
+        corpus: &RepositorySymbolCorpus,
+        anchor: &ResultHandleMatchAnchor,
+    ) -> Option<usize> {
+        match anchor.stable_symbol_id.as_deref() {
+            Some(id) => corpus.symbol_index_by_stable_id.get(id).copied(),
+            None => Self::unique_coordinate_symbol_index(
+                corpus,
+                &anchor.path,
+                anchor.line,
+                anchor.column,
+            ),
         }
     }
 
