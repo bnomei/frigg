@@ -72,9 +72,10 @@ async fn search_rows_show_the_part_of_a_long_line_around_the_match() {
     let workspace_root = fresh_fixture_root("tool-handlers-long-lines");
     let long = format!("{}needle_one();{}", "€".repeat(200), "x".repeat(1000));
     let full = format!("{}needle_one();", "a".repeat(487));
+    let at_end = format!("{}needle_end;", "é".repeat(400));
     fs::write(
         workspace_root.join("src/app.min.js"),
-        format!("{}\n{long}\n{full}\n", "b".repeat(501)),
+        format!("{}\n{long}\n{full}\n{at_end}\n", "b".repeat(501)),
     )
     .expect("seed long lines");
     let shown = format!("…{}needle_one();{}…", "€".repeat(34), "x".repeat(385));
@@ -94,6 +95,20 @@ async fn search_rows_show_the_part_of_a_long_line_around_the_match() {
     assert_eq!(
         rows.matches[0].column, 601,
         "columns count from the start of the line"
+    );
+
+    let rows = server
+        .search_text(Parameters(SearchTextParams {
+            query: "needle_end;".to_owned(),
+            ..Default::default()
+        }))
+        .await
+        .expect("search_text should succeed")
+        .0;
+    let end = format!("…{}needle_end;", "é".repeat(244));
+    assert_eq!(
+        &*rows.matches[0].excerpt, end,
+        "the end of a line is not cut"
     );
 
     let rows = text(Some(1)).await.expect("search_text should succeed").0;

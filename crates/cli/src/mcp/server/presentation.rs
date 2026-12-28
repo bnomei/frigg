@@ -41,7 +41,12 @@ pub(super) fn shorten_lines(excerpt: &str, lines_before: usize, column: usize) -
         } else {
             0
         };
-        let start = line.floor_char_boundary(wanted.min(last_start));
+        // Rounded up at the end of the line, or its last bytes would be cut off.
+        let start = if wanted < last_start {
+            line.floor_char_boundary(wanted)
+        } else {
+            line.ceil_char_boundary(last_start)
+        };
         let end = line.floor_char_boundary(start + MAX_ROW_LINE_BYTES);
         let mark = |is_cut: bool| if is_cut { "…" } else { "" };
         format!(
