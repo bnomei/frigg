@@ -688,6 +688,7 @@ pub(in crate::searcher) fn accumulate_relation_overlay_boosts<'r>(
     // A repository has many more relations than files.
     let mut files = Vec::<RelatedFile<'r>>::new();
     let mut positions = HashMap::<&'r str, usize>::new();
+    let mut previous_src = None::<(&str, usize)>;
     for (index, relation) in relations.iter().enumerate() {
         let relation_bonus = relation_kind_bonus(relation, intent);
         if relation_bonus == 0 {
@@ -697,7 +698,7 @@ pub(in crate::searcher) fn accumulate_relation_overlay_boosts<'r>(
         let shared_overlap =
             hybrid_overlap_count(&relation.shared_terms, &query_context.query_overlap_terms).min(4)
                 as u32;
-        let [src, dst] = [relation.src_path.as_str(), relation.dst_path.as_str()].map(|path| {
+        let mut position_of = |path: &'r str| {
             *positions.entry(path).or_insert_with(|| {
                 files.push(RelatedFile {
                     path,
@@ -709,7 +710,14 @@ pub(in crate::searcher) fn accumulate_relation_overlay_boosts<'r>(
                 });
                 files.len() - 1
             })
-        });
+        };
+        // Relations are sorted by their source.
+        let src = match previous_src {
+            Some((path, position)) if path == relation.src_path => position,
+            _ => position_of(&relation.src_path),
+        };
+        previous_src = Some((relation.src_path.as_str(), src));
+        let dst = position_of(&relation.dst_path);
         let [src_match, dst_match] = [src, dst].map(|position| {
             files[position]
                 .own_match

@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
+use rayon::iter::{IndexedParallelIterator, IntoParallelRefIterator, ParallelIterator};
 
 use crate::domain::EvidenceDocumentRef;
 use crate::storage::{
@@ -230,17 +230,20 @@ impl ProjectionStoreService {
                     snapshot_id,
                 )
             });
-        let projections_by_path = projections
+        let mut projections =
+            ProjectionsInOrder::new(projections.as_deref().map_or(&[], Vec::as_slice));
+        let projections = repository
+            .candidates
             .iter()
-            .flat_map(|projections| projections.iter())
-            .map(|projection| (projection.path.as_str(), projection))
-            .collect::<HashMap<_, _>>();
+            .map(|candidate| projections.get(&candidate.relative_path))
+            .collect::<Vec<_>>();
         let base = repository
             .candidates
             .par_iter()
-            .map(|candidate| {
+            .zip(projections)
+            .map(|(candidate, projection)| {
                 let path = candidate.relative_path.as_str();
-                match projections_by_path.get(path) {
+                match projection {
                     Some(projection) => hybrid_path_witness_recall_score_for_projection(
                         path,
                         projection,
@@ -283,16 +286,15 @@ impl ProjectionStoreService {
                 base_repository,
                 snapshot_id,
             )?;
-            let projected_paths = projections
-                .iter()
-                .map(|projection| projection.path.as_str())
-                .chain(base_repository.changed_files.paths())
+            let changed_paths = base_repository
+                .changed_files
+                .paths()
                 .collect::<HashSet<_>>();
-            if base_repository
-                .candidates
-                .iter()
-                .any(|candidate| !projected_paths.contains(candidate.relative_path.as_str()))
-            {
+            let mut projections = ProjectionsInOrder::new(&projections);
+            if base_repository.candidates.iter().any(|candidate| {
+                let path = candidate.relative_path.as_str();
+                projections.get(path).is_none() && !changed_paths.contains(path)
+            }) {
                 return None;
             }
         }
@@ -629,6 +631,34 @@ fn projected_graph_relation_order_key(relation: &PathRelationProjection) -> (usi
         relation.relation_kind.as_str(),
         relation.evidence_source.as_str(),
     )
+}
+
+/// Looks up projections, which are sorted by path, for files that mostly come in the same order. The
+/// next projection is then nearly always the right one, and no path has to be hashed.
+struct ProjectionsInOrder<'a> {
+    projections: &'a [StoredPathWitnessProjection],
+    next: usize,
+}
+
+impl<'a> ProjectionsInOrder<'a> {
+    fn new(projections: &'a [StoredPathWitnessProjection]) -> Self {
+        Self {
+            projections,
+            next: 0,
+        }
+    }
+
+    fn get(&mut self, path: &str) -> Option<&'a StoredPathWitnessProjection> {
+        let position = match self.projections.get(self.next) {
+            Some(projection) if projection.path == path => self.next,
+            _ => self
+                .projections
+                .binary_search_by(|projection| projection.path.as_str().cmp(path))
+                .ok()?,
+        };
+        self.next = position + 1;
+        Some(&self.projections[position])
+    }
 }
 
 /// The bonus of a file for its surface terms, and whether one of them is an exact query term.
