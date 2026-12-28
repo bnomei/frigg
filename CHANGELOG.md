@@ -172,6 +172,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   `crates/grammar-convert` makes a crate of each grammar's `parser.c`. Syntax trees are the same as
   before, but parsing takes about half the time and a tree a fifth of the memory. Building Frigg no
   longer compiles C grammars, and a checkout is 100 MB smaller.
+- `frigg index` takes 0.9 seconds instead of 20.7 for a Rust file with 50,000 traits, 1.7 MB. The time
+  no longer grows with the square of the number of different names in a file.
 - `frigg index` always ends. On some files with syntax errors, among them a Kotlin file of 27 bytes
   and a TSX file of 132, the parser went on without end. It now gives up on a file when it gets no
   further, when the parse needs more than 16 MiB of memory, 1,024 bytes for each of the first 256 KiB

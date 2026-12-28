@@ -64,17 +64,13 @@ pub(crate) fn normalize_path_surface_term_projection_records(
 }
 
 pub(super) fn normalize_surface_terms(row: &mut PathSurfaceTermProjection) {
-    while row.term_weights.len() > MAX_SURFACE_TERMS_PER_PATH {
-        let Some(weakest_key) = row
-            .term_weights
-            .iter()
-            .min_by(|left, right| left.1.cmp(right.1).then_with(|| right.0.cmp(left.0)))
-            .map(|(term, _)| term.clone())
-        else {
-            break;
-        };
-        row.term_weights.remove(&weakest_key);
-    }
+    let mut terms = std::mem::take(&mut row.term_weights)
+        .into_iter()
+        .collect::<Vec<_>>();
+    // They are sorted by name, and this keeps the order of terms with the same weight.
+    terms.sort_by_key(|(_, weight)| std::cmp::Reverse(*weight));
+    terms.truncate(MAX_SURFACE_TERMS_PER_PATH);
+    row.term_weights = terms.into_iter().collect();
     row.exact_terms.sort();
     row.exact_terms.dedup();
     row.exact_terms
@@ -82,7 +78,6 @@ pub(super) fn normalize_surface_terms(row: &mut PathSurfaceTermProjection) {
     // Every symbol of the file added its terms, so most of the room is not used any more. The rows
     // of thousands of files stay in memory.
     row.exact_terms.shrink_to_fit();
-    row.term_weights = std::mem::take(&mut row.term_weights).into_iter().collect();
 }
 
 pub(crate) fn normalize_path_anchor_sketch_projection_records(
@@ -188,5 +183,26 @@ mod tests {
                 .count()
         };
         assert_eq!((kept("path"), kept("scip")), (8, 8));
+    }
+
+    #[test]
+    fn a_path_keeps_its_strongest_surface_terms_and_the_first_names_among_equals() {
+        let weights = (0..60).map(|number| (format!("term{number:02}"), 1 + number % 3));
+        let mut row = PathSurfaceTermProjection {
+            path: "src/main.rs".to_owned(),
+            term_weights: weights.collect(),
+            exact_terms: Vec::new(),
+        };
+        normalize_surface_terms(&mut row);
+        let strongest = (0..60).filter(|number| number % 3 == 2);
+        let next = (0..60).filter(|number| number % 3 == 1).take(4);
+        let expected = strongest
+            .chain(next)
+            .map(|number| format!("term{number:02}"));
+        assert!(
+            row.term_weights
+                .keys()
+                .eq(&expected.collect::<std::collections::BTreeSet<_>>())
+        );
     }
 }
