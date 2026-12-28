@@ -916,7 +916,7 @@ async fn security_read_file_outside_workspace_denial_is_uniform_for_existing_and
 #[cfg(unix)]
 #[tokio::test]
 async fn security_read_file_rejects_symlink_escape_inside_workspace() {
-    let workspace = temp_workspace_root("symlink-traversal");
+    let workspace = temp_workspace_root("symlink-traversal-inside");
     let repo_root = workspace.join("repo");
     let src_root = repo_root.join("src");
     fs::create_dir_all(&src_root).expect("failed to create fixture repo root");

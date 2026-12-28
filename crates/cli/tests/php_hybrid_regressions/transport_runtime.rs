@@ -124,7 +124,7 @@ fn php_hybrid_exact_anchor_prefers_canonical_runtime_symbol_over_reference_sibli
 
 #[test]
 fn php_hybrid_onboarding_queries_surface_readme_witnesses() {
-    let workspace_root = temp_workspace_root("onboarding-readme");
+    let workspace_root = temp_workspace_root("onboarding-readme-search");
     prepare_workspace(
         &workspace_root,
         &[
@@ -312,7 +312,7 @@ fn php_hybrid_custom_handler_queries_surface_runtime_and_example_witnesses() {
 
 #[test]
 fn php_hybrid_initialize_queries_surface_runtime_and_support_witnesses() {
-    let workspace_root = temp_workspace_root("initialize-runtime-witnesses");
+    let workspace_root = temp_workspace_root("initialize-runtime-support-witnesses");
     prepare_workspace(
         &workspace_root,
         &[
