@@ -26,9 +26,9 @@ uv run $P compare ~/frigg-corpora/recordings/base ~/frigg-corpora/recordings/pat
 | Option | Effect |
 | --- | --- |
 | `--corpus bat` | One corpus, repeatable. Start here while you iterate. |
-| `--tier quick` | The default: small corpora that cover every language. |
+| `--tier quick` | The default: small corpora that cover every language of 0.11.0. |
 | `--tier large` | Django, Symfony, VS Code and n8n, with at most four questions per tool. Use `--jobs 1`. |
-| `--tier full` | Every repository in `corpora.json`. |
+| `--tier full` | Every repository in `corpora.json`. Blood and Goose are only here: 0.11.0 does not know them, so compare them with a newer build. |
 | `--fresh-only` | Run only the first of the phases below. |
 | `--semantic` | Add the semantic phases. Combine it with `--fresh-only` to skip the others. |
 | `--jobs 3` | Corpora recorded at once. |

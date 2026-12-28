@@ -28,6 +28,8 @@ EXTENSIONS = {
     ".nim": "nim",
     ".nims": "nim",
     ".roc": "roc",
+    ".blood": "blood",
+    ".goose": "goose",
 }
 
 DEFINITIONS = {
@@ -43,6 +45,8 @@ DEFINITIONS = {
     "lua": r"\bfunction\s+(?:\w+[.:])*([A-Za-z_]\w*)",
     "nim": r"^\s*(?:proc|func|method|template|macro|iterator)\s+`?([A-Za-z]\w*)",
     "roc": r"^([a-z]\w*!?)\s*[:=]",
+    "blood": r"^\s*(?:(?:pub|priv)\s+)?(?:fn|struct|enum|trait)\s+(?:\w+\.)*([A-Za-z_]\w*)",
+    "goose": r"^\s*(?:private\s+)?(?:fn|struct|enum)\s+([A-Za-z_]\w*)",
 }
 
 STRUCTURAL = {
@@ -81,6 +85,8 @@ STRUCTURAL = {
     "lua": ["(function_declaration) @function", "(function_call) @call"],
     "nim": ["(proc_declaration) @proc", "(import_statement) @import"],
     "roc": ["(annotation_type_def) @annotation", "(expect) @expect"],
+    "blood": ["(fn_item) @function", "(struct_item) @struct"],
+    "goose": ["(function_declaration) @function", "(struct_declaration) @struct"],
 }
 
 LANGUAGE_PATH_REGEX = {

@@ -76,6 +76,8 @@ ADDED_SOURCE = {
     "lua": "\nlocal function frigg_proving_added(value)\n  return value + 1\nend\n",
     "nim": "\nproc frigg_proving_added(value: int): int =\n  value + 1\n",
     "roc": "\nfrigg_proving_added = |value| value + 1\n",
+    "blood": "\npub fn frigg_proving_added(value: u64) -> u64 { value + 1 }\n",
+    "goose": "\nfn frigg_proving_added(value: i64) -> i64 { return value + 1; }\n",
 }
 
 
