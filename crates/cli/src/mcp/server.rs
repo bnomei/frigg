@@ -56,10 +56,13 @@ use crate::searcher::{
 use crate::settings::SemanticRuntimeCredentials;
 use crate::settings::{FriggConfig, SemanticRuntimeConfig};
 use crate::storage::{Storage, ensure_provenance_db_parent_dir, resolve_provenance_db_path};
+use rmcp::handler::server::common::reject_cursor;
 use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::model::{
-    CallToolResult, ContentBlock, Implementation, Meta, ServerCapabilities, ServerInfo,
+    CallToolResult, ContentBlock, GetPromptResponse, Implementation, ProtocolVersion,
+    ReadResourceResponse, RequestMetaObject, ServerCapabilities, ServerConfig,
 };
 use rmcp::transport::{
     StreamableHttpServerConfig, StreamableHttpService,
@@ -687,9 +690,13 @@ impl FriggMcpServer {
 
     /// Streamable HTTP service that clones a fresh session state per accepted MCP session.
     pub fn streamable_http_service(self, config: StreamableHttpServerConfig) -> FriggMcpService {
+        let mut sessions = LocalSessionManager::default();
+        // By default every answer stays in memory for a minute after it was sent, in case the
+        // client resumes its stream. A busy client would hold hundreds of megabytes that way.
+        sessions.session_config.completed_cache_ttl = Duration::ZERO;
         StreamableHttpService::new(
             move || Ok(self.clone_for_new_session()),
-            Arc::new(LocalSessionManager::default()),
+            Arc::new(sessions),
             config,
         )
     }
@@ -1489,7 +1496,7 @@ impl FriggMcpServer {
     )]
     pub async fn workspace_prepare(
         &self,
-        meta: Meta,
+        meta: RequestMetaObject,
         client: Peer<RoleServer>,
         params: Parameters<WorkspacePrepareParams>,
     ) -> Result<Json<WorkspacePrepareResponse>, ErrorData> {
@@ -1687,7 +1694,7 @@ impl FriggMcpServer {
     )]
     pub async fn workspace_index(
         &self,
-        meta: Meta,
+        meta: RequestMetaObject,
         client: Peer<RoleServer>,
         params: Parameters<WorkspaceIndexParams>,
     ) -> Result<Json<WorkspaceIndexResponse>, ErrorData> {
@@ -2380,9 +2387,23 @@ impl FriggMcpServer {
     }
 }
 
+/// Result handles and the default repository belong to a session. Protocol versions without
+/// `initialize` have no sessions, so tools refuse them.
+fn require_session(
+    context: &rmcp::service::RequestContext<rmcp::RoleServer>,
+) -> Result<(), ErrorData> {
+    match context.protocol_version() {
+        Some(version) if !version.has_initialize() => Err(ErrorData::unsupported_protocol_version(
+            version,
+            ProtocolVersion::known_up_to(&ProtocolVersion::V_2025_11_25),
+        )),
+        _ => Ok(()),
+    }
+}
+
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for FriggMcpServer {
-    fn get_info(&self) -> ServerInfo {
+    fn get_info(&self) -> ServerConfig {
         let tool_surface_profile = self.tool_surface_profile.as_str();
         let runtime_profile = self.runtime_state.runtime_profile.as_str();
         let tool_surface_note = if self.tool_surface_profile == ToolSurfaceProfile::Extended {
@@ -2403,7 +2424,7 @@ impl ServerHandler for FriggMcpServer {
         } else {
             ""
         };
-        ServerInfo::new(
+        ServerConfig::new(
             ServerCapabilities::builder()
                 .enable_prompts()
                 .enable_resources()
@@ -2418,6 +2439,40 @@ impl ServerHandler for FriggMcpServer {
             .with_instructions(agent_directive::mcp_instructions(&format!(
                 "Runtime profile: `{runtime_profile}`. Tool surface: `{tool_surface_profile}`. Omit repository_id in normal single-repo work; call workspace for compact status or to adopt a target path/repository. Repo-aware tools auto-adopt sensible defaults when possible. Detailed routing lives in `{SUPPORT_MATRIX_RESOURCE_URI}`, `{SEMANTIC_MODELS_RESOURCE_URI}`, `{TOOL_SURFACE_RESOURCE_URI}`, `{SHELL_REPLACEMENT_MAP_RESOURCE_URI}`, `{SHELL_GUIDANCE_RESOURCE_URI}`, optional local stats `{ROUTING_STATS_RESOURCE_URI}` (enable FRIGG_ROUTING_STATS=1), and prompt `{ROUTING_GUIDE_PROMPT_NAME}`.{playbook_guidance} {tool_surface_note}"
             )))
+    }
+
+    /// "Method not found" sends a client that asks this first on to `initialize`. With rmcp's own
+    /// answer for a version that is not supported, mcp-go and rmcp's client give up instead.
+    async fn discover(
+        &self,
+        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::DiscoverResult, ErrorData> {
+        Err(ErrorData::method_not_found::<
+            rmcp::model::DiscoverRequestMethod,
+        >())
+    }
+
+    async fn list_tools(
+        &self,
+        request: Option<rmcp::model::PaginatedRequestParams>,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ListToolsResult, ErrorData> {
+        require_session(&context)?;
+        reject_cursor(request.as_ref())?;
+        Ok(rmcp::model::ListToolsResult::with_all_items(
+            self.tool_router.list_all(),
+        ))
+    }
+
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
+        require_session(&context)?;
+        self.tool_router
+            .call(ToolCallContext::new(self, request, context))
+            .await
     }
 
     async fn on_initialized(&self, _context: rmcp::service::NotificationContext<rmcp::RoleServer>) {
@@ -2443,13 +2498,15 @@ impl ServerHandler for FriggMcpServer {
         &self,
         request: rmcp::model::ReadResourceRequestParams,
         _context: rmcp::service::RequestContext<rmcp::RoleServer>,
-    ) -> Result<rmcp::model::ReadResourceResult, ErrorData> {
-        read_policy_resource(&request.uri, self.tool_surface_profile).ok_or_else(|| {
-            Self::resource_not_found(
-                format!("unknown resource `{}`", request.uri),
-                Some(json!({ "uri": request.uri })),
-            )
-        })
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        read_policy_resource(&request.uri, self.tool_surface_profile)
+            .map(Into::into)
+            .ok_or_else(|| {
+                Self::resource_not_found(
+                    format!("unknown resource `{}`", request.uri),
+                    Some(json!({ "uri": request.uri })),
+                )
+            })
     }
 
     async fn list_prompts(
@@ -2466,12 +2523,13 @@ impl ServerHandler for FriggMcpServer {
         &self,
         request: rmcp::model::GetPromptRequestParams,
         _context: rmcp::service::RequestContext<rmcp::RoleServer>,
-    ) -> Result<rmcp::model::GetPromptResult, ErrorData> {
+    ) -> Result<GetPromptResponse, ErrorData> {
         read_guidance_prompt(
             &request.name,
             request.arguments.as_ref(),
             self.tool_surface_profile,
         )
+        .map(Into::into)
         .ok_or_else(|| {
             Self::invalid_params(
                 format!("unknown prompt `{}`", request.name),

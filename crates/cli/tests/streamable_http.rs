@@ -257,9 +257,38 @@ async fn termination_preserves_other_sessions_and_auth_protocol_boundaries() {
     );
     server.assert_tools_work(&other).await;
 
+    // rmcp 2 took this for a failed `initialize` and answered 422. rmcp 3 asks for the session ID,
+    // for which the MCP specification names 400.
     let no_session = server.post(None, tools_list()).await;
-    assert_eq!(no_session.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(no_session.status(), StatusCode::BAD_REQUEST);
     assert!(!no_session.headers().contains_key(RECOVERY));
+    // Clients of protocol 2026-07-28 ask `server/discover` first. Only "method not found" makes all
+    // of them try `initialize`. Tools need the session that this version does not have.
+    for (method, status, code) in [
+        ("server/discover", StatusCode::NOT_FOUND, -32601),
+        ("tools/list", StatusCode::BAD_REQUEST, -32022),
+    ] {
+        let response = server
+            .client
+            .post(server.url("/mcp"))
+            .bearer_auth(TOKEN)
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2026-07-28")
+            .header("mcp-method", method)
+            .json(&json!({
+                "jsonrpc": "2.0", "id": 3, "method": method, "params": {"_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {}
+                }}
+            }))
+            .send()
+            .await
+            .expect("send request of a protocol without sessions");
+        assert_eq!(response.status(), status, "{method}");
+        let refusal: Value = response.json().await.expect("refusal is JSON");
+        assert_eq!(refusal["id"], 3, "{refusal}");
+        assert_eq!(refusal["error"]["code"], code, "{refusal}");
+    }
     let unauthorized = server
         .client
         .post(server.url("/mcp"))

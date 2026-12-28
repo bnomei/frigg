@@ -130,7 +130,7 @@ impl ToolExecutionFinalization {
 impl FriggMcpServer {
     /// Best-effort MCP progress notification when the client supplied a progress token.
     pub(super) async fn notify_progress(
-        meta: &Meta,
+        meta: &RequestMetaObject,
         client: &Peer<RoleServer>,
         progress: f64,
         total: f64,

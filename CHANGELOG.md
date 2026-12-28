@@ -13,6 +13,31 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   one PHP and Blade graph per repository, matched lines are copied only for the rows that are
   returned, file-open events stay out of the watch queue, and on Linux with glibc freed memory goes
   back to the system.
+- Upgraded `rmcp`, the MCP library, from 2.2.0 to 3.17.0. The old version kept about 4 KB per
+  request until the session ended. Tool names, descriptions, input schemas and tool answers stay the
+  same. Clients can notice this:
+  - Current clients that ask `server/discover` first can use Frigg. Over stdio the server exited at
+    that request, so the Python, Go and C# SDKs and mcp-go could not connect, and the C# SDK failed
+    over HTTP too. They now go on to `initialize`.
+  - A session stays open while the client listens on its `GET` stream. It used to end after five
+    minutes without a request.
+  - Output schemas in `tools/list` also require the optional fields that Frigg always writes, as
+    `null` when they are empty.
+  - Protocol 2026-07-28 is not offered, because it has no sessions and result handles need one. A
+    client that asks for it in `initialize` gets 2025-11-25, and a missing resource is then error
+    -32002, not -32602. Without `initialize`, `tools/list` and `tools/call` get an error that lists
+    the supported versions. A version header with 2026-07-28 inside a session is refused with 400.
+  - `tools/list` with a `cursor`, even an empty one, is error -32602. The cursor was ignored before.
+  - HTTP request bodies above 4 MiB are refused with 413.
+  - `Accept` and `Content-Type` are compared exactly and in any case. Upper case and several
+    `Accept` lines work now. Longer names such as `application/jsonx`, and types with `q=0`, do not.
+  - An HTTP request without a session gets 400 instead of 422. A broken body or a batch gets 400
+    with a JSON-RPC error instead of 415 with text. A session or version header that is sent twice
+    gets 400.
+  - Over stdio, a request before `initialize` gets an error, and a notification before it is
+    ignored. The server used to exit. A request with an invalid ID gets an error instead of nothing.
+  - `completion/complete`, which Frigg never advertised, is error -32601 instead of an empty list.
+    `tools/call` without `params` is error -32602 instead of -32601.
 - `search_hybrid` in PHP repositories answers much faster while files differ from the last index
   run, and so do `find_implementations` and the first `find_references`. They parsed every PHP file
   again; now they read the stored parse results.

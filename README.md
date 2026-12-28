@@ -883,8 +883,9 @@ just index /absolute/path/to/repo
 HTTP reports `404 Not Found: Session not found` after idle time, sleep/resume, or restart:
 
 - Frigg uses stateful MCP sessions. Restarting the process or container loses those sessions;
-  rmcp also expires sessions after five minutes without session activity. HTTP liveness probes
-  do not keep MCP sessions alive. A healthy `/healthz` does not imply an existing session is valid.
+  rmcp also expires sessions after five minutes without a request, unless the client keeps the
+  session's `GET` stream open. HTTP liveness probes do not keep MCP sessions alive. A healthy
+  `/healthz` does not imply an existing session is valid.
 - Compare `x-frigg-instance-id` on HTTP responses (including `/healthz`) before and after the
   failure. It changes when the HTTP server starts again. An unchanged ID with a session 404
   indicates a missing session in the same server instance, not a process restart.

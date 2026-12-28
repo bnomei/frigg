@@ -143,7 +143,7 @@ pub(super) async fn serve_http(
             }
         });
     let mut config = StreamableHttpServerConfig::default();
-    config.stateful_mode = true;
+    config.legacy_session_mode = true;
     let shutdown = config.cancellation_token.clone();
     let status_server = server.clone();
     let service = server.streamable_http_service(config);

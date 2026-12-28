@@ -14,9 +14,9 @@ use frigg::mcp::{
 };
 use frigg::settings::FriggConfig;
 use rmcp::{
-    ClientHandler, ServiceError, ServiceExt,
+    ClientHandler, ClientLifecycleMode, ClientServiceExt, ServiceError, ServiceExt,
     model::{
-        ClientInfo, ContentBlock, ErrorCode, ErrorData, GetPromptRequestParams, ProtocolVersion,
+        ClientConfig, ContentBlock, ErrorCode, ErrorData, GetPromptRequestParams, ProtocolVersion,
         ReadResourceRequestParams, ResourceContents, Tool,
     },
 };
@@ -36,8 +36,8 @@ struct VersionedClient {
 }
 
 impl ClientHandler for VersionedClient {
-    fn get_info(&self) -> ClientInfo {
-        let mut info = ClientInfo::default();
+    fn get_info(&self) -> ClientConfig {
+        let mut info = ClientConfig::default();
         info.protocol_version = self.protocol_version.clone();
         info
     }
@@ -713,25 +713,57 @@ async fn rmcp_service_routes_policy_resources_and_prompts() {
 }
 
 #[tokio::test]
-async fn rmcp_resource_not_found_error_code_follows_protocol_version() {
-    let legacy_error = read_missing_policy_resource_error(ProtocolVersion::V_2025_11_25).await;
-    assert_eq!(legacy_error.code, ErrorCode::RESOURCE_NOT_FOUND);
-    assert_eq!(
-        structured_error_code(&legacy_error),
-        Some("resource_not_found"),
-        "legacy clients should still receive Frigg's structured error class"
-    );
-
-    let sep_2164_error = read_missing_policy_resource_error(ProtocolVersion::V_2026_07_28).await;
-    assert_eq!(sep_2164_error.code, ErrorCode::INVALID_PARAMS);
-    assert_eq!(
-        structured_error_code(&sep_2164_error),
-        Some("resource_not_found"),
-        "newer clients get RMCP's remapped JSON-RPC code but keep Frigg's structured error class"
-    );
+async fn rmcp_resource_not_found_keeps_its_error_code_for_every_client() {
+    // A client that asks for 2026-07-28 used to get -32602. That code belongs to 2026-07-28, which
+    // `initialize` cannot negotiate since rmcp 3, so such a client also talks 2025-11-25.
+    for requested in [ProtocolVersion::V_2025_11_25, ProtocolVersion::V_2026_07_28] {
+        let (negotiated, error) = read_missing_policy_resource_error(requested.clone()).await;
+        assert_eq!(negotiated, ProtocolVersion::V_2025_11_25, "{requested}");
+        assert_eq!(error.code, ErrorCode::RESOURCE_NOT_FOUND, "{requested}");
+        assert_eq!(
+            structured_error_code(&error),
+            Some("resource_not_found"),
+            "{requested}"
+        );
+    }
 }
 
-async fn read_missing_policy_resource_error(protocol_version: ProtocolVersion) -> ErrorData {
+#[tokio::test]
+async fn rmcp_client_that_probes_for_2026_07_28_falls_back_to_a_session() {
+    let config = FriggConfig::from_optional_workspace_roots(Vec::new())
+        .expect("empty serving config must be valid");
+    let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
+    let server_handle = tokio::spawn(FriggMcpServer::new(config).serve(server_transport));
+
+    let client = ClientConfig::default()
+        .serve_with_lifecycle(
+            client_transport,
+            ClientLifecycleMode::Auto {
+                preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+                legacy_version: None,
+            },
+        )
+        .await
+        .expect("client should fall back to initialize");
+    let negotiated = client
+        .peer_info()
+        .expect("initialize should describe the server")
+        .protocol_version
+        .clone();
+    assert_eq!(negotiated, ProtocolVersion::V_2025_11_25);
+    let tools = client.list_all_tools().await.expect("tools should list");
+    assert!(tools.iter().any(|tool| tool.name == "workspace"));
+
+    client.cancel().await.expect("client should cancel");
+    server_handle
+        .await
+        .expect("server task should join")
+        .expect("server should initialize over duplex transport");
+}
+
+async fn read_missing_policy_resource_error(
+    protocol_version: ProtocolVersion,
+) -> (ProtocolVersion, ErrorData) {
     let config = FriggConfig::from_optional_workspace_roots(Vec::new())
         .expect("empty serving config must be valid");
     let server = FriggMcpServer::new(config);
@@ -752,6 +784,11 @@ async fn read_missing_policy_resource_error(protocol_version: ProtocolVersion) -
         .serve(client_transport)
         .await
         .expect("client should initialize over duplex transport");
+    let negotiated = client
+        .peer_info()
+        .expect("initialize should describe the server")
+        .protocol_version
+        .clone();
 
     let error = client
         .read_resource(ReadResourceRequestParams::new(MISSING_POLICY_RESOURCE_URI))
@@ -762,7 +799,7 @@ async fn read_missing_policy_resource_error(protocol_version: ProtocolVersion) -
     server_handle.await.expect("server task should join");
 
     match error {
-        ServiceError::McpError(data) => data,
+        ServiceError::McpError(data) => (negotiated, data),
         other => panic!("expected MCP error for missing policy resource, got: {other:?}"),
     }
 }
