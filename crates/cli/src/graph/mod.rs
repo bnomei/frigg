@@ -13,7 +13,7 @@ pub mod scip;
 mod scip_support;
 mod string_table;
 use heuristic_graph::HeuristicGraph;
-use precise_store::PreciseRepository;
+use precise_store::{PreciseRepository, symbol_tail};
 pub use scip_support::ScipOverlay;
 
 /// In-memory symbol node keyed by stable symbol id for graph navigation.

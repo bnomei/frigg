@@ -4,6 +4,8 @@
 //! and comparing numbers gives the order that callers see. Everything is a sorted array: one
 //! occurrence takes 24 bytes plus 4 bytes in the symbol index, and lookups are binary searches.
 
+use rayon::prelude::*;
+
 use super::string_table::StringTable;
 use super::*;
 
@@ -99,6 +101,21 @@ pub(super) struct PreciseRepository {
     pub relationships: Vec<StoredRelationship>,
     /// Positions in `relationships`, sorted by target symbol, then source symbol and kind.
     pub relationships_by_target: Vec<u32>,
+    /// Pairs of [`name_hash`] and symbol, sorted. Every symbol with symbol information is listed
+    /// under its display name and its [`symbol_tail`].
+    pub symbols_by_name: Vec<(u32, u32)>,
+}
+
+/// The same for names that differ only in ASCII case (FNV-1a over the lowercase bytes).
+fn name_hash(name: &str) -> u32 {
+    name.bytes().fold(0x811c_9dc5, |hash, byte| {
+        (hash ^ u32::from(byte.to_ascii_lowercase())).wrapping_mul(0x0100_0193)
+    })
+}
+
+/// The last identifier in the text of a symbol.
+pub(super) fn symbol_tail(symbol: &str) -> &str {
+    precise_navigation_identifier(symbol).unwrap_or(symbol)
 }
 
 impl PreciseRepository {
@@ -128,6 +145,35 @@ impl PreciseRepository {
             let relationship = self.relationships[*index as usize];
             (relationship.to, relationship.from, relationship.kind)
         });
+
+        let mut symbols_by_name = self
+            .symbol_labels
+            .par_iter()
+            .enumerate()
+            .filter_map(|(symbol, labels)| Some((symbol as u32, (*labels)?)))
+            .flat_map_iter(|(symbol, labels)| {
+                let display_name = self.labels.get(labels.display_name);
+                let tail = symbol_tail(self.symbols.get(symbol));
+                [display_name, tail].map(|name| (name_hash(name), symbol))
+            })
+            .collect::<Vec<_>>();
+        symbols_by_name.par_sort_unstable();
+        symbols_by_name.dedup();
+        symbols_by_name.shrink_to_fit();
+        self.symbols_by_name = symbols_by_name;
+    }
+
+    /// Every symbol whose display name or tail equals `name` apart from ASCII case. A few others
+    /// can be among them, because only hashes are compared.
+    pub(super) fn symbols_maybe_named(&self, name: &str) -> impl Iterator<Item = u32> {
+        let hash = name_hash(name);
+        let start = self
+            .symbols_by_name
+            .partition_point(|(other, _)| *other < hash);
+        self.symbols_by_name[start..]
+            .iter()
+            .take_while(move |(other, _)| *other == hash)
+            .map(|(_, symbol)| *symbol)
     }
 
     pub(super) fn symbol_record(

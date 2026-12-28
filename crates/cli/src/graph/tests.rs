@@ -475,6 +475,17 @@ fn precise_navigation_symbol_selection_is_deterministic() {
         .expect("fallback display-name query should resolve");
     assert_eq!(fallback.symbol, "scip-rust pkg a#user_lower");
 
+    let by_rank = graph
+        .matching_precise_symbols_for_navigation("repo-001", "user", "USER_LOWER")
+        .into_iter()
+        .map(|matched| matched.symbol)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        by_rank,
+        ["scip-rust pkg a#user_lower", "scip-rust pkg a#User"],
+        "a match of the exact name comes first, and no symbol is listed twice"
+    );
+
     assert!(
         graph
             .select_precise_symbol_for_navigation("repo-001", "missing", "also-missing")
@@ -516,13 +527,15 @@ fn precise_navigation_symbol_selection_matches_symbol_tail_when_display_name_is_
     )
     .expect("fixture payload should ingest");
 
-    let matched = graph
-        .select_precise_symbol_for_navigation("repo-001", "requireServerUser", "fallback")
-        .expect("symbol tail should resolve when display_name is missing");
-    assert_eq!(
-        matched.symbol,
-        "scip-typescript npm app 1.0.0 src/auth.ts:requireServerUser."
-    );
+    for query in ["requireServerUser", "RequireServerUser"] {
+        let matched = graph
+            .select_precise_symbol_for_navigation("repo-001", query, "fallback")
+            .expect("symbol tail should resolve when display_name is missing");
+        assert_eq!(
+            matched.symbol,
+            "scip-typescript npm app 1.0.0 src/auth.ts:requireServerUser."
+        );
+    }
 }
 
 #[test]

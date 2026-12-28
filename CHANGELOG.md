@@ -99,6 +99,7 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   unused top-level `vendor/` directory. ring does all TLS.
 - With the watcher off, `search_text` and `search_symbol` on large repositories answer in about a
   second instead of ten. They walked the whole repository again for every file with a result.
+- Navigation tools find a name in a large SCIP index without comparing it with every symbol.
 - Navigation tools and `search_batch` no longer block other requests while a symbol corpus builds,
   and HTTP answers no longer wait for the client's delayed acknowledgement.
 - Attaching a workspace no longer waits for a precise generation that never started.

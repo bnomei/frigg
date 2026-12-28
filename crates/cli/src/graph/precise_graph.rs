@@ -267,22 +267,28 @@ fn is_definition(roles: u32) -> bool {
 }
 
 /// Match rank and number of every symbol that matches a navigation query.
-fn ranked_navigation_symbols<'g>(
-    precise: &'g PreciseRepository,
-    symbol_query: &'g str,
-    fallback_symbol_name: &'g str,
-) -> impl Iterator<Item = (u8, u32)> + 'g {
-    precise
-        .described_symbols()
-        .filter_map(move |(symbol, display_name)| {
-            precise_navigation_symbol_rank(
-                precise.symbols.get(symbol),
-                display_name,
-                symbol_query,
-                fallback_symbol_name,
-            )
-            .map(|rank| (rank, symbol))
-        })
+fn ranked_navigation_symbols(
+    precise: &PreciseRepository,
+    symbol_query: &str,
+    fallback_symbol_name: &str,
+) -> impl Iterator<Item = (u8, u32)> {
+    let mut symbols = precise
+        .symbols_maybe_named(symbol_query)
+        .chain(precise.symbols_maybe_named(fallback_symbol_name))
+        .chain(precise.symbols.find(symbol_query))
+        .collect::<Vec<_>>();
+    symbols.sort_unstable();
+    symbols.dedup();
+    symbols.into_iter().filter_map(move |symbol| {
+        let labels = precise.symbol_labels[symbol as usize]?;
+        let rank = precise_navigation_symbol_rank(
+            precise.symbols.get(symbol),
+            precise.labels.get(labels.display_name),
+            symbol_query,
+            fallback_symbol_name,
+        )?;
+        Some((rank, symbol))
+    })
 }
 
 /// Lower rank is a better navigation match; `None` when neither query nor fallback applies.
@@ -292,7 +298,7 @@ fn precise_navigation_symbol_rank(
     symbol_query: &str,
     fallback_symbol_name: &str,
 ) -> Option<u8> {
-    let symbol_tail = precise_navigation_identifier(symbol).unwrap_or(symbol);
+    let symbol_tail = symbol_tail(symbol);
     if symbol == symbol_query {
         return Some(0);
     }
