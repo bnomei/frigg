@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use tree_sitter::Node;
+use frigg_syntax::Node;
 
 use crate::indexer::SymbolKind;
 

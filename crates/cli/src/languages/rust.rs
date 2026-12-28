@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use tree_sitter::Node;
+use frigg_syntax::Node;
 
 use crate::indexer::{SymbolDefinition, SymbolKind, byte_offset_for_line_column};
 
@@ -385,7 +385,7 @@ pub(crate) fn navigation_query_hint_from_source(
     column: usize,
 ) -> Option<RustNavigationQueryHint> {
     let mut parser = parser_for_path(SymbolLanguage::Rust, path).ok()?;
-    let tree = parser.parse(source, None)?;
+    let tree = parser.parse(source)?;
     let offset = byte_offset_for_line_column(source, line, column)?;
     let focus = rust_focus_node_for_offset(tree.root_node(), offset);
 
@@ -675,8 +675,7 @@ fn rust_focus_node_for_offset(root: Node<'_>, offset: usize) -> Node<'_> {
     loop {
         let mut next_named = None;
         let mut next_any = None;
-        let mut cursor = current.walk();
-        for child in current.children(&mut cursor) {
+        for child in current.children() {
             if child.start_byte() > offset || child.end_byte() < offset {
                 continue;
             }

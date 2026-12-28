@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use tree_sitter::Node;
+use frigg_syntax::Node;
 
 use crate::graph::RelationKind;
 use crate::indexer::{SymbolDefinition, SymbolKind};
@@ -98,17 +98,12 @@ pub(crate) fn php_name_resolution_context_from_root(
     root: Node<'_>,
 ) -> PhpNameResolutionContext {
     let mut context = PhpNameResolutionContext::default();
-    let mut cursor = root.walk();
-    for child in root.children(&mut cursor).filter(|child| child.is_named()) {
+    for child in root.named_children() {
         match child.kind() {
             "namespace_definition" => {
                 context.namespace = node_field_text(child, source, "name");
                 if let Some(body) = child.child_by_field_name("body") {
-                    let mut body_cursor = body.walk();
-                    for body_child in body
-                        .children(&mut body_cursor)
-                        .filter(|node| node.is_named())
-                    {
+                    for body_child in body.children().filter(|node| node.is_named()) {
                         if body_child.kind() == "namespace_use_declaration" {
                             collect_php_namespace_use_declaration(source, body_child, &mut context);
                         }
@@ -133,11 +128,7 @@ pub(crate) fn php_name_resolution_context_for_namespace_node(
         ..PhpNameResolutionContext::default()
     };
     if let Some(body) = namespace_node.child_by_field_name("body") {
-        let mut body_cursor = body.walk();
-        for body_child in body
-            .children(&mut body_cursor)
-            .filter(|node| node.is_named())
-        {
+        for body_child in body.children().filter(|node| node.is_named()) {
             if body_child.kind() == "namespace_use_declaration" {
                 collect_php_namespace_use_declaration(source, body_child, &mut context);
             }
@@ -199,10 +190,8 @@ fn collect_php_namespace_use_declaration(
         .child_by_field_name("body")
         .map(|node| node.id());
     let grouped_prefix = if body_id.is_some() {
-        let mut cursor = declaration.walk();
         declaration
-            .children(&mut cursor)
-            .filter(|child| child.is_named())
+            .named_children()
             .find(|child| child.kind() == "namespace_name")
             .and_then(|child| child.utf8_text(source.as_bytes()).ok())
             .map(str::trim)
@@ -212,17 +201,9 @@ fn collect_php_namespace_use_declaration(
         None
     };
 
-    let mut cursor = declaration.walk();
-    for child in declaration
-        .children(&mut cursor)
-        .filter(|child| child.is_named())
-    {
+    for child in declaration.named_children() {
         if Some(child.id()) == body_id {
-            let mut group_cursor = child.walk();
-            for clause in child
-                .children(&mut group_cursor)
-                .filter(|node| node.is_named())
-            {
+            for clause in child.children().filter(|node| node.is_named()) {
                 if clause.kind() == "namespace_use_clause" {
                     collect_php_namespace_use_clause(
                         source,
@@ -265,11 +246,7 @@ fn collect_php_namespace_use_clause(
         .map(ToOwned::to_owned);
 
     let mut referenced_name = None;
-    let mut cursor = clause.walk();
-    for child in clause
-        .children(&mut cursor)
-        .filter(|child| child.is_named())
-    {
+    for child in clause.named_children() {
         if Some(child.id()) == alias_node_id {
             continue;
         }

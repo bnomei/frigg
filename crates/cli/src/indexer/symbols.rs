@@ -15,8 +15,8 @@ use crate::languages::{
     symbol_from_node,
 };
 use blake3::Hasher;
+use frigg_syntax::{Language, Node, Query, Tree};
 use serde::{Deserialize, Serialize};
-use tree_sitter::{Node, Query, QueryCursor, StreamingIterator, Tree};
 
 mod extraction;
 mod heuristics;

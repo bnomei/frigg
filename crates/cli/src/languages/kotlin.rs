@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use tree_sitter::Node;
+use frigg_syntax::Node;
 
 use crate::indexer::SymbolKind;
 
@@ -81,17 +81,14 @@ fn enclosing_kotlin_scope(node: Node<'_>) -> KotlinScope {
 }
 
 fn class_kind(source: &str, node: Node<'_>) -> SymbolKind {
-    let mut body_cursor = node.walk();
     if node
-        .children(&mut body_cursor)
-        .filter(|child| child.is_named())
+        .named_children()
         .any(|child| child.kind() == "enum_class_body")
     {
         SymbolKind::Enum
     } else {
-        let mut modifier_cursor = node.walk();
         if node
-            .children(&mut modifier_cursor)
+            .children()
             .filter(|child| child.is_named() && child.kind() == "modifiers")
             .filter_map(|child| child.utf8_text(source.as_bytes()).ok())
             .any(|text| text.split_whitespace().any(|token| token == "enum"))
@@ -105,9 +102,7 @@ fn class_kind(source: &str, node: Node<'_>) -> SymbolKind {
 
 fn declaration_name_text(node: Node<'_>, source: &str) -> Option<String> {
     node_name_text(node, source).or_else(|| {
-        let mut cursor = node.walk();
-        node.children(&mut cursor)
-            .filter(|child| child.is_named())
+        node.named_children()
             .find(|child| matches!(child.kind(), "type_identifier" | "simple_identifier"))
             .and_then(|child| child.utf8_text(source.as_bytes()).ok())
             .map(str::trim)
@@ -117,17 +112,14 @@ fn declaration_name_text(node: Node<'_>, source: &str) -> Option<String> {
 }
 
 fn property_name_text(node: Node<'_>, source: &str) -> Option<String> {
-    let mut cursor = node.walk();
-    node.children(&mut cursor)
-        .filter(|child| child.is_named())
-        .find_map(|child| match child.kind() {
-            "variable_declaration" => declaration_name_text(child, source),
-            "simple_identifier" => child
-                .utf8_text(source.as_bytes())
-                .ok()
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-                .map(ToOwned::to_owned),
-            _ => None,
-        })
+    node.named_children().find_map(|child| match child.kind() {
+        "variable_declaration" => declaration_name_text(child, source),
+        "simple_identifier" => child
+            .utf8_text(source.as_bytes())
+            .ok()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(ToOwned::to_owned),
+        _ => None,
+    })
 }

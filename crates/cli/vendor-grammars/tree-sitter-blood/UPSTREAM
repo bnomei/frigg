@@ -1,4 +1,0 @@
-repository: https://github.com/anomalyco/blood
-path: editors/tree-sitter
-commit: a063899b551315d6c1f7d45cb735c668f032b554
-generator: tree-sitter-cli@0.25.3

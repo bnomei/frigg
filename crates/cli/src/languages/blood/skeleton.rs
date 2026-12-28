@@ -6,7 +6,7 @@
 
 use std::ops::Range;
 
-use tree_sitter::Tree;
+use frigg_syntax::Tree;
 
 use super::super::registry::{SymbolLanguage, parser_for_language};
 use crate::domain::{FriggError, FriggResult};
@@ -17,7 +17,7 @@ use crate::domain::{FriggError, FriggResult};
 pub(crate) fn parse_blood_declarations(source: &str) -> FriggResult<Tree> {
     let mut parser = parser_for_language(SymbolLanguage::Blood)?;
     let mut parse = |source: &[u8]| {
-        parser.parse(source, None).ok_or_else(|| {
+        parser.parse(source).ok_or_else(|| {
             FriggError::Internal("the Blood parser returned no syntax tree".to_owned())
         })
     };
@@ -317,10 +317,15 @@ fn r#type() = match 1 { _ => 2 }
             let tree = parse_blood_declarations(source).expect("the parser should run");
             let whole = parser_for_language(SymbolLanguage::Blood)
                 .expect("the grammar should load")
-                .parse(source, None)
+                .parse(source)
                 .expect("the parser should run");
-            let (tree, whole) = (tree.root_node(), whole.root_node());
-            assert_eq!(tree.to_sexp(), whole.to_sexp(), "{source}");
+            let nodes = |tree: &Tree| -> Vec<_> {
+                let nodes = tree.root_node().descendants();
+                nodes
+                    .map(|node| (node.kind(), node.field_name(), node.byte_range()))
+                    .collect()
+            };
+            assert_eq!(nodes(&tree), nodes(&whole), "{source}");
         }
     }
 
@@ -331,6 +336,6 @@ fn r#type() = match 1 { _ => 2 }
         let source = format!("fn a() {{ {open}1{close} }}\nfn b() {{ }}\n");
         assert_eq!(function_bodies(source.as_bytes()), None);
         let tree = parse_blood_declarations(&source).expect("the parser should run");
-        assert_eq!(tree.root_node().named_child_count(), 2);
+        assert_eq!(tree.root_node().named_children().count(), 2);
     }
 }

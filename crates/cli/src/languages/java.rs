@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use tree_sitter::Node;
+use frigg_syntax::Node;
 
 use crate::indexer::SymbolKind;
 
@@ -50,9 +50,7 @@ pub(super) fn symbol_from_node(source: &str, node: Node<'_>) -> Option<(SymbolKi
 }
 
 fn package_name_text(node: Node<'_>, source: &str) -> Option<String> {
-    let mut cursor = node.walk();
-    node.children(&mut cursor)
-        .filter(|child| child.is_named())
+    node.named_children()
         .find(|child| matches!(child.kind(), "identifier" | "scoped_identifier"))
         .and_then(|child| child.utf8_text(source.as_bytes()).ok())
         .map(str::trim)
@@ -61,16 +59,14 @@ fn package_name_text(node: Node<'_>, source: &str) -> Option<String> {
 }
 
 fn first_declarator_name(node: Node<'_>, source: &str) -> Option<String> {
-    let mut cursor = node.walk();
-    node.children(&mut cursor)
+    node.children()
         .filter(|child| child.is_named() && child.kind() == "variable_declarator")
         .find_map(|child| node_field_text(child, source, "name"))
 }
 
 fn field_kind(node: Node<'_>, source: &str) -> SymbolKind {
-    let mut cursor = node.walk();
     let modifiers = node
-        .children(&mut cursor)
+        .children()
         .find(|child| child.is_named() && child.kind() == "modifiers")
         .and_then(|child| child.utf8_text(source.as_bytes()).ok())
         .unwrap_or_default();

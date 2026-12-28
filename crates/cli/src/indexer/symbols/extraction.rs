@@ -48,7 +48,7 @@ pub(crate) fn extract_symbols_and_tree(
             parse_blood_declarations(source)?
         } else {
             let mut parser = parser_for_path(language, path)?;
-            parser.parse(source, None).ok_or_else(|| {
+            parser.parse(source).ok_or_else(|| {
                 FriggError::Internal(format!(
                     "failed to parse source for symbol extraction: {}",
                     path.display()
@@ -200,10 +200,7 @@ fn collect_symbols_from_tree(
         }
         return;
     }
-    // One cursor serves the whole walk, because every new cursor allocates.
-    let mut cursor = tree.walk();
-    loop {
-        let node = cursor.node();
+    for node in tree.root_node().descendants() {
         if let Some((kind, name)) = symbol_from_node(language, source, node) {
             let span = source_span(node);
             symbols.push(SymbolDefinition {
@@ -215,14 +212,6 @@ fn collect_symbols_from_tree(
                 line: span.start_line,
                 span,
             });
-        }
-        if cursor.goto_first_child() {
-            continue;
-        }
-        while !cursor.goto_next_sibling() {
-            if !cursor.goto_parent() {
-                return;
-            }
         }
     }
 }

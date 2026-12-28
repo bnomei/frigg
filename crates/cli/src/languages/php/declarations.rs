@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use tree_sitter::Node;
+use frigg_syntax::Node;
 
 use crate::graph::RelationKind;
 use crate::indexer::{SymbolDefinition, SymbolKind, source_span};
@@ -161,8 +161,7 @@ pub(super) fn collect_declaration_relations(
         };
         if let Some(source_kind) = relation_kind {
             let source_line = source_span(node).start_line;
-            let mut cursor = node.walk();
-            for child in node.children(&mut cursor).filter(|child| child.is_named()) {
+            for child in node.named_children() {
                 let relation = match child.kind() {
                     "base_clause" => Some(RelationKind::Extends),
                     "class_interface_clause" => Some(RelationKind::Implements),
@@ -172,11 +171,7 @@ pub(super) fn collect_declaration_relations(
                     continue;
                 };
 
-                let mut clause_cursor = child.walk();
-                for target in child
-                    .children(&mut clause_cursor)
-                    .filter(|child| child.is_named())
-                {
+                for target in child.named_children() {
                     let Some(target_name) = target
                         .utf8_text(source.as_bytes())
                         .ok()

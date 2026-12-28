@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use tree_sitter::Node;
+use frigg_syntax::Node;
 
 use crate::indexer::SymbolKind;
 
@@ -36,16 +36,13 @@ pub(super) fn symbol_from_node(source: &str, node: Node<'_>) -> Option<(SymbolKi
 }
 
 fn nim_type_symbol(source: &str, node: Node<'_>) -> Option<(SymbolKind, String)> {
-    let mut cursor = node.walk();
     let name = node
-        .children(&mut cursor)
+        .children()
         .find(|child| child.is_named() && child.kind() == "type_symbol_declaration")
         .and_then(|child| node_field_text(child, source, "name"))?;
 
-    let mut cursor = node.walk();
     let kind = node
-        .children(&mut cursor)
-        .filter(|child| child.is_named())
+        .named_children()
         .find_map(|child| match child.kind() {
             "enum_declaration" => Some(SymbolKind::Enum),
             "object_declaration" => Some(SymbolKind::Struct),

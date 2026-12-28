@@ -8,7 +8,7 @@ mod skeleton;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
-use tree_sitter::Node;
+use frigg_syntax::Node;
 
 use crate::indexer::{SourceSpan, SymbolDefinition, SymbolKind, source_span};
 
@@ -61,8 +61,7 @@ fn collect_declarations(
     is_member: bool,
     declarations: &mut Vec<(SymbolKind, String, SourceSpan)>,
 ) {
-    let mut cursor = parent.walk();
-    for node in parent.children(&mut cursor) {
+    for node in parent.children() {
         if node.is_error() {
             collect_declarations(source, node, is_member, declarations);
             continue;
@@ -83,8 +82,7 @@ fn collect_declarations(
 fn declaration(source: &str, node: Node<'_>, is_member: bool) -> Option<(SymbolKind, String)> {
     let kind = match node.kind() {
         "namespace_item" => {
-            let mut cursor = node.walk();
-            let path = identifier_texts(source, node.children(&mut cursor));
+            let path = identifier_texts(source, node.children());
             return (!path.is_empty()).then(|| (SymbolKind::Module, path.join(".")));
         }
         "impl_item" => {
@@ -97,9 +95,8 @@ fn declaration(source: &str, node: Node<'_>, is_member: bool) -> Option<(SymbolK
         }
         "test_item" => {
             let title = node_field_text(node, source, "name")?;
-            let mut cursor = node.walk();
             let keyword = node
-                .children(&mut cursor)
+                .children()
                 .map(|child| child.kind())
                 .find(|kind| matches!(*kind, "test" | "prop"))?;
             return Some((SymbolKind::Function, format!("{keyword} {title}")));
@@ -117,8 +114,7 @@ fn declaration(source: &str, node: Node<'_>, is_member: bool) -> Option<(SymbolK
         _ => return None,
     };
 
-    let mut cursor = node.walk();
-    let mut path = identifier_texts(source, node.children_by_field_name("name", &mut cursor));
+    let mut path = identifier_texts(source, node.children_by_field_name("name"));
     let name = path.pop()?;
     let is_method = kind == SymbolKind::Function
         && (is_member
@@ -138,8 +134,7 @@ fn identifier_texts<'tree>(source: &str, nodes: impl Iterator<Item = Node<'tree>
 
 fn declaration_span(node: Node<'_>) -> SourceSpan {
     let mut span = source_span(node);
-    let mut cursor = node.walk();
-    if let Some(first) = node.children(&mut cursor).find(|child| {
+    if let Some(first) = node.children().find(|child| {
         !matches!(
             child.kind(),
             "attribute" | "pin" | "doc_comment" | "line_comment"

@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use tree_sitter::Node;
+use frigg_syntax::Node;
 
 use crate::indexer::SymbolKind;
 
@@ -35,13 +35,11 @@ pub(super) fn symbol_from_node(source: &str, node: Node<'_>) -> Option<(SymbolKi
 }
 
 fn roc_type_name(node: Node<'_>, source: &str) -> Option<String> {
-    let mut cursor = node.walk();
-    node.children(&mut cursor)
+    node.children()
         .filter(|child| child.is_named() && child.kind() == "apply_type")
         .find_map(|child| {
-            let mut child_cursor = child.walk();
             child
-                .children(&mut child_cursor)
+                .children()
                 .filter(|grandchild| grandchild.is_named())
                 .find(|grandchild| grandchild.kind() == "concrete_type")
                 .and_then(|grandchild| grandchild.utf8_text(source.as_bytes()).ok())
@@ -62,25 +60,20 @@ fn roc_value_kind(node: Node<'_>, source: &str) -> SymbolKind {
 }
 
 fn value_declaration_name(node: Node<'_>, source: &str) -> Option<String> {
-    let mut cursor = node.walk();
-    node.children(&mut cursor)
-        .filter(|child| child.is_named())
-        .find_map(|child| match child.kind() {
-            "decl_left" => node_name_text(child, source).or_else(|| {
-                let mut decl_cursor = child.walk();
-                child
-                    .children(&mut decl_cursor)
-                    .filter(|grandchild| grandchild.is_named())
-                    .find_map(|grandchild| {
-                        node_name_text(grandchild, source).or_else(|| {
-                            let mut pattern_cursor = grandchild.walk();
-                            grandchild
-                                .children(&mut pattern_cursor)
-                                .filter(|pattern_child| pattern_child.is_named())
-                                .find_map(|pattern_child| node_name_text(pattern_child, source))
-                        })
+    node.named_children().find_map(|child| match child.kind() {
+        "decl_left" => node_name_text(child, source).or_else(|| {
+            child
+                .children()
+                .filter(|grandchild| grandchild.is_named())
+                .find_map(|grandchild| {
+                    node_name_text(grandchild, source).or_else(|| {
+                        grandchild
+                            .children()
+                            .filter(|pattern_child| pattern_child.is_named())
+                            .find_map(|pattern_child| node_name_text(pattern_child, source))
                     })
-            }),
-            _ => None,
-        })
+                })
+        }),
+        _ => None,
+    })
 }

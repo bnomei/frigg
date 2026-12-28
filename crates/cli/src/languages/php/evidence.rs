@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use tree_sitter::{Node, Tree, TreeCursor};
+use frigg_syntax::{Node, Tree};
 
 use crate::domain::{FriggError, FriggResult};
 use crate::graph::RelationKind;
@@ -76,7 +76,7 @@ pub(crate) fn extract_source_evidence_from_source(
     file_symbols: &[SymbolDefinition],
 ) -> FriggResult<PhpSourceEvidence> {
     let mut parser = parser_for_language(SymbolLanguage::Php)?;
-    let tree = parser.parse(source, None).ok_or_else(|| {
+    let tree = parser.parse(source).ok_or_else(|| {
         FriggError::Internal(format!(
             "failed to parse source for php evidence extraction: {}",
             path.display()
@@ -99,7 +99,7 @@ pub(crate) fn extract_source_evidence_from_tree(
     let mut evidence = PhpSourceEvidence::default();
     collect_source_evidence(
         source,
-        &mut tree.walk(),
+        tree.root_node(),
         file_symbols,
         &context,
         context.namespace.as_deref(),
@@ -155,12 +155,11 @@ pub(crate) fn resolve_target_evidence_edges(
     edges
 }
 
-/// Collects the evidence of the node under the cursor and of everything below it. The cursor is
-/// back on that node afterwards.
+/// Collects the evidence of a node and of everything below it.
 #[allow(clippy::too_many_arguments)]
 fn collect_source_evidence(
     source: &str,
-    cursor: &mut TreeCursor<'_>,
+    node: Node<'_>,
     file_symbols: &[SymbolDefinition],
     context: &PhpNameResolutionContext,
     current_namespace: Option<&str>,
@@ -168,7 +167,6 @@ fn collect_source_evidence(
     current_owner_symbol_id: Option<&str>,
     evidence: &mut PhpSourceEvidence,
 ) {
-    let node = cursor.node();
     let mut next_namespace = current_namespace;
     let class_canonical_name;
     let mut next_class_canonical_name = current_class_canonical_name;
@@ -295,8 +293,7 @@ fn collect_source_evidence(
         }
         "property_declaration" => {
             if let Some(type_node) = node.child_by_field_name("type") {
-                let mut cursor = node.walk();
-                for child in node.children(&mut cursor).filter(|child| child.is_named()) {
+                for child in node.named_children() {
                     if child.kind() != "property_element" {
                         continue;
                     }
@@ -500,13 +497,10 @@ fn collect_source_evidence(
     }
 
     let effective_context = namespace_local_context.as_ref().unwrap_or(context);
-    if !cursor.goto_first_child() {
-        return;
-    }
-    loop {
+    for child in node.children() {
         collect_source_evidence(
             source,
-            cursor,
+            child,
             file_symbols,
             effective_context,
             next_namespace,
@@ -514,11 +508,7 @@ fn collect_source_evidence(
             next_owner_symbol_id,
             evidence,
         );
-        if !cursor.goto_next_sibling() {
-            break;
-        }
     }
-    cursor.goto_parent();
 }
 
 fn collect_parameter_type_evidence(
@@ -530,11 +520,7 @@ fn collect_parameter_type_evidence(
     owner_symbol_id: Option<&str>,
     evidence: &mut PhpSourceEvidence,
 ) {
-    let mut cursor = parameters.walk();
-    for parameter in parameters
-        .children(&mut cursor)
-        .filter(|child| child.is_named())
-    {
+    for parameter in parameters.named_children() {
         let (kind, line) = match parameter.kind() {
             "simple_parameter" => (
                 PhpTypeEvidenceKind::Parameter,
@@ -559,14 +545,9 @@ fn collect_parameter_type_evidence(
             );
         }
         if let Some(attributes) = parameter.child_by_field_name("attributes") {
-            let mut attr_cursor = attributes.walk();
-            for attribute_group in attributes
-                .children(&mut attr_cursor)
-                .filter(|child| child.is_named())
-            {
-                let mut group_cursor = attribute_group.walk();
+            for attribute_group in attributes.named_children() {
                 for attribute in attribute_group
-                    .children(&mut group_cursor)
+                    .children()
                     .filter(|child| child.is_named() && child.kind() == "attribute")
                 {
                     if let Some(target_name) =
@@ -644,8 +625,7 @@ fn collect_type_targets(
             }
         }
         _ => {
-            let mut cursor = node.walk();
-            for child in node.children(&mut cursor).filter(|child| child.is_named()) {
+            for child in node.named_children() {
                 collect_type_targets(
                     source,
                     child,
@@ -710,9 +690,7 @@ fn namespace_qualified_name(namespace: Option<&str>, short_name: &str) -> String
 }
 
 fn attribute_target_name(source: &str, node: Node<'_>) -> Option<String> {
-    let mut cursor = node.walk();
-    node.children(&mut cursor)
-        .filter(|child| child.is_named())
+    node.named_children()
         .find(|child| matches!(child.kind(), "name" | "qualified_name" | "relative_name"))
         .and_then(|child| child.utf8_text(source.as_bytes()).ok())
         .map(str::trim)
@@ -937,8 +915,5 @@ fn normalize_source_evidence(evidence: &mut PhpSourceEvidence) {
 }
 
 fn named_children(node: Node<'_>) -> Vec<Node<'_>> {
-    let mut cursor = node.walk();
-    node.children(&mut cursor)
-        .filter(|child| child.is_named())
-        .collect()
+    node.named_children().collect()
 }

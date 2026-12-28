@@ -113,6 +113,10 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   other requests do, so a machine without any can no longer download the model. The error says so.
 - Removed sqlite-vec, the Blade grammar, aws-lc-sys, protobuf, the `scip` crate, petgraph and the
   unused top-level `vendor/` directory. ring does all TLS.
+- The Tree-sitter runtime and all grammars are Rust now. The runtime comes from Mesquite, and
+  `crates/grammar-convert` makes a crate of each grammar's `parser.c`. Syntax trees are the same as
+  before, but parsing takes about half the time and a tree a fifth of the memory. Building Frigg no
+  longer compiles C grammars, and a checkout is 100 MB smaller.
 - With the watcher off, `search_text` and `search_symbol` on large repositories answer in about a
   second instead of ten. They walked the whole repository again for every file with a result.
 - Navigation tools find a name in a large SCIP index without comparing it with every symbol.

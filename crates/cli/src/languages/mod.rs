@@ -79,7 +79,7 @@ mod tests {
         SymbolLanguage, heuristic_implementation_strategy, parse_supported_language,
         semantic_chunk_language_for_path, supported_language_for_path,
     };
-    use tree_sitter::Parser;
+    use frigg_syntax::Parser;
 
     #[test]
     fn capability_parsing_uses_shared_alias_table() {
@@ -363,12 +363,8 @@ mod tests {
             namespace App\\Http\\Controllers;\n\
             use App\\Contracts\\Handler as ContractHandler;\n\
             use App\\Support\\{Mailer, Logger as ActivityLogger};\n";
-        let mut parser = Parser::new();
-        let language = tree_sitter_php::LANGUAGE_PHP.into();
-        parser
-            .set_language(&language)
-            .expect("php parser should configure");
-        let tree = parser.parse(source, None).expect("php source should parse");
+        let mut parser = Parser::new(frigg_grammar_php::LANGUAGE.into());
+        let tree = parser.parse(source).expect("php source should parse");
         let context = php_name_resolution_context_from_root(source, tree.root_node());
 
         assert_eq!(

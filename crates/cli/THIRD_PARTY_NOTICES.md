@@ -1,28 +1,37 @@
-This package vendors a small set of tree-sitter grammar sources so the published `frigg` crate
-does not depend on unpublished path crates.
+Frigg parses source code with a Rust translation of the Tree-sitter runtime and with Tree-sitter
+grammars that were converted to Rust. Each is a crate of its own in this repository, and carries the
+license of the work it is derived from. The `frigg` binary contains all of them.
 
-Included third-party sources:
+Runtime, in `crates/syntax` and `crates/syntax-tables`:
 
-- `vendor-grammars/tree-sitter-blood/*`
-  - Upstream: <https://github.com/anomalyco/blood>, `editors/tree-sitter`, at the commit in `vendor-grammars/tree-sitter-blood/UPSTREAM`
-  - Copyright (c) 2026 Anomaly
+- Tree-sitter, <https://github.com/tree-sitter/tree-sitter>, translated by Mesquite,
+  <https://github.com/mesa-hills-research/mesquite>
+  - Copyright (c) 2018-2024 Max Brunsfeld
   - License: MIT
-  - Update with `vendor-grammars/tree-sitter-blood/update.sh <commit>`
-- `vendor-grammars/tree-sitter-kotlin/*`
-  - Upstream: <https://github.com/fwcd/tree-sitter-kotlin>
-  - License: MIT
-- `vendor-grammars/tree-sitter-roc/*`
-  - Upstream: <https://github.com/faldor20/tree-sitter-roc>
-  - License: MIT
-- `vendor-grammars/tree-sitter-nim/*`
-  - Upstream: <https://github.com/alaviss/tree-sitter-nim>
-  - License: MPL-2.0 for the vendored Nim grammar artifacts included in this package
-  - Source: `grammar.js` and `src/scanner.c` are the editable source; `src/parser.c` is generated from `grammar.js`
+
+Grammars, in `crates/grammars`. The commit of each is in its `UPSTREAM` file:
+
+| Crate | Upstream | Copyright | License |
+| --- | --- | --- | --- |
+| `frigg-grammar-blood` | <https://github.com/anomalyco/blood>, `editors/tree-sitter` | 2026 Anomaly | MIT |
+| `frigg-grammar-go` | <https://github.com/tree-sitter/tree-sitter-go> | 2014 Max Brunsfeld | MIT |
+| `frigg-grammar-java` | <https://github.com/tree-sitter/tree-sitter-java> | 2017 Ayman Nadeem | MIT |
+| `frigg-grammar-kotlin` | <https://github.com/fwcd/tree-sitter-kotlin> | 2019 fwcd | MIT |
+| `frigg-grammar-lua` | <https://github.com/tree-sitter-grammars/tree-sitter-lua> | 2021 Munif Tanjim | MIT |
+| `frigg-grammar-nim` | <https://github.com/alaviss/tree-sitter-nim> | 2022, 2023 Leorize | MPL-2.0 |
+| `frigg-grammar-php` | <https://github.com/tree-sitter/tree-sitter-php> | 2017 Josh Vera, GitHub; 2019 Max Brunsfeld, Amaan Qureshi, Christian Frøystad, Caleb White | MIT |
+| `frigg-grammar-python` | <https://github.com/tree-sitter/tree-sitter-python> | 2016 Max Brunsfeld | MIT |
+| `frigg-grammar-roc` | <https://github.com/faldor20/tree-sitter-roc> | 2024 Eli Dowling | MIT |
+| `frigg-grammar-rust` | <https://github.com/tree-sitter/tree-sitter-rust> | 2017 Maxim Sokolov | MIT |
+| `frigg-grammar-typescript` | <https://github.com/tree-sitter/tree-sitter-typescript> | 2017 Max Brunsfeld | MIT |
+
+The scanners of the Python, Rust and TypeScript grammars are Mesquite's translations.
+
+The source of the Nim grammar under MPL-2.0 is
+<https://github.com/bnomei/frigg/tree/main/crates/grammars/nim>: `grammar.js` and `src/scanner.rs`
+are the editable source, `src/tables.bin` is generated.
 
 License texts shipped with this crate:
 
 - `LICENSES/MIT.txt`
 - `LICENSES/MPL-2.0.txt`
-- `vendor-grammars/tree-sitter-blood/LICENSE`
-- `vendor-grammars/tree-sitter-nim/LICENSE.txt`
-- `vendor-grammars/tree-sitter-nim/LICENSES/*`

@@ -9,23 +9,13 @@ use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
 
+use frigg_syntax::{Node, Parser};
 use serde::{Deserialize, Serialize};
-use tree_sitter::{Node, Parser};
 
 use crate::domain::{FriggError, FriggResult};
 use crate::indexer::SymbolKind;
-use crate::vendor_grammars::{
-    tree_sitter_blood, tree_sitter_kotlin, tree_sitter_nim, tree_sitter_roc,
-};
 
 use super::{blade, blood, go, java, kotlin, lua, nim, php, python, roc, rust, typescript};
-
-#[allow(dead_code)]
-const _: &str = tree_sitter_nim::NODE_TYPES;
-#[allow(dead_code)]
-const _: &str = tree_sitter_roc::NODE_TYPES;
-#[allow(dead_code)]
-const _: &str = tree_sitter_java::NODE_TYPES;
 
 const DOCUMENT_SYMBOLS_LANGUAGES: &[SymbolLanguage] = &[
     SymbolLanguage::Rust,
@@ -209,20 +199,20 @@ impl ParserPoolKey {
         }
     }
 
-    fn tree_sitter_language(self) -> tree_sitter::Language {
+    fn tree_sitter_language(self) -> frigg_syntax::Language {
         match self {
-            Self::Rust => tree_sitter_rust::LANGUAGE.into(),
-            Self::Php => tree_sitter_php::LANGUAGE_PHP.into(),
-            Self::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-            Self::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
-            Self::Python => tree_sitter_python::LANGUAGE.into(),
-            Self::Go => tree_sitter_go::LANGUAGE.into(),
-            Self::Kotlin => tree_sitter_kotlin::LANGUAGE.into(),
-            Self::Java => tree_sitter_java::LANGUAGE.into(),
-            Self::Lua => tree_sitter_lua::LANGUAGE.into(),
-            Self::Roc => tree_sitter_roc::LANGUAGE.into(),
-            Self::Nim => tree_sitter_nim::LANGUAGE.into(),
-            Self::Blood => tree_sitter_blood::LANGUAGE.into(),
+            Self::Rust => frigg_grammar_rust::LANGUAGE.into(),
+            Self::Php => frigg_grammar_php::LANGUAGE.into(),
+            Self::TypeScript => frigg_grammar_typescript::LANGUAGE_TYPESCRIPT.into(),
+            Self::Tsx => frigg_grammar_typescript::LANGUAGE_TSX.into(),
+            Self::Python => frigg_grammar_python::LANGUAGE.into(),
+            Self::Go => frigg_grammar_go::LANGUAGE.into(),
+            Self::Kotlin => frigg_grammar_kotlin::LANGUAGE.into(),
+            Self::Java => frigg_grammar_java::LANGUAGE.into(),
+            Self::Lua => frigg_grammar_lua::LANGUAGE.into(),
+            Self::Roc => frigg_grammar_roc::LANGUAGE.into(),
+            Self::Nim => frigg_grammar_nim::LANGUAGE.into(),
+            Self::Blood => frigg_grammar_blood::LANGUAGE.into(),
         }
     }
 }
@@ -253,10 +243,9 @@ impl DerefMut for PooledParser {
 
 impl Drop for PooledParser {
     fn drop(&mut self) {
-        let Some(mut parser) = self.parser.take() else {
+        let Some(parser) = self.parser.take() else {
             return;
         };
-        parser.reset();
         PARSER_POOL.with(|pool| {
             let mut pool = pool.borrow_mut();
             let entry = pool.entry(self.key).or_default();
@@ -670,48 +659,26 @@ pub(crate) fn heuristic_implementation_strategy(
 pub(crate) fn tree_sitter_language_for_path(
     language: SymbolLanguage,
     path: &Path,
-) -> FriggResult<tree_sitter::Language> {
+) -> FriggResult<frigg_syntax::Language> {
     ParserPoolKey::for_path(language, path).map(ParserPoolKey::tree_sitter_language)
 }
 
 pub(crate) fn parser_for_language(language: SymbolLanguage) -> FriggResult<PooledParser> {
-    parser_for_tree_sitter_language(ParserPoolKey::for_language(language)?, language)
+    Ok(pooled_parser(ParserPoolKey::for_language(language)?))
 }
 
 /// Borrows a pooled Tree-sitter parser configured for the language and path-specific grammar variant.
 pub(crate) fn parser_for_path(language: SymbolLanguage, path: &Path) -> FriggResult<PooledParser> {
-    parser_for_tree_sitter_language(ParserPoolKey::for_path(language, path)?, language)
+    Ok(pooled_parser(ParserPoolKey::for_path(language, path)?))
 }
 
-fn parser_for_tree_sitter_language(
-    key: ParserPoolKey,
-    language: SymbolLanguage,
-) -> FriggResult<PooledParser> {
-    if let Some(mut parser) = PARSER_POOL.with(|pool| {
-        pool.borrow_mut()
-            .get_mut(&key)
-            .and_then(|parsers| parsers.pop())
-    }) {
-        parser.reset();
-        return Ok(PooledParser {
-            key,
-            parser: Some(parser),
-        });
-    }
-
-    let mut parser = Parser::new();
-    parser
-        .set_language(&key.tree_sitter_language())
-        .map_err(|err| {
-            FriggError::Internal(format!(
-                "failed to configure tree-sitter parser for {}: {err}",
-                language.as_str()
-            ))
-        })?;
-    Ok(PooledParser {
+fn pooled_parser(key: ParserPoolKey) -> PooledParser {
+    let idle = PARSER_POOL.with(|pool| pool.borrow_mut().get_mut(&key).and_then(Vec::pop));
+    let parser = idle.unwrap_or_else(|| Parser::new(key.tree_sitter_language()));
+    PooledParser {
         key,
         parser: Some(parser),
-    })
+    }
 }
 
 /// Extracts a normalized symbol kind and name from one Tree-sitter node when the adapter recognizes it.
@@ -738,9 +705,7 @@ pub(crate) fn symbol_from_node(
 
 pub(super) fn node_name_text(node: Node<'_>, source: &str) -> Option<String> {
     node_field_text(node, source, "name").or_else(|| {
-        let mut cursor = node.walk();
-        node.children(&mut cursor)
-            .filter(|child| child.is_named())
+        node.named_children()
             .find(|child| {
                 matches!(
                     child.kind(),
@@ -785,7 +750,7 @@ mod tests {
         let mut parser = parser_for_path(SymbolLanguage::TypeScript, path)
             .expect("tsx pooled parser should resolve");
         let tree = parser
-            .parse(source, None)
+            .parse(source)
             .expect("tsx pooled parser should parse jsx");
         assert_eq!(tree.root_node().kind(), "program");
     }
@@ -798,7 +763,7 @@ mod tests {
         for _ in 0..3 {
             let mut parser =
                 parser_for_path(SymbolLanguage::Rust, path).expect("rust parser should resolve");
-            let tree = parser.parse(source, None).ok_or_else(|| {
+            let tree = parser.parse(source).ok_or_else(|| {
                 FriggError::Internal("pooled parser should parse repeatedly".to_owned())
             });
             assert!(tree.is_ok());

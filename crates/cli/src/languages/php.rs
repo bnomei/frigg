@@ -1,6 +1,6 @@
 //! PHP language adapter wiring namespace resolution, declaration relations, and graph evidence.
 
-use tree_sitter::Node;
+use frigg_syntax::Node;
 
 use crate::indexer::SymbolKind;
 

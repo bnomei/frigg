@@ -37,7 +37,7 @@ pub(super) enum SyntaxQuery {
 pub struct StructuralQuery {
     text: String,
     /// Compiled queries by Tree-sitter grammar, `None` for Blade.
-    compiled: Mutex<HashMap<Option<tree_sitter::Language>, Arc<SyntaxQuery>>>,
+    compiled: Mutex<HashMap<Option<Language>, Arc<SyntaxQuery>>>,
 }
 
 impl StructuralQuery {
@@ -66,7 +66,7 @@ impl StructuralQuery {
         if let Some(query) = compiled.get(&grammar) {
             return Ok(Arc::clone(query));
         }
-        let query = match &grammar {
+        let query = match grammar {
             None => blade_query::Query::parse(&self.text)
                 .map(SyntaxQuery::Blade)
                 .map_err(|error| invalid_query(language, error))?,
@@ -100,15 +100,12 @@ impl SyntaxTree {
             }));
         }
         let mut parser = parser_for_path(language, path)?;
-        parser
-            .parse(source, None)
-            .map(Self::TreeSitter)
-            .ok_or_else(|| {
-                FriggError::Internal(format!(
-                    "failed to parse source for {operation}: {}",
-                    path.display()
-                ))
-            })
+        parser.parse(source).map(Self::TreeSitter).ok_or_else(|| {
+            FriggError::Internal(format!(
+                "failed to parse source for {operation}: {}",
+                path.display()
+            ))
+        })
     }
 
     pub(super) fn root(&self) -> SyntaxNode<'_> {
@@ -178,10 +175,7 @@ impl<'t> SyntaxNode<'t> {
 
     pub(super) fn children(self) -> Vec<Self> {
         match self {
-            Self::TreeSitter(node) => node
-                .children(&mut node.walk())
-                .map(Self::TreeSitter)
-                .collect(),
+            Self::TreeSitter(node) => node.children().map(Self::TreeSitter).collect(),
             Self::Blade(tree, node) => tree
                 .tree
                 .children(node)
@@ -201,22 +195,18 @@ impl SyntaxQuery {
         match (self, tree) {
             (Self::TreeSitter(query), SyntaxTree::TreeSitter(tree)) => {
                 let names = query.capture_names();
-                let mut cursor = QueryCursor::new();
-                let mut matches = cursor.matches(query, tree.root_node(), source.as_bytes());
-                let mut found = Vec::new();
-                while let Some(matched) = matches.next() {
-                    found.push(
-                        matched
-                            .captures
-                            .iter()
+                Ok(query
+                    .matches(tree, source.as_bytes())
+                    .map(|captures| {
+                        captures
+                            .into_iter()
                             .map(|capture| {
-                                let name = names[capture.index as usize];
+                                let name = &*names[capture.index];
                                 (name, SyntaxNode::TreeSitter(capture.node))
                             })
-                            .collect(),
-                    );
-                }
-                Ok(found)
+                            .collect()
+                    })
+                    .collect())
             }
             (Self::Blade(query), SyntaxTree::Blade(tree)) => {
                 let names = query.capture_names();
@@ -251,15 +241,13 @@ impl SyntaxQuery {
             return Ok(self.matches(tree, source)?.into_iter().flatten().collect());
         };
         let names = query.capture_names();
-        let mut cursor = QueryCursor::new();
-        let mut captures = cursor.captures(query, tree.root_node(), source.as_bytes());
-        let mut found = Vec::new();
-        while let Some((matched, index)) = captures.next() {
-            let capture = matched.captures[*index];
-            let name = names[capture.index as usize];
-            found.push((name, SyntaxNode::TreeSitter(capture.node)));
-        }
-        Ok(found)
+        Ok(query
+            .captures(tree, source.as_bytes())
+            .map(|capture| {
+                let name = &*names[capture.index];
+                (name, SyntaxNode::TreeSitter(capture.node))
+            })
+            .collect())
     }
 }
 

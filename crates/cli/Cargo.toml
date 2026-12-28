@@ -1,6 +1,5 @@
 [package]
 name = "frigg"
-build = "build.rs"
 authors.workspace = true
 categories.workspace = true
 description.workspace = true
@@ -24,6 +23,18 @@ blake3.workspace = true
 chrono.workspace = true
 clap.workspace = true
 frigg-embed = { workspace = true, optional = true }
+frigg-grammar-blood.workspace = true
+frigg-grammar-go.workspace = true
+frigg-grammar-java.workspace = true
+frigg-grammar-kotlin.workspace = true
+frigg-grammar-lua.workspace = true
+frigg-grammar-nim.workspace = true
+frigg-grammar-php.workspace = true
+frigg-grammar-python.workspace = true
+frigg-grammar-roc.workspace = true
+frigg-grammar-rust.workspace = true
+frigg-grammar-typescript.workspace = true
+frigg-syntax.workspace = true
 icu_normalizer = { workspace = true, optional = true }
 ignore.workspace = true
 indicatif.workspace = true
@@ -45,15 +56,6 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-tree-sitter.workspace = true
-tree-sitter-go.workspace = true
-tree-sitter-java.workspace = true
-tree-sitter-language = "0.1.7"
-tree-sitter-lua.workspace = true
-tree-sitter-php.workspace = true
-tree-sitter-python.workspace = true
-tree-sitter-rust.workspace = true
-tree-sitter-typescript.workspace = true
 uuid.workspace = true
 walkdir.workspace = true
 zip.workspace = true
@@ -75,9 +77,6 @@ bin-dir = "{ bin }{ binary-ext }"
 [package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
 pkg-url = "{ repo }/releases/download/v{ version }/frigg-v{ version }-{ target }.zip"
 pkg-fmt = "zip"
-
-[build-dependencies]
-cc = "1.4.7"
 
 [dev-dependencies]
 criterion = "0.8.2"
