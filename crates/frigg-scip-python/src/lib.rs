@@ -1,0 +1,121 @@
+//! Finds what the names in a Python project refer to, from the text alone.
+//!
+//! No interpreter runs, and only the files of the repository are read. Python settles many names
+//! only at run time, so this follows what the code tells: imports, bases of classes, annotations,
+//! and what is assigned to variables and attributes and returned by functions.
+//!
+//! 1. [`lower`] turns a file into short programs, one for the header and one for the body of every
+//!    class and function, and [`slice`] keeps what other files can notice of them.
+//! 2. [`project`] finds the files that imports mean ([`modules`]), and runs those programs on types
+//!    instead of values ([`machine`]) until nothing changes any more.
+//! 3. [`resolve`] runs the whole programs of a file and says where their names lead.
+//!
+//! What a name can be is a set of possibilities. A name is linked to every definition that is among
+//! them, and it is open if none is and the project has something with that name.
+//!
+//! The files in `library` describe the parts of the standard library through which the types of a
+//! project pass, such as containers, iterators and decorators.
+
+mod code;
+mod infer;
+mod lower;
+mod machine;
+mod modules;
+mod names;
+mod project;
+mod resolve;
+mod slice;
+mod syntax;
+mod types;
+mod view;
+
+use frigg_scip::{Budget, Language, Role, Source, Symbols, View, Writer};
+
+/// Python, as [`frigg_scip::update`] needs it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Python;
+
+macro_rules! library {
+    ($($path:literal,)+) => {
+        /// The files that describe the standard library. No path of a repository starts with `/`.
+        const LIBRARY: &[(&str, &str)] = &[
+            $((concat!("/", $path), include_str!(concat!("../library/", $path))),)+
+        ];
+    };
+}
+
+library! {
+    "abc.pyi",
+    "asyncio/__init__.pyi",
+    "builtins.pyi",
+    "collections/__init__.pyi",
+    "collections/abc.pyi",
+    "concurrent/__init__.pyi",
+    "concurrent/futures/__init__.pyi",
+    "contextlib.pyi",
+    "contextvars.pyi",
+    "copy.pyi",
+    "dataclasses.pyi",
+    "enum.pyi",
+    "functools.pyi",
+    "itertools.pyi",
+    "typing.pyi",
+    "typing_extensions.pyi",
+    "unittest/__init__.pyi",
+    "unittest/case.pyi",
+    "weakref.pyi",
+}
+
+impl Language for Python {
+    const NAME: &'static str = "python";
+    const VERSION: u64 = 1;
+
+    type Facts = code::FileCode;
+    type Project = project::Project;
+    type Question = view::Question;
+    type Answer<'p> = view::Answer<'p>;
+
+    fn role(&self, path: &str) -> Option<Role> {
+        let is_code = path.ends_with(".py") || path.ends_with(".pyi");
+        match is_code {
+            true => Some(Role::Source),
+            false => modules::is_manifest(path).then_some(Role::Manifest),
+        }
+    }
+
+    fn library(&self) -> &[(&str, &str)] {
+        LIBRARY
+    }
+
+    fn declare(&self, path: &str, text: &str, budget: &Budget) -> Option<code::FileCode> {
+        if self.role(path) == Some(Role::Manifest) {
+            return Some(code::FileCode::empty());
+        }
+        let tree = syntax::parse(text)?;
+        let lowered = lower::lower(text, &tree, budget);
+        // Code that is too deep could declare anything.
+        (!lowered.is_cut).then(|| slice::outline(&lowered))
+    }
+
+    fn project(
+        &self,
+        sources: Vec<Source<code::FileCode>>,
+        symbols: &mut Symbols,
+        budget: &Budget,
+    ) -> project::Project {
+        project::Project::new(sources, LIBRARY.len(), symbols, budget)
+    }
+
+    fn answer<'p>(
+        &self,
+        project: &'p project::Project,
+        question: &view::Question,
+        budget: &Budget,
+    ) -> Option<view::Answer<'p>> {
+        project.answer(*question, budget)
+    }
+
+    fn resolve(&self, path: &str, text: &str, view: &View<'_, Self>, out: &mut Writer<'_, Self>) {
+        resolve::resolve(path, text, view, out);
+    }
+}

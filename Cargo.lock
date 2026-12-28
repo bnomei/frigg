@@ -885,6 +885,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "frigg-scip-python"
+version = "0.11.0"
+dependencies = [
+ "frigg-grammar-python",
+ "frigg-scip",
+ "frigg-syntax",
+ "icu_normalizer",
+ "rayon",
+ "rustc-hash",
+ "smallvec",
+]
+
+[[package]]
 name = "frigg-scip-rust"
 version = "0.11.0"
 dependencies = [
