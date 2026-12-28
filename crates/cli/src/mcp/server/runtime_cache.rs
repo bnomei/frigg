@@ -7,6 +7,51 @@ use super::*;
 use crate::mcp::server_cache::ResultHandleSourceRevision;
 use serde::Serialize;
 
+impl FriggMcpCacheState {
+    /// Drops everything the server remembers about a repository, which can be gigabytes. The next
+    /// call builds it again.
+    pub(super) fn forget_repository(
+        &self,
+        runtime_state: &FriggMcpRuntimeState,
+        workspace: &AttachedWorkspace,
+    ) {
+        fn write<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
+            lock.write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        }
+        let repository_id = &workspace.repository_id;
+        write(&runtime_state.validated_manifest_candidate_cache).forget_root(&workspace.root);
+        runtime_state
+            .searcher_projection_store_service
+            .invalidate_repository(repository_id);
+        let generation_prefix = format!("{repository_id}:");
+        write(&runtime_state.precise_generation_status_cache)
+            .retain(|key, _| !key.starts_with(&generation_prefix));
+        write(&runtime_state.precise_generation_pending_dirty_paths).remove(repository_id);
+
+        let corpus = write(&self.symbol_corpus_cache).remove(repository_id);
+        let precise_graph = write(&self.precise_graph_cache).remove(repository_id);
+        self.symbol_corpus_builds
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(repository_id);
+        write(&self.precise_generator_probe_cache)
+            .retain(|key, _| key.repository_id != *repository_id);
+        // The epochs keep a call that is still running from storing what it read before.
+        self.repository_response_freshness_cache_epoch
+            .fetch_add(1, Ordering::AcqRel);
+        write(&self.repository_response_freshness_cache)
+            .retain(|key, _| !key.scoped_repository_ids.contains(repository_id));
+        self.heuristic_reference_cache_epoch
+            .fetch_add(1, Ordering::Relaxed);
+        write(&self.heuristic_reference_cache).retain(|key, _| key.repository_id != *repository_id);
+
+        drop((corpus, precise_graph));
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        crate::heap_trim::trim();
+    }
+}
+
 impl FriggMcpServer {
     /// TextSearcher wired to process-wide manifest-candidate and projection-store caches.
     pub(super) fn runtime_text_searcher(&self, config: FriggConfig) -> TextSearcher {

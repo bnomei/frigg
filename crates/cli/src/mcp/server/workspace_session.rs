@@ -29,11 +29,7 @@ impl FriggMcpServer {
             tool_router: Arc::clone(&self.tool_router),
             tool_surface_profile: self.tool_surface_profile,
             runtime_state: self.runtime_state.clone(),
-            session_state: FriggMcpSessionState::new(
-                Arc::clone(&self.runtime_state.workspace_registry),
-                self.runtime_state.watch_runtime.clone(),
-                Arc::clone(&self.runtime_state.session_result_handle_caches),
-            ),
+            session_state: FriggMcpSessionState::new(&self.runtime_state, &self.cache_state),
             cache_state: self.cache_state.clone(),
         }
     }

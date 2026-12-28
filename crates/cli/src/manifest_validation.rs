@@ -419,6 +419,14 @@ impl ValidatedManifestCandidateCache {
         self.set_state(root, ValidatedManifestCandidateCacheState::Unchecked);
     }
 
+    /// Forgets the last check. Only the watcher itself knows whether it still watches `root`.
+    pub(crate) fn forget_root(&mut self, root: &Path) {
+        if let Some(entry) = self.entries.get_mut(&Self::cache_key(root)) {
+            entry.checked = None;
+            entry.state = ValidatedManifestCandidateCacheState::Unchecked;
+        }
+    }
+
     pub(crate) fn mark_dirty_root(&mut self, root: &Path) {
         self.set_state(root, ValidatedManifestCandidateCacheState::Dirty);
     }

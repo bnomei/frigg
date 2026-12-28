@@ -410,8 +410,8 @@ struct FriggMcpSessionState {
 
 struct FriggMcpSessionStateInner {
     display_session_id: String,
-    workspace_registry: Arc<RwLock<WorkspaceRegistry>>,
-    watch_runtime: Arc<RwLock<Option<Arc<crate::watch::WatchRuntime>>>>,
+    runtime_state: FriggMcpRuntimeState,
+    cache_state: FriggMcpCacheState,
     adopted_repository_ids: RwLock<BTreeSet<String>>,
     workspace_attach_states: RwLock<BTreeMap<String, WorkspaceAttachSessionState>>,
     session_default_repository_id: RwLock<Option<String>>,
@@ -582,55 +582,50 @@ impl FriggMcpServer {
                 )
             }),
         );
-        let workspace_registry = Arc::new(RwLock::new(workspace_registry));
         let tool_surface_profile = if enable_extended_tools {
             ToolSurfaceProfile::Extended
         } else {
             ToolSurfaceProfile::Core
         };
-        let watch_runtime = Arc::new(RwLock::new(watch_runtime));
-        let session_result_handle_caches = Arc::new(RwLock::new(Vec::new()));
+        let runtime_state = FriggMcpRuntimeState {
+            runtime_profile,
+            runtime_watch_active,
+            semantic_runtime_credentials: None,
+            workspace_registry: Arc::new(RwLock::new(workspace_registry)),
+            watch_runtime: Arc::new(RwLock::new(watch_runtime)),
+            runtime_task_registry,
+            validated_manifest_candidate_cache,
+            searcher_projection_store_service: ProjectionStoreService::new(),
+            runtime_cache_registry: Arc::new(RwLock::new(RuntimeCacheRegistry::default())),
+            runtime_cache_telemetry: Arc::new(RwLock::new(BTreeMap::new())),
+            precise_generation_status_cache: Arc::new(RwLock::new(BTreeMap::new())),
+            precise_generation_pending_dirty_paths: Arc::new(RwLock::new(BTreeMap::new())),
+            started_rust_generations: Arc::default(),
+            tool_call_display_sink: Arc::new(RwLock::new(None)),
+            session_result_handle_caches: Arc::new(RwLock::new(Vec::new())),
+        };
+        let cache_state = FriggMcpCacheState {
+            symbol_corpus_cache: Arc::new(RwLock::new(ByteLruCache::new(
+                Self::SYMBOL_CORPUS_CACHE_MAX_BYTES,
+            ))),
+            symbol_corpus_builds: Arc::new(Mutex::new(BTreeMap::new())),
+            precise_graph_cache: Arc::new(RwLock::new(ByteLruCache::new(
+                Self::PRECISE_GRAPH_CACHE_MAX_BYTES,
+            ))),
+            repository_response_freshness_cache: Arc::new(RwLock::new(BTreeMap::new())),
+            repository_response_freshness_cache_epoch: Arc::new(AtomicU64::new(0)),
+            precise_generator_probe_cache: Arc::new(RwLock::new(BTreeMap::new())),
+            heuristic_reference_cache: Arc::new(RwLock::new(BTreeMap::new())),
+            heuristic_reference_cache_epoch: Arc::new(AtomicU64::new(0)),
+            compiled_safe_regex_cache: Arc::new(RwLock::new(BTreeMap::new())),
+        };
         Self {
             config: Arc::new(config),
             tool_router: Arc::default(),
             tool_surface_profile,
-            runtime_state: FriggMcpRuntimeState {
-                runtime_profile,
-                runtime_watch_active,
-                semantic_runtime_credentials: None,
-                workspace_registry: Arc::clone(&workspace_registry),
-                watch_runtime: Arc::clone(&watch_runtime),
-                runtime_task_registry,
-                validated_manifest_candidate_cache,
-                searcher_projection_store_service: ProjectionStoreService::new(),
-                runtime_cache_registry: Arc::new(RwLock::new(RuntimeCacheRegistry::default())),
-                runtime_cache_telemetry: Arc::new(RwLock::new(BTreeMap::new())),
-                precise_generation_status_cache: Arc::new(RwLock::new(BTreeMap::new())),
-                precise_generation_pending_dirty_paths: Arc::new(RwLock::new(BTreeMap::new())),
-                started_rust_generations: Arc::default(),
-                tool_call_display_sink: Arc::new(RwLock::new(None)),
-                session_result_handle_caches: Arc::clone(&session_result_handle_caches),
-            },
-            session_state: FriggMcpSessionState::new(
-                workspace_registry,
-                watch_runtime,
-                session_result_handle_caches,
-            ),
-            cache_state: FriggMcpCacheState {
-                symbol_corpus_cache: Arc::new(RwLock::new(ByteLruCache::new(
-                    Self::SYMBOL_CORPUS_CACHE_MAX_BYTES,
-                ))),
-                symbol_corpus_builds: Arc::new(Mutex::new(BTreeMap::new())),
-                precise_graph_cache: Arc::new(RwLock::new(ByteLruCache::new(
-                    Self::PRECISE_GRAPH_CACHE_MAX_BYTES,
-                ))),
-                repository_response_freshness_cache: Arc::new(RwLock::new(BTreeMap::new())),
-                repository_response_freshness_cache_epoch: Arc::new(AtomicU64::new(0)),
-                precise_generator_probe_cache: Arc::new(RwLock::new(BTreeMap::new())),
-                heuristic_reference_cache: Arc::new(RwLock::new(BTreeMap::new())),
-                heuristic_reference_cache_epoch: Arc::new(AtomicU64::new(0)),
-                compiled_safe_regex_cache: Arc::new(RwLock::new(BTreeMap::new())),
-            },
+            session_state: FriggMcpSessionState::new(&runtime_state, &cache_state),
+            runtime_state,
+            cache_state,
         }
     }
 
@@ -1450,22 +1445,6 @@ impl FriggMcpServer {
                 Some(json!({ "repository_id": repository_id })),
             ));
         };
-        drop(self.take_cached_symbol_corpus(&workspace.repository_id));
-        self.invalidate_repository_response_freshness_cache(&workspace.repository_id);
-        self.invalidate_repository_precise_generator_probe_cache(&workspace.repository_id);
-        self.scip_invalidate_repository_precise_generation_cache(&workspace.repository_id);
-        drop(self.take_cached_precise_graph(&workspace.repository_id));
-        let active_session_count = self
-            .runtime_state
-            .workspace_registry
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .active_session_count(&workspace.repository_id);
-        if active_session_count == 0
-            && !self.repository_has_active_watch_lease(&workspace.repository_id)
-        {
-            self.clear_pending_precise_dirty_paths(&workspace.repository_id);
-        }
         let response = WorkspaceDetachResponse {
             repository_id: workspace.repository_id.clone(),
             session_default: self.current_repository_id().as_deref()

@@ -1663,18 +1663,6 @@ impl FriggMcpServer {
         })
     }
 
-    pub(in crate::mcp::server) fn clear_pending_precise_dirty_paths(
-        &self,
-        repository_id: &str,
-    ) -> bool {
-        self.runtime_state
-            .precise_generation_pending_dirty_paths
-            .write()
-            .expect("precise generation pending dirty paths poisoned")
-            .remove(repository_id)
-            .is_some()
-    }
-
     fn repository_has_active_precise_generation_consumer(
         &self,
         workspace: &AttachedWorkspace,

@@ -7,6 +7,8 @@ The storage schema changed. Frigg replaces the index of an older version by itse
 again, which costs API calls with a hosted provider. Restart running servers after upgrading: an
 older Frigg refuses the new index. Frigg also refuses an index written by a newer version.
 
+- A repository gives its caches back when the last session that uses it ends. They used to stay until
+  the server stopped.
 - Added Blood: symbols, dotted names, navigation, structural search, and ranking of entry points
   and tests.
 - Added Goose: symbols, full names such as `image::blur`, navigation that follows imports, scopes and

@@ -635,19 +635,53 @@ impl FriggMcpServer {
             return;
         }
         self.for_each_session_result_handle_cache(|cache| {
-            cache.entries.retain(|_, entry| {
-                !entry.matches.values().any(|anchor| {
-                    repository_ids
-                        .iter()
-                        .any(|repository_id| anchor.repository_id == *repository_id)
-                })
-            });
-            let retained_handles = cache.entries.keys().cloned().collect::<BTreeSet<_>>();
-            cache
-                .insertion_order
-                .retain(|handle| retained_handles.contains(handle));
+            Self::drop_repository_handles(cache, &repository_ids);
+            Self::drop_repository_continuations(cache, &repository_ids);
         });
-        self.invalidate_session_continuations_for_repository_ids(repository_ids);
+    }
+
+    fn drop_repository_handles(cache: &mut SessionResultHandleCache, repository_ids: &[&str]) {
+        cache.entries.retain(|_, entry| {
+            !entry
+                .matches
+                .values()
+                .any(|anchor| repository_ids.contains(&anchor.repository_id.as_str()))
+        });
+        let entries = &cache.entries;
+        cache
+            .insertion_order
+            .retain(|handle| entries.contains_key(handle));
+    }
+
+    fn drop_repository_continuations(
+        cache: &mut SessionResultHandleCache,
+        repository_ids: &[&str],
+    ) {
+        let SessionContinuationCache {
+            entries,
+            insertion_order,
+            ..
+        } = &mut cache.continuations;
+        entries.retain(|_, entry| {
+            !entry
+                .binding
+                .repository_ids
+                .iter()
+                .any(|repository_id| repository_ids.contains(&repository_id.as_str()))
+        });
+        insertion_order.retain(|token| entries.contains_key(token));
+    }
+
+    /// Drops the handles and continuations of a repository that this session no longer uses.
+    pub(super) fn forget_own_result_handles(&self, repository_id: &str) {
+        let mut cache = self
+            .session_state
+            .inner
+            .result_handles
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Self::drop_repository_handles(&mut cache, &[repository_id]);
+        Self::drop_repository_continuations(&mut cache, &[repository_id]);
     }
 
     /// Drop only anchors whose paths are in `dirty_paths` (EXP-handle-inval D).
@@ -700,7 +734,9 @@ impl FriggMcpServer {
         // Continuation entries intentionally do not retain source paths. A dirty path can alter
         // cardinality/order anywhere in a deterministic result set, so invalidate the affected
         // repository conservatively instead of risking a cross-snapshot page.
-        self.invalidate_session_continuations_for_repository_ids(repository_ids.iter().copied());
+        self.for_each_session_result_handle_cache(|cache| {
+            Self::drop_repository_continuations(cache, repository_ids);
+        });
     }
 
     /// Normalize paths for handle dirty-matching: slash style, strip `./`, leading `/`,
@@ -742,48 +778,6 @@ impl FriggMcpServer {
                     .write()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 f(&mut guard);
-                true
-            } else {
-                false
-            }
-        });
-    }
-
-    fn invalidate_session_continuations_for_repository_ids<'a>(
-        &self,
-        repository_ids: impl IntoIterator<Item = &'a str>,
-    ) {
-        let repository_ids = repository_ids.into_iter().collect::<Vec<_>>();
-        if repository_ids.is_empty() {
-            return;
-        }
-        let mut registry = self
-            .runtime_state
-            .session_result_handle_caches
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        registry.retain(|weak| {
-            if let Some(cache) = weak.upgrade() {
-                let mut cache = cache
-                    .write()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                cache.continuations.entries.retain(|_, entry| {
-                    !entry.binding.repository_ids.iter().any(|repository_id| {
-                        repository_ids
-                            .iter()
-                            .any(|invalidated| repository_id == invalidated)
-                    })
-                });
-                let retained = cache
-                    .continuations
-                    .entries
-                    .keys()
-                    .cloned()
-                    .collect::<BTreeSet<_>>();
-                cache
-                    .continuations
-                    .insertion_order
-                    .retain(|token| retained.contains(token));
                 true
             } else {
                 false

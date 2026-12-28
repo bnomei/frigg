@@ -468,7 +468,7 @@ async fn explore_resume_from_paginates_non_empty_probe() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn watch_leases_follow_session_adoption_counts() {
+async fn watch_leases_and_caches_end_with_the_last_session() {
     let workspace_root = temp_workspace_root("watch-lease-counts");
     fs::create_dir_all(workspace_root.join("src"))
         .expect("failed to create workspace root fixture");
@@ -532,6 +532,11 @@ async fn watch_leases_follow_session_adoption_counts() {
         runtime.lease_status(&workspace.repository_id).lease_count,
         2
     );
+    let corpora = server
+        .collect_repository_symbol_corpora(Some(&workspace.repository_id))
+        .expect("symbols should be read");
+    let corpus = Arc::downgrade(&corpora[0]);
+    drop(corpora);
 
     server
         .detach_workspace(&workspace.repository_id)
@@ -540,6 +545,7 @@ async fn watch_leases_follow_session_adoption_counts() {
         runtime.lease_status(&workspace.repository_id).lease_count,
         1
     );
+    assert!(corpus.upgrade().is_some(), "a session still uses it");
 
     second_session
         .detach_workspace(&workspace.repository_id)
@@ -549,6 +555,7 @@ async fn watch_leases_follow_session_adoption_counts() {
         0
     );
     assert!(!runtime.lease_status(&workspace.repository_id).active);
+    assert!(corpus.upgrade().is_none(), "nobody uses it any more");
 
     let _ = fs::remove_dir_all(workspace_root);
 }

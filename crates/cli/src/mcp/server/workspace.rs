@@ -8,22 +8,20 @@ use super::*;
 impl FriggMcpSessionState {
     /// Allocates session-local adoption state and registers its result-handle cache for watch fanout.
     pub(super) fn new(
-        workspace_registry: Arc<RwLock<WorkspaceRegistry>>,
-        watch_runtime: Arc<RwLock<Option<Arc<crate::watch::WatchRuntime>>>>,
-        session_result_handle_caches: Arc<
-            RwLock<Vec<std::sync::Weak<RwLock<SessionResultHandleCache>>>>,
-        >,
+        runtime_state: &FriggMcpRuntimeState,
+        cache_state: &FriggMcpCacheState,
     ) -> Self {
         let result_handles = Arc::new(RwLock::new(SessionResultHandleCache::default()));
-        session_result_handle_caches
+        runtime_state
+            .session_result_handle_caches
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .push(Arc::downgrade(&result_handles));
         Self {
             inner: Arc::new(FriggMcpSessionStateInner {
                 display_session_id: Uuid::now_v7().simple().to_string(),
-                workspace_registry,
-                watch_runtime,
+                runtime_state: runtime_state.clone(),
+                cache_state: cache_state.clone(),
                 adopted_repository_ids: RwLock::new(BTreeSet::new()),
                 workspace_attach_states: RwLock::new(BTreeMap::new()),
                 session_default_repository_id: RwLock::new(None),
@@ -39,13 +37,27 @@ impl FriggMcpSessionState {
 }
 
 impl FriggMcpSessionStateInner {
+    /// Ends this session's use of a repository. The last session also ends the watcher, and with
+    /// it the caches: nobody would report the edits that make them wrong.
     fn release_repository_id(&self, repository_id: &str) {
-        let remaining_sessions = self
-            .workspace_registry
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .mark_session_released(repository_id);
+        let released_by_all = {
+            let mut registry = self
+                .runtime_state
+                .workspace_registry
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let remaining_sessions = registry.mark_session_released(repository_id);
+            registry
+                .workspace_by_repository_id(repository_id)
+                .filter(|_| remaining_sessions == 0)
+        };
+        // The caches go first, so a session that gets a new watcher from here on finds none.
+        if let Some(workspace) = &released_by_all {
+            self.cache_state
+                .forget_repository(&self.runtime_state, workspace);
+        }
         if let Some(watch_runtime) = self
+            .runtime_state
             .watch_runtime
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -54,8 +66,9 @@ impl FriggMcpSessionStateInner {
         {
             watch_runtime.release_lease(repository_id);
         }
-        if remaining_sessions == 0 {
-            self.workspace_registry
+        if released_by_all.is_some() {
+            self.runtime_state
+                .workspace_registry
                 .write()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .prune_inactive_ephemeral_workspace(repository_id);
@@ -301,6 +314,11 @@ impl Drop for FriggMcpSessionStateInner {
         for repository_id in adopted_repository_ids {
             self.release_repository_id(&repository_id);
         }
+        self.runtime_state
+            .session_result_handle_caches
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retain(|cache| !std::ptr::eq(cache.as_ptr(), Arc::as_ptr(&self.result_handles)));
     }
 }
 
@@ -437,11 +455,8 @@ impl FriggMcpServer {
         };
 
         if newly_adopted {
-            self.runtime_state
-                .workspace_registry
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .mark_session_adopted(&workspace.repository_id);
+            // The lease comes first. A session that releases the repository in the meantime then
+            // either keeps the watcher running or drops the caches with it.
             if let Some(watch_runtime) = self
                 .runtime_state
                 .watch_runtime
@@ -462,11 +477,13 @@ impl FriggMcpServer {
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     adopted.remove(&workspace.repository_id);
                 }
-                self.session_state
-                    .inner
-                    .release_repository_id(&workspace.repository_id);
                 return Err(err);
             }
+            self.runtime_state
+                .workspace_registry
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .mark_session_adopted(&workspace.repository_id);
         }
 
         if set_default {
@@ -538,9 +555,7 @@ impl FriggMcpServer {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .workspace_by_repository_id(&canonical_repository_id);
-        self.invalidate_session_result_handles_for_repository_ids([
-            canonical_repository_id.as_str()
-        ]);
+        self.forget_own_result_handles(&canonical_repository_id);
         self.session_state
             .inner
             .release_repository_id(&canonical_repository_id);
