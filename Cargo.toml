@@ -61,6 +61,8 @@ frigg-grammar-roc = { path = "crates/grammars/roc", version = "0.11.0" }
 frigg-grammar-rust = { path = "crates/grammars/rust", version = "0.11.0" }
 frigg-grammar-typescript = { path = "crates/grammars/typescript", version = "0.11.0" }
 frigg-scip = { path = "crates/frigg-scip", version = "0.11.0" }
+frigg-scip-goose = { path = "crates/frigg-scip-goose", version = "0.11.0" }
+frigg-scip-lua = { path = "crates/frigg-scip-lua", version = "0.11.0" }
 frigg-scip-rust = { path = "crates/frigg-scip-rust", version = "0.11.0" }
 frigg-syntax = { path = "crates/syntax", version = "0.11.0" }
 icu_normalizer = { version = "2.3.0", default-features = false, features = ["compiled_data"] }

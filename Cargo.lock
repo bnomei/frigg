@@ -722,6 +722,8 @@ dependencies = [
  "frigg-grammar-rust",
  "frigg-grammar-typescript",
  "frigg-scip",
+ "frigg-scip-goose",
+ "frigg-scip-lua",
  "frigg-scip-rust",
  "frigg-syntax",
  "icu_normalizer",

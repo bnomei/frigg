@@ -4,7 +4,8 @@
 //! corpora when precise partial coverage applies.
 
 use super::*;
-use crate::graph::is_symbol_of_own_index;
+use crate::graph::{PreciseRange, is_symbol_of_own_index};
+use crate::languages::lua_is_called;
 use crate::mcp::types::{PRECISE_DATA_HINT, ResultUnit};
 
 pub(in crate::mcp::server) struct DirectPreciseNavigationTarget {
@@ -39,7 +40,10 @@ impl OccurrenceSources {
             let source = FriggMcpServer::navigation_path_within_root(root, &absolute_path)
                 .then(|| fs::read_to_string(absolute_path).ok())
                 .flatten()
-                .map(OccurrenceSource::new);
+                .map(|text| {
+                    let language = SymbolLanguage::from_path(occurrence_path);
+                    OccurrenceSource::new(text, language == Some(SymbolLanguage::Lua))
+                });
             self.0.insert(occurrence.path.clone(), source);
         }
         self.0.get_mut(&occurrence.path)?.as_mut()
@@ -48,6 +52,7 @@ impl OccurrenceSources {
 
 struct OccurrenceSource {
     text: String,
+    is_lua: bool,
     line_starts: Vec<usize>,
     /// Names already looked for in the line searched last, and whether it calls them.
     searched: (usize, BTreeMap<String, bool>),
@@ -60,12 +65,13 @@ impl OccurrenceSource {
     /// the time grows with the square of the names in one line.
     const SEARCHABLE_BYTES: usize = 1 << 30;
 
-    fn new(text: String) -> Self {
+    fn new(text: String, is_lua: bool) -> Self {
         let line_starts = std::iter::once(0)
             .chain(text.match_indices('\n').map(|(index, _)| index + 1))
             .collect();
         Self {
             text,
+            is_lua,
             line_starts,
             searched: Default::default(),
             searchable: Self::SEARCHABLE_BYTES,
@@ -82,14 +88,19 @@ impl OccurrenceSource {
         Some(line.strip_suffix('\r').unwrap_or(line))
     }
 
-    /// Whether the text right behind this column calls what stands before it.
-    fn calls_before(&self, line_index: usize, column: usize) -> bool {
-        self.line(line_index)
-            .and_then(|line| line.get(column.saturating_sub(1)..))
-            .is_some_and(|suffix| {
-                suffix.trim_start().starts_with(['(', ':'])
-                    && rust_source_suffix_looks_like_call(suffix)
-            })
+    /// Whether the text right behind this range calls what stands in it.
+    fn calls(&self, range: &PreciseRange) -> bool {
+        let Some(line) = self.line(range.start_line.saturating_sub(1)) else {
+            return false;
+        };
+        let end = range.end_column.saturating_sub(1);
+        if self.is_lua {
+            return lua_is_called(line, range.start_column.saturating_sub(1)..end);
+        }
+        line.get(end..).is_some_and(|suffix| {
+            suffix.trim_start().starts_with(['(', ':'])
+                && rust_source_suffix_looks_like_call(suffix)
+        })
     }
 
     /// Whether the line calls this name anywhere. `None` when too much was searched already.
@@ -1214,16 +1225,16 @@ impl FriggMcpServer {
         let Some(source) = sources.of(root, occurrence) else {
             return false;
         };
-        let line_index = occurrence.range.start_line.saturating_sub(1);
-        let end_column = occurrence.range.end_column;
-        if crate::graph::is_local_symbol(&precise_target.symbol) {
+        let range = &occurrence.range;
+        if source.is_lua || crate::graph::is_local_symbol(&precise_target.symbol) {
             // Names of local variables are short and part of many words, so only the text right
-            // behind the occurrence tells.
-            return source.calls_before(line_index, end_column);
+            // behind the occurrence tells. In Lua the end of a text would look like a call.
+            return source.calls(range);
         }
+        let name = Self::precise_target_call_name(precise_target);
         source
-            .line_calls(line_index, &Self::precise_target_call_name(precise_target))
-            .unwrap_or_else(|| source.calls_before(line_index, end_column))
+            .line_calls(range.start_line.saturating_sub(1), &name)
+            .unwrap_or_else(|| source.calls(range))
     }
 
     pub(in crate::mcp::server) fn precise_symbol_label(
@@ -1269,9 +1280,9 @@ impl FriggMcpServer {
                     &mut symbols_of_files,
                 )
                 .is_some_and(|enclosing| enclosing.stable_id == symbol.stable_id)
-                && sources.of(root, occurrence).is_some_and(|source| {
-                    source.calls_before(range.start_line.saturating_sub(1), range.end_column)
-                })
+                && sources
+                    .of(root, occurrence)
+                    .is_some_and(|source| source.calls(range))
         });
         Some(open_calls.count())
     }
@@ -1534,7 +1545,7 @@ mod tests {
     #[test]
     fn lines_of_a_source_are_those_of_the_standard_library() {
         for text in ["", "\n", "a", "a\n", "a\r\nb\r", "\n\nä\n b"] {
-            let source = OccurrenceSource::new(text.to_owned());
+            let source = OccurrenceSource::new(text.to_owned(), false);
             for index in 0..6 {
                 assert_eq!(
                     source.line(index),

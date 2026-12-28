@@ -39,6 +39,7 @@ pub(crate) use goose::{
     goose_declarations, goose_imports, goose_symbol_at, goose_symbol_names, goose_symbols_named,
     is_goose_path, is_goose_test_path,
 };
+pub(crate) use lua::is_called as lua_is_called;
 #[allow(unused_imports)]
 pub(crate) use php::{
     PhpDeclarationRelation, PhpLiteralEvidence, PhpSourceEvidence, PhpSymbolLookup,

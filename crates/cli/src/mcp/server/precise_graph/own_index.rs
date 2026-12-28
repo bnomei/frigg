@@ -47,7 +47,7 @@ pub(in crate::mcp::server) struct OwnIndexCheck {
     /// Whether the index is not wanted, by the precise config and the SCIP files that there are.
     is_unwanted: Answered<ScipFileSet>,
     /// Whether the index fits the sources, by the signature of the symbol corpus, the files of the
-    /// index, and what `is_unwanted` depends on.
+    /// index and the hidden ones that it is made from, and what `is_unwanted` depends on.
     is_current: Answered<(String, Vec<FileMetadataDigest>, ScipFileSet)>,
     is_being_written: bool,
 }
@@ -75,21 +75,57 @@ fn remembered<Q: PartialEq>(
 pub(in crate::mcp::server) struct RepositoryFiles<'a> {
     root: &'a Path,
     listed: OnceCell<Option<Arc<LiveFiles>>>,
+    settings: OnceCell<Vec<FileMetadataDigest>>,
 }
 
 impl<'a> RepositoryFiles<'a> {
     pub(in crate::mcp::server) fn new(root: &'a Path) -> Self {
-        let listed = OnceCell::new();
-        Self { root, listed }
+        Self {
+            root,
+            listed: OnceCell::new(),
+            settings: OnceCell::new(),
+        }
     }
 
     /// Without a list, there is nothing to make an index of, and none is current.
-    fn all(&self) -> &[FileMetadataDigest] {
+    fn all(&self) -> impl Iterator<Item = &FileMetadataDigest> {
         let listed = self.listed.get_or_init(|| live_files(self.root).ok());
-        listed
+        let listed = listed
             .as_ref()
-            .map_or(&[], |files| files.entries.as_slice())
+            .map_or(&[][..], |files| files.entries.as_slice());
+        // An ignore file can put them in the list too.
+        let settings = self.settings().iter();
+        let settings = settings.filter(|file| listed.iter().all(|other| other.path != file.path));
+        listed.iter().chain(settings)
     }
+
+    /// The hidden files at the top that a resolver reads, such as `.luarc.json`. The list has no
+    /// hidden files, because nothing else in Frigg looks at them.
+    fn settings(&self) -> &[FileMetadataDigest] {
+        self.settings.get_or_init(|| {
+            let is_read = |path: &PathBuf| {
+                let name = path.file_name().and_then(|name| name.to_str());
+                name.is_some_and(|name| {
+                    let mut resolvers = RESOLVERS.iter();
+                    name.starts_with('.')
+                        && resolvers.any(|(_, own)| own.role_of(name) == Some(Role::Manifest))
+                })
+            };
+            let entries = fs::read_dir(self.root).into_iter().flatten().flatten();
+            let paths = entries.map(|entry| entry.path()).filter(is_read);
+            paths.filter_map(digest_of_regular_file).collect()
+        })
+    }
+}
+
+fn digest_of_regular_file(path: PathBuf) -> Option<FileMetadataDigest> {
+    let found = fs::symlink_metadata(&path).ok()?;
+    let modified = found.modified().ok();
+    found.is_file().then(|| FileMetadataDigest {
+        path,
+        size_bytes: found.len(),
+        mtime_ns: modified.and_then(FriggMcpServer::system_time_to_unix_nanos),
+    })
 }
 
 /// The index of a language in a repository.
@@ -238,17 +274,9 @@ impl<'a> OwnIndex<'a> {
     /// The files of the index as they are now, the SCIP file first. Without one of them there is no
     /// index.
     fn digests(&self) -> Option<Vec<FileMetadataDigest>> {
-        let digest = |name: &str| {
-            let path = self.directory().join(name);
-            let found = fs::symlink_metadata(&path).ok()?;
-            let modified = found.modified().ok();
-            found.is_file().then(|| FileMetadataDigest {
-                path,
-                size_bytes: found.len(),
-                mtime_ns: modified.and_then(FriggMcpServer::system_time_to_unix_nanos),
-            })
-        };
-        [INDEX, STATE, SOURCES].into_iter().map(digest).collect()
+        let names = [INDEX, STATE, SOURCES].into_iter();
+        let paths = names.map(|name| self.directory().join(name));
+        paths.map(digest_of_regular_file).collect()
     }
 
     /// The text of [`SOURCES`] without its last line, which is the hash of the others. All that
@@ -402,7 +430,7 @@ impl<'a> OwnIndex<'a> {
             self.root,
             &config.generation_excludes,
         );
-        files.all().iter().filter_map(move |file| {
+        files.all().filter_map(move |file| {
             let relative = file.path.strip_prefix(own.root).ok()?;
             let path = relative.to_string_lossy().replace('\\', "/");
             let is_covered = file.size_bytes <= MAX_SOURCE_BYTES
@@ -620,7 +648,7 @@ impl FriggMcpServer {
                 continue;
             }
             // Only a run that was stopped, or damage, leaves some of the files.
-            let Some(digests) = own.digests() else {
+            let Some(mut digests) = own.digests() else {
                 outdated.push(own);
                 continue;
             };
@@ -630,6 +658,7 @@ impl FriggMcpServer {
                 size_bytes: digests[0].size_bytes,
                 mtime_ns: digests[0].mtime_ns,
             };
+            digests.extend_from_slice(files.settings());
             let check = || own.is_current(&files);
             let is_current = match corpus_signature {
                 Some(signature) => {

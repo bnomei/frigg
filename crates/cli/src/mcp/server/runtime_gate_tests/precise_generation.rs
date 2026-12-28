@@ -2761,6 +2761,106 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
 }
 
 #[test]
+fn lua_and_goose_navigation_is_precise_without_a_tool() {
+    let workspace_root = temp_workspace_root("own-lua-goose-index");
+    let search_path = |directory: &str| format!("{{\"runtime.path\": [\"{directory}/?.lua\"]}}");
+    let settings = workspace_root.join(".luarc.json");
+    fs::write(&settings, search_path("one")).expect("failed to write fixture");
+    for directory in ["one", "two"] {
+        fs::create_dir(workspace_root.join(directory)).expect("failed to create a directory");
+        let path = workspace_root.join(directory).join("part.lua");
+        fs::write(path, "return { size = 1 }\n").expect("failed to write fixture");
+    }
+    for (path, contents) in [
+        ("part_size.lua", "return require(\"part\").size\n"),
+        (
+            "util.lua",
+            "local M = {}\nfunction M.load(name)\nreturn name\nend\nreturn M\n",
+        ),
+        (
+            "app.lua",
+            "local util = require \"util\"\nlocal other = {}\nfunction other.load() end\n\
+             local function run()\nutil.load \"a\"\nutil.load { 1 }\nother.load()\n\
+             local late = require \"util\"\nreturn util.load, late\nend\nreturn run\n",
+        ),
+        (
+            "main.goose",
+            "struct Cat { age: i64 }\nstruct Dog { age: i64 }\nfn feed(c: Cat) {}\n\
+             fn feed(d: Dog) {}\nfn main() {\nlet dog = Dog { age: 1 };\nfeed(dog);\n}\n",
+        ),
+    ] {
+        fs::write(workspace_root.join(path), contents).expect("failed to write fixture");
+    }
+    let server = FriggMcpServer::new(
+        FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
+            .expect("workspace root must produce valid config"),
+    );
+    let workspace = server.known_workspaces().remove(0);
+    server
+        .adopt_workspace(&workspace, true)
+        .expect("server should adopt known workspace");
+    let run = server
+        .run_precise_generation_for_repository(&workspace.repository_id, &[], &[])
+        .expect("the generation should run");
+    let details = run.generators.into_iter();
+    let details = details.map(|item| (item.generator_id, item.summary.detail.unwrap_or_default()));
+    assert_eq!(
+        details.collect::<Vec<_>>(),
+        [
+            ("lua".to_owned(), "files=5 read=6 resolved=5".to_owned()),
+            ("goose".to_owned(), "files=1 read=1 resolved=1".to_owned()),
+        ]
+    );
+
+    let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
+    macro_rules! ask {
+        ($tool:ident, $params:ident, $path:expr, $line:expr, $column:expr) => {{
+            let params = $params {
+                path: Some($path.to_owned()),
+                line: Some($line),
+                column: Some($column),
+                ..Default::default()
+            };
+            let response = runtime.block_on(server.$tool(Parameters(params)));
+            response.expect("there should be an answer").0
+        }};
+    }
+    let definition = |path: &str, line: usize, column: usize| {
+        let response = ask!(go_to_definition, GoToDefinitionParams, path, line, column);
+        let precise = response.matches.into_iter();
+        let precise = precise.filter(|found| found.precision.as_deref() == Some("precise"));
+        let places = precise.map(|found| format!("{}:{}", found.path, found.line));
+        places.collect::<Vec<_>>()
+    };
+    // Two functions of the same name each.
+    assert_eq!(definition("app.lua", 5, 7), ["util.lua:2"]);
+    assert_eq!(definition("app.lua", 7, 8), ["app.lua:3"]);
+    assert_eq!(definition("main.goose", 7, 2), ["main.goose:4"]);
+    assert_eq!(definition("main.goose", 6, 17), ["main.goose:2"]);
+
+    // Lua calls functions without parentheses too. The text in `require "util"` is no call.
+    let calls = ask!(outgoing_calls, OutgoingCallsParams, "app.lua", 4, 17).matches;
+    let calls = calls.into_iter().map(|call| (call.path, call.call_line));
+    assert_eq!(
+        calls.collect::<Vec<_>>(),
+        [("app.lua", 7), ("util.lua", 5), ("util.lua", 6)]
+            .map(|(path, line)| (path.to_owned(), Some(line)))
+    );
+    let callers = ask!(incoming_calls, IncomingCallsParams, "util.lua", 2, 12).matches;
+    let callers = callers.into_iter();
+    let callers = callers.map(|call| (call.source_symbol, call.call_line, call.relation));
+    assert_eq!(
+        callers.collect::<Vec<_>>(),
+        [(5, "calls"), (6, "calls"), (9, "refers_to")].map(|(line, relation)| (
+            "run".to_owned(),
+            Some(line),
+            relation.to_owned()
+        ))
+    );
+    let _ = fs::remove_dir_all(workspace_root);
+}
+
+#[test]
 fn rust_navigation_is_precise_without_rust_analyzer() {
     let workspace_root = temp_workspace_root("own-rust-index");
     let bin_dir = temp_workspace_root("own-rust-index-bin");

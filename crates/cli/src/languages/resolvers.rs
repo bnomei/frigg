@@ -27,6 +27,8 @@ const SCIP_SYMBOL_ROLE_DEFINITION: u32 = 1;
 /// tool. Otherwise the resolver is the generator. No file can be a source for two of them.
 pub(crate) const RESOLVERS: &[(SymbolLanguage, &dyn Resolver)] = &[
     (SymbolLanguage::Rust, &frigg_scip_rust::Rust),
+    (SymbolLanguage::Lua, &frigg_scip_lua::Lua),
+    (SymbolLanguage::Goose, &frigg_scip_goose::Goose),
     // Any language without a resolver and a generator would do.
     #[cfg(test)]
     (SymbolLanguage::Blade, &toy::Toy),
