@@ -190,5 +190,17 @@
     "answer": "precise:search_hybrid/tests:go",
     "reason": "The names of SCIP symbols are no search terms anymore (c8c4a89).",
     "differences": "c68a77ff02e60040"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "search_structural/blade:0",
+    "reason": "b7294f0 parses Blade with Frigg's own code: custom directives such as @icon('x') are a (directive), @stop is a (directive_end), and an @ inside a word is text.",
+    "differences": "aa07a2bd475e3ff6"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "search_structural/blade:1",
+    "reason": "b7294f0 parses Blade with Frigg's own code: tags that 0.11.0 lost in or after an ERROR node now count.",
+    "differences": "f2b5d5fe27b3b672"
   }
 ]
