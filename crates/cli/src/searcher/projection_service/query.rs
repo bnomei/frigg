@@ -10,8 +10,8 @@ use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
 use crate::domain::EvidenceDocumentRef;
 use crate::storage::{
-    PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection,
-    SubtreeCoverageProjection,
+    PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection, Storage,
+    SubtreeCoverageProjection, resolve_provenance_db_path,
 };
 
 use super::super::intent::HybridRankingIntent;
@@ -84,7 +84,13 @@ impl ProjectionStoreService {
         snapshot_id: &str,
     ) -> Option<&'a FileLinks> {
         repository.changed_files.links(|| {
-            self.load_read_only_path_relation_projections_for_repository(repository, snapshot_id)
+            let storage = Storage::new(resolve_provenance_db_path(&repository.root).ok()?);
+            let relations = storage
+                .load_path_relations_from_content(&repository.storage_repository_id, snapshot_id)
+                .ok()??;
+            // The rebuilt links take the place of the stored ones and are as large.
+            self.forget_stored_links(&repository.repository_id);
+            Some(relations)
         })
     }
 

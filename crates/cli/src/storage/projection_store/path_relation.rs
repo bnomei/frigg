@@ -15,19 +15,47 @@ impl Storage {
         repository_id: &str,
         snapshot_id: &str,
     ) -> FriggResult<Vec<PathRelationProjection>> {
+        self.load_path_relations(repository_id, snapshot_id, "")
+    }
+
+    /// Loads the relations that do not follow from file names alone.
+    ///
+    /// Returns `None` when the snapshot has no relations head, as after another process deleted it.
+    pub(crate) fn load_path_relations_from_content(
+        &self,
+        repository_id: &str,
+        snapshot_id: &str,
+    ) -> FriggResult<Option<Vec<PathRelationProjection>>> {
+        let relations =
+            self.load_path_relations(repository_id, snapshot_id, "AND evidence_source <> 'path'")?;
+        // Rows and heads are deleted together, so a head that is still there vouches for the rows.
+        let head = self.load_retrieval_projection_head_for_repository_snapshot_family(
+            repository_id,
+            snapshot_id,
+            "path_relation",
+        )?;
+        Ok(head.map(|_| relations))
+    }
+
+    fn load_path_relations(
+        &self,
+        repository_id: &str,
+        snapshot_id: &str,
+        condition: &str,
+    ) -> FriggResult<Vec<PathRelationProjection>> {
         let (repository_id, snapshot_id) =
             normalize_repository_snapshot_ids(repository_id, snapshot_id)?;
 
         let conn = self.open_current_schema_connection()?;
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare(&format!(
             r#"
             SELECT src_path, dst_path, relation_kind, evidence_source, src_symbol_id, dst_symbol_id,
                    src_family_bits, dst_family_bits, shared_terms_json, score_hint
             FROM path_relation_projection
-            WHERE repository_id = ?1 AND snapshot_id = ?2
+            WHERE repository_id = ?1 AND snapshot_id = ?2 {condition}
             ORDER BY ordinal ASC
-            "#,
-        ).map_err(|err| {
+            "#
+        )).map_err(|err| {
             FriggError::Internal(format!(
                 "failed to prepare path relation projection load query for repository '{repository_id}' snapshot '{snapshot_id}': {err}"
             ))

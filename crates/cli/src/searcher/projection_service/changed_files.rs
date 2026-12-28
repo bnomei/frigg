@@ -27,9 +27,8 @@ use super::super::path_witness_projection::{
     build_path_witness_projection_records_from_paths, decode_path_witness_projection_records,
 };
 use super::super::retrieval_projection::{
-    FileRows, RETRIEVAL_PROJECTION_INPUT_MODE_PATH, build_path_relation_projection_records,
-    build_subtree_coverage_projection_records, normalize_path_relation_projection_records,
-    read_file_rows, scip_anchors_by_path,
+    FileRows, build_path_relation_projection_records, build_subtree_coverage_projection_records,
+    normalize_path_relation_projection_records, read_file_rows, scip_anchors_by_path,
 };
 use super::{ProjectedGraphRelations, ProjectionStoreService};
 
@@ -95,14 +94,14 @@ impl ChangedFiles {
     /// Returns `None` when the snapshot has the same files, so its own rows are right.
     pub(super) fn links(
         &self,
-        stored_relations: impl FnOnce() -> Option<Arc<Vec<PathRelationProjection>>>,
+        relations_from_content: impl FnOnce() -> Option<Vec<PathRelationProjection>>,
     ) -> Option<&FileLinks> {
         let all_paths = self.changes.all_paths.as_ref()?;
         if self.links.get().is_none() {
             // Later questions try again when the relations cannot be loaded.
-            let stored_relations = stored_relations()?;
+            let relations = relations_from_content()?;
             self.links
-                .get_or_init(|| build_file_links(all_paths, &stored_relations).ok());
+                .get_or_init(|| build_file_links(all_paths, relations).ok());
         }
         self.links.get()?.as_ref()
     }
@@ -189,7 +188,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn build_file_links(
     paths: &[String],
-    stored_relations: &[PathRelationProjection],
+    relations_from_content: Vec<PathRelationProjection>,
 ) -> FriggResult<FileLinks> {
     let path_witness = decode_path_witness_projection_records(
         &build_path_witness_projection_records_from_paths(paths)?,
@@ -202,16 +201,10 @@ fn build_file_links(
     let mut relations =
         build_path_relation_projection_records(&path_witness, &test_subjects, &entrypoints);
     let existing = paths.iter().map(String::as_str).collect::<HashSet<_>>();
-    relations.extend(
-        stored_relations
-            .iter()
-            .filter(|relation| {
-                relation.evidence_source != RETRIEVAL_PROJECTION_INPUT_MODE_PATH
-                    && existing.contains(relation.src_path.as_str())
-                    && existing.contains(relation.dst_path.as_str())
-            })
-            .cloned(),
-    );
+    relations.extend(relations_from_content.into_iter().filter(|relation| {
+        existing.contains(relation.src_path.as_str())
+            && existing.contains(relation.dst_path.as_str())
+    }));
     normalize_path_relation_projection_records(&mut relations);
     Ok(FileLinks {
         test_subjects: Arc::new(test_subjects),

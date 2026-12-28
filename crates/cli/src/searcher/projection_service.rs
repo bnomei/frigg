@@ -170,35 +170,40 @@ impl ProjectionStoreService {
         }
     }
 
+    /// Frees the stored rows about links between files. They are loaded again if a question needs them.
+    fn forget_stored_links(&self, repository_id: &str) {
+        fn forget<V>(
+            cache: &RwLock<BTreeMap<HybridPathWitnessProjectionCacheKey, V>>,
+            repository_id: &str,
+        ) {
+            if let Ok(mut cache) = cache.write() {
+                cache.retain(|key, _| key.repository_id != repository_id);
+            }
+        }
+        forget(&self.test_subject_cache, repository_id);
+        forget(&self.path_relation_cache, repository_id);
+        forget(&self.subtree_coverage_cache, repository_id);
+        forget(&self.projected_graph_adjacency_cache, repository_id);
+    }
+
     pub(crate) fn invalidate_repository(&self, repository_id: &str) {
         self.projection_cache_epoch.fetch_add(1, Ordering::Relaxed);
         self.hybrid_graphs.invalidate_repository(repository_id);
         self.forget_changed_files(repository_id);
+        self.forget_stored_links(repository_id);
         let retain_repository =
             |key: &HybridPathWitnessProjectionCacheKey| key.repository_id != repository_id;
 
         if let Ok(mut cache) = self.path_witness_cache.write() {
             cache.retain(|key, _| retain_repository(key));
         }
-        if let Ok(mut cache) = self.test_subject_cache.write() {
-            cache.retain(|key, _| retain_repository(key));
-        }
         if let Ok(mut cache) = self.entrypoint_surface_cache.write() {
-            cache.retain(|key, _| retain_repository(key));
-        }
-        if let Ok(mut cache) = self.path_relation_cache.write() {
-            cache.retain(|key, _| retain_repository(key));
-        }
-        if let Ok(mut cache) = self.subtree_coverage_cache.write() {
             cache.retain(|key, _| retain_repository(key));
         }
         if let Ok(mut cache) = self.path_surface_term_cache.write() {
             cache.retain(|key, _| retain_repository(key));
         }
         if let Ok(mut cache) = self.path_anchor_sketch_cache.write() {
-            cache.retain(|key, _| retain_repository(key));
-        }
-        if let Ok(mut cache) = self.projected_graph_adjacency_cache.write() {
             cache.retain(|key, _| retain_repository(key));
         }
     }
