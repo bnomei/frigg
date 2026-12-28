@@ -53,9 +53,9 @@ impl Info {
     /// The field comes from a hidden node, and the grammar does not list it for the parent. So the
     /// parent does not find the node by its field.
     const FIELD_IS_UNLISTED: u32 = 1 << 29;
-    /// The grammar lists the fields of the node's children for the parent as well. It does so for a
-    /// hidden rule, also where an alias makes the rule visible.
-    const LENDS_FIELDS: u32 = 1 << 30;
+    /// The grammar lists the field for the parent of the parent as well. It does so for the fields of
+    /// a hidden rule, also where an alias or one of its children takes the place of the rule.
+    const FIELD_IS_LENT: u32 = 1 << 30;
     /// An error in a place where the grammar renames the child.
     const IS_RENAMED_ERROR: u32 = 1 << 31;
 
@@ -291,9 +291,8 @@ impl<'tree> Node<'tree> {
         let is_listed =
             |node: &Self| node.info().field() == field && !node.info().has(Info::FIELD_IS_UNLISTED);
         // A child lends its own fields, and not those that only its children lend to it.
-        let lends = |node: &Self| {
-            node.info().has(Info::LENDS_FIELDS) && node.children().any(|child| is_listed(&child))
-        };
+        let is_lent = |node: &Self| is_listed(node) && node.info().has(Info::FIELD_IS_LENT);
+        let lends = |node: &Self| node.children().any(|child| is_lent(&child));
         let mut parent = *self;
         loop {
             let found = parent.children().find(|c| is_listed(c) || lends(c))?;
@@ -412,6 +411,8 @@ struct Frame {
     // above it mean for its children, and nobody has to walk up the chain.
     /// The fields that this node and all hidden ones above it pass on to the visible parent.
     listed: FieldSet,
+    /// The fields that the visible parent passes on to its own parent.
+    lent: FieldSet,
     /// The fields that the hidden nodes above, or the visible parent, have after this node.
     later: FieldSet,
 }
@@ -423,7 +424,8 @@ const ALL_FIELDS: FieldSet = FieldSet::MAX;
 
 const FIELD_MASK: u32 = ((1 << Info::FIELD_BITS) - 1) << Info::FIELD_SHIFT
     | Info::FIELD_CONTINUES
-    | Info::FIELD_IS_UNLISTED;
+    | Info::FIELD_IS_UNLISTED
+    | Info::FIELD_IS_LENT;
 const SUPERTYPE_MASK: u32 = ((1 << Info::SUPERTYPE_BITS) - 1) << Info::SUPERTYPE_SHIFT;
 
 impl Builder {
@@ -467,6 +469,7 @@ impl Builder {
             parent: 0,
             inherited: 0,
             listed: ALL_FIELDS,
+            lent: 0,
             later: 0,
         });
         while let Some(frame) = self.frames.last_mut() {
@@ -484,6 +487,7 @@ impl Builder {
             let mut inherited = frame.inherited;
             // The fields that the grammar lists for the child, and for what comes after it.
             let (listed, mut passed, mut later) = (frame.listed, 0, frame.later);
+            let mut lent = frame.lent;
             if flags & EXTRA != 0 {
                 // An extra belongs to no field.
                 inherited &= !FIELD_MASK;
@@ -522,18 +526,18 @@ impl Builder {
                         if listed & 1 << own == 0 {
                             field |= Info::FIELD_IS_UNLISTED;
                         }
+                        if lent & 1 << own != 0 {
+                            field |= Info::FIELD_IS_LENT;
+                        }
                         inherited = inherited & !FIELD_MASK | field;
                     }
                 }
             }
             if is_visible {
                 let index = nodes.len() as u32;
-                if passed != 0 {
-                    inherited |= Info::LENDS_FIELDS;
-                }
                 nodes.push(self.record(arena, child, symbol, (index, parent), inherited));
                 (parent, inherited) = (index, 0);
-                (passed, later) = (ALL_FIELDS, 0);
+                (lent, passed, later) = (passed, ALL_FIELDS, 0);
             } else if let Some(info) = self.infos.get(usize::from(symbol)) {
                 inherited |= info.0 & SUPERTYPE_MASK;
             }
@@ -547,6 +551,7 @@ impl Builder {
                     parent,
                     inherited,
                     listed: passed,
+                    lent,
                     later,
                 });
             }

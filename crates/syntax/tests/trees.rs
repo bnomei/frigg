@@ -72,6 +72,13 @@ fn a_field_leads_to_the_node_of_c() {
         field(lua, "local a = 1", "chunk", "local_declaration"),
         [None, some("local a = 1")]
     );
+    // The members of a class are a hidden rule, which passes on the field for decorators only. A
+    // single member takes the place of the rule.
+    let typescript = frigg_grammar_typescript::LANGUAGE_TYPESCRIPT;
+    assert_eq!(
+        field(typescript, "class A { static { z } }", "class_body", "body"),
+        [None, None]
+    );
     // An error has fields only for a walk.
     let java = frigg_grammar_java::LANGUAGE;
     assert_eq!(
