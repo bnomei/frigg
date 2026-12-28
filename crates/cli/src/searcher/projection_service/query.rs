@@ -35,7 +35,7 @@ use super::super::retrieval_projection::PATH_RELATION_PROJECTION_HEURISTIC_VERSI
 use super::super::surfaces::coverage_subtree_root;
 use super::super::types::{HybridPathWitnessProjectionCacheKey, RepositoryCandidateUniverse};
 
-use super::changed_files::{FileLinks, RowsByPath};
+use super::changed_files::{FileLinks, QuestionTerms, RowsByPath};
 use super::{
     ProjectedGraphAdjacentRelation, ProjectedGraphContext, ProjectedGraphRelations,
     ProjectionStoreService,
@@ -251,12 +251,23 @@ impl ProjectionStoreService {
                 }
             })
             .collect();
-        let (overlay_boosts, relations) =
-            self.overlay_boosts_for_repository(repository, base_repository, intent, query_context);
+        let surface_terms = base_repository
+            .snapshot_id
+            .as_deref()
+            .and_then(|snapshot_id| self.surface_terms_by_path(base_repository, snapshot_id))
+            .map(|terms| terms.for_question(query_context));
+        let (overlay_boosts, relations) = self.overlay_boosts_for_repository(
+            repository,
+            base_repository,
+            surface_terms.as_ref(),
+            intent,
+            query_context,
+        );
         PathWitnessScores {
             base,
             overlay_boosts,
             relations,
+            surface_terms,
         }
     }
 
@@ -267,7 +278,6 @@ impl ProjectionStoreService {
         scores: &'a PathWitnessScores,
         query_context: &HybridPathWitnessQueryContext,
     ) -> Option<Vec<PathWitnessCandidate<'a>>> {
-        let mut surface_terms_by_path = None;
         if let Some(snapshot_id) = base_repository.snapshot_id.as_deref() {
             let projections = self.load_read_only_path_witness_projections_for_repository(
                 base_repository,
@@ -285,7 +295,6 @@ impl ProjectionStoreService {
             {
                 return None;
             }
-            surface_terms_by_path = self.surface_terms_by_path(base_repository, snapshot_id);
         }
 
         let mut scored = Vec::new();
@@ -296,7 +305,8 @@ impl ProjectionStoreService {
             .zip(&scores.overlay_boosts)
         {
             let (surface_term_bonus, exact_surface_term) = path_surface_term_bonus(
-                surface_terms_by_path
+                scores
+                    .surface_terms
                     .as_ref()
                     .and_then(|surface_terms| surface_terms.get(&candidate.relative_path)),
                 query_context,
@@ -331,6 +341,7 @@ impl ProjectionStoreService {
         &self,
         repository: &RepositoryCandidateUniverse,
         base_repository: &RepositoryCandidateUniverse,
+        surface_terms: Option<&QuestionTerms>,
         intent: &HybridRankingIntent,
         query_context: &HybridPathWitnessQueryContext,
     ) -> (Vec<PathOverlayBoost>, Arc<Vec<PathRelationProjection>>) {
@@ -347,8 +358,6 @@ impl ProjectionStoreService {
             }
         };
         let mut relations = Arc::default();
-        // The relations below touch most files.
-        base_repository.changed_files.read_all();
 
         if (intent.wants_tests || intent.wants_test_witness_recall)
             && let Some(snapshot_id) = base_repository.snapshot_id.as_deref()
@@ -366,12 +375,12 @@ impl ProjectionStoreService {
         if let Some(snapshot_id) = base_repository.snapshot_id.as_deref() {
             let relation_overlay_applied = match (
                 self.path_relations(base_repository, snapshot_id),
-                self.surface_terms_by_path(base_repository, snapshot_id),
+                surface_terms,
             ) {
                 (Some(path_relations), Some(path_surface_terms)) => {
                     for (path, boost) in accumulate_relation_overlay_boosts(
                         path_relations.as_ref(),
-                        &path_surface_terms,
+                        path_surface_terms,
                         intent,
                         query_context,
                     ) {

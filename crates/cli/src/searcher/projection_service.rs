@@ -23,8 +23,8 @@ mod changed_files;
 mod loaders;
 mod query;
 
-pub(super) use changed_files::RowsByPath;
 pub(crate) use changed_files::{ChangedFiles, FileChanges};
+pub(super) use changed_files::{QuestionTerms, RowsByPath};
 
 const PROJECTION_SERVICE_CACHE_MAX_ENTRIES: usize = 16;
 

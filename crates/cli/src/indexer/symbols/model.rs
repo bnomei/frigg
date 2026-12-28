@@ -33,6 +33,30 @@ pub enum SymbolKind {
 }
 
 impl SymbolKind {
+    /// Every kind, in the order of the declaration.
+    pub(crate) const ALL: [Self; 20] = [
+        Self::Module,
+        Self::Component,
+        Self::Section,
+        Self::Slot,
+        Self::Struct,
+        Self::Enum,
+        Self::EnumCase,
+        Self::Trait,
+        Self::Impl,
+        Self::Function,
+        Self::Method,
+        Self::TypeAlias,
+        Self::Const,
+        Self::Static,
+        Self::Class,
+        Self::Interface,
+        Self::PhpTrait,
+        Self::PhpEnum,
+        Self::Property,
+        Self::Constant,
+    ];
+
     /// Stable snake_case label for the symbol kind used in ids, logs, and wire formats.
     pub fn as_str(self) -> &'static str {
         match self {

@@ -19,6 +19,7 @@ use crate::storage::{
     SubtreeCoverageProjection,
 };
 
+use super::super::lexical_channel::HybridPathWitnessQueryContext;
 use super::super::overlay_projection::{
     StoredTestSubjectProjection, build_entrypoint_surface_projection_records_from_paths,
     decode_entrypoint_surface_projection_records, link_tests_to_subjects,
@@ -28,7 +29,8 @@ use super::super::path_witness_projection::{
 };
 use super::super::retrieval_projection::{
     FileRows, build_path_relation_projection_records, build_subtree_coverage_projection_records,
-    normalize_path_relation_projection_records, read_file_rows, scip_anchors_by_path,
+    file_may_have_terms, normalize_path_relation_projection_records, read_file_rows,
+    scip_anchors_by_path, words_in_any_case,
 };
 use super::{ProjectedGraphRelations, ProjectionStoreService};
 
@@ -113,14 +115,32 @@ impl ChangedFiles {
         self.links.get()?.as_ref()
     }
 
-    /// Reads all changed files, on all threads.
-    pub(super) fn read_all(&self) {
+    /// Reads the changed files whose terms can match one of `words`, on all threads, and returns the
+    /// others that nobody has read yet.
+    fn read_matching(&self, words: &[&str]) -> HashSet<String> {
+        let unread = self.files.iter().filter(|(_, rows)| rows.get().is_none());
+        let unread = unread.collect::<Vec<_>>();
+        if words.is_empty() {
+            return unread.into_iter().map(|(path, _)| path.clone()).collect();
+        }
+        let Some(pattern) = words_in_any_case(words) else {
+            self.read_files(unread);
+            return HashSet::new();
+        };
+        let (matching, others) = unread
+            .into_par_iter()
+            .with_max_len(8)
+            .partition::<Vec<_>, Vec<_>, _>(|(path, _)| {
+                file_may_have_terms(&self.root, path, words, &pattern)
+            });
+        self.read_files(matching);
+        others.into_iter().map(|(path, _)| path.clone()).collect()
+    }
+
+    fn read_files(&self, files: Vec<(&String, &OnceLock<Option<FileRows>>)>) {
         let mut large = Vec::new();
         let mut others = Vec::new();
-        for (path, rows) in &self.files {
-            if rows.get().is_some() {
-                continue;
-            }
+        for (path, rows) in files {
             match self.root.join(path).metadata() {
                 Ok(file) if file.len() >= LARGE_FILE_BYTES => {
                     large.push((file.len(), path, rows));
@@ -265,7 +285,7 @@ pub(in crate::searcher) struct RowsByPath<T> {
 }
 
 impl<T> RowsByPath<T> {
-    /// Reads a changed file on first use. For many files, call [`ChangedFiles::read_all`] before.
+    /// Reads a changed file on first use.
     pub(in crate::searcher) fn get(&self, path: &str) -> Option<&T> {
         match self.changed.files.get(path) {
             Some(rows) => self.changed.read(path, rows).map(self.row_of_file),
@@ -283,6 +303,43 @@ impl RowsByPath<PathSurfaceTermProjection> {
             changed,
             row_of_file: |rows| &rows.surface_terms,
             stored,
+        }
+    }
+
+    pub(in crate::searcher) fn for_question(
+        self,
+        query_context: &HybridPathWitnessQueryContext,
+    ) -> QuestionTerms {
+        let words = query_context.query_overlap_terms.iter();
+        let words = words.chain(&query_context.exact_terms).map(String::as_str);
+        QuestionTerms {
+            without_match: self.changed.read_matching(&words.collect::<Vec<_>>()),
+            rows: self,
+        }
+    }
+}
+
+static NO_TERMS: PathSurfaceTermProjection = PathSurfaceTermProjection {
+    path: String::new(),
+    term_weights: BTreeMap::new(),
+    exact_terms: Vec::new(),
+};
+
+/// Surface terms by path, for one question.
+///
+/// A branch switch can change thousands of files, and parsing them takes seconds. A file whose text
+/// has no word of the question cannot match it, so it is not parsed and seems to have no terms.
+pub(in crate::searcher) struct QuestionTerms {
+    rows: RowsByPath<PathSurfaceTermProjection>,
+    without_match: HashSet<String>,
+}
+
+impl QuestionTerms {
+    pub(in crate::searcher) fn get(&self, path: &str) -> Option<&PathSurfaceTermProjection> {
+        if self.without_match.contains(path) {
+            Some(&NO_TERMS)
+        } else {
+            self.rows.get(path)
         }
     }
 }
@@ -341,7 +398,7 @@ mod tests {
                         let path = format!("{question}.rs");
                         changed.read(&path, &changed.files[&path]);
                     } else {
-                        changed.read_all();
+                        changed.read_files(changed.files.iter().collect());
                     }
                     let _ = done.send(());
                 });

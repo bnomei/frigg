@@ -15,6 +15,7 @@ use super::intent::HybridRankingIntent;
 use super::lexical_channel::{HybridPathWitnessQueryContext, best_path_witness_anchor_in_file};
 use super::overlay_projection::PathOverlayBoost;
 use super::policy;
+use super::projection_service::QuestionTerms;
 use super::query_terms::{hybrid_excerpt_has_build_flow_anchor, hybrid_query_overlap_terms};
 use super::types::{
     NormalizedSearchFilters, RepositoryCandidateUniverse, SearchCandidateFile,
@@ -85,6 +86,7 @@ pub(super) struct PathWitnessScores {
     pub(super) overlay_boosts: Vec<PathOverlayBoost>,
     /// The relations that some of the boosts come from.
     pub(super) relations: Arc<Vec<PathRelationProjection>>,
+    pub(super) surface_terms: Option<QuestionTerms>,
 }
 
 impl TextSearcher {

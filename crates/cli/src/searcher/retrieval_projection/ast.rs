@@ -422,47 +422,40 @@ fn symbol_projection_terms(name: &str) -> Vec<String> {
     super::super::query_terms::hybrid_query_exact_terms(name)
 }
 
-fn push_symbol_kind_terms(
-    terms: &mut Vec<&str>,
-    symbol: &SymbolDefinition,
-    witness_projection: &StoredPathWitnessProjection,
-) {
-    match symbol.kind {
-        SymbolKind::Module => terms.push("module"),
-        SymbolKind::Component | SymbolKind::Section | SymbolKind::Slot => {
-            terms.push("component");
-        }
+fn terms_of_kind(kind: SymbolKind) -> &'static [&'static str] {
+    match kind {
+        SymbolKind::Module => &["module"],
+        SymbolKind::Component | SymbolKind::Section | SymbolKind::Slot => &["component"],
         SymbolKind::Struct
         | SymbolKind::Enum
         | SymbolKind::EnumCase
         | SymbolKind::Class
         | SymbolKind::Interface
         | SymbolKind::PhpEnum
-        | SymbolKind::TypeAlias => {
-            terms.push("type");
-        }
-        SymbolKind::Trait | SymbolKind::PhpTrait => {
-            terms.push("trait");
-            terms.push("interface");
-        }
-        SymbolKind::Impl => {
-            terms.push("impl");
-            terms.push("implementation");
-        }
-        SymbolKind::Function => terms.push("function"),
-        SymbolKind::Method => {
-            terms.push("function");
-            terms.push("method");
-        }
-        SymbolKind::Property => {
-            terms.push("property");
-            terms.push("field");
-        }
-        SymbolKind::Const | SymbolKind::Static | SymbolKind::Constant => {
-            terms.push("constant");
-        }
+        | SymbolKind::TypeAlias => &["type"],
+        SymbolKind::Trait | SymbolKind::PhpTrait => &["trait", "interface"],
+        SymbolKind::Impl => &["impl", "implementation"],
+        SymbolKind::Function => &["function"],
+        SymbolKind::Method => &["function", "method"],
+        SymbolKind::Property => &["property", "field"],
+        SymbolKind::Const | SymbolKind::Static | SymbolKind::Constant => &["constant"],
     }
+}
 
+/// Whether a symbol can have this term without its name containing it.
+pub(super) fn is_kind_term(term: &str) -> bool {
+    matches!(term, "entrypoint" | "runtime" | "test")
+        || SymbolKind::ALL
+            .iter()
+            .any(|kind| kind.as_str() == term || terms_of_kind(*kind).contains(&term))
+}
+
+fn push_symbol_kind_terms(
+    terms: &mut Vec<&str>,
+    symbol: &SymbolDefinition,
+    witness_projection: &StoredPathWitnessProjection,
+) {
+    terms.extend_from_slice(terms_of_kind(symbol.kind));
     if symbol.name.eq_ignore_ascii_case("main") {
         terms.push("entrypoint");
     }

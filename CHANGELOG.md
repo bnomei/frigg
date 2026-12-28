@@ -77,6 +77,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   still searches only there. Suggested next calls leave the class out.
 - Nim symbols no longer have the `*` that exports them in their name. `go_to_definition`,
   `find_references` and the other navigation tools found no exported Nim symbol by its name.
+- `search_hybrid` parses fewer files after a branch switch. For questions about tests, entry points or
+  configuration it read the symbols of every changed file. Now it reads only those of files that
+  contain a word of the question.
 - `search_hybrid` in PHP repositories answers much faster while files differ from the last index
   run, and so do `find_implementations` and the first `find_references`. They parsed every PHP file
   again; now they read the stored parse results.

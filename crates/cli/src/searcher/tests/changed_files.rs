@@ -33,6 +33,7 @@ const QUESTIONS: &[&str] = &[
     "OrderHandler",
     "where is an order handled",
     "tests for the order handler",
+    "tests for each handler method",
     "command line entry point of the application",
 ];
 
@@ -288,7 +289,8 @@ fn hybrid_search_reads_changed_files_once_per_change() -> FriggResult<()> {
 #[test]
 fn reading_one_file_gives_the_rows_that_an_index_run_stores() -> FriggResult<()> {
     use crate::searcher::retrieval_projection::{
-        build_retrieval_projection_bundle, read_file_rows, scip_anchors_by_path,
+        build_retrieval_projection_bundle, file_may_have_terms, read_file_rows,
+        scip_anchors_by_path, words_in_any_case,
     };
 
     let root = temp_workspace_root("changed-files-one-file");
@@ -300,11 +302,29 @@ fn reading_one_file_gives_the_rows_that_an_index_run_stores() -> FriggResult<()>
     files.extend([
         ("src/main.rs", "mod steps;\nfn main() { steps::order_step_1(); }\n"),
         ("src/steps.rs", many_symbols.as_str()),
+        (
+            "src/shapes.rs",
+            "pub trait Shape { const SIDES: usize; }\npub struct Square { size: u8 }\nimpl Shape for Square { const SIDES: usize = 4; }\npub enum Corner { Left }\npub type Edge = u8;\n",
+        ),
+        (
+            "cart/line.blood",
+            "module cart.line\nstruct Line { amount: Int }\nfn total(line: Line) -> Int { line.amount }\n",
+        ),
+        (
+            "shop/cart.goose",
+            "namespace cart;\nstruct Line { price: i64, count: i64 }\nenum Status { Open, Paid { by: i64 } }\nfn total(line: Line&) -> i64 { line.price * line.count }\n",
+        ),
+        (
+            "tests/Support/OrderFactory.php",
+            "<?php\nnamespace Tests\\Support;\ninterface MakesOrders {}\nenum Size { case Small; }\nclass OrderFactory { public int $count; public function make(): void {} }\n",
+        ),
         (".github/workflows/release.yml", "name: release\njobs:\n  build:\n"),
         (
             "resources/views/orders.blade.php",
             "<x-layout>\n@include('orders.list')\n</x-layout>\n",
         ),
+        // The symbol of a view is named after its path.
+        ("resources/views/vendor/_row.blade.php", "<td></td>\n"),
         ("notes/empty.txt", ""),
         (
             ".frigg/scip/fixture.json",
@@ -351,6 +371,17 @@ fn reading_one_file_gives_the_rows_that_an_index_run_stores() -> FriggResult<()>
             .iter()
             .find(|row| row.path == *path);
         assert_eq!(Some(&read.surface_terms), terms, "{path}");
+        let may_have = |word: &str| {
+            let pattern = words_in_any_case(&[word]).expect("the pattern should compile");
+            file_may_have_terms(&root, path, &[word], &pattern)
+        };
+        for term in read.surface_terms.term_weights.keys() {
+            assert!(may_have(term), "{path} has the term {term}");
+        }
+        for term in &read.surface_terms.exact_terms {
+            assert!(may_have(term), "{path} has the term {term}");
+        }
+        assert!(!may_have("absent"), "{path} would be parsed for any word");
         let anchors = stored
             .path_anchor_sketches
             .iter()

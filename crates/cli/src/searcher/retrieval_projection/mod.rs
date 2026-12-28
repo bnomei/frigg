@@ -77,7 +77,7 @@ pub(crate) use builders::{
     build_path_surface_term_projection_records, build_subtree_coverage_projection_records,
 };
 pub(crate) use bundle::build_retrieval_projection_bundle;
-pub(crate) use file_rows::{FileRows, read_file_rows};
+pub(crate) use file_rows::{FileRows, file_may_have_terms, read_file_rows, words_in_any_case};
 pub(crate) use normalize::{
     normalize_path_anchor_sketch_projection_records, normalize_path_relation_projection_records,
     normalize_path_surface_term_projection_records,

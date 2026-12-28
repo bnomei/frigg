@@ -11,7 +11,7 @@ use crate::domain::{FriggError, FriggResult, PathClass, SourceClass};
 use crate::languages::SymbolLanguage;
 use crate::path_class::classify_repository_path;
 use crate::searcher::lexical_channel::HybridPathWitnessQueryContext;
-use crate::searcher::projection_service::RowsByPath;
+use crate::searcher::projection_service::QuestionTerms;
 use crate::searcher::retrieval_projection::{RETRIEVAL_PROJECTION_INPUT_MODE_SCIP, insert_bounded};
 use crate::storage::{
     EntrypointSurfaceProjection, PathRelationProjection, PathSurfaceTermProjection,
@@ -677,7 +677,7 @@ struct RelatedFile<'r> {
 
 pub(in crate::searcher) fn accumulate_relation_overlay_boosts<'r>(
     relations: &'r [PathRelationProjection],
-    surface_terms_by_path: &RowsByPath<PathSurfaceTermProjection>,
+    surface_terms_by_path: &QuestionTerms,
     intent: &HybridRankingIntent,
     query_context: &HybridPathWitnessQueryContext,
 ) -> Vec<(&'r str, PathOverlayBoost)> {
@@ -1316,6 +1316,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::searcher::projection_service::RowsByPath;
 
     #[test]
     fn test_subject_projection_pairs_generic_test_and_runtime_subject_paths() {
@@ -1456,7 +1457,9 @@ mod tests {
             };
             (path.to_owned(), terms)
         }));
-        let surface_terms = RowsByPath::surface_terms(Arc::default(), Arc::new(surface_terms));
+        let query_context = HybridPathWitnessQueryContext::from_query_text(query);
+        let surface_terms = RowsByPath::surface_terms(Arc::default(), Arc::new(surface_terms))
+            .for_question(&query_context);
         let bonus = |evidence_source: &str, sources: &[(&str, usize)]| {
             let relations = sources
                 .iter()
@@ -1477,7 +1480,7 @@ mod tests {
                 &relations,
                 &surface_terms,
                 &HybridRankingIntent::from_query(query),
-                &HybridPathWitnessQueryContext::from_query_text(query),
+                &query_context,
             )
             .into_iter()
             .find(|(path, _)| *path == "src/shared.rs")
