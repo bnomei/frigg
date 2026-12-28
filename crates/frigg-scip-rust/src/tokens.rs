@@ -156,6 +156,11 @@ pub(crate) fn tokenize<'a>(text: &'a str, origin: &Origin) -> Vec<Token<'a>> {
                     TokenKind::Ident
                 }
             },
+            // The end of `>=`.
+            '=' if tokens.last().is_some_and(|last| last.is_joint) => {
+                at += 1;
+                TokenKind::Punctuation
+            }
             _ => {
                 let long = PUNCTUATION.iter().find(|mark| rest.starts_with(**mark));
                 at += long.map_or(0, |mark| mark.len()).max(first.len_utf8());
@@ -451,14 +456,21 @@ pub(crate) fn nesting(tokens: &[Token<'_>]) -> usize {
     deepest
 }
 
+/// The crate that a macro belongs to.
+#[derive(Clone, Copy)]
+pub(crate) struct MacroCrate<'a> {
+    /// What `$crate` stands for.
+    pub name: &'a str,
+    pub edition: u16,
+}
+
 /// Expands a call with the first rule that matches. `rules` is everything between the outer
-/// delimiters of the definition, and `arguments` everything between those of the call.
-/// `macro_crate` replaces `$crate`. `work` is what can still be spent, on this and on parsing the
-/// result.
+/// delimiters of the definition, and `arguments` everything between those of the call. `work` is
+/// what can still be spent, on this and on parsing the result.
 pub(crate) fn expand<'a>(
     rules: &[Token<'a>],
     arguments: &[Token<'a>],
-    macro_crate: &'a str,
+    macro_crate: MacroCrate<'a>,
     work: &Work,
 ) -> Option<Vec<Token<'a>>> {
     // Looking at a token is much faster than other steps.
@@ -478,7 +490,7 @@ pub(crate) fn expand<'a>(
 fn expand_within<'a>(
     rules: &[Token<'a>],
     arguments: &[Token<'a>],
-    macro_crate: &'a str,
+    macro_crate: MacroCrate<'a>,
     fuel: &mut Fuel,
 ) -> Option<Vec<Token<'a>>> {
     fuel.burn(rules.len() + arguments.len())?;
@@ -493,7 +505,7 @@ fn expand_within<'a>(
             return None;
         }
         let body_end = after(rules, body_start);
-        let matchers = read_matchers(inside(&rules[at..pattern_end]));
+        let matchers = read_matchers(inside(&rules[at..pattern_end]), macro_crate.edition);
         let mut bindings = Bindings::default();
         let matched = match_all(&matchers, arguments, &mut bindings, fuel);
         if matched == Some(arguments.len()) {
@@ -503,7 +515,7 @@ fn expand_within<'a>(
                 own: vec![&bindings],
                 outer: None,
             };
-            transcribe(body, &scope, macro_crate, &mut out, fuel)?;
+            transcribe(body, &scope, macro_crate.name, &mut out, fuel)?;
             return Some(with_lengths(out));
         }
         // Another rule must not be taken because this one was too much work.
@@ -550,7 +562,7 @@ fn repetition<'a>(tokens: &[Token<'a>], at: usize) -> Option<(Option<Token<'a>>,
     }
 }
 
-fn read_matchers<'a>(tokens: &[Token<'a>]) -> Vec<Matcher<'a>> {
+fn read_matchers<'a>(tokens: &[Token<'a>], edition: u16) -> Vec<Matcher<'a>> {
     let mut matchers = Vec::new();
     let mut at = 0;
     while at < tokens.len() {
@@ -562,7 +574,7 @@ fn read_matchers<'a>(tokens: &[Token<'a>]) -> Vec<Matcher<'a>> {
             if next.is("(")
                 && let Some((separator, operator, end)) = repetition(tokens, at + 1)
             {
-                let body = read_matchers(inside(&tokens[at + 1..]));
+                let body = read_matchers(inside(&tokens[at + 1..]), edition);
                 matchers.push(Matcher::Repeat {
                     names: names_in(&body),
                     body,
@@ -576,13 +588,19 @@ fn read_matchers<'a>(tokens: &[Token<'a>]) -> Vec<Matcher<'a>> {
                 && colon.is(":")
                 && next.kind == TokenKind::Ident
             {
-                matchers.push(Matcher::Fragment(next.text, fragment.text));
+                let fragment = match fragment.text {
+                    "expr" if edition < 2024 => "expr_2021",
+                    "pat" if edition < 2021 => "pat_param",
+                    fragment => fragment,
+                };
+                matchers.push(Matcher::Fragment(next.text, fragment));
                 at += 4;
                 continue;
             }
         }
         if token.kind == TokenKind::Open {
-            matchers.push(Matcher::Group(token, read_matchers(inside(&tokens[at..]))));
+            let body = read_matchers(inside(&tokens[at..]), edition);
+            matchers.push(Matcher::Group(token, body));
         } else {
             matchers.push(Matcher::Token(token));
         }
@@ -619,7 +637,9 @@ fn match_each<'t, 'a>(
         fuel.burn(1)?;
         match matcher {
             Matcher::Token(expected) => {
-                if tokens.get(at)?.text != expected.text {
+                // `>` is not the first half of `>>`.
+                let token = tokens.get(at)?;
+                if (token.text, token.is_joint) != (expected.text, expected.is_joint) {
                     return None;
                 }
                 at += 1;
@@ -636,7 +656,7 @@ fn match_each<'t, 'a>(
                 at = after(tokens, at);
             }
             Matcher::Fragment(name, fragment) => {
-                let Some(length) = fragment_length(fragment, &tokens[at..]) else {
+                let Some(length) = fragment_length(fragment, &tokens[at..], fuel) else {
                     // Looking for the end of an item can go through everything.
                     if matches!(*fragment, "item" | "stmt") {
                         fuel.burn(tokens.len() - at)?;
@@ -713,21 +733,25 @@ fn names_in<'a>(matchers: &[Matcher<'a>]) -> Vec<&'a str> {
     found
 }
 
-/// How many tokens a fragment takes, or `None` if it does not match.
-fn fragment_length(fragment: &str, tokens: &[Token<'_>]) -> Option<usize> {
-    let is_ident = |token: &Token<'_>| token.kind == TokenKind::Ident && token.text != "_";
-    if fragment == "vis" {
-        let first = tokens.first();
-        return Some(match first {
-            Some(first) if first.is("pub") => match tokens.get(1) {
-                Some(open) if open.is("(") && is_restriction(inside(&tokens[1..])) => {
-                    after(tokens, 1)
-                }
-                _ => 1,
-            },
-            _ => 0,
-        });
+/// The length of a visibility, which can be missing.
+fn visibility_length(tokens: &[Token<'_>]) -> usize {
+    match tokens {
+        [first, open, ..]
+            if first.is("pub") && open.is("(") && is_restriction(inside(&tokens[1..])) =>
+        {
+            after(tokens, 1)
+        }
+        [first, ..] if first.is("pub") => 1,
+        _ => 0,
     }
+}
+
+/// How many tokens a fragment takes, or `None` if it does not match.
+fn fragment_length(fragment: &str, tokens: &[Token<'_>], fuel: &mut Fuel) -> Option<usize> {
+    if fragment == "vis" {
+        return Some(visibility_length(tokens));
+    }
+    let is_ident = |token: &Token<'_>| token.kind == TokenKind::Ident && token.text != "_";
     let first = tokens.first()?;
     let length = match fragment {
         "ident" => usize::from(is_ident(first)),
@@ -748,34 +772,47 @@ fn fragment_length(fragment: &str, tokens: &[Token<'_>]) -> Option<usize> {
         }
         "literal" => {
             let sign = usize::from(first.is("-"));
-            let literal = tokens.get(sign)?;
-            let is_literal =
-                literal.kind == TokenKind::Literal || matches!(literal.text, "true" | "false");
-            if is_literal { sign + 1 } else { 0 }
+            if is_literal(tokens.get(sign)?) {
+                sign + 1
+            } else {
+                0
+            }
         }
-        "ty" | "path" => type_length(tokens),
-        "expr" | "expr_2021" => expression_length(tokens),
+        "ty" => type_length(tokens, true, fuel)?,
+        "path" => {
+            let path = path_length(tokens, PathStyle::Type);
+            // `Fn(u8) -> u8`.
+            match tokens.get(path) {
+                Some(arrow) if arrow.is("->") && tokens[path - 1].is(")") => {
+                    path + 1 + type_length(&tokens[path + 1..], false, fuel)?
+                }
+                _ => path,
+            }
+        }
+        "expr" => expression_length(tokens, true, fuel)?,
+        "expr_2021" => expression_length(tokens, false, fuel)?,
         "stmt" => {
             if first.is("let") {
                 until(tokens, |token| token.is(";"))
             } else {
-                item_length(tokens).unwrap_or_else(|| expression_length(tokens))
+                match item_length(tokens) {
+                    Some(item) => item,
+                    None => expression_length(tokens, true, fuel)?,
+                }
             }
         }
-        "pat" => until(tokens, |token| {
-            matches!(token.text, "=>" | "=" | "," | "if" | "in" | ";")
-        }),
-        "pat_param" => until(tokens, |token| {
-            matches!(token.text, "=>" | "=" | "," | "if" | "in" | "|" | ";")
-        }),
-        "meta" => {
-            let path = type_length(tokens);
-            match tokens.get(path) {
+        "pat" => pattern_length(tokens, true, fuel)?,
+        "pat_param" => pattern_length(tokens, false, fuel)?,
+        "meta" => match path_length(tokens, PathStyle::Plain) {
+            0 => 0,
+            path => match tokens.get(path) {
                 Some(next) if next.kind == TokenKind::Open => after(tokens, path),
-                Some(next) if next.is("=") => path + 1 + expression_length(tokens.get(path + 1..)?),
+                Some(next) if next.is("=") => {
+                    path + 1 + expression_length(&tokens[path + 1..], true, fuel)?
+                }
                 _ => path,
-            }
-        }
+            },
+        },
         "item" => item_length(tokens)?,
         _ => 0,
     };
@@ -813,84 +850,222 @@ fn after_angles(tokens: &[Token<'_>], mut at: usize) -> usize {
     at
 }
 
-fn type_length(tokens: &[Token<'_>]) -> usize {
-    let Some(mut at) = type_start(tokens) else {
+/// What a path can contain besides names.
+#[derive(Clone, Copy, PartialEq)]
+enum PathStyle {
+    /// Nothing, as in attributes.
+    Plain,
+    /// `Vec<u8>` and `Fn(u8)`.
+    Type,
+    /// `Vec::<u8>`, because `<` compares.
+    Value,
+}
+
+/// The length of a path, or 0 if there is none.
+fn path_length(tokens: &[Token<'_>], style: PathStyle) -> usize {
+    let is = |at: usize, text: &str| tokens.get(at).is_some_and(|token| token.is(text));
+    let is_name = |at: usize| tokens.get(at).is_some_and(is_path_name);
+    let mut at = usize::from(is(0, "::"));
+    if !is_name(at) {
         return 0;
-    };
+    }
+    loop {
+        at += 1;
+        let has_colons = is(at, "::");
+        let arguments = at + usize::from(has_colons);
+        if style == PathStyle::Type && is(arguments, "(") {
+            at = after(tokens, arguments);
+        } else if (is(arguments, "<") || is(arguments, "<<"))
+            && (style == PathStyle::Type || style == PathStyle::Value && has_colons)
+        {
+            at = after_angles(tokens, arguments);
+        }
+        if !is(at, "::") || !is_name(at + 1) {
+            return at;
+        }
+        at += 1;
+    }
+}
+
+fn is_path_name(token: &Token<'_>) -> bool {
+    token.kind == TokenKind::Ident && token.text != "_" && !is_keyword(token.text)
+}
+
+/// The length of `<A as B>::C`, or that of `<A>` alone.
+fn qualified_length(tokens: &[Token<'_>], style: PathStyle) -> usize {
+    let end = after_angles(tokens, 0);
+    end + path_length(&tokens[end..], style)
+}
+
+/// The length of a type, or 0 if there is none. `has_bounds` is false where `+` is an operator.
+fn type_length(tokens: &[Token<'_>], has_bounds: bool, fuel: &mut Fuel) -> Option<usize> {
+    let (mut at, mut end) = (0, 0);
     // Types follow `->` and `+`, so this goes on until neither comes next.
-    while let Some(token) = tokens.get(at) {
-        match token.text {
-            "<" | "<<" => at = after_angles(tokens, at),
-            "::" => {
-                at += 1;
-                if tokens
-                    .get(at)
-                    .is_some_and(|token| token.kind == TokenKind::Ident)
-                {
-                    at += 1;
-                }
-            }
-            "(" => at = after(tokens, at),
-            "!" if tokens
-                .get(at + 1)
-                .is_some_and(|token| token.kind == TokenKind::Open) =>
-            {
-                at = after(tokens, at + 1);
-            }
-            "->" | "+" => {
-                let Some(next) = type_start(&tokens[at + 1..]) else {
-                    break;
-                };
-                at += 1 + next;
-            }
+    while let Some((length, has_result)) = type_part(&tokens[at..], fuel) {
+        end = at + length;
+        match tokens.get(end) {
+            Some(next) if has_result && next.is("->") || has_bounds && next.is("+") => at = end + 1,
             _ => break,
         }
     }
-    at
+    Some(end)
 }
 
-/// The length of the first part of a type, up to its first name or group.
-fn type_start(tokens: &[Token<'_>]) -> Option<usize> {
+/// The length of a type up to `->` or `+`, and whether `->` can follow.
+fn type_part(tokens: &[Token<'_>], fuel: &mut Fuel) -> Option<(usize, bool)> {
     let mut at = 0;
     while let Some(token) = tokens.get(at) {
+        fuel.burn(1)?;
+        let next = tokens.get(at + 1);
         match token.text {
-            "&" | "&&" | "*" | "mut" | "const" | "dyn" | "impl" | "unsafe" | "extern" | "?" => {
-                at += 1
+            "&" | "&&" | "*" | "dyn" | "impl" | "unsafe" | "extern" | "?" => at += 1,
+            "~" if next.is_some_and(|next| next.is("const")) => at += 1,
+            "mut" | "const" if at > 0 => at += 1,
+            "for" => {
+                let end = after_angles(tokens, at + 1);
+                fuel.burn(end - at)?;
+                at = end;
             }
-            "for" => at = after_angles(tokens, at + 1),
-            "!" | "fn" => return Some(at + 1),
-            _ if token.kind == TokenKind::Lifetime => at += 1,
-            // `extern "C" fn()`.
+            "!" | "_" => return Some((at + 1, false)),
+            "fn" => {
+                let has_arguments = next.is_some_and(|next| next.is("("));
+                let end = if has_arguments {
+                    after(tokens, at + 1)
+                } else {
+                    at + 1
+                };
+                return Some((end, has_arguments));
+            }
+            "(" | "[" => return Some((after(tokens, at), false)),
+            "<" | "<<" => {
+                return Some((at + qualified_length(&tokens[at..], PathStyle::Type), false));
+            }
+            // `impl A + use<'a>`.
+            "use" if next.is_some_and(|next| next.is("<")) => {
+                return Some((after_angles(tokens, at + 1), false));
+            }
+            "try" => return None,
+            // `&'a u8`, `A + 'a` and `extern "C" fn()`.
+            _ if token.kind == TokenKind::Lifetime => {
+                at += 1;
+                if at == 1 {
+                    return Some((at, false));
+                }
+            }
             _ if token.kind == TokenKind::Literal && at > 0 && tokens[at - 1].is("extern") => {
-                at += 1
+                at += 1;
             }
-            "(" | "[" => return Some(after(tokens, at)),
-            "<" | "::" => return Some(at),
-            _ if token.kind == TokenKind::Ident && !is_keyword(token.text) => return Some(at + 1),
-            _ => return None,
+            _ => {
+                let path = path_length(&tokens[at..], PathStyle::Type);
+                if path == 0 {
+                    return None;
+                }
+                at += path;
+                let is_open = |token: &Token<'_>| token.kind == TokenKind::Open;
+                if tokens.get(at).is_some_and(|token| token.is("!"))
+                    && tokens.get(at + 1).is_some_and(is_open)
+                {
+                    return Some((after(tokens, at + 1), false));
+                }
+                return Some((at, tokens[at - 1].is(")")));
+            }
         }
     }
-    (at > 0).then_some(at)
+    (at > 0).then_some((at, false))
 }
 
-/// Keywords that cannot be the first name of a type.
+/// The length of a pattern, or 0 if there is none.
+fn pattern_length(tokens: &[Token<'_>], has_alternatives: bool, fuel: &mut Fuel) -> Option<usize> {
+    let starts_with_or = has_alternatives && tokens.first().is_some_and(|first| first.is("|"));
+    let (mut at, mut end) = (usize::from(starts_with_or), 0);
+    while let Some(length) = pattern_part(&tokens[at..], fuel) {
+        end = at + length;
+        match tokens.get(end) {
+            Some(next) if next.is("@") || has_alternatives && next.is("|") => at = end + 1,
+            _ => break,
+        }
+    }
+    Some(end)
+}
+
+/// The length of a pattern up to `@` or `|`.
+fn pattern_part(tokens: &[Token<'_>], fuel: &mut Fuel) -> Option<usize> {
+    let is_prefix = |token: &&Token<'_>| matches!(token.text, "&" | "&&" | "ref" | "mut");
+    let mut at = tokens.iter().take_while(is_prefix).count();
+    fuel.burn(at)?;
+    let first = tokens.get(at)?;
+    if first.is("(") || first.is("[") {
+        return Some(after(tokens, at));
+    }
+    if first.is("_") {
+        return Some(at + 1);
+    }
+    let is_range = |token: &Token<'_>| matches!(token.text, ".." | "..=" | "...");
+    let bound = range_bound_length(&tokens[at..]);
+    at += bound;
+    match tokens.get(at) {
+        Some(range) if is_range(range) => {
+            return Some(at + 1 + range_bound_length(&tokens[at + 1..]));
+        }
+        _ if bound == 0 => return None,
+        _ => {}
+    }
+    let is_path = first.is("::") || first.is("<") || is_path_name(first);
+    let is_open = |at: usize| {
+        tokens
+            .get(at)
+            .is_some_and(|token| token.kind == TokenKind::Open)
+    };
+    match tokens.get(at) {
+        Some(next) if is_path && (next.is("(") || next.is("{")) => at = after(tokens, at),
+        Some(next) if is_path && next.is("!") && is_open(at + 1) => at = after(tokens, at + 1),
+        _ => {}
+    }
+    Some(at)
+}
+
+/// The length of a number, another literal or a path.
+fn range_bound_length(tokens: &[Token<'_>]) -> usize {
+    let sign = usize::from(tokens.first().is_some_and(|first| first.is("-")));
+    match tokens.get(sign) {
+        Some(literal) if is_literal(literal) => sign + 1,
+        Some(open) if sign == 0 && (open.is("<") || open.is("<<")) => {
+            qualified_length(tokens, PathStyle::Value)
+        }
+        _ if sign == 0 => path_length(tokens, PathStyle::Value),
+        _ => 0,
+    }
+}
+
+fn is_literal(token: &Token<'_>) -> bool {
+    token.kind == TokenKind::Literal || matches!(token.text, "true" | "false")
+}
+
+/// Keywords that cannot be a name in a path.
 fn is_keyword(name: &str) -> bool {
     matches!(
         name,
         "as" | "async"
             | "await"
             | "break"
+            | "const"
             | "continue"
+            | "dyn"
             | "else"
             | "enum"
+            | "extern"
             | "false"
+            | "fn"
+            | "for"
             | "if"
+            | "impl"
             | "in"
             | "let"
             | "loop"
             | "match"
             | "mod"
             | "move"
+            | "mut"
             | "pub"
             | "ref"
             | "return"
@@ -899,56 +1074,171 @@ fn is_keyword(name: &str) -> bool {
             | "trait"
             | "true"
             | "type"
+            | "unsafe"
             | "use"
             | "where"
             | "while"
     )
 }
 
-fn expression_length(tokens: &[Token<'_>]) -> usize {
+/// The length of an expression, or 0 if there is none. `is_2024` is whether it can be `_` or start
+/// with `const {`.
+fn expression_length(tokens: &[Token<'_>], is_2024: bool, fuel: &mut Fuel) -> Option<usize> {
+    let is = |at: usize, text: &str| tokens.get(at).is_some_and(|token| token.is(text));
+    let is_open = |at: usize| {
+        tokens
+            .get(at)
+            .is_some_and(|token| token.kind == TokenKind::Open)
+    };
     let mut at = 0;
-    // Whether an operand has to come next. There `|` starts a closure and `<` a path.
+    // The end of the last part that can be the end of the expression.
+    let mut end = 0;
     let mut needs_operand = true;
+    // How many of `if`, `while`, `for` and `match` still wait for their braces.
+    let mut waiting = 0;
     while let Some(token) = tokens.get(at) {
-        match token.text {
-            "," | ";" | "=>" if token.kind == TokenKind::Punctuation => break,
-            "|" if needs_operand => {
-                at += 1;
-                at += until(&tokens[at..], |token| token.is("|")) + 1;
-                continue;
+        fuel.burn(1)?;
+        if !needs_operand {
+            match token.text {
+                _ if token.kind == TokenKind::Literal => break,
+                "." => at += 2,
+                "?" => at += 1,
+                "(" | "[" => at = after(tokens, at),
+                "{" if waiting > 0 => {
+                    waiting -= 1;
+                    at = after(tokens, at);
+                }
+                "::" if is(at + 1, "<") || is(at + 1, "<<") => at = after_angles(tokens, at + 1),
+                "as" => match type_length(&tokens[at + 1..], false, fuel)? {
+                    0 => break,
+                    length => at += 1 + length,
+                },
+                ".." | "..=" | "..." => {
+                    at += 1;
+                    needs_operand = true;
+                }
+                "else" | "+" | "-" | "*" | "/" | "%" | "^" | "&" | "|" | "&&" | "||" | "<<"
+                | "==" | "!=" | "<" | "<=" | "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "^="
+                | "&=" | "|=" | "<<=" => {
+                    at += 1;
+                    needs_operand = true;
+                    continue;
+                }
+                // `>>`, `>=` and `>>=` are several tokens.
+                ">" => {
+                    while tokens.get(at).is_some_and(|token| token.is_joint) {
+                        at += 1;
+                    }
+                    at += 1;
+                    needs_operand = true;
+                    continue;
+                }
+                _ => break,
             }
-            "<" if needs_operand => {
-                at = after_angles(tokens, at);
-                continue;
-            }
-            "::" if tokens.get(at + 1).is_some_and(|next| next.is("<")) => {
-                at = after_angles(tokens, at + 1);
-                needs_operand = false;
-                continue;
-            }
-            "as" if token.kind == TokenKind::Ident && !needs_operand => {
-                at += 1 + type_length(&tokens[at + 1..]);
-                continue;
-            }
-            "struct" | "enum" | "fn" | "impl" | "trait" | "mod" | "use" | "type" | "let"
-            | "pub"
-                if token.kind == TokenKind::Ident && at == 0 =>
-            {
-                return 0;
-            }
-            _ => {}
+            end = at;
+            continue;
         }
-        needs_operand = match token.kind {
-            TokenKind::Punctuation => !token.is("?"),
-            TokenKind::Ident => matches!(
-                token.text,
-                "return" | "break" | "in" | "if" | "match" | "while" | "move" | "async" | "else"
-            ),
-            _ => false,
-        };
-        at = after(tokens, at);
+        needs_operand = false;
+        match token.text {
+            _ if is_literal(token) => at += 1,
+            "!" | "-" | "*" | "&" | "&&" => {
+                at += 1;
+                // `&mut x` and `&raw const x`.
+                if is(at, "raw") && (is(at + 1, "const") || is(at + 1, "mut")) {
+                    at += 2;
+                } else if is(at, "mut") {
+                    at += 1;
+                }
+                needs_operand = true;
+                continue;
+            }
+            // What follows these does not have to be there.
+            ".." | "..=" | "..." | "return" | "break" | "continue" | "yield" => {
+                at += 1;
+                needs_operand = true;
+            }
+            _ if token.kind == TokenKind::Lifetime => {
+                at += 1;
+                needs_operand = true;
+                if is(at, ":") {
+                    at += 1;
+                    continue;
+                }
+            }
+            "|" | "||" => {
+                at += 1;
+                if token.is("|") {
+                    let parameters = until(&tokens[at..], |token| token.is("|"));
+                    fuel.burn(parameters)?;
+                    at += parameters + 1;
+                }
+                if is(at, "->") {
+                    at += 1 + type_length(&tokens[at + 1..], false, fuel)?;
+                }
+                needs_operand = true;
+                continue;
+            }
+            "#" if is_open(at + 1) => {
+                at = after(tokens, at + 1);
+                needs_operand = true;
+                continue;
+            }
+            "if" | "while" | "match" | "loop" | "unsafe" | "async" | "move" | "static" => {
+                waiting += usize::from(matches!(token.text, "if" | "while" | "match"));
+                at += 1;
+                needs_operand = true;
+                continue;
+            }
+            "const" if at > 0 || is_2024 => {
+                at += 1;
+                needs_operand = true;
+                continue;
+            }
+            "for" if is(at + 1, "<") => {
+                let end = after_angles(tokens, at + 1);
+                fuel.burn(end - at)?;
+                at = end;
+                needs_operand = true;
+                continue;
+            }
+            "for" => {
+                at += 1 + pattern_length(&tokens[at + 1..], true, fuel)?;
+                if !is(at, "in") {
+                    break;
+                }
+                waiting += 1;
+                at += 1;
+                needs_operand = true;
+                continue;
+            }
+            "let" if at > 0 => {
+                at += 1 + pattern_length(&tokens[at + 1..], true, fuel)?;
+                if !is(at, "=") {
+                    break;
+                }
+                at += 1;
+                needs_operand = true;
+                continue;
+            }
+            "_" if at > 0 || is_2024 => at += 1,
+            "(" | "[" | "{" => at = after(tokens, at),
+            "<" | "<<" => at += qualified_length(&tokens[at..], PathStyle::Value),
+            _ => {
+                let path = path_length(&tokens[at..], PathStyle::Value);
+                if path == 0 {
+                    break;
+                }
+                at += path;
+                if is(at, "!") && is_open(at + 1) {
+                    at = after(tokens, at + 1);
+                } else if is(at, "{") && waiting == 0 {
+                    at = after(tokens, at);
+                }
+            }
+        }
+        end = at;
     }
-    at.min(tokens.len())
+    Some(end.min(tokens.len()))
 }
 
 fn item_length(tokens: &[Token<'_>]) -> Option<usize> {
@@ -956,12 +1246,12 @@ fn item_length(tokens: &[Token<'_>]) -> Option<usize> {
     while tokens.get(at)?.is("#") {
         at = after(tokens, at + 1);
     }
-    at += fragment_length("vis", &tokens[at..])?;
+    at += visibility_length(&tokens[at..]);
     let mut ends_with_braces = true;
     let mut is_item = false;
     for token in &tokens[at..] {
         match token.text {
-            "unsafe" | "async" | "extern" | "default" => {}
+            "unsafe" | "async" | "extern" | "default" | "auto" => {}
             "const" => {
                 // `const fn` and `const NAME`.
                 let next = tokens
@@ -1169,11 +1459,18 @@ fn without_place(token: Token<'_>) -> Token<'_> {
 mod tests {
     use super::*;
 
-    fn expanded(rules: &str, call: &str) -> String {
+    fn macro_crate(edition: u16) -> MacroCrate<'static> {
+        MacroCrate {
+            name: "$crate",
+            edition,
+        }
+    }
+
+    fn expanded(edition: u16, rules: &str, call: &str) -> String {
         let origin = Origin::Offset(0);
         let rules = tokenize(rules, &origin);
         let call = tokenize(call, &origin);
-        match expand(&rules, &call, "$crate", &Work::new(MAX_FUEL)) {
+        match expand(&rules, &call, macro_crate(edition), &Work::new(MAX_FUEL)) {
             Some(tokens) => {
                 let texts = tokens.iter().map(|token| token.text);
                 texts.collect::<Vec<_>>().join(" ")
@@ -1279,7 +1576,78 @@ mod tests {
                 "> > >",
             ),
         ] {
-            assert_eq!(expanded(rules, call), expected, "{rules} for {call}");
+            assert_eq!(expanded(2021, rules, call), expected, "{rules} for {call}");
+        }
+    }
+
+    /// The numbers are what `rustc 1.101` says.
+    #[test]
+    fn a_call_takes_the_same_rule_as_in_rustc() {
+        for (edition, pattern, call, rule) in [
+            (2021, "$n:ident < $m:ident < $t:ty > >", "Foo<Bar<u8>>", 2),
+            (2021, "$n:ident < $m:ident < $t:ty > >", "Foo<Bar<u8> >", 1),
+            (2021, "$n:ident < $t:ty >", "Foo<Vec<u8>>", 1),
+            (2021, "$n:ident < $t:ty > = $e:expr", "Foo<u8>= 1", 2),
+            (2021, "$n:ident < $t:ty > = $e:expr", "Foo<u8> = 1", 1),
+            (2021, "$e:expr", "x y", 2),
+            (2021, "$e:expr", "x: u8", 2),
+            (2021, "$e:expr", "x if y", 2),
+            (2021, "$e:expr", "{ x } y", 2),
+            (2021, "$e:expr", "x as u8 + 1", 1),
+            (2021, "$e:expr", "&raw const x", 1),
+            (2021, "$e:expr", "|x: u8| -> u8 { x }", 1),
+            (2021, "$e:expr", "a >>= b", 1),
+            (2021, "$e:expr", "x { a: 1 }.b", 1),
+            (2021, "$e:expr", "a.b::<u8>().await?", 1),
+            (
+                2021,
+                "$e:expr",
+                "if let Some(x) | None = y { 1 } else { 2 }",
+                1,
+            ),
+            (
+                2021,
+                "$e:expr",
+                "if a { b } else if c { d } else { e }.f()",
+                1,
+            ),
+            (2021, "$e:expr", "for (a, b) in c {}", 1),
+            (2021, "$e:expr", "match a { _ => 1 } + 2", 1),
+            (2021, "$e:expr", "return x + 1", 1),
+            (2021, "$p:path", "&x", 2),
+            (2021, "$p:path", "x!(y)", 2),
+            (2021, "$p:path", "<A as B>::C", 2),
+            (2021, "$p:path", "x<u8>", 1),
+            (2021, "$p:path", "Fn(u8) -> u8", 1),
+            (2021, "$t:ty", "mut x", 2),
+            (2021, "$t:ty", "x -> y", 2),
+            (2021, "$t:ty", "(a) (b)", 2),
+            (2021, "$t:ty", "dyn A + 'a", 1),
+            (2021, "$t:ty", "Fn(u8) -> fn() -> u8", 1),
+            (2021, "$t:ty", "<A as B<u8>>::C<u8>", 1),
+            (2021, "$m:meta", "x!(y)", 2),
+            (2021, "$m:meta", "x<u8>", 2),
+            (2021, "$m:meta", "a::b(c)", 1),
+            (2021, "$m:meta", "x = \"y\"", 1),
+            (2021, "$p:pat", "x.y", 2),
+            (2021, "$p:pat", "x + y", 2),
+            (2021, "$p:pat", "'a", 2),
+            (2021, "$p:pat", "a | b", 1),
+            (2021, "$p:pat", "x @ Some(_)", 1),
+            (2021, "$p:pat", "ref mut x", 1),
+            (2021, "$p:pat", "1..", 1),
+            (2021, "$p:pat", "&A | &B", 1),
+            (2021, "$p:pat_param", "a | b", 2),
+            (2021, "$p:pat_param", "S { .. }", 1),
+            (2018, "$p:pat", "a | b", 2),
+            (2021, "$e:expr", "_", 2),
+            (2024, "$e:expr", "_", 1),
+            (2021, "$e:expr", "const { x }", 2),
+            (2024, "$e:expr", "const { x }", 1),
+        ] {
+            let rules = format!("({pattern}) => {{ 1 }}; ($($t:tt)*) => {{ 2 }}");
+            let taken = expanded(edition, &rules, call);
+            assert_eq!(taken, rule.to_string(), "{pattern} for {call} in {edition}");
         }
     }
 
@@ -1287,7 +1655,7 @@ mod tests {
     fn arguments_keep_their_place_and_the_body_has_none() {
         let rules = tokenize("($f:ident) => { helper($f) }", &Origin::Offset(0));
         let call = tokenize("name", &Origin::Offset(100));
-        let tokens = expand(&rules, &call, "", &Work::new(MAX_FUEL));
+        let tokens = expand(&rules, &call, macro_crate(2021), &Work::new(MAX_FUEL));
         let tokens = tokens.expect("the rule should match");
         let snippet = write_tokens(&tokens, "fn f() { ", "}");
         let at = |name| {

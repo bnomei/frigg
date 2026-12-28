@@ -475,6 +475,8 @@ impl Prints<'_> {
             ItemData::MacroRules { rules, is_exported } => {
                 to.text(&rules.text);
                 to.flag(*is_exported);
+                // It decides what some rules match.
+                to.number(u64::from(project.crate_at(project.def(id).module).edition));
             }
             ItemData::MacroCall { arguments, .. } => to.text(&arguments.text),
             _ => {}

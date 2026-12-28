@@ -21,8 +21,8 @@ use crate::stable::Mixer;
 use crate::store::read_declarations;
 use crate::syntax::parse;
 use crate::tokens::{
-    Origin, PARSE_COST, Snippet, Token, TokenKind, expand, inside, position, split_tokens,
-    tokenize, write_tokens,
+    MacroCrate, Origin, PARSE_COST, Snippet, Token, TokenKind, expand, inside, position,
+    split_tokens, tokenize, write_tokens,
 };
 use crate::types::{DefTypes, NO_VARIANT};
 use crate::work::Work;
@@ -1240,13 +1240,17 @@ impl Project {
         let ItemData::MacroRules { rules, .. } = &self.item(definition).data else {
             return;
         };
-        let mark = self.crate_at(self.def(definition).module).mark;
-        let mark = format!("{CRATE_MARK}{mark}");
+        let krate = self.crate_at(self.def(definition).module);
+        let mark = format!("{CRATE_MARK}{}", krate.mark);
+        let macro_crate = MacroCrate {
+            name: &mark,
+            edition: krate.edition,
+        };
         if !work.spend(rules.text.len() / 4) {
             return;
         }
         let rules = tokenize(&rules.text, &rules.origin);
-        if let Some(tokens) = expand(inside(&rules), arguments, &mark, work) {
+        if let Some(tokens) = expand(inside(&rules), arguments, macro_crate, work) {
             run(tokens);
         }
     }
