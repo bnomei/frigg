@@ -29,14 +29,8 @@ fn create_simple_workspace(root: &Path) {
     fs::write(root.join("README.md"), "# Fixture\n").expect("write readme");
 }
 
-fn frigg_bin() -> PathBuf {
-    std::env::var_os("CARGO_BIN_EXE_frigg")
-        .map(PathBuf::from)
-        .expect("CARGO_BIN_EXE_frigg should be set for integration tests")
-}
-
 fn frigg_command() -> Command {
-    let mut command = Command::new(frigg_bin());
+    let mut command = Command::new(env!("CARGO_BIN_EXE_frigg"));
     for name in [
         "FRIGG_MAX_FILE_BYTES",
         "FRIGG_FULL_SCIP_INGEST",

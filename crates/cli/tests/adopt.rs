@@ -24,14 +24,8 @@ fn cleanup_workspace(root: &Path) {
     let _ = fs::remove_dir_all(root);
 }
 
-fn frigg_bin() -> PathBuf {
-    std::env::var_os("CARGO_BIN_EXE_frigg")
-        .map(PathBuf::from)
-        .expect("CARGO_BIN_EXE_frigg should be set for integration tests")
-}
-
 fn run_frigg(root: &Path, args: &[&str]) -> Output {
-    Command::new(frigg_bin())
+    Command::new(env!("CARGO_BIN_EXE_frigg"))
         .arg("--workspace-root")
         .arg(root)
         .args(args)
@@ -382,7 +376,7 @@ fn adopt_cli_warns_only_when_claude_plugin_overlaps_project_targets() {
     }
 
     let run = |args: &[&str]| -> Output {
-        Command::new(frigg_bin())
+        Command::new(env!("CARGO_BIN_EXE_frigg"))
             .arg("--workspace-root")
             .arg(&root)
             .args(args)
