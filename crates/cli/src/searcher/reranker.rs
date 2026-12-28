@@ -13,8 +13,9 @@ use super::path_witness_projection::{
     generic_surface_families_for_projection,
 };
 use super::policy::{
-    CandidateCoverage, PolicyQueryContext, SelectionCandidate, SelectionCoverageSnapshot,
-    SelectionFacts, SelectionState, SharedPathFacts, hybrid_selection_score_from_context,
+    CandidateCoverage, PolicyQueryContext, QueryPathFacts, SelectionCandidate,
+    SelectionCoverageSnapshot, SelectionFacts, SelectionState, SharedPathFacts,
+    hybrid_selection_score_from_context,
 };
 use super::surfaces::HybridSourceClass;
 
@@ -66,6 +67,7 @@ pub(super) fn diversify_hybrid_ranked_evidence(
     ranked: &[HybridRankedEvidence],
     limit: usize,
     query_text: &str,
+    path_facts: &QueryPathFacts,
 ) -> Vec<HybridRankedEvidence> {
     if limit == 0 || ranked.is_empty() {
         return Vec::new();
@@ -76,7 +78,15 @@ pub(super) fn diversify_hybrid_ranked_evidence(
     let mut state = SelectionState::default();
     let mut candidates = ranked
         .iter()
-        .map(|evidence| Some(SelectionCandidate::new(evidence, &intent, &query_context)))
+        .map(|evidence| {
+            let path_facts = path_facts.get(&evidence.document.path, &intent, &query_context);
+            Some(SelectionCandidate::with_path_facts(
+                evidence,
+                path_facts,
+                &intent,
+                &query_context,
+            ))
+        })
         .collect::<Vec<_>>();
     let evidence_ranks = evidence_ranks_for_candidates(&candidates);
     let mut selected = Vec::with_capacity(limit.min(candidates.len()));
@@ -250,13 +260,22 @@ fn coverage_hint_key(entry: &HybridRankedEvidence) -> (String, String) {
 fn coverage_keys(
     entry: &HybridRankedEvidence,
     coverage_hints: &CoverageProjectionHintMap,
+    path_facts: &QueryPathFacts,
 ) -> Vec<(GenericWitnessSurfaceFamily, String)> {
-    let projection = StoredPathWitnessProjection::from_path(&entry.document.path);
+    let path = &entry.document.path;
+    let computed;
+    let projection = match path_facts.stored(path) {
+        Some(stored) => stored,
+        None => {
+            computed = StoredPathWitnessProjection::from_path(path);
+            &computed
+        }
+    };
     let mut keys = projection
         .subtree_root
         .clone()
         .map(|subtree_root| {
-            generic_surface_families_for_projection(&projection)
+            generic_surface_families_for_projection(projection)
                 .into_iter()
                 .map(|family| (family, subtree_root.clone()))
                 .collect::<Vec<_>>()
@@ -273,8 +292,9 @@ fn coverage_keys(
 fn coverage_representation_keys(
     entry: &HybridRankedEvidence,
     coverage_hints: &CoverageProjectionHintMap,
+    path_facts: &QueryPathFacts,
 ) -> Vec<(String, GenericWitnessSurfaceFamily, String)> {
-    coverage_keys(entry, coverage_hints)
+    coverage_keys(entry, coverage_hints, path_facts)
         .into_iter()
         .map(|(family, subtree_root)| (entry.document.repository_id.clone(), family, subtree_root))
         .collect()
@@ -292,6 +312,7 @@ pub(super) fn build_coverage_grouped_pool(
     selection_limit: usize,
     rank_limit: usize,
     coverage_hints: &CoverageProjectionHintMap,
+    path_facts: &QueryPathFacts,
 ) -> Vec<HybridRankedEvidence> {
     if grouped.len() <= rank_limit {
         return grouped.to_vec();
@@ -312,7 +333,11 @@ pub(super) fn build_coverage_grouped_pool(
 
     for entry in &baseline {
         if is_coverage_backed(entry, coverage_hints) {
-            represented.extend(coverage_representation_keys(entry, coverage_hints));
+            represented.extend(coverage_representation_keys(
+                entry,
+                coverage_hints,
+                path_facts,
+            ));
         }
     }
 
@@ -321,7 +346,7 @@ pub(super) fn build_coverage_grouped_pool(
         if preserved.len() >= reserve || !is_coverage_backed(entry, coverage_hints) {
             continue;
         }
-        let keys = coverage_representation_keys(entry, coverage_hints);
+        let keys = coverage_representation_keys(entry, coverage_hints, path_facts);
         if keys.is_empty() || keys.iter().all(|key| represented.contains(key)) {
             continue;
         }
@@ -454,7 +479,13 @@ mod tests {
             ranked("packages/worker/package.json", 0.92, 0.65),
         ];
 
-        let pool = build_coverage_grouped_pool(&grouped, 1, 5, &CoverageProjectionHintMap::new());
+        let pool = build_coverage_grouped_pool(
+            &grouped,
+            1,
+            5,
+            &CoverageProjectionHintMap::new(),
+            &QueryPathFacts::default(),
+        );
         let paths = pool
             .iter()
             .map(|entry| entry.document.path.as_str())
@@ -479,8 +510,20 @@ mod tests {
             ranked("packages/editor-ui/src/secondary.ts", 0.91, 0.6),
         ];
 
-        let left = build_coverage_grouped_pool(&grouped, 2, 4, &CoverageProjectionHintMap::new());
-        let right = build_coverage_grouped_pool(&grouped, 2, 4, &CoverageProjectionHintMap::new());
+        let left = build_coverage_grouped_pool(
+            &grouped,
+            2,
+            4,
+            &CoverageProjectionHintMap::new(),
+            &QueryPathFacts::default(),
+        );
+        let right = build_coverage_grouped_pool(
+            &grouped,
+            2,
+            4,
+            &CoverageProjectionHintMap::new(),
+            &QueryPathFacts::default(),
+        );
 
         assert_eq!(left.len(), 4);
         assert_eq!(
@@ -513,7 +556,7 @@ mod tests {
             )],
         );
 
-        let pool = build_coverage_grouped_pool(&grouped, 1, 3, &hints);
+        let pool = build_coverage_grouped_pool(&grouped, 1, 3, &hints, &QueryPathFacts::default());
         let paths = pool
             .iter()
             .map(|entry| entry.document.path.as_str())
@@ -535,7 +578,13 @@ mod tests {
             ranked_in_repo("repo-a", "README.md", 0.91, 0.0),
         ];
 
-        let pool = build_coverage_grouped_pool(&grouped, 1, 3, &CoverageProjectionHintMap::new());
+        let pool = build_coverage_grouped_pool(
+            &grouped,
+            1,
+            3,
+            &CoverageProjectionHintMap::new(),
+            &QueryPathFacts::default(),
+        );
         let documents = pool
             .iter()
             .map(|entry| {
@@ -567,7 +616,12 @@ mod tests {
             4,
             "build pipeline runtime tests",
         );
-        let actual = diversify_hybrid_ranked_evidence(&ranked, 4, "build pipeline runtime tests");
+        let actual = diversify_hybrid_ranked_evidence(
+            &ranked,
+            4,
+            "build pipeline runtime tests",
+            &QueryPathFacts::default(),
+        );
 
         assert_eq!(
             actual
@@ -591,8 +645,10 @@ mod tests {
             ranked(".github/workflows/ci.yml", 1.0, 0.0),
         ];
 
-        let left = diversify_hybrid_ranked_evidence(&ranked, 3, "build notes");
-        let right = diversify_hybrid_ranked_evidence(&ranked, 3, "build notes");
+        let left =
+            diversify_hybrid_ranked_evidence(&ranked, 3, "build notes", &QueryPathFacts::default());
+        let right =
+            diversify_hybrid_ranked_evidence(&ranked, 3, "build notes", &QueryPathFacts::default());
         let baseline = diversify_hybrid_ranked_evidence_full_rescan(ranked, 3, "build notes");
 
         let left_paths = left

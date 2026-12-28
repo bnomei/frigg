@@ -10,7 +10,7 @@ mod shared;
 pub(crate) use path_quality::PathQualityFacts;
 pub(crate) use path_witness::PathWitnessFacts;
 pub(crate) use selection::{
-    SelectionCandidate, SelectionFacts, SelectionPathFacts, SelectionState,
+    QueryPathFacts, SelectionCandidate, SelectionFacts, SelectionPathFacts, SelectionState,
 };
 pub(crate) use shared::{
     CandidateCoverage, PolicyQueryContext, SelectionCoverageSnapshot, SharedIntentFacts,

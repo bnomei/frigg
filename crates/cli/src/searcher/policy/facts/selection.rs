@@ -1,11 +1,14 @@
 //! Selection facts: candidate static features, rolling coverage state, and blended base score
 //! (path quality already applied) for diversification and companion rules.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::super::super::HybridRankedEvidence;
 use super::super::super::intent::HybridRankingIntent;
 use super::super::super::laravel::LaravelUiSurfaceClass;
+use super::super::super::path_witness_projection::{StoredPathFacts, StoredPathWitnessProjection};
 use super::super::super::query_terms::hybrid_path_overlap_tokens;
 use super::super::super::surfaces::HybridSourceClass;
 use super::super::rules;
@@ -70,6 +73,53 @@ impl SelectionPathFacts {
     }
 }
 
+/// Path facts of one query, each computed once. Selection and the guardrails after it look at the
+/// same few hundred paths.
+#[derive(Default)]
+pub(crate) struct QueryPathFacts {
+    stored: StoredPathFacts,
+    known: RefCell<HashMap<String, Rc<SelectionPathFacts>>>,
+}
+
+impl QueryPathFacts {
+    pub(crate) fn new(stored: StoredPathFacts) -> Self {
+        Self {
+            stored,
+            known: RefCell::default(),
+        }
+    }
+
+    pub(crate) fn stored(&self, path: &str) -> Option<&StoredPathWitnessProjection> {
+        self.stored.get(path)
+    }
+
+    /// All calls of one query pass the same intent and context.
+    pub(crate) fn get(
+        &self,
+        path: &str,
+        intent: &HybridRankingIntent,
+        query_context: &PolicyQueryContext,
+    ) -> Rc<SelectionPathFacts> {
+        if let Some(facts) = self.known.borrow().get(path) {
+            return Rc::clone(facts);
+        }
+        let facts = Rc::new(match self.stored(path) {
+            Some(stored) => SelectionPathFacts::new(
+                path,
+                stored.path_facts().clone(),
+                &stored.path_terms,
+                intent,
+                query_context,
+            ),
+            None => SelectionPathFacts::from_path(path, intent, query_context),
+        });
+        self.known
+            .borrow_mut()
+            .insert(path.to_owned(), Rc::clone(&facts));
+        facts
+    }
+}
+
 pub(crate) struct SelectionStaticFeatures {
     pub(crate) class: HybridSourceClass,
     pub(crate) path_depth: usize,
@@ -93,6 +143,7 @@ pub(crate) struct SelectionCandidate<'a> {
 }
 
 impl<'a> SelectionCandidate<'a> {
+    #[cfg(test)]
     pub(crate) fn new(
         evidence: &'a HybridRankedEvidence,
         intent: &HybridRankingIntent,

@@ -84,7 +84,7 @@ use path_witness_projection::StoredPathWitnessProjection;
 pub(crate) use path_witness_projection::{
     PATH_WITNESS_PROJECTION_HEURISTIC_VERSION, build_path_witness_projection_records_from_paths,
 };
-pub(crate) use policy::apply_post_selection_guardrails_with_trace;
+use policy::apply_post_selection_guardrails_with_trace;
 pub(crate) use projection_service::ProjectionStoreService;
 use query_terms::{
     hybrid_excerpt_has_build_flow_anchor, hybrid_excerpt_has_test_double_anchor,
@@ -256,7 +256,10 @@ fn rank_hybrid_evidence_for_query_with_witness(
     let grouped =
         group_hybrid_ranked_evidence(&ranked_anchors, weights, limit.saturating_mul(4).max(32));
     Ok(diversify_hybrid_ranked_evidence(
-        &grouped, limit, query_text,
+        &grouped,
+        limit,
+        query_text,
+        &policy::QueryPathFacts::default(),
     ))
 }
 

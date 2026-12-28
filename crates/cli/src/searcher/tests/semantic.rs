@@ -1432,6 +1432,7 @@ fn hybrid_graph_target_evidence_listener_survives_fusion_and_post_selection() ->
         &output.coverage_grouped_pool,
         5,
         "OrderHandler handle listener",
+        &super::super::policy::QueryPathFacts::default(),
     );
     let diversified_listener = diversified
         .iter()

@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::rc::Rc;
 use std::time::Instant;
 
 use regex::{Regex, escape};
@@ -464,6 +465,11 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
     let coverage_hints = searcher
         .projection_store_service
         .coverage_hint_keys_for_repositories(&candidate_universe.repositories, &found_files);
+    let path_facts = Rc::new(policy::QueryPathFacts::new(
+        searcher
+            .projection_store_service
+            .stored_path_facts(&candidate_universe.repositories),
+    ));
     let fusion_result = run_hybrid_fusion(
         &lexical_hits,
         &ranking_lexical_hits,
@@ -475,20 +481,18 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
         &query_text,
         total_rank_input_count,
         &coverage_hints,
+        &path_facts,
     )?;
     let lexical_only_mode = hybrid_lexical_only_mode(
         semantic_channel_result.health.status,
         semantic_channel_result.hits.len(),
     );
-    let stored_path_facts = searcher
-        .projection_store_service
-        .stored_path_facts(&candidate_universe.repositories);
     let (matches, post_selection_trace) = if capture_post_selection_trace {
         apply_post_selection_guardrails_with_trace(
             fusion_result.matches,
             &fusion_result.coverage_grouped_pool,
             &witness_hits,
-            stored_path_facts,
+            path_facts,
             &ranking_intent,
             &query_text,
             lexical_only_mode,
@@ -500,7 +504,7 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
                 fusion_result.matches,
                 &fusion_result.coverage_grouped_pool,
                 &witness_hits,
-                stored_path_facts,
+                path_facts,
                 &ranking_intent,
                 &query_text,
                 lexical_only_mode,

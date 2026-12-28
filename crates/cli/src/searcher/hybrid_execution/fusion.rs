@@ -10,6 +10,7 @@ use crate::domain::{
     ChannelHealth, ChannelHealthStatus, ChannelResult, ChannelStats, EvidenceChannel, FriggResult,
     model::TextMatch,
 };
+use crate::searcher::policy::QueryPathFacts;
 use crate::searcher::ranker::{
     blend_hybrid_evidence, group_all_hybrid_ranked_evidence, rank_lexical_hybrid_hits,
 };
@@ -49,6 +50,7 @@ pub(super) fn run_hybrid_fusion(
     query_text: &str,
     total_rank_input_count: usize,
     coverage_hints: &CoverageProjectionHintMap,
+    path_facts: &QueryPathFacts,
 ) -> FriggResult<HybridFusionOutput> {
     let lexical_only_fast_path =
         witness_hits.is_empty() && graph_hits.is_empty() && semantic_hits.is_empty();
@@ -76,9 +78,10 @@ pub(super) fn run_hybrid_fusion(
             grouped_matches.len(),
         );
         let coverage_grouped_pool =
-            build_coverage_grouped_pool(&grouped_matches, limit, limit, coverage_hints);
+            build_coverage_grouped_pool(&grouped_matches, limit, limit, coverage_hints, path_facts);
         let diversification_started_at = Instant::now();
-        let matches = diversify_hybrid_ranked_evidence(&coverage_grouped_pool, limit, query_text);
+        let matches =
+            diversify_hybrid_ranked_evidence(&coverage_grouped_pool, limit, query_text, path_facts);
         let final_diversification_sample = SearchStageSample::new(
             diversification_started_at
                 .elapsed()
@@ -128,10 +131,16 @@ pub(super) fn run_hybrid_fusion(
         ranked_anchors.len(),
         grouped_matches.len(),
     );
-    let coverage_grouped_pool =
-        build_coverage_grouped_pool(&grouped_matches, limit, rank_limit, coverage_hints);
+    let coverage_grouped_pool = build_coverage_grouped_pool(
+        &grouped_matches,
+        limit,
+        rank_limit,
+        coverage_hints,
+        path_facts,
+    );
     let diversification_started_at = Instant::now();
-    let mut matches = diversify_hybrid_ranked_evidence(&coverage_grouped_pool, limit, query_text);
+    let mut matches =
+        diversify_hybrid_ranked_evidence(&coverage_grouped_pool, limit, query_text, path_facts);
     if matches.len() < limit {
         // A few files with many matches can take up the bounded pool. The other files that the
         // search found fill the empty rows, first those that took part in the ranking.

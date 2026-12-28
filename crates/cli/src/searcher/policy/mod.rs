@@ -20,13 +20,14 @@ mod predicates;
 mod rules;
 mod trace;
 
+use std::rc::Rc;
+
 use super::intent::HybridRankingIntent;
-use super::path_witness_projection::StoredPathFacts;
 #[cfg(test)]
 use super::path_witness_projection::StoredPathWitnessProjection;
 use facts::PathQualityFacts;
 pub(super) use facts::{
-    CandidateCoverage, PathWitnessFacts, PolicyQueryContext, SelectionCandidate,
+    CandidateCoverage, PathWitnessFacts, PolicyQueryContext, QueryPathFacts, SelectionCandidate,
     SelectionCoverageSnapshot, SelectionFacts, SelectionPathFacts, SelectionState, SharedPathFacts,
 };
 pub(super) use frontier::plan_path_witness_frontier;
@@ -57,7 +58,7 @@ pub(super) fn apply_post_selection_guardrails(
     matches: Vec<super::HybridRankedEvidence>,
     candidate_pool: &[super::HybridRankedEvidence],
     witness_hits: &[super::HybridChannelHit],
-    stored_path_facts: StoredPathFacts,
+    path_facts: Rc<QueryPathFacts>,
     intent: &HybridRankingIntent,
     query_text: &str,
     lexical_only_mode: bool,
@@ -70,17 +71,17 @@ pub(super) fn apply_post_selection_guardrails(
         limit,
         candidate_pool,
         witness_hits,
-        stored_path_facts,
+        path_facts,
     );
     post_selection::apply(matches, &ctx)
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn apply_post_selection_guardrails_with_trace(
+pub(super) fn apply_post_selection_guardrails_with_trace(
     matches: Vec<super::HybridRankedEvidence>,
     candidate_pool: &[super::HybridRankedEvidence],
     witness_hits: &[super::HybridChannelHit],
-    stored_path_facts: StoredPathFacts,
+    path_facts: Rc<QueryPathFacts>,
     intent: &HybridRankingIntent,
     query_text: &str,
     lexical_only_mode: bool,
@@ -93,7 +94,7 @@ pub(crate) fn apply_post_selection_guardrails_with_trace(
         limit,
         candidate_pool,
         witness_hits,
-        stored_path_facts,
+        path_facts,
     );
     let final_matches = post_selection::apply(matches, &ctx);
     let trace = ctx.trace_snapshot();
