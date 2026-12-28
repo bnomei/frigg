@@ -3,23 +3,38 @@
 //! Evaluates workspace `.gitignore` and `.ignore` files at every directory level so runtime
 //! candidates and filesystem watching honor the same nested project rules as manifest walks.
 
+use std::collections::HashMap;
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
 use ignore::Match;
-use ignore::gitignore::GitignoreBuilder;
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use tracing::warn;
 
 /// A workspace-scoped matcher for nested project ignore rules.
 #[derive(Debug, Clone)]
 pub(crate) struct WorkspaceIgnoreMatcher {
     root: PathBuf,
+    compiled: Arc<Mutex<HashMap<PathBuf, CompiledIgnoreFile>>>,
 }
 
-/// Build a workspace ignore matcher. Rules are resolved when a path is checked so edits to nested
-/// ignore files take effect immediately without keeping a stale root-only matcher.
+/// Rules of one ignore file, valid while the file keeps its modification time and size.
+#[derive(Debug, Clone)]
+struct CompiledIgnoreFile {
+    modified: Option<SystemTime>,
+    size_bytes: u64,
+    /// Absent when the rules cannot be compiled.
+    rules: Option<Arc<Gitignore>>,
+}
+
+/// Build a workspace ignore matcher. Ignore files are looked up when a path is checked, so edits to
+/// nested ones take effect immediately. Only a file that changed is compiled again.
 pub(crate) fn build_root_ignore_matcher(root: &Path) -> WorkspaceIgnoreMatcher {
     WorkspaceIgnoreMatcher {
         root: root.to_path_buf(),
+        compiled: Arc::default(),
     }
 }
 
@@ -41,40 +56,68 @@ impl WorkspaceIgnoreMatcher {
             return false;
         };
 
+        let is_dir = path.is_dir();
         let mut decision = None;
         let mut directory = self.root.clone();
         for component in parent.components() {
             directory.push(component.as_os_str());
-            decision = match_ignore_rules(&directory, &path, path.is_dir()).or(decision);
+            decision = self.match_rules(&directory, &path, is_dir).or(decision);
         }
-        decision.or(match_ignore_rules(&self.root, &path, path.is_dir())) == Some(true)
+        decision.or(self.match_rules(&self.root, &path, is_dir)) == Some(true)
+    }
+
+    /// Returns the last rule result from one directory, where `.ignore` takes precedence over the
+    /// sibling `.gitignore` as it does in the `ignore` crate's standard walkers.
+    fn match_rules(&self, directory: &Path, path: &Path, is_dir: bool) -> Option<bool> {
+        let mut decision = None;
+        for filename in [".gitignore", ".ignore"] {
+            let Some(rules) = self.rules_of(directory, filename) else {
+                continue;
+            };
+            decision = match rules.matched_path_or_any_parents(path, is_dir) {
+                Match::Ignore(_) => Some(true),
+                Match::Whitelist(_) => Some(false),
+                Match::None => decision,
+            };
+        }
+        decision
+    }
+
+    fn rules_of(&self, directory: &Path, filename: &str) -> Option<Arc<Gitignore>> {
+        let ignore_path = directory.join(filename);
+        let file = fs::metadata(&ignore_path)
+            .ok()
+            .filter(fs::Metadata::is_file)?;
+        let (modified, size_bytes) = (file.modified().ok(), file.len());
+        let mut compiled = self.compiled.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = compiled.get(&ignore_path)
+            && (known.modified, known.size_bytes) == (modified, size_bytes)
+        {
+            return known.rules.clone();
+        }
+        let rules = compile_ignore_file(directory, &ignore_path).map(Arc::new);
+        compiled.insert(
+            ignore_path,
+            CompiledIgnoreFile {
+                modified,
+                size_bytes,
+                rules: rules.clone(),
+            },
+        );
+        rules
     }
 }
 
-/// Returns the last rule result from one directory, where `.ignore` takes precedence over the
-/// sibling `.gitignore` as it does in the `ignore` crate's standard walkers.
-fn match_ignore_rules(directory: &Path, path: &Path, is_dir: bool) -> Option<bool> {
-    let mut decision = None;
-    for filename in [".gitignore", ".ignore"] {
-        let ignore_path = directory.join(filename);
-        if !ignore_path.is_file() {
-            continue;
-        }
-        let mut builder = GitignoreBuilder::new(directory);
-        if let Some(error) = builder.add(&ignore_path) {
-            warn!(path = %ignore_path.display(), error = %error, "could not load workspace ignore rules");
-        }
-        let Ok(matcher) = builder.build() else {
-            warn!(path = %ignore_path.display(), "could not compile workspace ignore rules");
-            continue;
-        };
-        decision = match matcher.matched_path_or_any_parents(path, is_dir) {
-            Match::Ignore(_) => Some(true),
-            Match::Whitelist(_) => Some(false),
-            Match::None => decision,
-        };
+fn compile_ignore_file(directory: &Path, ignore_path: &Path) -> Option<Gitignore> {
+    let mut builder = GitignoreBuilder::new(directory);
+    if let Some(error) = builder.add(ignore_path) {
+        warn!(path = %ignore_path.display(), error = %error, "could not load workspace ignore rules");
     }
-    decision
+    let rules = builder.build().ok();
+    if rules.is_none() {
+        warn!(path = %ignore_path.display(), "could not compile workspace ignore rules");
+    }
+    rules
 }
 
 /// True for paths under hard-excluded roots (`.frigg`, `.git`, `target`) regardless of gitignore.
@@ -233,6 +276,28 @@ mod tests {
             &storage.join("discard.php"),
             Some(&matcher)
         ));
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn matcher_follows_edits_of_ignore_files() {
+        let root = unique_root("edited-ignore-rules");
+        fs::create_dir_all(root.join("logs")).expect("log directory should exist");
+        let path = root.join("logs/today.txt");
+        let matcher = build_root_ignore_matcher(&root);
+        let is_ignored = || should_ignore_runtime_path(&root, &path, Some(&matcher));
+
+        assert!(!is_ignored());
+        fs::write(root.join(".gitignore"), "*.txt\n").expect("rules should be writable");
+        assert!(is_ignored());
+        fs::write(root.join("logs/.gitignore"), "!today.txt\n").expect("rules should be writable");
+        assert!(!is_ignored());
+        fs::write(root.join("logs/.gitignore"), "!yesterday.txt\n")
+            .expect("rules should be writable");
+        assert!(is_ignored());
+        fs::remove_file(root.join(".gitignore")).expect("rules should be removable");
+        assert!(!is_ignored());
 
         let _ = fs::remove_dir_all(root);
     }
