@@ -505,6 +505,81 @@ fn small_projects_that_ask_for_too_much_leave_all_names_open() {
 }
 
 #[test]
+fn a_pattern_binds_by_reference_where_rust_does() {
+    // `value.go()` is the method of the type itself, and `reference.go()` that of the trait.
+    let run = |body: &str| {
+        let source = format!(
+            "struct Of; struct In<T>(T); struct Named {{ of: Of }}
+            impl Of {{ fn go(self) {{}} fn stay(&self) -> Of {{ Of }} }}
+            trait Go {{ fn go(&self); }}
+            impl Go for Of {{ fn go(&self) {{}} }}
+            fn run(value: In<Of>, reference: &In<Of>, named: &Named) {{ {body} }}\n"
+        );
+        links(&[("src/lib.rs", &source)])
+    };
+    let (own, other) = ("lib/impl#[Of]go().", "lib/impl#[Of][Go]go().");
+    for (body, expected) in [
+        ("let In(a) = value; a.<<go>>();", own),
+        ("let In(a) = reference; a.<<go>>();", other),
+        ("let In(ref a) = value; a.<<go>>();", other),
+        ("let In(mut a) = reference; a.<<go>>();", own),
+        ("let &In(a) = reference; a.<<go>>();", own),
+        ("let (In(a), _) = &(value, 1); a.<<go>>();", other),
+        ("let ((mut a), _) = (reference, 1); a.0.<<go>>();", own),
+        ("let Named { of } = named; of.<<go>>();", other),
+        ("let Named { mut of } = named; of.<<go>>();", own),
+        ("let Named { of: mut a } = named; a.<<go>>();", own),
+        ("let [a, ..] = &[Of]; a.<<go>>();", other),
+        // What comes from outside can be a value or a reference.
+        ("let In(a) = outside::get(); a.<<go>>();", "open"),
+        ("let Named { of } = outside::get(); of.<<go>>();", "open"),
+        ("outside::each(|Named { of }| of.<<go>>());", "open"),
+        (
+            "let Named { of } = outside::get(); let a = of; a.<<go>>();",
+            "open",
+        ),
+        (
+            "let Named { of } = outside::get(); of.<<stay>>();",
+            "lib/impl#[Of]stay().",
+        ),
+        (
+            "let Named { of } = outside::get(); of.stay().<<go>>();",
+            own,
+        ),
+        ("let Named { ref of } = outside::get(); of.<<go>>();", other),
+    ] {
+        assert_eq!(run(body), [expected], "{body}");
+    }
+}
+
+#[test]
+fn an_impl_for_something_unknown_is_not_the_only_one() {
+    let source = "
+        outside::make! { pub struct Big(4); }
+        struct Small(u16); struct Text; struct Own(Small);
+        impl From<Big> for u32 { fn from(_: Big) -> u32 { 0 } }
+        impl From<Small> for u64 { fn from(_: Small) -> u64 { 0 } }
+        #[derive(outside::From)] enum Any { Small(#[from] Small), Text }
+        impl From<Text> for Any { fn from(_: Text) -> Any { Any::Text } }
+        fn run(small: Small, text: Text) {
+            u32::<<from>>(small.0);
+            u64::<<from>>(small.0);
+            u64::<<from>>(small);
+            Any::<<from>>(text);
+            Any::<<from>>(outside::get());
+        }\n";
+    let found = links(&[("src/lib.rs", source)]);
+    let expected = [
+        "open",
+        "open",
+        "lib/impl#[u64][`From<Small>`]from().",
+        "lib/impl#[Any][`From<Text>`]from().",
+        "open",
+    ];
+    assert_eq!(found, expected);
+}
+
+#[test]
 fn a_type_at_the_end_of_a_very_long_header_is_not_guessed() {
     let variants = (0..5000).map(|number| format!("V{number}(Of<A>), "));
     let source = format!(

@@ -384,6 +384,7 @@ macro_rules! lang_items {
 }
 
 lang_items! {
+    as_ref = "AsRef",
     async_fn = "AsyncFn",
     async_fn_mut = "AsyncFnMut",
     async_fn_once = "AsyncFnOnce",
@@ -394,6 +395,7 @@ lang_items! {
     fn_mut = "FnMut",
     fn_once = "FnOnce",
     fn_shared = "Fn",
+    from = "From",
     future = "Future",
     index = "Index",
     into_future = "IntoFuture",
@@ -404,6 +406,7 @@ lang_items! {
     sized = "Sized",
     string = "String",
     sync = "Sync",
+    try_from = "TryFrom",
     unpin = "Unpin",
     vec = "Vec",
 }

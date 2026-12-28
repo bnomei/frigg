@@ -641,62 +641,56 @@ impl<'v, 'p> Infer<'v, 'p> {
             _ => heads.extend(own.head().map(Some)),
         }
         let choice = self.choose_impl(&own, wanted, arguments, &heads, depth);
-        if matches!(choice, Choice::Impl(..))
-            && self.is_left_out(&own, wanted)
-            && arguments.iter().any(|ty| match self.shallow(ty) {
-                Ty::Unknown => true,
-                Ty::Var(variable) => self.is_doubted(variable),
-                _ => false,
-            })
-        {
-            return Choice::Maybe;
-        }
+        let derives_more = matches!(own, Ty::Adt(def, _) if self.view.derives_more(def));
+        let is_left_out = self.is_left_out(&own, wanted);
+        // `#[from]` of `thiserror` writes impls next to those in the code.
+        let is_conversion = [lang.from, lang.try_from, lang.as_ref].contains(&Some(wanted));
         match choice {
-            Choice::No if matches!(own, Ty::Adt(def, _) if self.view.derives_more(def)) => {
+            // It is the only one that is known, but nothing says that it is the one that fits.
+            Choice::Impl(id, ..)
+                if (is_left_out || derives_more && is_conversion)
+                    && (self.has_unknown_header(id)
+                        || arguments.iter().any(|ty| match self.shallow(ty) {
+                            Ty::Unknown => true,
+                            Ty::Var(variable) => self.is_doubted(variable),
+                            _ => false,
+                        })) =>
+            {
                 Choice::Maybe
             }
-            Choice::No if self.is_left_out(&own, wanted) => Choice::Unchecked,
+            Choice::No if derives_more => Choice::Maybe,
+            Choice::No if is_left_out => Choice::Unchecked,
             choice => choice,
+        }
+    }
+
+    /// Whether a part of what an impl is for is not known, so that it can be anything.
+    fn has_unknown_header(&self, id: DefId) -> bool {
+        let is_unknown = |ty: &Ty| ty.any(&mut |ty| matches!(ty, Ty::Unknown | Ty::External));
+        match &self.view.types(id).signature {
+            Signature::Impl { own, implemented } => {
+                let mut bounds = implemented.iter().flat_map(|bound| bound.arguments.iter());
+                is_unknown(own) || bounds.any(is_unknown)
+            }
+            _ => true,
         }
     }
 
     /// Whether the signatures of the standard library leave out impls of this trait.
     fn is_left_out(&self, own: &Ty, wanted: DefId) -> bool {
-        self.view.is_std(wanted)
-            && matches!(
-                self.view.names.text(self.view.item(wanted).name),
-                "Copy"
-                    | "Eq"
-                    | "PartialEq"
-                    | "Hash"
-                    | "Debug"
-                    | "UnwindSafe"
-                    | "RefUnwindSafe"
-                    | "UpperHex"
-                    | "LowerHex"
-                    | "UpperExp"
-                    | "LowerExp"
-                    | "Octal"
-                    | "Binary"
-                    | "Pointer"
-                    | "Drop"
-                    | "FusedIterator"
-                    | "Sum"
-                    | "Product"
-                    | "Add"
-                    | "Sub"
-                    | "Mul"
-                    | "Div"
-                    | "Rem"
-                    | "Not"
-                    | "Neg"
-                    | "BitAnd"
-                    | "BitOr"
-                    | "BitXor"
-                    | "Shl"
-                    | "Shr"
-            )
-            && !matches!(own, Ty::Adt(def, _) if !self.view.is_std(*def))
+        let is_own = matches!(own, Ty::Adt(def, _) if !self.view.is_std(*def));
+        if is_own || !self.view.is_std(wanted) {
+            return false;
+        }
+        match self.view.names.text(self.view.item(wanted).name) {
+            // Those between primitive types.
+            "From" | "TryFrom" => matches!(own, Ty::Primitive(_)),
+            "Copy" | "Eq" | "PartialEq" | "Hash" | "Debug" | "UnwindSafe" | "RefUnwindSafe"
+            | "UpperHex" | "LowerHex" | "UpperExp" | "LowerExp" | "Octal" | "Binary"
+            | "Pointer" | "Drop" | "FusedIterator" | "Sum" | "Product" | "Add" | "Sub" | "Mul"
+            | "Div" | "Rem" | "Not" | "Neg" | "BitAnd" | "BitOr" | "BitXor" | "Shl" | "Shr" => true,
+            _ => false,
+        }
     }
 
     fn choose_impl(
@@ -1478,6 +1472,46 @@ impl<'v, 'p> Infer<'v, 'p> {
             self.set_doubted(variable, false);
         }
         self.unless_spent(found)
+    }
+
+    /// Finds the method in `receiver.name()` if `behind` is the type of the receiver or what that
+    /// refers to. It has to be the same one for both.
+    pub(crate) fn find_method_behind(
+        &mut self,
+        behind: &Ty,
+        name: Name,
+        scope: ModuleId,
+    ) -> Lookup {
+        // Undoing does not bring back facts that were used in between.
+        self.settle();
+        let mut others = Vec::new();
+        for is_mutable in [false, true] {
+            let mark = self.mark();
+            let receiver = Ty::Ref(is_mutable, behind.clone().into());
+            let found = self.find_method(&receiver, name, scope);
+            if let Lookup::Found(found) = &found {
+                let arguments = found.arguments.iter().map(|ty| self.resolve(ty));
+                others.push((found.item, found.target, arguments.collect::<Vec<_>>()));
+            }
+            self.undo(mark);
+        }
+        let found = self.find_method(behind, name, scope);
+        let Lookup::Found(mut found) = found else {
+            return Lookup::Open;
+        };
+        let is_same = |(item, target, _): &(DefId, Option<DefId>, Vec<Ty>)| {
+            (*item, *target) == (found.item, found.target)
+        };
+        if others.len() < 2 || !others.iter().all(is_same) {
+            return Lookup::Open;
+        }
+        // `into_iter` is the same method for a list and a reference to it, but not of one type.
+        let arguments = found.arguments.iter().map(|ty| self.resolve(ty));
+        let arguments = arguments.collect::<Vec<_>>();
+        if others.iter().any(|(_, _, others)| *others != arguments) {
+            found.arguments.fill(Ty::Unknown);
+        }
+        Lookup::Found(found)
     }
 
     /// Without work left, other candidates were not looked at any more.

@@ -100,6 +100,9 @@ struct Variable {
     is_placed: bool,
     number: u32,
     ty: Ty,
+    /// The type or what it refers to, for a variable of which it is not known whether it is a
+    /// reference. Then `ty` is unknown.
+    behind: Option<Ty>,
     scope: ModuleId,
 }
 
@@ -128,10 +131,13 @@ struct Waiting {
     removal: Removal,
 }
 
+/// How a name in a pattern binds its part of the value.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Move,
     Ref(bool),
+    /// One of these. The value is not known, and it can be a reference.
+    Unknown,
 }
 
 struct Loop {
@@ -154,6 +160,8 @@ pub(crate) struct Body<'b, 'p> {
     calls: Vec<Call>,
     /// Variables from here on belong to the pattern that is read now.
     pattern_start: usize,
+    /// [`Variable::behind`] of the variable that was read last.
+    behind: Option<Ty>,
     result: Ty,
     loops: Vec<Loop>,
     waiting: Vec<Waiting>,
@@ -192,6 +200,7 @@ impl<'b, 'p> Body<'b, 'p> {
             removed_variables: Vec::new(),
             calls: Vec::new(),
             pattern_start: 0,
+            behind: None,
             result: Ty::Unknown,
             loops: Vec::new(),
             waiting: Vec::new(),
@@ -318,12 +327,24 @@ impl<'b, 'p> Body<'b, 'p> {
     // Names
 
     fn add_variable(&mut self, name: Name, span: Span, ty: Ty) {
+        self.add_bound(name, span, ty, Mode::Move);
+    }
+
+    fn add_bound(&mut self, name: Name, span: Span, ty: Ty, mode: Mode) {
+        let (ty, behind) = match mode {
+            Mode::Move => (ty, None),
+            Mode::Ref(is_mutable) => (Ty::Ref(is_mutable, ty.into()), None),
+            // Nothing is known about these anyway.
+            Mode::Unknown if matches!(ty, Ty::Unknown | Ty::Var(_)) => (ty, None),
+            Mode::Unknown => (Ty::Unknown, Some(ty)),
+        };
         let number = self.out.add_local(span);
         self.variables.push(Variable {
             name,
             is_placed: name == Name::SELF || !span.is_none(),
             number,
             ty,
+            behind,
             scope: self.scope,
         });
     }
@@ -447,6 +468,7 @@ impl<'b, 'p> Body<'b, 'p> {
             match self.with_removed(only.name, found) {
                 Found::One(variable) => {
                     let (number, ty) = (variable.number, variable.ty.clone());
+                    self.behind = variable.behind.clone();
                     if only.name != Name::SELF {
                         self.out.add(only.span, Target::Local(number));
                     }
@@ -1271,13 +1293,16 @@ impl<'b, 'p> Body<'b, 'p> {
         arguments: &[Node<'_>],
         expected: &Ty,
     ) -> Ty {
-        let receiver = self.part(s, method, Field::Value, &Ty::Unknown);
-        let receiver = self.known(&receiver);
+        let (receiver, is_certain) = self.receiver(s, method);
         let Some(name_node) = method.field(Field::Field) else {
             return Ty::Unknown;
         };
         let (name, span) = self.name(s, name_node);
-        match self.infer.find_method(&receiver, name, self.scope) {
+        let found = match is_certain {
+            true => self.infer.find_method(&receiver, name, self.scope),
+            false => self.infer.find_method_behind(&receiver, name, self.scope),
+        };
+        match found {
             Lookup::Found(found) => {
                 self.add_associated(span, &found);
                 let own = match given {
@@ -1315,9 +1340,23 @@ impl<'b, 'p> Body<'b, 'p> {
         }
     }
 
+    /// The type of what a method or field belongs to, or what that type refers to if it is not
+    /// certain whether it is a reference.
+    fn receiver(&mut self, s: Text<'_>, node: Node<'_>) -> (Ty, bool) {
+        self.behind = None;
+        let ty = self.part(s, node, Field::Value, &Ty::Unknown);
+        let is_name = |value: Node<'_>| value.k() == Kind::Identifier;
+        match self.behind.take() {
+            Some(behind) if node.field(Field::Value).is_some_and(is_name) => {
+                (self.known(&behind), false)
+            }
+            _ => (self.known(&ty), true),
+        }
+    }
+
     fn field(&mut self, s: Text<'_>, node: Node<'_>) -> Ty {
-        let value = self.part(s, node, Field::Value, &Ty::Unknown);
-        let value = self.known(&value);
+        // A field is the same one behind a reference.
+        let (value, _) = self.receiver(s, node);
         let Some(name_node) = node.field(Field::Field) else {
             return Ty::Unknown;
         };
@@ -1844,6 +1883,14 @@ impl<'b, 'p> Body<'b, 'p> {
 
     fn any_pattern(&mut self, s: Text<'_>, node: Node<'_>, ty: &Ty, mode: Mode) {
         let kind = node.k();
+        if kind == Kind::TuplePattern
+            && let [only] = pattern_parts(node)[..]
+            && !node.has_token(",")
+            && only.k() != Kind::RemainingFieldPattern
+        {
+            // Just parentheses.
+            return self.pattern(s, only, ty, mode);
+        }
         let mut ty = self.known(ty);
         let mut mode = mode;
         let looks_inside = matches!(
@@ -1858,8 +1905,9 @@ impl<'b, 'p> Body<'b, 'p> {
         if looks_inside {
             while let Ty::Ref(is_mutable, inner) = &ty {
                 mode = match mode {
-                    Mode::Ref(false) => Mode::Ref(false),
-                    _ => Mode::Ref(*is_mutable),
+                    _ if !is_mutable => Mode::Ref(false),
+                    Mode::Move => Mode::Ref(true),
+                    mode => mode,
                 };
                 ty = self.known(&inner.clone());
             }
@@ -1867,23 +1915,22 @@ impl<'b, 'p> Body<'b, 'p> {
         match kind {
             Kind::Identifier => self.name_pattern(s, node, ty, mode),
             Kind::MutPattern | Kind::RefPattern => {
-                let mode = match kind {
-                    Kind::RefPattern => Mode::Ref(node.part(Kind::MutPattern).is_some()),
-                    _ => mode,
+                let (node, mode) = match (kind, node.part(Kind::MutPattern)) {
+                    (Kind::MutPattern, _) => (node, Mode::Move),
+                    (_, Some(inner)) => (inner, Mode::Ref(true)),
+                    (_, None) => (node, Mode::Ref(false)),
                 };
-                let inner = node
-                    .parts()
-                    .into_iter()
-                    .find(|part| part.k() != Kind::MutableSpecifier);
-                if let Some(inner) = inner {
-                    self.pattern(s, inner, &ty, mode);
+                let mut parts = node.parts().into_iter();
+                let name = parts.find(|part| part.k() != Kind::MutableSpecifier);
+                if let Some(name) = name {
+                    self.pattern(s, name, &ty, mode);
                 }
             }
             Kind::CapturedPattern => {
                 let parts = pattern_parts(node);
                 if let [name, inner] = parts[..] {
                     let (name, span) = self.name(s, name);
-                    self.bind_name(name, span, with_mode(ty.clone(), mode));
+                    self.bind_name(name, span, ty.clone(), mode);
                     self.pattern(s, inner, &ty, mode);
                 }
             }
@@ -1907,13 +1954,6 @@ impl<'b, 'p> Body<'b, 'p> {
             }
             Kind::TuplePattern => {
                 let parts = pattern_parts(node);
-                if let [only] = parts[..]
-                    && !node.has_token(",")
-                    && only.k() != Kind::RemainingFieldPattern
-                {
-                    // Just parentheses.
-                    return self.pattern(s, only, &with_mode(ty, mode), Mode::Move);
-                }
                 let has_rest = parts
                     .iter()
                     .any(|part| part.k() == Kind::RemainingFieldPattern);
@@ -1937,14 +1977,13 @@ impl<'b, 'p> Body<'b, 'p> {
                 };
                 let found = self.struct_path(s, path);
                 let mut types = Args::default();
-                if let Some((def, variant, arguments)) = found {
-                    self.infer.try_unify(&Ty::Adt(def, arguments.clone()), &ty);
-                    if let Some(fields) = self.field_types(def, variant) {
-                        let fields = fields.iter();
-                        let fields =
-                            fields.map(|field| self.infer.instantiate(field, &arguments, 0));
-                        types = fields.collect();
-                    }
+                let mode = self.match_struct(found.as_ref(), &ty, mode);
+                if let Some((def, variant, arguments)) = found
+                    && let Some(fields) = self.field_types(def, variant)
+                {
+                    let fields = fields.iter();
+                    let fields = fields.map(|field| self.infer.instantiate(field, &arguments, 0));
+                    types = fields.collect();
                 }
                 let parts = pattern_parts(node);
                 let parts = parts.into_iter().filter(|part| *part != path);
@@ -1954,9 +1993,7 @@ impl<'b, 'p> Body<'b, 'p> {
                 let found = node
                     .field(Field::Type)
                     .and_then(|path| self.struct_path(s, path));
-                if let Some((def, _, arguments)) = &found {
-                    self.infer.try_unify(&Ty::Adt(*def, arguments.clone()), &ty);
-                }
+                let mode = self.match_struct(found.as_ref(), &ty, mode);
                 for part in node.parts() {
                     if part.k() == Kind::FieldPattern {
                         self.field_pattern(s, part, found.as_ref(), mode);
@@ -1978,7 +2015,7 @@ impl<'b, 'p> Body<'b, 'p> {
                         };
                         if let Some(name) = part.part(Kind::Identifier) {
                             let (name, span) = self.name(s, name);
-                            self.bind_name(name, span, with_mode(rest, mode));
+                            self.bind_name(name, span, rest, mode);
                         }
                     } else {
                         self.pattern(s, part, &element, mode);
@@ -2009,6 +2046,17 @@ impl<'b, 'p> Body<'b, 'p> {
             }
             Kind::MacroInvocation => self.macro_pattern(s, node, &ty, mode),
             _ => {}
+        }
+    }
+
+    /// Compares a struct pattern with the type of the value and returns how its parts are bound.
+    fn match_struct(&mut self, found: Option<&(DefId, u16, Args)>, ty: &Ty, mode: Mode) -> Mode {
+        match (found, ty) {
+            (Some((def, _, arguments)), Ty::Adt(own, _)) if own == def => {
+                self.infer.try_unify(&Ty::Adt(*def, arguments.clone()), ty);
+                mode
+            }
+            _ => Mode::Unknown,
         }
     }
 
@@ -2054,12 +2102,14 @@ impl<'b, 'p> Body<'b, 'p> {
         match node.field(Field::Pattern) {
             Some(pattern) => self.pattern(s, pattern, &ty, mode),
             None => {
+                let is_mutable = node.part(Kind::MutableSpecifier).is_some();
                 let mode = match node.has_token("ref") {
-                    true => Mode::Ref(node.part(Kind::MutableSpecifier).is_some()),
+                    true => Mode::Ref(is_mutable),
+                    false if is_mutable => Mode::Move,
                     false => mode,
                 };
                 let ty = self.known(&ty);
-                self.bind_name(name, span, with_mode(ty, mode));
+                self.bind_name(name, span, ty, mode);
             }
         }
     }
@@ -2092,10 +2142,10 @@ impl<'b, 'p> Body<'b, 'p> {
             self.infer.try_unify(&found, &plain);
             return;
         }
-        self.bind_name(name, span, with_mode(ty, mode));
+        self.bind_name(name, span, ty, mode);
     }
 
-    fn bind_name(&mut self, name: Name, span: Span, ty: Ty) {
+    fn bind_name(&mut self, name: Name, span: Span, ty: Ty, mode: Mode) {
         // `A(x) | B(x)` binds one variable.
         let is_placed = !span.is_none();
         let known = self.variables[self.pattern_start.min(self.variables.len())..].iter();
@@ -2103,10 +2153,15 @@ impl<'b, 'p> Body<'b, 'p> {
         if let Some(known) = known.next() {
             let (number, known) = (known.number, known.ty.clone());
             self.out.add(span, Target::Local(number));
+            let ty = match mode {
+                Mode::Move => ty,
+                Mode::Ref(is_mutable) => Ty::Ref(is_mutable, ty.into()),
+                Mode::Unknown => Ty::Unknown,
+            };
             self.infer.try_unify(&known, &ty);
             return;
         }
-        self.add_variable(name, span, ty);
+        self.add_bound(name, span, ty, mode);
     }
 
     // Macros
@@ -2608,13 +2663,6 @@ impl<'b, 'p> Body<'b, 'p> {
             self.pattern(s, pattern, ty, mode);
             self.expansions -= 1;
         }
-    }
-}
-
-fn with_mode(ty: Ty, mode: Mode) -> Ty {
-    match mode {
-        Mode::Move => ty,
-        Mode::Ref(is_mutable) => Ty::Ref(is_mutable, ty.into()),
     }
 }
 
