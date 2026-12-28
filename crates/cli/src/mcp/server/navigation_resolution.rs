@@ -891,6 +891,14 @@ impl FriggMcpServer {
     }
 
     fn normalize_relative_input_path(raw_path: &str) -> String {
+        // Nearly every path is clean already: no backslash, and no empty, `.` or `..` part.
+        if !raw_path.contains('\\')
+            && raw_path
+                .split('/')
+                .all(|part| !matches!(part, "" | "." | ".."))
+        {
+            return raw_path.to_owned();
+        }
         let normalized = Self::collapse_consecutive_slashes(&raw_path.replace('\\', "/"));
         let path = Path::new(&normalized);
         if path.is_absolute() {
