@@ -27,12 +27,12 @@ frigg adopt --target hook
 frigg adopt --skill-provider claude
 ```
 
-| Scope | Parent dir (must already exist) | Dest |
+| Scope | Parent dir | Dest |
 | --- | --- | --- |
 | **Personal (prefer)** | `~/.claude/skills/` | `~/.claude/skills/frigg-first-code-search/` |
 | Project | `.claude/skills/` | `.claude/skills/frigg-first-code-search/` |
 
-Frigg **does not** create `~/.claude/skills` or `.claude/skills`. Create the parent once (Claude skill tooling / manual), then re-run adopt. The skill is built into the `frigg` binary.
+Frigg uses the first parent directory that exists. When neither does, it creates `~/.claude/skills`, but only if `~/.claude` exists. It **never** creates `~/.claude` or the project's `.claude/skills`. The skill is built into the `frigg` binary.
 
 `frigg adopt` without `--skill-provider` only writes managed markdown/MCP/hook — it does **not** copy the skill tree. `--skill-provider` is additive (normal targets still run). Skill uninstall requires `frigg adopt --uninstall --skill-provider claude`.
 
