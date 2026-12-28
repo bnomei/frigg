@@ -32,23 +32,11 @@ pub(super) struct PathWitnessCandidate {
     pub(super) witness_provenance_ids: Vec<String>,
 }
 
-#[derive(Debug)]
-struct BoundedPathWitnessFrontier {
-    limit: usize,
-    candidates: Vec<PathWitnessCandidate>,
-}
-
 #[derive(Debug, Clone, Copy)]
 struct OverlaySeedCandidateRef<'a> {
     score: f32,
     has_overlay: bool,
     candidate: &'a SearchCandidateFile,
-}
-
-#[derive(Debug)]
-struct BoundedOverlaySeedFrontier<'a> {
-    limit: usize,
-    candidates: Vec<OverlaySeedCandidateRef<'a>>,
 }
 
 /// What the seed selection and the recall of one query both start from. Scoring classifies every
@@ -141,7 +129,7 @@ impl TextSearcher {
         let build_flow_overlap_terms = intent
             .wants_entrypoint_build_flow
             .then(|| hybrid_query_overlap_terms(query_text));
-        let mut frontier_candidates = BoundedPathWitnessFrontier::new(top_k);
+        let mut candidates = Vec::new();
         let base_repositories = candidate_universe
             .repositories
             .iter()
@@ -177,14 +165,11 @@ impl TextSearcher {
                         })
                         .collect::<Vec<_>>()
                 });
-            for candidate in repository_candidates {
-                frontier_candidates.offer(candidate);
-            }
+            candidates.extend(repository_candidates);
         }
 
         let mut matches = Vec::with_capacity(materialized_limit);
-        for candidate in frontier_candidates
-            .into_sorted_vec()
+        for candidate in best_candidates(candidates, top_k, path_witness_candidate_order)
             .into_iter()
             .take(materialized_limit)
         {
@@ -279,8 +264,8 @@ impl TextSearcher {
         let overlay_reserve = overlay_seed_reserve_slots(intent, per_repository_limit);
         let mut repositories = Vec::new();
         for (repository, scores) in inputs.universe.repositories.iter().zip(&inputs.scores) {
-            let mut scored = BoundedOverlaySeedFrontier::new(per_repository_limit);
-            let mut overlay_scored = BoundedOverlaySeedFrontier::new(per_repository_limit);
+            let mut scored = Vec::new();
+            let mut overlay_scored = Vec::new();
             for (candidate, base_score) in repository.candidates.iter().zip(&scores.base) {
                 // SCIP relations score files, but they do not choose which files are searched. A seed
                 // file without a query term in its path is not searched, so they could hide a file.
@@ -301,16 +286,21 @@ impl TextSearcher {
                     has_overlay,
                     candidate,
                 };
-                scored.offer(scored_candidate);
+                scored.push(scored_candidate);
                 if scored_candidate.has_overlay {
-                    overlay_scored.offer(scored_candidate);
+                    overlay_scored.push(scored_candidate);
                 }
             }
-            let scored = scored.into_sorted_vec();
+            let scored =
+                best_candidates(scored, per_repository_limit, overlay_seed_candidate_order);
             if scored.is_empty() {
                 continue;
             }
-            let overlay_scored = overlay_scored.into_sorted_vec();
+            let overlay_scored = best_candidates(
+                overlay_scored,
+                per_repository_limit,
+                overlay_seed_candidate_order,
+            );
             let mut candidates = Vec::<SearchCandidateFile>::new();
             let mut selected_paths = BTreeSet::<String>::new();
             let base_take = per_repository_limit.saturating_sub(overlay_reserve);
@@ -411,104 +401,24 @@ pub(super) fn path_witness_candidate_order(
         .then_with(|| left.path.cmp(&right.path))
 }
 
-impl BoundedPathWitnessFrontier {
-    fn new(limit: usize) -> Self {
-        Self {
-            limit,
-            candidates: Vec::with_capacity(limit),
-        }
+/// The best `limit` candidates, best first. Selecting once costs one pass over the candidates, while
+/// a bounded list has to find its worst entry again for every file of the repository.
+fn best_candidates<T>(
+    mut candidates: Vec<T>,
+    limit: usize,
+    order: impl Fn(&T, &T) -> Ordering + Copy,
+) -> Vec<T> {
+    if candidates.len() > limit {
+        candidates.select_nth_unstable_by(limit, order);
+        candidates.truncate(limit);
     }
-
-    fn offer(&mut self, candidate: PathWitnessCandidate) {
-        if self.limit == 0 {
-            return;
-        }
-        if self.candidates.len() < self.limit {
-            self.candidates.push(candidate);
-            return;
-        }
-        let Some(worst_index) = self.worst_index() else {
-            return;
-        };
-        if path_witness_candidate_order(&candidate, &self.candidates[worst_index]).is_lt() {
-            self.candidates[worst_index] = candidate;
-        }
-    }
-
-    fn into_sorted_vec(mut self) -> Vec<PathWitnessCandidate> {
-        self.candidates.sort_by(path_witness_candidate_order);
-        self.candidates
-    }
-
-    fn worst_index(&self) -> Option<usize> {
-        let mut worst_index = None;
-        for (index, candidate) in self.candidates.iter().enumerate() {
-            match worst_index {
-                Some(current)
-                    if path_witness_candidate_order(&self.candidates[current], candidate)
-                        .is_lt() =>
-                {
-                    worst_index = Some(index);
-                }
-                None => worst_index = Some(index),
-                _ => {}
-            }
-        }
-        worst_index
-    }
-}
-
-impl<'a> BoundedOverlaySeedFrontier<'a> {
-    fn new(limit: usize) -> Self {
-        Self {
-            limit,
-            candidates: Vec::with_capacity(limit),
-        }
-    }
-
-    fn offer(&mut self, candidate: OverlaySeedCandidateRef<'a>) {
-        if self.limit == 0 {
-            return;
-        }
-        if self.candidates.len() < self.limit {
-            self.candidates.push(candidate);
-            return;
-        }
-        let Some(worst_index) = self.worst_index() else {
-            return;
-        };
-        if overlay_seed_candidate_order(candidate, self.candidates[worst_index]).is_lt() {
-            self.candidates[worst_index] = candidate;
-        }
-    }
-
-    fn into_sorted_vec(mut self) -> Vec<OverlaySeedCandidateRef<'a>> {
-        self.candidates
-            .sort_by(|left, right| overlay_seed_candidate_order(*left, *right));
-        self.candidates
-    }
-
-    fn worst_index(&self) -> Option<usize> {
-        let mut worst_index = None;
-        for (index, candidate) in self.candidates.iter().enumerate() {
-            match worst_index {
-                Some(current)
-                    if overlay_seed_candidate_order(self.candidates[current], *candidate)
-                        .is_lt() =>
-                {
-                    worst_index = Some(index);
-                }
-                None => worst_index = Some(index),
-                _ => {}
-            }
-        }
-        worst_index
-    }
+    candidates.sort_by(order);
+    candidates
 }
 
 fn overlay_seed_candidate_order(
-    left: OverlaySeedCandidateRef<'_>,
-    right: OverlaySeedCandidateRef<'_>,
+    left: &OverlaySeedCandidateRef<'_>,
+    right: &OverlaySeedCandidateRef<'_>,
 ) -> Ordering {
     right
         .score
