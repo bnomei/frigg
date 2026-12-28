@@ -31,7 +31,7 @@ impl FriggMcpServer {
     pub(in crate::mcp::server) async fn find_implementations_for_resolved_target_impl(
         &self,
         params: FindImplementationsParams,
-        resolved_target: Option<ResolvedNavigationTarget>,
+        resolved_target: Option<(ResolvedNavigationTarget, CachedPreciseGraph)>,
     ) -> Result<Json<FindImplementationsResponse>, ErrorData> {
         let page_limit = self.navigation_page_limit(params.limit)?;
         let (resume_offset, continuation_binding) = self
@@ -47,7 +47,7 @@ impl FriggMcpServer {
         let execution_context_for_blocking = execution_context.clone();
         let resource_budgets = self.find_references_resource_budgets();
         let params_for_blocking = params.clone();
-        let resolved_target_for_blocking = resolved_target.clone();
+        let (resolved_target_for_blocking, precise_graph) = resolved_target.unzip();
         let server = self.clone();
         let execution = self.run_read_only_tool_blocking(&execution_context, move || {
             let mut scoped_repository_ids: Vec<String> = Vec::new();
@@ -151,8 +151,10 @@ impl FriggMcpServer {
                 selected_symbol_id = Some(target.symbol.stable_id.clone());
                 let target_corpus = target_resolution.corpus;
 
-                let cached_precise_graph =
-                    server.precise_graph_for_symbol(target_corpus.as_ref(), &target.symbol, resource_budgets)?;
+                let cached_precise_graph = match precise_graph {
+                    Some(precise_graph) => precise_graph,
+                    None => server.precise_graph_for_symbol(target_corpus.as_ref(), &target.symbol, resource_budgets)?,
+                };
                 let precise_coverage = cached_precise_graph.coverage_mode;
                 let graph = cached_precise_graph.graph;
                 precise_artifacts_ingested = cached_precise_graph.ingest_stats.artifacts_ingested;
@@ -341,7 +343,7 @@ impl FriggMcpServer {
     pub(in crate::mcp::server) async fn incoming_calls_for_resolved_target_impl(
         &self,
         params: IncomingCallsParams,
-        resolved_target: Option<ResolvedNavigationTarget>,
+        resolved_target: Option<(ResolvedNavigationTarget, CachedPreciseGraph)>,
     ) -> Result<Json<IncomingCallsResponse>, ErrorData> {
         let page_limit = self.navigation_page_limit(params.limit)?;
         let (resume_offset, continuation_binding) = self
@@ -357,7 +359,7 @@ impl FriggMcpServer {
         let execution_context_for_blocking = execution_context.clone();
         let resource_budgets = self.find_references_resource_budgets();
         let params_for_blocking = params.clone();
-        let resolved_target_for_blocking = resolved_target.clone();
+        let (resolved_target_for_blocking, precise_graph) = resolved_target.unzip();
         let server = self.clone();
         let execution = self.run_read_only_tool_blocking(&execution_context, move || {
             let mut scoped_repository_ids: Vec<String> = Vec::new();
@@ -462,11 +464,14 @@ impl FriggMcpServer {
                 selected_symbol_id = Some(target.symbol.stable_id.clone());
 
                 let target_corpus = target_resolution.corpus;
-                let cached_precise_graph = server.precise_graph_for_symbol(
-                    target_corpus.as_ref(),
-                    &target.symbol,
-                    resource_budgets,
-                )?;
+                let cached_precise_graph = match precise_graph {
+                    Some(precise_graph) => precise_graph,
+                    None => server.precise_graph_for_symbol(
+                        target_corpus.as_ref(),
+                        &target.symbol,
+                        resource_budgets,
+                    )?,
+                };
                 let precise_coverage = cached_precise_graph.coverage_mode;
                 let graph = cached_precise_graph.graph;
                 precise_artifacts_ingested = cached_precise_graph.ingest_stats.artifacts_ingested;

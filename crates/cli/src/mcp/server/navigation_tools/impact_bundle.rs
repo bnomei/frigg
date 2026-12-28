@@ -467,31 +467,25 @@ impl FriggMcpServer {
             ));
         }
 
-        let child_resolved_target = resolved_target.clone().or_else(|| {
-            legacy_selection
-                .as_ref()
-                .map(|(resolved_target, _)| resolved_target.clone())
-        });
-
-        let selected_identity = child_resolved_target.as_ref().and_then(|resolved_target| {
-            let NavigationTargetSelection::Resolved(target) = &resolved_target.selection else {
-                return None;
-            };
-            Some((
-                target.candidate.repository_id.as_str(),
-                target.candidate.symbol.stable_id.as_str(),
-            ))
-        });
-        let selected_symbol = symbols_response
-            .matches
-            .iter()
-            .find(|matched| {
-                selected_identity.is_some_and(|(repository_id, stable_symbol_id)| {
-                    matched.repository_id == repository_id
-                        && matched.stable_symbol_id.as_deref() == Some(stable_symbol_id)
-                })
+        let resolved_child_target = resolved_target
+            .as_ref()
+            .or(legacy_selection.as_ref().map(|(target, _)| target))
+            .and_then(|resolved_target| match &resolved_target.selection {
+                NavigationTargetSelection::Resolved(target) => {
+                    Some((resolved_target.clone(), target.clone()))
+                }
+                NavigationTargetSelection::DisambiguationRequired(_) => None,
+            });
+        let (selected_symbol, (child_target, target)) = resolved_child_target
+            .and_then(|child| {
+                let candidate = &child.1.candidate;
+                let selected_symbol = symbols_response.matches.iter().find(|matched| {
+                    matched.repository_id == candidate.repository_id
+                        && matched.stable_symbol_id.as_deref()
+                            == Some(candidate.symbol.stable_id.as_str())
+                })?;
+                Some((selected_symbol.clone(), child))
             })
-            .cloned()
             .ok_or_else(|| {
                 Self::target_not_found(
                     "TARGET_NOT_FOUND",
@@ -504,6 +498,19 @@ impl FriggMcpServer {
         let selected_line = Some(selected_symbol.line);
         let selected_column = selected_symbol.column;
         let target_mode = params.target.is_some();
+
+        // All sections use the same precise data. An index that is finished in between would
+        // otherwise give one section guesses and the next one precise rows.
+        let server = self.clone();
+        let precise_graph = Self::run_blocking_task("impact_bundle", move || {
+            server.precise_graph_for_symbol(
+                &target.corpus,
+                &target.candidate.symbol,
+                server.find_references_resource_budgets(),
+            )
+        })
+        .await??;
+        let child_target = Some((child_target, precise_graph));
 
         let references_response = self
             .find_references_for_resolved_target_impl(
@@ -520,7 +527,7 @@ impl FriggMcpServer {
                     continuation: None,
                     response_mode: params.response_mode,
                 },
-                child_resolved_target.clone(),
+                child_target.clone(),
             )
             .await?
             .0;
@@ -539,7 +546,7 @@ impl FriggMcpServer {
                     continuation: None,
                     response_mode: params.response_mode,
                 },
-                child_resolved_target.clone(),
+                child_target.clone(),
             )
             .await?
             .0;
@@ -571,7 +578,7 @@ impl FriggMcpServer {
                         continuation: None,
                         response_mode: params.response_mode,
                     },
-                    child_resolved_target.clone(),
+                    child_target.clone(),
                 )
                 .await?
                 .0;

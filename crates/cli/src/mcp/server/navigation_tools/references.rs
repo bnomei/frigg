@@ -420,7 +420,7 @@ impl FriggMcpServer {
     pub(in crate::mcp::server) async fn find_references_for_resolved_target_impl(
         &self,
         params: FindReferencesParams,
-        resolved_target: Option<ResolvedNavigationTarget>,
+        resolved_target: Option<(ResolvedNavigationTarget, CachedPreciseGraph)>,
     ) -> Result<Json<FindReferencesResponse>, ErrorData> {
         let requested_page_limit = self.navigation_page_limit(params.limit)?;
         let execution_context =
@@ -429,7 +429,7 @@ impl FriggMcpServer {
         let resource_budgets = self.find_references_resource_budgets();
         let resource_budget_metadata = Self::find_references_budget_metadata(resource_budgets);
         let params_for_blocking = params.clone();
-        let resolved_target_for_blocking = resolved_target.clone();
+        let (resolved_target_for_blocking, precise_graph) = resolved_target.unzip();
         let server = self.clone();
         let resource_budget_metadata_for_blocking = resource_budget_metadata.clone();
         let execution = self.run_read_only_tool_blocking(&execution_context, move || {
@@ -851,8 +851,10 @@ impl FriggMcpServer {
                 let target_corpus = target_resolution.corpus;
                 source_files_discovered = target_corpus.source_paths.len();
 
-                let cached_precise_graph =
-                    server.precise_graph_for_symbol(target_corpus.as_ref(), &target.symbol, resource_budgets)?;
+                let cached_precise_graph = match precise_graph {
+                    Some(precise_graph) => precise_graph,
+                    None => server.precise_graph_for_symbol(target_corpus.as_ref(), &target.symbol, resource_budgets)?,
+                };
                 let heuristic_scip_signature =
                     Self::scip_signature(&cached_precise_graph.discovery.artifact_digests);
                 let precise_coverage = cached_precise_graph.coverage_mode;
