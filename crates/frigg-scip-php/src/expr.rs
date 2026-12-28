@@ -126,9 +126,14 @@ const KEEPS_ELEMENTS: [&str; 25] = [
     "usort",
 ];
 
-/// `call(...)` calls nothing. It makes a closure that does.
+/// `call(...)` and `call(1, ?)` call nothing. They make a closure that does.
 fn is_placeholder(arguments: Option<Node<'_>>) -> bool {
-    arguments.is_some_and(|all| all.part(Kind::VariadicPlaceholder).is_some())
+    let is_left_out = |part: Node<'_>| match part.k() {
+        Kind::VariadicPlaceholder => true,
+        Kind::Argument => part.part(Kind::ArgumentPlaceholder).is_some(),
+        _ => false,
+    };
+    arguments.is_some_and(|all| all.parts().into_iter().any(is_left_out))
 }
 
 fn is_name(kind: Kind) -> bool {
@@ -433,7 +438,16 @@ impl<'v> Body<'v, '_, '_> {
             }
             Kind::Clone => {
                 let inner = node.parts().into_iter().next();
-                inner.map_or(Ty::Unknown, |inner| self.expr(inner))
+                match inner.filter(|inner| inner.k() == Kind::Arguments) {
+                    // `clone($object, ['property' => 1])`
+                    Some(_) => self.clone_call(inner),
+                    None => inner.map_or(Ty::Unknown, |inner| self.expr(inner)),
+                }
+            }
+            // Those of `exit`.
+            Kind::Arguments => {
+                self.arguments(Some(node), &[]);
+                Ty::Unknown
             }
             Kind::Throw => {
                 self.each(node);
@@ -1799,6 +1813,20 @@ impl<'v> Body<'v, '_, '_> {
         }
         let targets = self.members(ty, Space::Method, "__invoke");
         self.call_members(&targets, arguments)
+    }
+
+    fn clone_call(&mut self, arguments: Option<Node<'_>>) -> Ty {
+        let all = self.arguments(arguments, &[]);
+        let object = Some(Name::of("object"));
+        let object = match all.first() {
+            Some(first) if first.name.is_none() && !first.is_unpacked => Some(first),
+            _ => all.iter().find(|argument| argument.name == object),
+        };
+        let ty = object.map_or(Ty::Unknown, |object| object.ty.clone());
+        match is_placeholder(arguments) {
+            true => Ty::Callable((Vec::new(), Box::new(Ty::Unknown))),
+            false => ty,
+        }
     }
 
     /// Walks through arguments and returns their types. A call can go to several functions.

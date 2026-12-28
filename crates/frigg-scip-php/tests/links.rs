@@ -563,6 +563,50 @@ abstract class Four { use Asks; function g() { $this->run(); } } //= Asks# Asks#
 }
 
 /// PHP does not say which of several declarations counts, so none of them is certain.
+/// What PHP 8.4 to 8.6 added, and names that are words of the language.
+#[test]
+fn new_syntax_is_known() {
+    expect(&[
+        (
+            "class.php",
+            r"class A {
+    function __construct(private(set) A $a, final A $b, private(set) protected A $c, private A $d) {} //= A# A# A# A#
+    function run(): A { return $this; }      //= A#
+    function list(): A { return $this; }     //= A#
+    const A PRINT = new A;                   //= A# A#|A#__construct().
+}
+function f(A $a, int $status): A { return $a; } //= A# A#
+",
+        ),
+        (
+            "use.php",
+            r"function g(A $x) {                           //= A#
+    $x->a->run(); $x->b->run();              //= A#$a. A#run(). A#$b. A#run().
+    $x->c; $x->d;                            //= A#$c. A#$d.
+    f(?, 1)->run();                          //= f(). run?
+    $p = f($x, ?); $p(1)->run();             //= f(). A#run().
+    $q = $x->run(status: ?); $q()->run();    //= A#run(). A#run().
+    $b = clone($x, ['a' => $x]); $b->run();  //= A#run().
+    $b = clone(object: $x); $b->run();       //= A#run().
+    $b = clone(withProperties: [], object: $x); $b->run(); //= A#run().
+    $b = clone(...); $b->run();              //= run?
+    $x->list()->run(); A::PRINT->run();      //= A#list(). A#run(). A# A#PRINT. A#run().
+    if (!$x) { $x = null; exit(status: 1); }
+    $x->run();                               //= A#run().
+}
+",
+        ),
+        (
+            "traits.php",
+            r"trait One { function m(): A {} } trait Two { function m(): A {} } trait Three { function m(): A {} } //= A# A# A#
+class User { use One, Two, Three { One::m insteadof \Two, Three; One::m as list; One::m as final; } } //= One# Two# Three# One# One#m(). Two# Three# One# One#m(). One# One#m().
+(new User)->m()->run(); (new User)->list(); //= User# One#m(). A#run(). User# One#m().
+__halt_compiler(); new A;
+",
+        ),
+    ]);
+}
+
 #[test]
 fn names_are_open_when_several_declarations_fit() {
     expect(&[

@@ -37,6 +37,7 @@ node_kinds! {
     ArrayCreation = "array_creation_expression",
     ArrayElement = "array_element_initializer",
     ArrowFunction = "arrow_function",
+    ArgumentPlaceholder = "argument_placeholder",
     Assignment = "assignment_expression",
     Attribute = "attribute",
     AttributeList = "attribute_list",

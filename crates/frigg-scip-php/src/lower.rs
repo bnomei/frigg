@@ -930,8 +930,11 @@ impl<'c> Lowering<'c> {
     /// What is in front of the name of a member. A declaration can have many names, so this is read
     /// once for all of them.
     fn modifiers(&self, node: Node<'_>) -> (Visibility, bool) {
-        let visibility = node.part(Kind::VisibilityModifier);
-        let visibility = visibility.or_else(|| node.field("visibility"));
+        let mut words = node.children();
+        // `private(set)` is only about writing.
+        let visibility = words.find(|word| {
+            word.k() == Kind::VisibilityModifier && !word.text(self.source).ends_with(')')
+        });
         let visibility = visibility.map(|word| self.visibility(word));
         let is_static = node.part(Kind::StaticModifier).is_some();
         (visibility.unwrap_or(Visibility::Public), is_static)
