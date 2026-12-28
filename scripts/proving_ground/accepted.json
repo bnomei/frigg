@@ -185,14 +185,14 @@
   {
     "corpus": "wagoodman/dive",
     "answer": "precise:search_hybrid/showcase-default:build-release-and-workflows",
-    "reason": "The names of SCIP symbols are no search terms anymore (c8c4a89).",
-    "differences": "ba6c22dfb94f39f5"
+    "reason": "The names of SCIP symbols are no search terms anymore (c8c4a89). search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "0198306bdae09ba5"
   },
   {
     "corpus": "wagoodman/dive",
     "answer": "precise:search_hybrid/showcase-default:cli-bus-and-logging",
-    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
-    "differences": "0993ef774c2c944e"
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "4332110a72c23a0a"
   },
   {
     "corpus": "wagoodman/dive",
@@ -203,14 +203,14 @@
   {
     "corpus": "wagoodman/dive",
     "answer": "precise:search_hybrid/showcase-default:testdata-runtime-and-workflows",
-    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. The names of SCIP symbols are no search terms anymore (c8c4a89).",
-    "differences": "f45b9db29dd60b40"
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. The names of SCIP symbols are no search terms anymore (c8c4a89). search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "61e2d4f10b68eec6"
   },
   {
     "corpus": "wagoodman/dive",
     "answer": "precise:search_hybrid/showcase:build-release-and-workflows",
-    "reason": "The names of SCIP symbols are no search terms anymore (c8c4a89).",
-    "differences": "00bcaaf504b17eb4"
+    "reason": "The names of SCIP symbols are no search terms anymore (c8c4a89). search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "f3a7c1d6366ea40d"
   },
   {
     "corpus": "wagoodman/dive",
@@ -227,14 +227,14 @@
   {
     "corpus": "wagoodman/dive",
     "answer": "precise:search_hybrid/showcase:testdata-runtime-and-workflows",
-    "reason": "The names of SCIP symbols are no search terms anymore (c8c4a89).",
-    "differences": "12aad817888e371b"
+    "reason": "The names of SCIP symbols are no search terms anymore (c8c4a89). search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "29fbd9816763e2f8"
   },
   {
     "corpus": "wagoodman/dive",
     "answer": "precise:search_hybrid/tests:go",
-    "reason": "The names of SCIP symbols are no search terms anymore (c8c4a89).",
-    "differences": "c68a77ff02e60040"
+    "reason": "The names of SCIP symbols are no search terms anymore (c8c4a89). search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "9adafab9d134aa0f"
   },
   {
     "corpus": "BookStackApp/BookStack",
@@ -2947,5 +2947,2147 @@
     "answer": "search_hybrid/showcase:image-layers-and-filetree",
     "reason": "Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
     "differences": "461b298253de57dc"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "edited:search_hybrid/showcase-default:testdata-runtime-and-workflows",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "4d7b4647e4a3978b"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "edited:search_hybrid/tests:go",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1ae6b3d65a880f0a"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "native:search_hybrid/showcase-default:testdata-runtime-and-workflows",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "5d02f8d985f0a25d"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "native:search_hybrid/tests:go",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1ae6b3d65a880f0a"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "precise:search_batch/go:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "08bec09ac9e61c07"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "precise:search_hybrid/weights",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "d709fd62a291465a"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "restored:search_hybrid/showcase-default:testdata-runtime-and-workflows",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "5d02f8d985f0a25d"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "restored:search_hybrid/tests:go",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1ae6b3d65a880f0a"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "search_batch/go:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "dc4b7a027b283c1d"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "search_hybrid/showcase-default:build-release-and-workflows",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "ba1e021f4a364f5b"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "search_hybrid/showcase-default:cli-bus-and-logging",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "0abf82f8c3fb2e19"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "search_hybrid/showcase-default:image-layers-and-filetree",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "0abf82f8c3fb2e19"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "search_hybrid/showcase-default:testdata-runtime-and-workflows",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "5d02f8d985f0a25d"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "search_hybrid/showcase:build-release-and-workflows",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "6c99ea63da6ff80a"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "search_hybrid/showcase:testdata-runtime-and-workflows",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1ae6b3d65a880f0a"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "search_hybrid/tests:go",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1ae6b3d65a880f0a"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "search_hybrid/weights",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "d709fd62a291465a"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "edited:search_batch/php:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "762d916f740fdfca"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "edited:search_batch/typescript:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "ceb3738768ec2c22"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "edited:search_hybrid/showcase-default:blade-layouts-and-components",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "f1b8cf844ade19a9"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "edited:search_hybrid/showcase-default:entity-pages-and-reading-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "ee0d81d8bb130189"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "edited:search_hybrid/showcase:blade-bootstrap-and-routes",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1c909d4003c9b39e"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "edited:search_hybrid/showcase:entity-pages-and-reading-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "f2ce7a373e48c1b4"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "edited:search_hybrid/tests:php",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1d1c1f123cf4c575"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "edited:search_hybrid/tests:typescript",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "afb268e6370fb537"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "native:search_batch/php:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "762d916f740fdfca"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "native:search_batch/typescript:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "ceb3738768ec2c22"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "native:search_hybrid/showcase-default:blade-layouts-and-components",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "283e5ce286eb56c2"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "native:search_hybrid/showcase-default:entity-pages-and-reading-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "ee0d81d8bb130189"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "native:search_hybrid/showcase:blade-bootstrap-and-routes",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1c909d4003c9b39e"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "native:search_hybrid/showcase:entity-pages-and-reading-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "f2ce7a373e48c1b4"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "native:search_hybrid/tests:php",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1d1c1f123cf4c575"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "native:search_hybrid/tests:typescript",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "afb268e6370fb537"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "restored:search_batch/php:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "762d916f740fdfca"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "restored:search_batch/typescript:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "ceb3738768ec2c22"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "restored:search_hybrid/showcase-default:blade-layouts-and-components",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "283e5ce286eb56c2"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "restored:search_hybrid/showcase-default:entity-pages-and-reading-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "ee0d81d8bb130189"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "restored:search_hybrid/showcase:blade-bootstrap-and-routes",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1c909d4003c9b39e"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "restored:search_hybrid/showcase:entity-pages-and-reading-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "f2ce7a373e48c1b4"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "restored:search_hybrid/tests:php",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1d1c1f123cf4c575"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "restored:search_hybrid/tests:typescript",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "afb268e6370fb537"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "search_batch/php:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "762d916f740fdfca"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "search_batch/typescript:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "ceb3738768ec2c22"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "search_hybrid/entrypoint:blade",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "ede7ddfa33447a6d"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "search_hybrid/entrypoint:php",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "20355b7977a5d29d"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "search_hybrid/entrypoint:typescript",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "60761d8e0a13ab87"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "search_hybrid/showcase-default:api-docs-help-and-vendor-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "a08ce8366d9fd55f"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "search_hybrid/showcase-default:blade-bootstrap-and-routes",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "2aeb11e82cde598f"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "search_hybrid/showcase-default:blade-layouts-and-components",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "283e5ce286eb56c2"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "search_hybrid/showcase-default:entity-pages-and-reading-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "ee0d81d8bb130189"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "search_hybrid/showcase-default:layouts-auth-and-settings",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "9c4eec76514ccce4"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "search_hybrid/showcase:api-docs-help-and-vendor-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "ebdb91b754bcc24a"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "search_hybrid/showcase:blade-bootstrap-and-routes",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1c909d4003c9b39e"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "search_hybrid/showcase:entity-pages-and-reading-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "f2ce7a373e48c1b4"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "search_hybrid/showcase:layouts-auth-and-settings",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "395480849ecc7306"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "search_hybrid/tests:blade",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1d1c1f123cf4c575"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "search_hybrid/tests:php",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1d1c1f123cf4c575"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "search_hybrid/tests:typescript",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "afb268e6370fb537"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "search_hybrid/weights",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "9f395e8b4beca420"
+  },
+  {
+    "corpus": "caddyserver/caddy",
+    "answer": "edited:search_hybrid/entrypoint:go",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "f7b31a68f16a11b7"
+  },
+  {
+    "corpus": "caddyserver/caddy",
+    "answer": "edited:search_hybrid/showcase-default:storage-logging-and-metrics",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "4bb711fd72b1d4d8"
+  },
+  {
+    "corpus": "caddyserver/caddy",
+    "answer": "edited:search_hybrid/tests:go",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "95b47d45cca69d7f"
+  },
+  {
+    "corpus": "caddyserver/caddy",
+    "answer": "native:search_hybrid/entrypoint:go",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "f7b31a68f16a11b7"
+  },
+  {
+    "corpus": "caddyserver/caddy",
+    "answer": "native:search_hybrid/showcase-default:storage-logging-and-metrics",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "4bb711fd72b1d4d8"
+  },
+  {
+    "corpus": "caddyserver/caddy",
+    "answer": "native:search_hybrid/tests:go",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "08ab7935723fc01e"
+  },
+  {
+    "corpus": "caddyserver/caddy",
+    "answer": "restored:search_hybrid/entrypoint:go",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "f7b31a68f16a11b7"
+  },
+  {
+    "corpus": "caddyserver/caddy",
+    "answer": "restored:search_hybrid/showcase-default:storage-logging-and-metrics",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "4bb711fd72b1d4d8"
+  },
+  {
+    "corpus": "caddyserver/caddy",
+    "answer": "restored:search_hybrid/tests:go",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "08ab7935723fc01e"
+  },
+  {
+    "corpus": "caddyserver/caddy",
+    "answer": "search_hybrid/entrypoint:go",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "f7b31a68f16a11b7"
+  },
+  {
+    "corpus": "caddyserver/caddy",
+    "answer": "search_hybrid/showcase-default:admin-cli-and-integration-tests",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "b1a6deefc446d96b"
+  },
+  {
+    "corpus": "caddyserver/caddy",
+    "answer": "search_hybrid/showcase-default:build-release-and-workflows",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "bd65312525115e6f"
+  },
+  {
+    "corpus": "caddyserver/caddy",
+    "answer": "search_hybrid/showcase-default:caddyfile-and-http-modules",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "2e5d919abba582c2"
+  },
+  {
+    "corpus": "caddyserver/caddy",
+    "answer": "search_hybrid/showcase-default:storage-logging-and-metrics",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "4bb711fd72b1d4d8"
+  },
+  {
+    "corpus": "caddyserver/caddy",
+    "answer": "search_hybrid/showcase:admin-cli-and-integration-tests",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1ae6b3d65a880f0a"
+  },
+  {
+    "corpus": "caddyserver/caddy",
+    "answer": "search_hybrid/showcase:build-release-and-workflows",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1ae6b3d65a880f0a"
+  },
+  {
+    "corpus": "caddyserver/caddy",
+    "answer": "search_hybrid/showcase:caddyfile-and-http-modules",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "ad5aa6e1c7cc6b33"
+  },
+  {
+    "corpus": "caddyserver/caddy",
+    "answer": "search_hybrid/showcase:storage-logging-and-metrics",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "53b5540abe26c815"
+  },
+  {
+    "corpus": "caddyserver/caddy",
+    "answer": "search_hybrid/tests:go",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "08ab7935723fc01e"
+  },
+  {
+    "corpus": "caddyserver/caddy",
+    "answer": "search_hybrid/weights",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "a9d7d7355795ee51"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "edited:search_batch/java:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "4be4b4dddec85d82"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "edited:search_batch/kotlin:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "6a058703378cec28"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "edited:search_hybrid/entrypoint:java",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "8cb48c3c651217c9"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "edited:search_hybrid/tests:java",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "6aeb1e327d753dd9"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "native:search_batch/java:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "4be4b4dddec85d82"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "native:search_batch/kotlin:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "6a058703378cec28"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "native:search_hybrid/entrypoint:java",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "8cb48c3c651217c9"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "native:search_hybrid/tests:java",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "6aeb1e327d753dd9"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "restored:search_batch/java:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "4be4b4dddec85d82"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "restored:search_batch/kotlin:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "6a058703378cec28"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "restored:search_hybrid/entrypoint:java",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "8cb48c3c651217c9"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "restored:search_hybrid/tests:java",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "6aeb1e327d753dd9"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "search_batch/java:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "4be4b4dddec85d82"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "search_batch/kotlin:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "6a058703378cec28"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "search_hybrid/entrypoint:java",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "8cb48c3c651217c9"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "search_hybrid/entrypoint:kotlin",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "bafe41befae61517"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "search_hybrid/tests:java",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "6aeb1e327d753dd9"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "search_hybrid/tests:kotlin",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "687ea931e81f9062"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "search_hybrid/weights",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "d8bd310f5005a453"
+  },
+  {
+    "corpus": "django/django",
+    "answer": "search_batch/python:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "c125c0d22eb59855"
+  },
+  {
+    "corpus": "django/django",
+    "answer": "search_hybrid/entrypoint:python",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "df86b82fef831d92"
+  },
+  {
+    "corpus": "django/django",
+    "answer": "search_hybrid/tests:python",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "c858ad231719f53c"
+  },
+  {
+    "corpus": "django/django",
+    "answer": "search_hybrid/weights",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1fc817e0452a65ae"
+  },
+  {
+    "corpus": "microsoft/vscode",
+    "answer": "search_batch/rust:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "c26de5e15bca0d4d"
+  },
+  {
+    "corpus": "microsoft/vscode",
+    "answer": "search_batch/typescript:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "142bae779f77e532"
+  },
+  {
+    "corpus": "microsoft/vscode",
+    "answer": "search_hybrid/entrypoint:rust",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "c3a5a6ae40a23389"
+  },
+  {
+    "corpus": "microsoft/vscode",
+    "answer": "search_hybrid/tests:rust",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1ae6b3d65a880f0a"
+  },
+  {
+    "corpus": "microsoft/vscode",
+    "answer": "search_hybrid/weights",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "2f7d352e77eee957"
+  },
+  {
+    "corpus": "symfony/symfony",
+    "answer": "search_batch/php:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "226b703130d01786"
+  },
+  {
+    "corpus": "symfony/symfony",
+    "answer": "search_hybrid/entrypoint:php",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1525294b3ddf82ac"
+  },
+  {
+    "corpus": "symfony/symfony",
+    "answer": "search_hybrid/weights",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "cdd67712560c4640"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-edited:search_batch/php:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "0061923aedda4526"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-edited:search_batch/typescript:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "58b0396a0bd084f6"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-edited:search_hybrid/entrypoint:blade",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "28718dfdfb310c9d"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-edited:search_hybrid/entrypoint:php",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "a327c9c65b725a07"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-edited:search_hybrid/entrypoint:typescript",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "60761d8e0a13ab87"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-edited:search_hybrid/showcase-default:api-docs-help-and-vendor-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "a9f949c9bca8b849"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-edited:search_hybrid/showcase-default:blade-bootstrap-and-routes",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "ecb560de1d1f7006"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-edited:search_hybrid/showcase-default:blade-layouts-and-components",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "6a70c03d7abce767"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-edited:search_hybrid/showcase-default:entity-pages-and-reading-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "0f1b070d8e63d855"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-edited:search_hybrid/showcase-default:layouts-auth-and-settings",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "0c89dd3e6b9c02a9"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-edited:search_hybrid/showcase:api-docs-help-and-vendor-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "ebdb91b754bcc24a"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-edited:search_hybrid/showcase:blade-bootstrap-and-routes",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "a88c3eaa211695b8"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-edited:search_hybrid/showcase:blade-layouts-and-components",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "ddd133863e8e993f"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-edited:search_hybrid/showcase:entity-pages-and-reading-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "405aa2a869819fdb"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-edited:search_hybrid/showcase:layouts-auth-and-settings",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "d7db56c837f33cdb"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-edited:search_hybrid/tests:blade",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "8afacfef312f4d8b"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-edited:search_hybrid/tests:php",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "7411ceb7ed961a9b"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-edited:search_hybrid/tests:typescript",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "d80412e186ff7b91"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-edited:search_hybrid/ties",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "153541cecf7a1a18"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-edited:search_hybrid/weights",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "80e5cd228869bcb9"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-restored:search_batch/php:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "0061923aedda4526"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-restored:search_batch/typescript:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "58b0396a0bd084f6"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-restored:search_hybrid/entrypoint:blade",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "28718dfdfb310c9d"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-restored:search_hybrid/entrypoint:php",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "a327c9c65b725a07"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-restored:search_hybrid/entrypoint:typescript",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "60761d8e0a13ab87"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-restored:search_hybrid/showcase-default:api-docs-help-and-vendor-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "a9f949c9bca8b849"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-restored:search_hybrid/showcase-default:blade-bootstrap-and-routes",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "ecb560de1d1f7006"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-restored:search_hybrid/showcase-default:blade-layouts-and-components",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "8789bc2faf834a29"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-restored:search_hybrid/showcase-default:entity-pages-and-reading-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "0f1b070d8e63d855"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-restored:search_hybrid/showcase-default:layouts-auth-and-settings",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "0c89dd3e6b9c02a9"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-restored:search_hybrid/showcase:api-docs-help-and-vendor-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "ebdb91b754bcc24a"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-restored:search_hybrid/showcase:blade-bootstrap-and-routes",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "a88c3eaa211695b8"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-restored:search_hybrid/showcase:blade-layouts-and-components",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "ddd133863e8e993f"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-restored:search_hybrid/showcase:entity-pages-and-reading-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "405aa2a869819fdb"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-restored:search_hybrid/showcase:layouts-auth-and-settings",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "d7db56c837f33cdb"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-restored:search_hybrid/tests:blade",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "8afacfef312f4d8b"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-restored:search_hybrid/tests:php",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "7411ceb7ed961a9b"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-restored:search_hybrid/tests:typescript",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "d80412e186ff7b91"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-restored:search_hybrid/ties",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "daa50538f70247a1"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-restored:search_hybrid/weights",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "80e5cd228869bcb9"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic:search_batch/php:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "0061923aedda4526"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic:search_batch/typescript:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "58b0396a0bd084f6"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic:search_hybrid/entrypoint:blade",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "28718dfdfb310c9d"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic:search_hybrid/entrypoint:php",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "a327c9c65b725a07"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic:search_hybrid/entrypoint:typescript",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "60761d8e0a13ab87"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic:search_hybrid/showcase-default:api-docs-help-and-vendor-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "a9f949c9bca8b849"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic:search_hybrid/showcase-default:blade-bootstrap-and-routes",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "ecb560de1d1f7006"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic:search_hybrid/showcase-default:blade-layouts-and-components",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "8789bc2faf834a29"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic:search_hybrid/showcase-default:entity-pages-and-reading-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "0f1b070d8e63d855"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic:search_hybrid/showcase-default:layouts-auth-and-settings",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "0c89dd3e6b9c02a9"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic:search_hybrid/showcase:api-docs-help-and-vendor-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "ebdb91b754bcc24a"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic:search_hybrid/showcase:blade-bootstrap-and-routes",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "a88c3eaa211695b8"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic:search_hybrid/showcase:blade-layouts-and-components",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "ddd133863e8e993f"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic:search_hybrid/showcase:entity-pages-and-reading-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "405aa2a869819fdb"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic:search_hybrid/showcase:layouts-auth-and-settings",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "d7db56c837f33cdb"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic:search_hybrid/tests:blade",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "8afacfef312f4d8b"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic:search_hybrid/tests:php",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "7411ceb7ed961a9b"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic:search_hybrid/tests:typescript",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "d80412e186ff7b91"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic:search_hybrid/ties",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "daa50538f70247a1"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic:search_hybrid/weights",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "80e5cd228869bcb9"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic-edited:search_hybrid/entrypoint:roc",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "cedb3d25ad1babb8"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic-edited:search_hybrid/showcase-default:database-queries-and-encoding",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1926897804bc3155"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic-edited:search_hybrid/showcase-default:examples-and-tests",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "7c4367da073b5d34"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic-edited:search_hybrid/showcase-default:examples-main-and-workflows",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1a1d711192c071f5"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic-edited:search_hybrid/showcase:database-queries-and-encoding",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "c580c54c3ed1d20b"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic-edited:search_hybrid/showcase:examples-and-tests",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "dd6483f15f3c3dbd"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic-edited:search_hybrid/showcase:examples-main-and-workflows",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "fc67265fb77d1144"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic-edited:search_hybrid/showcase:runtime-entrypoints",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1ae6b3d65a880f0a"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic-edited:search_hybrid/tests:roc",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1ae6b3d65a880f0a"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic-edited:search_hybrid/ties",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "f92ea390cf5eddc8"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic-edited:search_hybrid/weights",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "944a1bd925f06eb0"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic-restored:search_hybrid/entrypoint:roc",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "e4ce641c823475df"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic-restored:search_hybrid/showcase-default:database-queries-and-encoding",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "de5f39a85fef4c12"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic-restored:search_hybrid/showcase-default:examples-main-and-workflows",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1a1d711192c071f5"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic-restored:search_hybrid/showcase:database-queries-and-encoding",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "a76fb151284b0cf3"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic-restored:search_hybrid/showcase:examples-and-tests",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1ae6b3d65a880f0a"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic-restored:search_hybrid/showcase:examples-main-and-workflows",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "fc67265fb77d1144"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic-restored:search_hybrid/showcase:runtime-entrypoints",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1ae6b3d65a880f0a"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic-restored:search_hybrid/tests:roc",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "f66e2e12a72a5ec5"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic-restored:search_hybrid/ties",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "6e010d543c36cbdd"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic-restored:search_hybrid/weights",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "944a1bd925f06eb0"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic:search_hybrid/entrypoint:roc",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "e4ce641c823475df"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic:search_hybrid/showcase-default:database-queries-and-encoding",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "de5f39a85fef4c12"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic:search_hybrid/showcase-default:examples-main-and-workflows",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1a1d711192c071f5"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic:search_hybrid/showcase:database-queries-and-encoding",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "a76fb151284b0cf3"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic:search_hybrid/showcase:examples-and-tests",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1ae6b3d65a880f0a"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic:search_hybrid/showcase:examples-main-and-workflows",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "fc67265fb77d1144"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic:search_hybrid/showcase:runtime-entrypoints",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1ae6b3d65a880f0a"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic:search_hybrid/tests:roc",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "f66e2e12a72a5ec5"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic:search_hybrid/ties",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "6e010d543c36cbdd"
+  },
+  {
+    "corpus": "agu-z/roc-pg",
+    "answer": "semantic:search_hybrid/weights",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "944a1bd925f06eb0"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-edited:search_batch/blade:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "8186a6f5066079f0"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-edited:search_hybrid/entrypoint:blade",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "010f98507716290d"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-edited:search_hybrid/entrypoint:php",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "e822c060cd082775"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-edited:search_hybrid/showcase-default:blade-forms-and-actions",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "e0685602753cacbf"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-edited:search_hybrid/showcase-default:blade-layouts-and-components",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "852aefd1eddb0663"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-edited:search_hybrid/showcase-default:document-components-and-preview-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "85be371494ec4c87"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-edited:search_hybrid/showcase-default:filament-report-and-page-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "2c29e55674cc1895"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-edited:search_hybrid/showcase-default:livewire-service-and-auth-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "e161d46fbccdc9e5"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-edited:search_hybrid/showcase:blade-forms-and-actions",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "57ba23af18e01df6"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-edited:search_hybrid/showcase:document-components-and-preview-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "c65d7a45c326156a"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-edited:search_hybrid/showcase:filament-report-and-page-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "c8904888bcb21a19"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-edited:search_hybrid/showcase:livewire-service-and-auth-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "5962f7637f511394"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-edited:search_hybrid/tests:blade",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "ea930bd5c1c2763f"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-edited:search_hybrid/tests:php",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "4b0701d48c8581ab"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-edited:search_hybrid/ties",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "30760522d50c9131"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-edited:search_hybrid/weights",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "90fa350e10ff2d84"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-restored:search_batch/blade:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "a9769de2fea067b2"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-restored:search_hybrid/entrypoint:blade",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "010f98507716290d"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-restored:search_hybrid/entrypoint:php",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "e822c060cd082775"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-restored:search_hybrid/showcase-default:blade-forms-and-actions",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "8d178f94601f69e3"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-restored:search_hybrid/showcase-default:blade-layouts-and-components",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "bf017b9316f6656f"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-restored:search_hybrid/showcase-default:document-components-and-preview-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1b80ca7b79f4fc0e"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-restored:search_hybrid/showcase-default:filament-report-and-page-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "83695bad288fb7df"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-restored:search_hybrid/showcase-default:livewire-service-and-auth-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "12073bdbcedff12f"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-restored:search_hybrid/showcase:blade-forms-and-actions",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "7d478a3d69211318"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-restored:search_hybrid/showcase:document-components-and-preview-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "2056ba0abcf7022a"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-restored:search_hybrid/showcase:filament-report-and-page-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "f484f793aaabbff2"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-restored:search_hybrid/showcase:livewire-service-and-auth-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "5962f7637f511394"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-restored:search_hybrid/tests:blade",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "ea930bd5c1c2763f"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-restored:search_hybrid/tests:php",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "4b0701d48c8581ab"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-restored:search_hybrid/ties",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "3022bccbfb34fb57"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic-restored:search_hybrid/weights",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "90fa350e10ff2d84"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic:search_batch/blade:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "a9769de2fea067b2"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic:search_hybrid/entrypoint:blade",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "010f98507716290d"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic:search_hybrid/entrypoint:php",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "e822c060cd082775"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic:search_hybrid/showcase-default:blade-forms-and-actions",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "8d178f94601f69e3"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic:search_hybrid/showcase-default:blade-layouts-and-components",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "bf017b9316f6656f"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic:search_hybrid/showcase-default:document-components-and-preview-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1b80ca7b79f4fc0e"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic:search_hybrid/showcase-default:filament-report-and-page-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "83695bad288fb7df"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic:search_hybrid/showcase-default:livewire-service-and-auth-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "12073bdbcedff12f"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic:search_hybrid/showcase:blade-forms-and-actions",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "7d478a3d69211318"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic:search_hybrid/showcase:document-components-and-preview-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "2056ba0abcf7022a"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic:search_hybrid/showcase:filament-report-and-page-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "f484f793aaabbff2"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic:search_hybrid/showcase:livewire-service-and-auth-views",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "5962f7637f511394"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic:search_hybrid/tests:blade",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "ea930bd5c1c2763f"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic:search_hybrid/tests:php",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "4b0701d48c8581ab"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic:search_hybrid/ties",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "3022bccbfb34fb57"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "semantic:search_hybrid/weights",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "90fa350e10ff2d84"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-edited:search_batch/kotlin:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "a6bd18fed2bbe57e"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-edited:search_hybrid/entrypoint:kotlin",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "fe96f18b48f27cc1"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-edited:search_hybrid/showcase-default:debug-resources-and-mock-data",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "154f06c16deba5ea"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-edited:search_hybrid/showcase-default:runtime-entrypoints",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "2c161ef44d59b1a9"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-edited:search_hybrid/showcase-default:tests-and-ui",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "2b52191d5c360592"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-edited:search_hybrid/showcase-default:todo-navigation-and-compose",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "3ef1ee98e88fed26"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-edited:search_hybrid/showcase-default:ui-and-instrumentation-tests",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "71d888e454c4cffc"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-edited:search_hybrid/showcase:debug-resources-and-mock-data",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "7a14007af45e0c42"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-edited:search_hybrid/showcase:runtime-entrypoints",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "fd0f751f7d7fbb84"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-edited:search_hybrid/showcase:tests-and-ui",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "d1fbcf07e2b9a7a8"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-edited:search_hybrid/showcase:todo-navigation-and-compose",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "8e72e3fd3b73ecee"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-edited:search_hybrid/showcase:ui-and-instrumentation-tests",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "6e6403ac85ea41fe"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-edited:search_hybrid/tests:kotlin",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "f8bc60e592b26996"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-edited:search_hybrid/ties",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "f92ea390cf5eddc8"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-edited:search_hybrid/weights",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "b8e31e5aa491ec9d"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-restored:search_batch/kotlin:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "60029fe48fa5e454"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-restored:search_hybrid/entrypoint:kotlin",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "fe96f18b48f27cc1"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-restored:search_hybrid/showcase-default:debug-resources-and-mock-data",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "154f06c16deba5ea"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-restored:search_hybrid/showcase-default:runtime-entrypoints",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "d5ec62b24ed2bc24"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-restored:search_hybrid/showcase-default:tests-and-ui",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "5e20fcf339213a7c"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-restored:search_hybrid/showcase-default:todo-navigation-and-compose",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "85e710605f03d53c"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-restored:search_hybrid/showcase-default:ui-and-instrumentation-tests",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "e0b1a20ad5fea945"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-restored:search_hybrid/showcase:debug-resources-and-mock-data",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "7a14007af45e0c42"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-restored:search_hybrid/showcase:runtime-entrypoints",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "dddd47d80e185cf7"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-restored:search_hybrid/showcase:tests-and-ui",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "01bb49efdc80302c"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-restored:search_hybrid/showcase:todo-navigation-and-compose",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "a9eb2328b1108451"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-restored:search_hybrid/showcase:ui-and-instrumentation-tests",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "eb3dbe98529aca22"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-restored:search_hybrid/tests:kotlin",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "e04094df33b9a44c"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-restored:search_hybrid/ties",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "d59965d2b13783da"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic-restored:search_hybrid/weights",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "b8e31e5aa491ec9d"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic:search_batch/kotlin:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "60029fe48fa5e454"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic:search_hybrid/entrypoint:kotlin",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "fe96f18b48f27cc1"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic:search_hybrid/showcase-default:debug-resources-and-mock-data",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "154f06c16deba5ea"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic:search_hybrid/showcase-default:runtime-entrypoints",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "d5ec62b24ed2bc24"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic:search_hybrid/showcase-default:tests-and-ui",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "5e20fcf339213a7c"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic:search_hybrid/showcase-default:todo-navigation-and-compose",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "85e710605f03d53c"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic:search_hybrid/showcase-default:ui-and-instrumentation-tests",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "e0b1a20ad5fea945"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic:search_hybrid/showcase:debug-resources-and-mock-data",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "7a14007af45e0c42"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic:search_hybrid/showcase:runtime-entrypoints",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "dddd47d80e185cf7"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic:search_hybrid/showcase:tests-and-ui",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "01bb49efdc80302c"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic:search_hybrid/showcase:todo-navigation-and-compose",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "a9eb2328b1108451"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic:search_hybrid/showcase:ui-and-instrumentation-tests",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "eb3dbe98529aca22"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic:search_hybrid/tests:kotlin",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "e04094df33b9a44c"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic:search_hybrid/ties",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "d59965d2b13783da"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "semantic:search_hybrid/weights",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "b8e31e5aa491ec9d"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic-edited:search_batch/php:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "2fbea5509f87e638"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic-edited:search_hybrid/showcase-default:auth-model-and-session-scaffold",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "60ee6419ee47caeb"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic-edited:search_hybrid/showcase-default:blade-bootstrap-and-routes",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "f18a1d58d6a27ef7"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic-edited:search_hybrid/showcase-default:route-shell-and-http-entry",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "642a26f8fc32b019"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic-edited:search_hybrid/showcase:auth-model-and-session-scaffold",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "fe658423d48a0ac3"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic-edited:search_hybrid/showcase:blade-bootstrap-and-routes",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "6f610d4a17eac04f"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic-edited:search_hybrid/showcase:route-shell-and-http-entry",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "6271696fd367a4cf"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic-edited:search_hybrid/tests:php",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "f5874f1c08c380ac"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic-edited:search_hybrid/ties",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "f92ea390cf5eddc8"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic-edited:search_hybrid/weights",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "f69beabfea6091bb"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic-restored:search_batch/php:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "11e212af194f2807"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic-restored:search_hybrid/showcase-default:auth-model-and-session-scaffold",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "900ca1fa00de11e1"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic-restored:search_hybrid/showcase-default:blade-bootstrap-and-routes",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "f91a96f276d08ec4"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic-restored:search_hybrid/showcase-default:route-shell-and-http-entry",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "83b98637f1884896"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic-restored:search_hybrid/showcase:auth-model-and-session-scaffold",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "da759524a3667c52"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic-restored:search_hybrid/showcase:blade-bootstrap-and-routes",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "ff70f7a06fb6ccbe"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic-restored:search_hybrid/showcase:route-shell-and-http-entry",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "4b48ebe8a767838a"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic-restored:search_hybrid/tests:php",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "d597a534ebc7804d"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic-restored:search_hybrid/ties",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "b374eeaa19bb74d7"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic-restored:search_hybrid/weights",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "ae04b77946b7970f"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic:search_batch/php:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "11e212af194f2807"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic:search_hybrid/showcase-default:auth-model-and-session-scaffold",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "900ca1fa00de11e1"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic:search_hybrid/showcase-default:blade-bootstrap-and-routes",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "f91a96f276d08ec4"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic:search_hybrid/showcase-default:route-shell-and-http-entry",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "83b98637f1884896"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic:search_hybrid/showcase:auth-model-and-session-scaffold",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "da759524a3667c52"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic:search_hybrid/showcase:blade-bootstrap-and-routes",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "ff70f7a06fb6ccbe"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic:search_hybrid/showcase:route-shell-and-http-entry",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "4b48ebe8a767838a"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic:search_hybrid/tests:php",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "d597a534ebc7804d"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic:search_hybrid/ties",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "b374eeaa19bb74d7"
+  },
+  {
+    "corpus": "cachethq/cachet",
+    "answer": "semantic:search_hybrid/weights",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "ae04b77946b7970f"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic-edited:search_batch/lua:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "db72863cb122e5bf"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic-edited:search_hybrid/entrypoint:lua",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "0f1f654101563a13"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic-edited:search_hybrid/showcase-default:checker-cli-and-standards",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "45cd46f0a04f680d"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic-edited:search_hybrid/showcase-default:docsrc-rock-and-build",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "24e8bb964977fcc3"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic-edited:search_hybrid/showcase-default:runtime-entrypoints",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "08e95ba0648e07e9"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic-edited:search_hybrid/showcase:checker-cli-and-standards",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1f3118fb42c10b83"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic-edited:search_hybrid/showcase:docsrc-rock-and-build",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "b27335c4dcf49495"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic-edited:search_hybrid/showcase:runtime-entrypoints",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "4c6c4cf3f6f2b3bb"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic-edited:search_hybrid/tests:lua",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "f18730953e38af1e"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic-edited:search_hybrid/ties",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "f92ea390cf5eddc8"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic-edited:search_hybrid/weights",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "e2050ce3f6f6beb1"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic-restored:search_batch/lua:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "db72863cb122e5bf"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic-restored:search_hybrid/entrypoint:lua",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "564814fdd8a7c916"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic-restored:search_hybrid/showcase-default:checker-cli-and-standards",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "45cd46f0a04f680d"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic-restored:search_hybrid/showcase-default:docsrc-rock-and-build",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "e52851ef7062270d"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic-restored:search_hybrid/showcase-default:runtime-entrypoints",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "08e95ba0648e07e9"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic-restored:search_hybrid/showcase:checker-cli-and-standards",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1f3118fb42c10b83"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic-restored:search_hybrid/showcase:docsrc-rock-and-build",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "0213e991330c2659"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic-restored:search_hybrid/showcase:runtime-entrypoints",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "4c6c4cf3f6f2b3bb"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic-restored:search_hybrid/tests:lua",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "60e663f7fe842af3"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic-restored:search_hybrid/ties",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "7115d3bc92d10641"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic-restored:search_hybrid/weights",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "e2050ce3f6f6beb1"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic:search_batch/lua:mixed",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "db72863cb122e5bf"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic:search_hybrid/entrypoint:lua",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "564814fdd8a7c916"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic:search_hybrid/showcase-default:checker-cli-and-standards",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "45cd46f0a04f680d"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic:search_hybrid/showcase-default:docsrc-rock-and-build",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "e52851ef7062270d"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic:search_hybrid/showcase-default:runtime-entrypoints",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "08e95ba0648e07e9"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic:search_hybrid/showcase:checker-cli-and-standards",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1f3118fb42c10b83"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic:search_hybrid/showcase:docsrc-rock-and-build",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "0213e991330c2659"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic:search_hybrid/showcase:runtime-entrypoints",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "4c6c4cf3f6f2b3bb"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic:search_hybrid/tests:lua",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "60e663f7fe842af3"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic:search_hybrid/ties",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "7115d3bc92d10641"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic:search_hybrid/weights",
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "e2050ce3f6f6beb1"
   }
 ]
