@@ -1296,7 +1296,10 @@ async fn failed_index_completion_invalidation_recomputes_response_freshness() {
         )
         .expect("failed-after-write fixture should persist semantic rows");
     let callback = server.repository_cache_invalidation_callback();
-    callback(&workspace.repository_id, None);
+    callback(
+        &workspace.repository_id,
+        RepositoryCacheInvalidation::Unknown,
+    );
 
     let ready = server
         .repository_response_cache_freshness(

@@ -3,6 +3,7 @@
 
 use super::workspace::{WorkspaceAttachRollbackGuard, WorkspaceResolutionGuard};
 use super::*;
+use crate::watch::RepositoryCacheInvalidation;
 
 /// Attach result plus an armed rollback guard that must be disarmed on successful completion.
 pub(super) struct WorkspaceAttachTargetOutcome {
@@ -39,19 +40,30 @@ impl FriggMcpServer {
 
     /// Builds the watch-runtime callback that invalidates repository-scoped MCP cache families.
     ///
-    /// Handle drop is path-scoped: `None` drops whole-repo session handles; `Some([])` is a
-    /// known-empty noop; `Some(paths)` drops only dirty-path anchors.
+    /// Only session result handles into changed files are dropped, unless nobody knows which files
+    /// changed. Cached rows of the stored index stay until an index run replaces it.
     pub fn repository_cache_invalidation_callback(
         &self,
     ) -> crate::watch::RepositoryCacheInvalidationCallback {
         let server = self.clone();
-        Arc::new(move |repository_id: &str, dirty_paths: Option<&[String]>| {
+        Arc::new(move |repository_id: &str, change| {
+            let projections = &server.runtime_state.searcher_projection_store_service;
+            let dirty_paths = match change {
+                RepositoryCacheInvalidation::FilesChanged(paths) => {
+                    projections.forget_graphs(repository_id);
+                    Some(paths)
+                }
+                RepositoryCacheInvalidation::IndexChanged(paths) => {
+                    projections.invalidate_repository(repository_id);
+                    Some(paths)
+                }
+                RepositoryCacheInvalidation::Unknown => {
+                    projections.invalidate_repository(repository_id);
+                    None
+                }
+            };
             server.report_symbol_corpus_files(repository_id, dirty_paths);
             server.invalidate_repository_response_freshness_cache(repository_id);
-            server
-                .runtime_state
-                .searcher_projection_store_service
-                .invalidate_repository(repository_id);
             server.invalidate_repository_precise_generator_probe_cache(repository_id);
             server.scip_invalidate_repository_precise_generation_cache(repository_id);
             server.invalidate_repository_precise_graph_caches(repository_id);

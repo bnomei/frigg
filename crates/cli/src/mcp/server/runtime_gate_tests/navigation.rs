@@ -578,7 +578,11 @@ fn symbol_corpus_outlives_index_runs_but_not_edits_that_keep_size_and_time() {
                 .map(|path| path.to_string())
                 .collect::<Vec<_>>()
         });
-        server.repository_cache_invalidation_callback()(&workspace.repository_id, paths.as_deref());
+        let change = paths.as_deref().map_or(
+            RepositoryCacheInvalidation::Unknown,
+            RepositoryCacheInvalidation::FilesChanged,
+        );
+        server.repository_cache_invalidation_callback()(&workspace.repository_id, change);
     };
 
     let before_index = corpus();
@@ -744,7 +748,12 @@ fn updated_symbol_corpus_equals_one_of_a_new_server_after_every_edit() {
             .iter()
             .map(|path| path.to_string())
             .collect::<Vec<_>>();
-        report(&repository_id, (step % 10 != 0).then_some(&reported[..]));
+        let change = if step % 10 != 0 {
+            RepositoryCacheInvalidation::FilesChanged(&reported)
+        } else {
+            RepositoryCacheInvalidation::Unknown
+        };
+        report(&repository_id, change);
 
         let updated = corpus_of(&server);
         let built = corpus_of(&new_server());

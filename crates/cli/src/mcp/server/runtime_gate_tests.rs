@@ -31,7 +31,7 @@ use crate::settings::{
 use crate::storage::{
     DEFAULT_VECTOR_DIMENSIONS, ManifestEntry, SemanticChunkEmbeddingRecord, Storage,
 };
-use crate::watch::maybe_start_watch_runtime;
+use crate::watch::{RepositoryCacheInvalidation, maybe_start_watch_runtime};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::ErrorCode;
 use serde_json::Value;

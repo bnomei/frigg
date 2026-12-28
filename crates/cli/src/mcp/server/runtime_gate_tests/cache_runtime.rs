@@ -949,6 +949,67 @@ async fn read_match_reads_from_cached_result_handle() {
 }
 
 #[tokio::test]
+async fn stored_rows_stay_cached_until_the_index_changes() {
+    // `frigg index` resolves the root too. On macOS the temporary directory is behind a symlink.
+    let workspace_root = temp_workspace_root("rows-cached-until-index-changes")
+        .canonicalize()
+        .expect("workspace root should canonicalize");
+    fs::create_dir_all(workspace_root.join("tests")).expect("test directory should be created");
+    fs::write(
+        workspace_root.join("tests/invoice.rs"),
+        "fn parses_an_invoice() {}\n",
+    )
+    .expect("failed to write source fixture");
+    let config = FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
+        .expect("workspace root must produce valid config");
+    let repository = config.repositories().remove(0);
+    let root = PathBuf::from(&repository.root_path);
+    let db_path = crate::storage::ensure_provenance_db_parent_dir(&root)
+        .expect("storage path should resolve");
+    crate::indexer::index_repository_with_runtime_config(
+        &repository.repository_id.0,
+        &root,
+        &db_path,
+        IndexMode::ChangedOnly,
+        &SemanticRuntimeConfig::default(),
+        &SemanticRuntimeCredentials::default(),
+    )
+    .expect("index should succeed");
+    let server = FriggMcpServer::new_with_runtime_options(config, false);
+    let workspace = server.known_workspaces().remove(0);
+    server
+        .adopt_workspace(&workspace, true)
+        .expect("server should adopt known workspace");
+    let cached = || {
+        server
+            .runtime_state
+            .searcher_projection_store_service
+            .path_witness_cache_len()
+    };
+    let change = server.repository_cache_invalidation_callback();
+    let edited = ["tests/invoice.rs".to_owned()];
+
+    let params = serde_json::json!({ "query": "tests for the invoice parser" });
+    server
+        .search_hybrid_impl(serde_json::from_value(params).expect("valid parameters"))
+        .await
+        .expect("search_hybrid should succeed");
+    assert_eq!(cached(), 1);
+    change(
+        &workspace.repository_id,
+        RepositoryCacheInvalidation::FilesChanged(&edited),
+    );
+    assert_eq!(cached(), 1, "an edit does not change the stored index");
+    change(
+        &workspace.repository_id,
+        RepositoryCacheInvalidation::IndexChanged(&edited),
+    );
+    assert_eq!(cached(), 0);
+
+    let _ = fs::remove_dir_all(workspace_root);
+}
+
+#[tokio::test]
 async fn read_match_result_handle_is_invalidated_after_workspace_index_refresh() {
     let workspace_root = temp_workspace_root("read-match-result-handle-invalidation");
     fs::create_dir_all(workspace_root.join("src"))

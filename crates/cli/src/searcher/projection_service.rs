@@ -186,6 +186,11 @@ impl ProjectionStoreService {
         forget(&self.projected_graph_adjacency_cache, repository_id);
     }
 
+    /// Frees the graphs of a repository whose files changed. They describe the files, not the index.
+    pub(crate) fn forget_graphs(&self, repository_id: &str) {
+        self.hybrid_graphs.invalidate_repository(repository_id);
+    }
+
     pub(crate) fn invalidate_repository(&self, repository_id: &str) {
         self.projection_cache_epoch.fetch_add(1, Ordering::Relaxed);
         self.hybrid_graphs.invalidate_repository(repository_id);

@@ -39,16 +39,20 @@ const WATCH_INDEX_WORKER_PANIC_MESSAGE: &str = "watch index worker panicked";
 const WATCH_STALE_DISPATCH_EPOCH_MESSAGE: &str =
     "watch index dispatch epoch stale after lease release";
 
-/// Callback invoked when watch-driven index work invalidates MCP repository caches.
-///
-/// Arguments: `(repository_id, dirty_paths)`.
-/// - `Some(paths)` — known dirty set (repository-relative when available). Session result
-///   handles for those paths are dropped; **empty `Some` skips handle invalidation** (known
-///   noop / nothing changed) while other repository caches still invalidate.
-/// - `None` — unknown dirty set → whole-repository session handle wipe (notify-dropped,
-///   failed refresh).
+/// Why MCP caches of a repository are out of date. Paths are repository-relative when available.
+#[derive(Debug, Clone, Copy)]
+pub enum RepositoryCacheInvalidation<'a> {
+    /// These files changed. The stored index is still the same.
+    FilesChanged(&'a [String]),
+    /// An index run ended that took up these files. Without files it changed nothing.
+    IndexChanged(&'a [String]),
+    /// Nobody knows what changed: file events were lost or a refresh failed.
+    Unknown,
+}
+
+/// Callback invoked with a repository id when watched files or their index change.
 pub type RepositoryCacheInvalidationCallback =
-    Arc<dyn Fn(&str, Option<&[String]>) + Send + Sync + 'static>;
+    Arc<dyn Fn(&str, RepositoryCacheInvalidation<'_>) + Send + Sync + 'static>;
 
 fn startup_refresh_error_blocks_retry(error: &FriggError) -> bool {
     matches!(error, FriggError::InvalidInput(_))
@@ -974,15 +978,7 @@ async fn run_supervisor(
                 if should_invalidate_worker_cache
                     && let Some(callback) = repository_cache_invalidation_callback.as_ref()
                 {
-                    let dirty_paths = match &result {
-                        Ok(summary) => {
-                            let mut paths = summary.changed_paths.clone();
-                            paths.extend(summary.deleted_paths.iter().cloned());
-                            Some(paths)
-                        }
-                        Err(_) => None,
-                    };
-                    callback(&repository.repository_id, dirty_paths.as_deref());
+                    report_index_result(&repository.repository_id, &result, callback);
                 }
                 task_guard.finish(status, detail);
                 let _ = completion_tx.send(SupervisorCommand::IndexCompleted {
@@ -1138,7 +1134,10 @@ fn handle_changed_paths(
     }
     if let Some(callback) = repository_cache_invalidation_callback {
         for (repository_id, dirty_paths) in dirty_paths_by_repo {
-            callback(&repository_id, Some(&dirty_paths));
+            callback(
+                &repository_id,
+                RepositoryCacheInvalidation::FilesChanged(&dirty_paths),
+            );
         }
     }
 }
@@ -1180,7 +1179,10 @@ fn handle_notify_dropped(
             .expect("validated manifest candidate cache poisoned")
             .mark_dirty_root(&repository.root);
         if let Some(callback) = repository_cache_invalidation_callback {
-            callback(&repository.repository_id, None);
+            callback(
+                &repository.repository_id,
+                RepositoryCacheInvalidation::Unknown,
+            );
         }
         info!(
             repository_id = %repository.repository_id,
@@ -1212,18 +1214,28 @@ fn invalidate_caches_for_stale_completion(
     repository_cache_invalidation_callback: Option<&RepositoryCacheInvalidationCallback>,
 ) -> bool {
     if let Some(callback) = repository_cache_invalidation_callback {
-        let dirty_paths = match result {
-            Ok(summary) => {
-                let mut paths = summary.changed_paths.clone();
-                paths.extend(summary.deleted_paths.iter().cloned());
-                Some(paths)
-            }
-            Err(_) => None,
-        };
-        callback(repository_id, dirty_paths.as_deref());
+        report_index_result(repository_id, result, callback);
         return true;
     }
     false
+}
+
+fn report_index_result(
+    repository_id: &str,
+    result: &Result<crate::indexer::IndexSummary, WatchRefreshFailure>,
+    callback: &RepositoryCacheInvalidationCallback,
+) {
+    match result {
+        Ok(summary) => {
+            let mut paths = summary.changed_paths.clone();
+            paths.extend(summary.deleted_paths.iter().cloned());
+            callback(
+                repository_id,
+                RepositoryCacheInvalidation::IndexChanged(&paths),
+            );
+        }
+        Err(_) => callback(repository_id, RepositoryCacheInvalidation::Unknown),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1250,15 +1262,7 @@ fn handle_index_completed(
         return;
     };
     if let Some(callback) = repository_cache_invalidation_callback {
-        let dirty_paths = match &result {
-            Ok(summary) => {
-                let mut paths = summary.changed_paths.clone();
-                paths.extend(summary.deleted_paths.iter().cloned());
-                Some(paths)
-            }
-            Err(_) => None,
-        };
-        callback(&repository.repository_id, dirty_paths.as_deref());
+        report_index_result(&repository.repository_id, &result, callback);
     }
 
     match result {
@@ -1631,7 +1635,7 @@ mod tests {
             Arc::new(std::sync::Mutex::new(Vec::new()));
         let recorded = Arc::clone(&invalidated);
         let callback: RepositoryCacheInvalidationCallback = Arc::new(
-            move |repository_id: &str, _dirty_paths: Option<&[String]>| {
+            move |repository_id: &str, _change: RepositoryCacheInvalidation<'_>| {
                 recorded
                     .lock()
                     .expect("invalidation record poisoned")
@@ -1658,7 +1662,7 @@ mod tests {
             Arc::new(std::sync::Mutex::new(Vec::new()));
         let recorded = Arc::clone(&invalidated);
         let callback: RepositoryCacheInvalidationCallback = Arc::new(
-            move |repository_id: &str, _dirty_paths: Option<&[String]>| {
+            move |repository_id: &str, _change: RepositoryCacheInvalidation<'_>| {
                 recorded
                     .lock()
                     .expect("invalidation record poisoned")
@@ -2119,7 +2123,7 @@ mod tests {
         let invalidated: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&invalidated);
         let callback: RepositoryCacheInvalidationCallback = Arc::new(
-            move |repository_id: &str, _dirty_paths: Option<&[String]>| {
+            move |repository_id: &str, _change: RepositoryCacheInvalidation<'_>| {
                 recorded
                     .lock()
                     .expect("invalidation record poisoned")
@@ -2169,7 +2173,7 @@ mod tests {
 
         let epochs_guard = epochs.lock().expect("repository epochs poisoned");
         if should_invalidate_watch_worker_cache(&epochs_guard, "repo-001", dispatch_epoch) {
-            callback("repo-001", None);
+            callback("repo-001", RepositoryCacheInvalidation::Unknown);
         }
         assert!(
             invalidated
