@@ -146,6 +146,12 @@ impl Arena {
         self.scanner_states.clear();
     }
 
+    /// The memory that the nodes and the states of the scanner take.
+    #[inline]
+    pub(crate) fn bytes(&self) -> usize {
+        size_of_val(&self.words[..]) + self.scanner_states.bytes.len()
+    }
+
     #[inline]
     fn word(&self, node: NodeId, index: usize) -> u32 {
         self.words[node.0 as usize + index]

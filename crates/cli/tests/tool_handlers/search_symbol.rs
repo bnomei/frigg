@@ -1145,6 +1145,49 @@ async fn search_text_recomputes_stale_manifest_scoped_results_after_edit() {
     cleanup_workspace_root(&workspace_root);
 }
 
+/// The parser gives up on the first file, and C did not come to an end there.
+#[tokio::test]
+async fn a_file_without_a_syntax_tree_is_found_by_its_text() {
+    let workspace_root = temp_workspace_root("search-text-without-tree");
+    let src_root = workspace_root.join("src");
+    fs::create_dir_all(&src_root).expect("failed to create temporary fixture");
+    fs::write(
+        src_root.join("endless.tsx"),
+        "{n(<{s()>}<T}#5:3)\ns/r:1t // needle\n",
+    )
+    .expect("failed to seed a file that has no syntax tree");
+    fs::write(src_root.join("other.tsx"), "export function needle() {}\n")
+        .expect("failed to seed an ordinary file");
+
+    let server = server_for_workspace_root(&workspace_root).await;
+    let text = server
+        .search_text(Parameters(SearchTextParams {
+            query: "needle".to_owned(),
+            pattern_type: Some(SearchPatternType::Literal),
+            limit: Some(10),
+            ..Default::default()
+        }))
+        .await
+        .expect("search_text should succeed")
+        .0;
+    let mut paths = text.matches.iter().map(|found| found.path.as_str());
+    assert!(paths.any(|path| path == "src/endless.tsx"));
+    assert_eq!(text.total_matches, 2);
+
+    let symbols = server
+        .search_symbol(Parameters(SearchSymbolParams {
+            query: "needle".to_owned(),
+            ..Default::default()
+        }))
+        .await
+        .expect("search_symbol should succeed")
+        .0;
+    let paths = symbols.matches.iter().map(|found| found.path.as_str());
+    assert_eq!(paths.collect::<Vec<_>>(), ["src/other.tsx"]);
+
+    cleanup_workspace_root(&workspace_root);
+}
+
 #[tokio::test]
 async fn search_hybrid_recomputes_stale_manifest_scoped_results_after_edit() {
     let workspace_root = temp_workspace_root("search-hybrid-stale-manifest-edit");

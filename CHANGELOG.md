@@ -117,6 +117,14 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   `crates/grammar-convert` makes a crate of each grammar's `parser.c`. Syntax trees are the same as
   before, but parsing takes about half the time and a tree a fifth of the memory. Building Frigg no
   longer compiles C grammars, and a checkout is 100 MB smaller.
+- `frigg index` always ends. On some files with syntax errors, among them a Kotlin file of 27 bytes
+  and a TSX file of 132, the parser went on without end. It now gives up on a file when the parse
+  takes more than 16 MiB of memory, 1,024 bytes for each of the first 256 KiB of the file and 256
+  for each byte after them. Such a file has no symbols and structural search finds nothing in it,
+  but text search does. This also affects files that the parser did read before: code that nests
+  very deep where the grammar can read it in two ways, from about 500 arrow functions, `return` or
+  `break` inside each other in Blood, 1,000 unclosed `<` in Blood and Java and 7,000 `a, ` outside a
+  list in Roc, and files of more than 370 KB with a stray bracket on every line.
 - With the watcher off, `search_text` and `search_symbol` on large repositories answer in about a
   second instead of ten. They walked the whole repository again for every file with a result.
 - Navigation tools find a name in a large SCIP index without comparing it with every symbol.

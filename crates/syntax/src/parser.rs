@@ -12,10 +12,10 @@ use crate::arena::{
     Arena, EXTERNAL, EXTRA, KEYWORD, MISSING, NAMED, NEW_STATE, NodeId, Parent, Totals, VISIBLE,
 };
 use crate::language::{
-    BUILTIN_SYM_ERROR_REPEAT, ERROR_COST_PER_SKIPPED_CHAR, ERROR_COST_PER_SKIPPED_LINE,
-    ERROR_COST_PER_SKIPPED_TREE, ERROR_STATE, Language, Productions, TableEntry, alias_sequence,
-    has_actions, has_reduce_action, is_reserved_word, lex_mode, next_state, symbol_flags,
-    table_entry,
+    BUILTIN_SYM_ERROR_REPEAT, ERROR_COST_PER_RECOVERY, ERROR_COST_PER_SKIPPED_CHAR,
+    ERROR_COST_PER_SKIPPED_LINE, ERROR_COST_PER_SKIPPED_TREE, ERROR_STATE, Language, Productions,
+    TableEntry, alias_sequence, has_actions, has_reduce_action, is_reserved_word, lex_mode,
+    next_state, symbol_flags, table_entry,
 };
 use crate::lines::Lines;
 use crate::stack::{Slice, Stack};
@@ -34,6 +34,22 @@ const NO_LOOKAHEAD: u16 = u16::MAX;
 /// A longer file has no tree. Offsets and node numbers have 32 bits, and a node needs up to eight
 /// words.
 const MAX_SOURCE_LENGTH: usize = 256 << 20;
+
+/// The memory that a parse can use for its arena and its stack: so much, and more for each byte of
+/// the file. Both keep the nodes of versions that the parser gave up.
+///
+/// Some files with errors need more, because the parser goes on without end, as in C. So do files
+/// that nest deep where the grammar is ambiguous: 4,000 nested `return` in Blood are 28 KB and would
+/// take 1 GB. Of 13,500 real files none needs a third of this, and of 135,000 damaged copies none
+/// needs half.
+const FREE_BYTES: usize = 16 << 20;
+/// An error on every line can take 850 bytes for each byte.
+const BYTES_PER_SOURCE_BYTE: usize = 1024;
+/// What the bytes of a file behind the first [`DENSE_LENGTH`] add.
+const BYTES_PER_LATER_BYTE: usize = 256;
+const DENSE_LENGTH: usize = 256 << 10;
+/// Keeps offsets into the arena below 32 bits.
+const MAX_BYTES: usize = 3 << 30;
 
 /// The memory that a parser keeps for the next file, for each of its two large arrays.
 const KEPT_BYTES: usize = 2 << 20;
@@ -108,6 +124,15 @@ struct Parse<'a> {
     cached: CachedToken,
     finished: Option<NodeId>,
     accept_count: usize,
+    /// The parser gives up when the arena and the stack take more. 0 if it already has to.
+    max_bytes: usize,
+}
+
+fn max_bytes(source_length: usize) -> usize {
+    let dense = source_length.min(DENSE_LENGTH);
+    let later = source_length - dense;
+    let bytes = FREE_BYTES + BYTES_PER_SOURCE_BYTE * dense + BYTES_PER_LATER_BYTE * later;
+    bytes.min(MAX_BYTES)
 }
 
 impl Parser {
@@ -133,8 +158,9 @@ impl Parser {
         self.language
     }
 
-    /// Parses a file. Text that the grammar does not allow becomes `ERROR` nodes. Returns `None` for
-    /// a file of more than 256 MiB.
+    /// Parses a file. Text that the grammar does not allow becomes `ERROR` nodes. A file that takes
+    /// too much memory is one `ERROR` node without children. Returns `None` for a file of more than
+    /// 256 MiB.
     #[must_use]
     pub fn parse(&mut self, source: impl AsRef<[u8]>) -> Option<Tree> {
         self.parse_bytes(source.as_ref())
@@ -163,6 +189,7 @@ impl Parser {
             },
             finished: None,
             accept_count: 0,
+            max_bytes: max_bytes(source.len()),
         };
         let root = parse.run();
         let lines = parse.lines.finish();
@@ -182,6 +209,9 @@ impl Parse<'_> {
             let mut version = 0;
             while version < self.stack.version_count() {
                 while self.stack.is_active(version) {
+                    if self.bytes_left() == 0 {
+                        return self.push_error_for_file();
+                    }
                     self.advance(version);
                     let position = self.stack.position(version);
                     if position > last_position || (version > 0 && position == last_position) {
@@ -202,6 +232,11 @@ impl Parse<'_> {
                 return self.finished.expect("each version ends in a tree");
             }
         }
+    }
+
+    fn bytes_left(&self) -> usize {
+        self.max_bytes
+            .saturating_sub(self.arena.bytes() + self.stack.bytes())
     }
 
     // ---- Versions
@@ -815,7 +850,11 @@ impl Parse<'_> {
     /// Finishes a tree with all that is on the stack of `version`.
     fn accept(&mut self, version: usize, lookahead: NodeId) {
         self.stack.push(self.arena, version, lookahead, START_STATE);
-        let slices = self.stack.pop_all(self.arena, version);
+        let bytes_left = self.bytes_left();
+        let Some(slices) = self.stack.pop_all(self.arena, version, bytes_left) else {
+            self.max_bytes = 0;
+            return;
+        };
         let popped_version = slices[0].version;
         for slice in slices {
             let mut trees = slice.trees;
@@ -1119,6 +1158,23 @@ impl Parse<'_> {
         let totals = self.summarize(BUILTIN_SYM_ERROR, 0, children);
         let flags = VISIBLE | NAMED | if is_extra { EXTRA } else { 0 };
         self.push_node((BUILTIN_SYM_ERROR, flags, 0), totals, children, position)
+    }
+
+    /// The tree of a file that the parser gives up.
+    #[cold]
+    fn push_error_for_file(&mut self) -> NodeId {
+        let error = Parent {
+            symbol: BUILTIN_SYM_ERROR,
+            flags: VISIBLE | NAMED,
+            production: 0,
+            start: 0,
+            end: self.source.len() as u32,
+            totals: Totals {
+                error_cost: ERROR_COST_PER_RECOVERY,
+                ..Totals::default()
+            },
+        };
+        self.arena.push_parent(error, std::iter::empty())
     }
 
     fn push_error_repeat(&mut self, children: &[NodeId], position: u32) -> NodeId {

@@ -153,6 +153,13 @@ impl Stack {
         });
         self.mark = 1;
         self.changed.clear();
+        self.spare.clear();
+    }
+
+    /// The memory that the nodes take, also those that no version uses any more.
+    #[inline]
+    pub(crate) fn bytes(&self) -> usize {
+        size_of_val(&self.nodes[..]) + size_of_val(&self.links[..])
     }
 
     pub(crate) fn remove_all_versions(&mut self) {
@@ -592,14 +599,26 @@ impl Stack {
         Some(slice.trees)
     }
 
-    pub(crate) fn pop_all(&mut self, arena: &Arena, version: usize) -> Vec<Slice> {
-        self.iterate(arena, version, |node, _, _| {
-            if node.link_count == 0 {
+    /// Pops everything. An ambiguous file can have thousands of paths to the first node, each with
+    /// most of its trees, so this returns `None` when the slices take more than `max_bytes`.
+    pub(crate) fn pop_all(
+        &mut self,
+        arena: &Arena,
+        version: usize,
+        max_bytes: usize,
+    ) -> Option<Vec<Slice>> {
+        let mut bytes = 0;
+        let slices = self.iterate(arena, version, |node, _, trees| {
+            if bytes > max_bytes {
+                Action::Stop
+            } else if node.link_count == 0 {
+                bytes += size_of_val(trees);
                 Action::Pop
             } else {
                 Action::Continue
             }
-        })
+        });
+        (bytes <= max_bytes).then_some(slices)
     }
 
     pub(crate) fn record_summary(&mut self, arena: &Arena, version: usize, max_depth: u32) {
