@@ -15,8 +15,9 @@ use crate::types::{NO_VARIANT, Target, View};
 /// What the symbols of everything that the repository declares start with.
 pub const SYMBOL_PREFIX: &str = "frigg cargo ";
 
-/// Symbols that stand for names whose meaning the code does not settle start with this.
-const OPEN_PREFIX: &str = "frigg . . . open/";
+/// Symbols that stand for names whose meaning the code does not settle start with this. See
+/// [`open_symbol`].
+pub const OPEN_PREFIX: &str = "frigg . . . open/";
 
 /// The symbol of all places in the project where this name could mean something in it, but where it
 /// is not certain what.

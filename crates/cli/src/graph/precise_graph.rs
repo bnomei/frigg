@@ -303,6 +303,11 @@ pub(crate) fn is_symbol_of_own_index(symbol: &str) -> bool {
     symbol.starts_with(frigg_scip_rust::SYMBOL_PREFIX)
 }
 
+/// Whether a symbol stands for places that an index that Frigg made itself leaves open.
+pub(crate) fn is_open_in_own_index(symbol: &str) -> bool {
+    symbol.starts_with(frigg_scip_rust::OPEN_PREFIX)
+}
+
 fn is_definition(roles: u32) -> bool {
     roles & SCIP_SYMBOL_ROLE_DEFINITION != 0
 }

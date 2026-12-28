@@ -2567,6 +2567,7 @@ fn rust_navigation_is_precise_without_rust_analyzer() {
              fn double(&self) -> u8 { self.size + self.size }\n}\n\
              pub fn check(size: u8) {\nassert!(size > 0);\nSome(size).take();\n}\n",
         ),
+        ("tool.py", "def lonely():\n    return 1\n"),
     ] {
         fs::write(workspace_root.join(path), contents).expect("failed to write fixture");
     }
@@ -2677,6 +2678,47 @@ fn rust_navigation_is_precise_without_rust_analyzer() {
         let variable = vec![("src/lib.rs".to_owned(), 6, 1)];
         let variable = (NavigationMode::Precise, variable);
         assert_eq!(references("src/lib.rs", 4, 28), variable);
+
+        let incoming = |path: &str, line: usize, column: usize| {
+            let params = IncomingCallsParams {
+                path: Some(path.to_owned()),
+                line: Some(line),
+                column: Some(column),
+                ..Default::default()
+            };
+            let response = runtime.block_on(server.incoming_calls(Parameters(params)));
+            let response = response.expect("calls should be found").0;
+            let callers = response.matches.into_iter();
+            let callers = callers.map(|call| call.source_symbol).collect::<Vec<_>>();
+            (response.mode, response.completeness.complete, callers)
+        };
+        // The thing from outside could have the same method, so this may not be all.
+        let run = vec!["run".to_owned()];
+        assert_eq!(incoming("src/two.rs", 2, 19), (partial, false, run));
+        assert_eq!(
+            incoming("src/lib.rs", 13, 8),
+            (NavigationMode::Precise, true, Vec::new())
+        );
+        // The index knows nothing about other languages, also not that nothing calls this.
+        assert_eq!(
+            incoming("tool.py", 1, 5),
+            (NavigationMode::HeuristicNoPrecise, false, Vec::new())
+        );
+        let outgoing = |line: usize, column: usize| {
+            let params = OutgoingCallsParams {
+                path: Some("src/lib.rs".to_owned()),
+                line: Some(line),
+                column: Some(column),
+                ..Default::default()
+            };
+            let response = runtime.block_on(server.outgoing_calls(Parameters(params)));
+            let response = response.expect("calls should be found").0;
+            let targets = response.matches.into_iter();
+            let targets = targets.map(|call| (call.path, call.line));
+            (response.mode, targets.collect::<Vec<_>>())
+        };
+        let both = ["src/one.rs", "src/two.rs"].map(|path| (path.to_owned(), 2));
+        assert_eq!(outgoing(4, 8), (partial, both.to_vec()));
 
         // An edit makes the index outdated. The next request starts another run.
         fs::write(

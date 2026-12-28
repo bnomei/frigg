@@ -18,10 +18,10 @@ use crate::mcp::server_cache::{
 };
 use crate::mcp::tool_surface::{ToolSurfaceProfile, manifest_for_tool_surface_profile};
 use crate::mcp::types::{
-    FindReferencesParams, GoToDefinitionParams, InspectSyntaxTreeParams, ListFilesParams,
-    NavigationMode, RuntimeTaskKind, RuntimeTaskStatus, SearchStructuralParams,
-    WorkspaceAttachParams, WorkspaceDetachParams, WorkspaceIndexComponentState,
-    WorkspacePreciseGeneratorState, WorkspaceResolveMode,
+    FindReferencesParams, GoToDefinitionParams, IncomingCallsParams, InspectSyntaxTreeParams,
+    ListFilesParams, NavigationMode, OutgoingCallsParams, RuntimeTaskKind, RuntimeTaskStatus,
+    SearchStructuralParams, WorkspaceAttachParams, WorkspaceDetachParams,
+    WorkspaceIndexComponentState, WorkspacePreciseGeneratorState, WorkspaceResolveMode,
 };
 use crate::mcp::{RuntimeTaskGuard, RuntimeTaskRegistry};
 use crate::searcher::ValidatedManifestCandidateCache;

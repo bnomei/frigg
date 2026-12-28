@@ -22,6 +22,30 @@ pub(in crate::mcp::server) struct DirectPreciseNavigationTarget {
 #[derive(Default)]
 pub(in crate::mcp::server) struct OccurrenceSources(BTreeMap<String, Option<OccurrenceSource>>);
 
+impl OccurrenceSources {
+    /// The file of an occurrence, unless it is outside of the repository or not readable.
+    fn of(
+        &mut self,
+        root: &Path,
+        occurrence: &crate::graph::PreciseOccurrenceRecord,
+    ) -> Option<&mut OccurrenceSource> {
+        if !self.0.contains_key(&occurrence.path) {
+            let occurrence_path = Path::new(&occurrence.path);
+            let absolute_path = if occurrence_path.is_absolute() {
+                occurrence_path.to_path_buf()
+            } else {
+                root.join(occurrence_path)
+            };
+            let source = FriggMcpServer::navigation_path_within_root(root, &absolute_path)
+                .then(|| fs::read_to_string(absolute_path).ok())
+                .flatten()
+                .map(OccurrenceSource::new);
+            self.0.insert(occurrence.path.clone(), source);
+        }
+        self.0.get_mut(&occurrence.path)?.as_mut()
+    }
+}
+
 struct OccurrenceSource {
     text: String,
     line_starts: Vec<usize>,
@@ -1174,20 +1198,7 @@ impl FriggMcpServer {
         occurrence: &crate::graph::PreciseOccurrenceRecord,
         sources: &mut OccurrenceSources,
     ) -> bool {
-        if !sources.0.contains_key(&occurrence.path) {
-            let occurrence_path = Path::new(&occurrence.path);
-            let absolute_path = if occurrence_path.is_absolute() {
-                occurrence_path.to_path_buf()
-            } else {
-                root.join(occurrence_path)
-            };
-            let source = Self::navigation_path_within_root(root, &absolute_path)
-                .then(|| fs::read_to_string(absolute_path).ok())
-                .flatten()
-                .map(OccurrenceSource::new);
-            sources.0.insert(occurrence.path.clone(), source);
-        }
-        let Some(Some(source)) = sources.0.get_mut(&occurrence.path) else {
+        let Some(source) = sources.of(root, occurrence) else {
             return false;
         };
         let line_index = occurrence.range.start_line.saturating_sub(1);
@@ -1213,6 +1224,43 @@ impl FriggMcpServer {
 
     fn precise_target_call_name(precise_target: &crate::graph::PreciseSymbolRecord) -> String {
         Self::precise_symbol_label(precise_target)
+    }
+
+    /// How many calls in a symbol Frigg's own index leaves open. Its outgoing calls lack them.
+    /// Returns `None` if the symbol is not in that index.
+    pub(in crate::mcp::server) fn open_calls_in_symbol(
+        graph: &SymbolGraph,
+        corpus: &RepositorySymbolCorpus,
+        root: &Path,
+        symbol: &SymbolDefinition,
+        occurrence_cache: &mut BTreeMap<String, Vec<crate::graph::PreciseOccurrenceRecord>>,
+        sources: &mut OccurrenceSources,
+    ) -> Option<usize> {
+        let path = Self::canonicalize_navigation_path(root, &symbol.path.to_string_lossy());
+        if !graph.is_file_of_own_index(&corpus.repository_id, &path) {
+            return None;
+        }
+        let occurrences = occurrence_cache
+            .entry(path.clone())
+            .or_insert_with(|| graph.precise_occurrences_for_file(&corpus.repository_id, &path));
+        let mut symbols_of_files = SymbolsOfFiles::new();
+        let open_calls = occurrences.iter().filter(|occurrence| {
+            let range = &occurrence.range;
+            crate::graph::is_open_in_own_index(&occurrence.symbol)
+                && Self::source_span_contains_precise_range(&symbol.span, range)
+                && Self::precise_enclosing_symbol_for_occurrence(
+                    corpus,
+                    root,
+                    occurrence,
+                    None,
+                    &mut symbols_of_files,
+                )
+                .is_some_and(|enclosing| enclosing.stable_id == symbol.stable_id)
+                && sources.of(root, occurrence).is_some_and(|source| {
+                    source.calls_before(range.start_line.saturating_sub(1), range.end_column)
+                })
+        });
+        Some(open_calls.count())
     }
 
     #[allow(clippy::too_many_arguments)]

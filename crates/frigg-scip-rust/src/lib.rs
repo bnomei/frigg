@@ -49,5 +49,5 @@ mod work;
 
 pub use state::{File, Summary, update, version};
 pub use symbols::{
-    Declaration, Document, Occurrence, Place, SYMBOL_PREFIX, SymbolKind, open_symbol,
+    Declaration, Document, OPEN_PREFIX, Occurrence, Place, SYMBOL_PREFIX, SymbolKind, open_symbol,
 };

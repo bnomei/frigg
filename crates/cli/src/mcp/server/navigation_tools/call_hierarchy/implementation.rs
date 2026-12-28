@@ -174,6 +174,9 @@ impl FriggMcpServer {
                     &target.symbol,
                 );
                 precise_targets.retain(|_| !is_guess);
+                let open_places = precise_targets.first().and_then(|precise_target| {
+                    graph.open_places_with_name_of(&target_corpus.repository_id, precise_target)
+                });
 
                 let mut precise_matches = Vec::new();
                 for precise_target in &precise_targets {
@@ -224,8 +227,9 @@ impl FriggMcpServer {
                         }
                     }
                 } else {
-                    resolution_precision =
-                        Some(Self::precise_resolution_precision(precise_coverage).to_owned());
+                    let precision =
+                        Self::precision_with_open_places(precise_coverage, open_places);
+                    resolution_precision = Some(precision.to_owned());
                 }
                 let total_implementations = precise_matches.len();
                 if precise_matches.len() > limit {
@@ -239,7 +243,7 @@ impl FriggMcpServer {
                 }
                 match_count = precise_matches.len();
 
-                let metadata = json!({
+                let mut metadata = json!({
                     "precision": resolution_precision.clone().unwrap_or_else(|| "heuristic".to_owned()),
                     "heuristic": resolution_precision.as_deref() == Some("heuristic"),
                     "target_symbol_id": target.symbol.stable_id.clone(),
@@ -269,6 +273,9 @@ impl FriggMcpServer {
                         precise_matches.len(),
                     ),
                 });
+                if let Some(count) = open_places {
+                    metadata["open_places_with_this_name"] = json!(count);
+                }
                 let (metadata, note) = Self::metadata_note_pair(attach_freshness(metadata));
                 Ok(Json(FindImplementationsResponse {
                     completeness: FriggMcpServer::navigation_completeness(
@@ -480,6 +487,9 @@ impl FriggMcpServer {
                     &target.symbol,
                 );
                 precise_targets.retain(|_| !is_guess);
+                let open_places = precise_targets.first().and_then(|precise_target| {
+                    graph.open_places_with_name_of(&target_corpus.repository_id, precise_target)
+                });
                 for precise_target in &precise_targets {
                     let matches = Self::precise_incoming_matches_from_relationships(
                         graph.as_ref(),
@@ -525,7 +535,8 @@ impl FriggMcpServer {
                             &mut precise_matches,
                         );
                     }
-                    let precision = Self::precise_resolution_precision(precise_coverage).to_owned();
+                    let precision =
+                        Self::precision_with_open_places(precise_coverage, open_places).to_owned();
                     resolution_precision = Some(precision.clone());
                     let availability = Self::call_hierarchy_availability(
                         precise_coverage,
@@ -533,7 +544,7 @@ impl FriggMcpServer {
                         precise_matches.len(),
                         0,
                     );
-                    let metadata = json!({
+                    let mut metadata = json!({
                         "precision": precision,
                         "heuristic": false,
                         "availability": availability.clone(),
@@ -555,6 +566,9 @@ impl FriggMcpServer {
                             precise_matches.len(),
                         ),
                     });
+                    if let Some(count) = open_places {
+                        metadata["open_places_with_this_name"] = json!(count);
+                    }
                     let (metadata, note) = Self::metadata_note_pair(attach_freshness(metadata));
                     return Ok(Json(IncomingCallsResponse {
                         completeness: FriggMcpServer::navigation_completeness(
@@ -581,7 +595,12 @@ impl FriggMcpServer {
                     }));
                 }
 
-                if precise_coverage == PreciseCoverageMode::Full && !is_guess {
+                // That nothing was found says something only if the index knows the target and leaves
+                // no call open that could be meant.
+                if precise_coverage == PreciseCoverageMode::Full
+                    && !precise_targets.is_empty()
+                    && open_places.unwrap_or_default() == 0
+                {
                     let precision = Self::precise_resolution_precision(precise_coverage).to_owned();
                     resolution_precision = Some(precision.clone());
                     let availability = Self::call_hierarchy_availability(
@@ -903,6 +922,15 @@ impl FriggMcpServer {
                     }
                 }
 
+                let open_calls = Self::open_calls_in_symbol(
+                    graph.as_ref(),
+                    target_corpus.as_ref(),
+                    &target.root,
+                    &target.symbol,
+                    &mut precise_occurrence_cache,
+                    &mut precise_sources,
+                );
+
                 if !precise_matches.is_empty() {
                     let total_outgoing_calls = precise_matches.len();
                     if precise_matches.len() > limit {
@@ -914,7 +942,8 @@ impl FriggMcpServer {
                             &mut precise_matches,
                         );
                     }
-                    let precision = Self::precise_resolution_precision(precise_coverage).to_owned();
+                    let precision =
+                        Self::precision_with_open_places(precise_coverage, open_calls).to_owned();
                     resolution_precision = Some(precision.clone());
                     let availability = Self::call_hierarchy_availability(
                         precise_coverage,
@@ -922,7 +951,7 @@ impl FriggMcpServer {
                         precise_matches.len(),
                         0,
                     );
-                    let metadata = json!({
+                    let mut metadata = json!({
                         "precision": precision,
                         "heuristic": false,
                         "availability": availability.clone(),
@@ -945,6 +974,9 @@ impl FriggMcpServer {
                             precise_matches.len(),
                         ),
                     });
+                    if let Some(count) = open_calls {
+                        metadata["open_calls"] = json!(count);
+                    }
                     let (metadata, note) = Self::metadata_note_pair(attach_freshness(metadata));
                     return Ok(Json(OutgoingCallsResponse {
                         completeness: FriggMcpServer::navigation_completeness(
@@ -973,7 +1005,12 @@ impl FriggMcpServer {
                     }));
                 }
 
-                if precise_coverage == PreciseCoverageMode::Full && !is_guess {
+                // That nothing was found says something only if the index knows the target and leaves
+                // no call open that could be meant.
+                if precise_coverage == PreciseCoverageMode::Full
+                    && !precise_targets.is_empty()
+                    && open_calls.unwrap_or_default() == 0
+                {
                     let precision = Self::precise_resolution_precision(precise_coverage).to_owned();
                     resolution_precision = Some(precision.clone());
                     let availability = Self::call_hierarchy_availability(

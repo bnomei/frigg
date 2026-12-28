@@ -415,6 +415,17 @@ impl FriggMcpServer {
         }
     }
 
+    /// The precision of an answer that lacks what Frigg's own index leaves open.
+    pub(in crate::mcp::server) fn precision_with_open_places(
+        coverage_mode: PreciseCoverageMode,
+        open_places: Option<usize>,
+    ) -> &'static str {
+        match open_places {
+            Some(1..) => "precise_partial",
+            _ => Self::precise_resolution_precision(coverage_mode),
+        }
+    }
+
     pub(in crate::mcp::server) fn precise_match_precision(
         coverage_mode: PreciseCoverageMode,
     ) -> &'static str {
