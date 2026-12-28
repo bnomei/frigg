@@ -263,15 +263,14 @@ pub(crate) fn open_names(
     }
 }
 
-/// Whether PHP or Blade always has a variable with this name outside of functions.
-fn is_of_php(name: &str, is_template: bool) -> bool {
+/// Whether PHP always has a variable with this name outside of functions.
+fn is_of_php(name: &str) -> bool {
     let of_php = ["GLOBALS", "argc", "argv", "http_response_header"];
-    let of_blade = ["__env", "attributes", "errors", "loop", "slot"];
     let is_super = matches!(
         name,
         "_COOKIE" | "_ENV" | "_FILES" | "_GET" | "_POST" | "_REQUEST" | "_SERVER" | "_SESSION"
     );
-    is_super || of_php.contains(&name) || is_template && of_blade.contains(&name)
+    is_super || of_php.contains(&name)
 }
 
 fn is_name_part(node: Node<'_>) -> bool {
@@ -453,7 +452,11 @@ impl<'v, 'c> Body<'v, 'c, '_> {
             let is_from_elsewhere =
                 local.is_global && local.first.is_none_or(|first| place.start < first);
             if local.is_unclear || is_from_elsewhere {
-                self.out.open(place);
+                // What a template is given has a name there, and no declaration.
+                match self.out.is_template() && !local.is_unclear {
+                    true => self.out.outside(place),
+                    false => self.out.open(place),
+                }
             } else if local.first == Some(place.start) {
                 let text = self
                     .source
@@ -512,7 +515,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         self.locals.push(Local {
             is_global: self.nesting == 0
                 && own.is_none()
-                && !is_of_php(name, self.out.is_template())
+                && !is_of_php(name)
                 && inner.all(|scope| scope.is_arrow),
             ..Local::default()
         });

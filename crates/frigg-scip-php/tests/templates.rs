@@ -91,7 +91,7 @@ fn broken_php_stays_where_it_is() {
     ]);
 }
 
-/// Another file can give a variable its value.
+/// What a template is given has no declaration.
 #[test]
 fn variables_come_from_elsewhere() {
     expect(&[
@@ -99,10 +99,10 @@ fn variables_come_from_elsewhere() {
         (
             "resources/views/a.blade.php",
             r"@props(['one', 'two' => null, 'max-width' => 1])      {{--= --}}
-{{ $one }} {{ $two }} {{ $three }} {{ $four }}        {{--= three? four? --}}
+{{ $one }} {{ $two }} {{ $three }} {{ $four }}        {{--= --}}
 @php($three = 1) {{ $three }} @php($user = new \App\Models\User) {{--= App/Models/User# --}}
-@foreach ($all as $four) {{ $loop->first }} {{ $four }} @endforeach {{--= all? --}}
-{{ $four }} {{ $slot }} {{ collect($more)->map(fn ($one) => $one . $five) }} {{--= more? five? --}}
+@foreach ($all as $four) {{ $loop->first }} {{ $four }} @endforeach {{--= --}}
+{{ $four }} {{ $slot }} {{ collect($more)->map(fn ($one) => $one . $five) }} {{--= --}}
 @once {{ $user->name }} @endonce {{ (function () { return $six; })() }} {{--= App/Models/User#$name. --}}
 ",
         ),
@@ -170,7 +170,7 @@ view('up::light'); view('two::light'); view('join::light'); view('no::light'); /
             r"@extends('layouts.app') @extends('layouts/app')       {{--= `resources/views/layouts/app.blade.php`/ `resources/views/layouts/app.blade.php`/ --}}
 @include('plain', ['x' => 1]) @includeIf('missing')   {{--= `resources/views/plain.php`/ missing? --}}
 @includeWhen(true, 'plain') @includeFirst(['missing', 'plain']) {{--= `resources/views/plain.php`/ missing? `resources/views/plain.php`/ --}}
-@each('plain', [], 'x', 'raw|none') @include($y ? 'plain' : 'dark') {{--= `resources/views/plain.php`/ y? `resources/views/plain.php`/ `themes/dark/dark.blade.php`/ --}}
+@each('plain', [], 'x', 'raw|none') @include($y ? 'plain' : 'dark') {{--= `resources/views/plain.php`/ `resources/views/plain.php`/ `themes/dark/dark.blade.php`/ --}}
 @include('double') @include('twice') @include('alone') {{--= double? `themes/dark/twice.blade.php`/ alone? --}}
 @include('part') @include('errors::404') @include('shop::cart') {{--= part? `resources/views/errors/404.blade.php`/ `resources/views/vendor/shop/cart.blade.php`/ --}}
 @component('plain') @endcomponent @include('other::plain') @include('shop::plain') {{--= `resources/views/plain.php`/ `other::plain`? `shop::plain`? --}}
@@ -273,7 +273,7 @@ $this->loadViewComponentsAs('our', [\App\View\Components\Nav\MainMenu::class, 'c
 fn places_are_those_of_the_template() {
     for (start, end) in [("", "\n"), ("\u{feff}", "\r\n")] {
         let template = [
-            "<p title=\"Zoë\">Ünï → {{ $größe }} — {{ user()->name }} ☃ {{ user()->run() }}</p>",
+            "<p title=\"Zoë\">Ünï → {{ größe() }} — {{ user()->name }} ☃ {{ user()->run() }}</p>",
             "{{",
             "    collect([",
             "        'ä' => user()->friend,",
@@ -301,7 +301,7 @@ fn places_are_those_of_the_template() {
             ("app/User.php", format!("<?php\n{USER}")),
             (
                 "app/helpers.php",
-                "<?php\nfunction user(): \\App\\Models\\User {}".to_owned(),
+                "<?php\nfunction user(): \\App\\Models\\User {} function größe() {}".to_owned(),
             ),
             ("resources/views/a.blade.php", template.clone()),
             ("resources/views/köpfe/oben.blade.php", String::new()),
@@ -322,7 +322,7 @@ fn places_are_those_of_the_template() {
             found.push((place.start_line, text, symbol.unwrap_or_default()));
         }
         let wanted = [
-            (0, "$größe", "`größe`."),
+            (0, "größe", "`größe`()."),
             (0, "user", "user()."),
             (0, "name", "$name."),
             (0, "user", "user()."),
@@ -335,19 +335,19 @@ fn places_are_those_of_the_template() {
             (7, "name", "$name."),
             (9, "user", "user()."),
             (9, "all", "$all."),
-            (10, "$one", "1"),
+            (10, "$one", "0"),
             (11, "knopf", "knopf.blade.php`"),
-            (11, "$one", "1"),
+            (11, "$one", "0"),
             (11, "friend", "$friend."),
             (12, "name", "$name."),
-            (12, "$one", "1"),
+            (12, "$one", "0"),
             (12, "name", "$name."),
-            (16, "$two", "2"),
+            (16, "$two", "1"),
             (16, "user", "user()."),
-            (19, "$two", "2"),
+            (19, "$two", "1"),
             (19, "name", "$name."),
             (21, "köpfe.oben", "oben.blade.php`"),
-            (21, "$two", "2"),
+            (21, "$two", "1"),
             (21, "run", "run()."),
         ];
         assert_eq!(found, wanted);
