@@ -35,9 +35,10 @@ uv run $P compare ~/frigg-corpora/recordings/base ~/frigg-corpora/recordings/pat
 | `--drift` | Also print work counters and rounded scores, which may change without failing the comparison. |
 
 `gate --base <recording>...` runs rustfmt, clippy, the tests on stable and 1.92, the futura bench under
-a time limit, a release build, the stress check and one comparison per base recording, and prints one
-verdict. With an empty `target/` and the quick tier as base it takes about 20 minutes on 8 cores and
-26 GB of disk. When the disk is full, its steps fail like broken code, so look into their logs.
+a time limit, a release build, the stress check, the places check and one comparison per base
+recording, and prints one verdict. With an empty `target/` and the quick tier as base it takes about
+20 minutes on 8 cores and 26 GB of disk. When the disk is full, its steps fail like broken code, so
+look into their logs.
 
 ## What is compared
 
@@ -149,6 +150,18 @@ tools have no such deadline and never answer.
 
 A hang needs an unlucky moment, so `--rounds` and `--repeats` decide how likely the check is to find
 one. After a hang the check kills the server and goes on with the next repository.
+
+## Ask two tools at the same places
+
+```bash
+uv run $P places --binary target/release/frigg --corpus bat
+```
+
+`go_to_definition` and `find_declarations` must name the same lines at every place. This asks both at
+200 names per language, taken from anywhere in the code, and fails when they disagree. Recorded
+answers only show that a tool still says what it said before. Up to `baeac57`, `find_declarations`
+named another line at 51 of 200 places in luacheck, and at 157 of 200 in bat with its SCIP files, but
+every comparison passed. The gate runs this on the quick tier, which has no Blood.
 
 ## Time a patch
 

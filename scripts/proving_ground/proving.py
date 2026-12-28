@@ -18,6 +18,7 @@ sys.dont_write_bytecode = True
 
 import bench
 import golden
+import places
 import plan
 import scip
 import stress
@@ -374,6 +375,31 @@ def ask_at_once(args) -> int:
     return 1 if failed else 0
 
 
+def ask_places(args) -> int:
+    """Two tools must name the same lines at the same places, with and without SCIP files."""
+    binary = args.binary.expanduser().resolve(strict=True)
+    failed = False
+    for corpus in select(args):
+        root = checkout(corpus)
+        artifacts = sorted((HOME / "scip" / directory(corpus["slug"])).glob("*.scip"))
+        for files in ([], artifacts) if artifacts else ([],):
+            for language, found in places.run(binary, root, HOME, files, args.count).items():
+                failed |= bool(found["apart"])
+                print(
+                    f"{'FAIL' if found['apart'] else 'pass'}  {corpus['slug']}  {language}  "
+                    f"{'with' if files else 'without'} SCIP files  {found['asked']} places, "
+                    f"{found['answered']} with an answer, {len(found['apart'])} apart",
+                    flush=True,
+                )
+                for place, *named in found["apart"][:5]:
+                    print(f"    {place}")
+                    for tool, lines in zip(places.TOOLS, named):
+                        shown = ", ".join(f"{path}:{line}" for path, line in lines[:3])
+                        print(f"      {tool:<18} {shown or '-'}")
+    print("FAIL" if failed else "PASS")
+    return 1 if failed else 0
+
+
 def benchmark(args) -> int:
     binary = args.binary.expanduser().resolve(strict=True)
     busy = os.getloadavg()[0]
@@ -421,6 +447,8 @@ def gate(args) -> int:
         ("release build", [*cargo, "build", "--release", "-p", "frigg"], 1800),
         ("stress", [sys.executable, str(HERE / "proving.py"), "stress", "--binary",
                     str(repository / "target/release/frigg")], 3600),
+        ("places", [sys.executable, str(HERE / "proving.py"), "places", "--binary",
+                    str(repository / "target/release/frigg")], 1800),
     ]
     # Cargo 1.92 sets this only at compile time, and the CLI tests read it while they run.
     env = {**os.environ, "CARGO_BIN_EXE_frigg": str(repository / "target/debug/frigg")}
@@ -511,6 +539,9 @@ def main() -> int:
                      help="times all sessions ask at once per set, each with new content")
     sub.add_argument("--limit", type=float, default=20,
                      help="seconds to wait for one answer; Frigg gives up on a search after 30")
+    sub = command("places", ask_places, "check that go_to_definition and find_declarations agree")
+    sub.add_argument("--binary", type=pathlib.Path, required=True)
+    sub.add_argument("--count", type=int, default=200, help="places asked per language")
     sub = command("bench", benchmark, "time one binary; run nothing else meanwhile")
     sub.add_argument("--binary", type=pathlib.Path, required=True)
     sub.add_argument("--out", type=pathlib.Path, required=True, help="JSON file, resumed if present")
