@@ -98,12 +98,35 @@ pub(crate) struct Stack {
     /// The nodes that a merge changed.
     changed: Vec<u32>,
     iterators: Vec<Path>,
+    /// Empty between two calls of [`Stack::add_link`].
+    merges: Vec<Merge>,
     /// Empty arrays for trees.
     spare: Vec<Vec<NodeId>>,
     /// Empty arrays for slices.
     spare_slices: Vec<Vec<Slice>>,
     /// Empty arrays for summaries.
     spare_summaries: Vec<Vec<SummaryEntry>>,
+}
+
+/// A link that [`Stack::add_link`] does not add, because the nodes below merge.
+struct Merge {
+    target: u32,
+    link: Link,
+    /// The node that takes the links of the node below `link`.
+    into: u32,
+    /// The next of these links.
+    index: usize,
+}
+
+impl Merge {
+    fn new(target: u32, link: Link, into: u32) -> Self {
+        Self {
+            target,
+            link,
+            into,
+            index: 0,
+        }
+    }
 }
 
 /// The nodes that a reduction takes off the end of the only version.
@@ -125,6 +148,7 @@ impl Stack {
             mark: 0,
             changed: Vec::new(),
             iterators: Vec::new(),
+            merges: Vec::new(),
             spare: Vec::new(),
             spare_slices: Vec::new(),
             spare_summaries: Vec::new(),
@@ -158,6 +182,7 @@ impl Stack {
         });
         self.mark = 1;
         clear(&mut self.changed);
+        clear(&mut self.merges);
         clear(&mut self.spare);
         clear(&mut self.spare_slices);
         clear(&mut self.spare_summaries);
@@ -547,9 +572,39 @@ impl Stack {
                 .equal(self.scanner_state(left), self.scanner_state(right))
     }
 
+    /// Adds a link to `target`. If the nodes below both links can merge, then they merge instead, and
+    /// so on down the stack.
     fn add_link(&mut self, arena: &Arena, target: u32, link: Link) {
-        if link.node == target {
+        let Some(into) = self.add_or_find_link(arena, target, link) else {
             return;
+        };
+        // Below two versions there can be thousands of comments, so this is no recursion.
+        let mut merges = std::mem::take(&mut self.merges);
+        merges.push(Merge::new(target, link, into));
+        while let Some(merge) = merges.last_mut() {
+            let from = &self.nodes[merge.link.node as usize];
+            if merge.index < usize::from(from.link_count) {
+                let (target, link) = (merge.into, self.link_at(from, merge.index));
+                merge.index += 1;
+                if let Some(into) = self.add_or_find_link(arena, target, link) {
+                    merges.push(Merge::new(target, link, into));
+                }
+            } else {
+                let tree = arena.optional_totals(merge.link.tree);
+                let precedence = from.totals.dynamic_precedence + tree.dynamic_precedence;
+                let target = merge.target;
+                merges.pop();
+                self.raise_precedence(target, precedence);
+            }
+        }
+        self.merges = merges;
+    }
+
+    /// Adds a link to `target`, or returns the node below a link of `target` that the node below
+    /// `link` has to merge into.
+    fn add_or_find_link(&mut self, arena: &Arena, target: u32, link: Link) -> Option<u32> {
+        if link.node == target {
+            return None;
         }
         let link_totals = arena.optional_totals(link.tree);
         let from_position = self.nodes[link.node as usize].position;
@@ -575,7 +630,7 @@ impl Stack {
                     }
                     self.changed.push(target);
                 }
-                return;
+                return None;
             }
             // If the nodes below can merge, then merge them and not these.
             let below = self.nodes[existing.node as usize];
@@ -584,22 +639,14 @@ impl Stack {
                 && below.position == from.position
                 && below.totals.error_cost == from.totals.error_cost
             {
-                let mut index = 0;
-                while index < usize::from(self.nodes[link.node as usize].link_count) {
-                    let link = self.link_at(&self.nodes[link.node as usize], index);
-                    self.add_link(arena, existing.node, link);
-                    index += 1;
-                }
-                let from = self.nodes[link.node as usize].totals.dynamic_precedence;
-                self.raise_precedence(target, from + link_totals.dynamic_precedence);
-                return;
+                return Some(existing.node);
             }
         }
         let from = self.nodes[link.node as usize].totals;
         let node = &mut self.nodes[target as usize];
         let count = usize::from(node.link_count);
         if count == MAX_LINK_COUNT {
-            return;
+            return None;
         }
         if count == 0 {
             node.below = link.node;
@@ -620,6 +667,7 @@ impl Stack {
             target,
             from.dynamic_precedence + link_totals.dynamic_precedence,
         );
+        None
     }
 
     fn raise_precedence(&mut self, node: u32, precedence: i32) {

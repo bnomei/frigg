@@ -153,6 +153,19 @@ fn a_long_run_of_comments_has_a_tree() {
     assert_eq!(body.end_byte(), source.trim_end().len());
 }
 
+/// Two versions of the stack read these comments and merge after them, comment by comment. The parser
+/// must not use a stack frame for each.
+#[test]
+fn versions_can_merge_below_many_comments() {
+    let count = 50_000;
+    let source = format!("*a.B\n\n\tc func(d.E{}", " //\n".repeat(count));
+    let tree = Parser::new(frigg_grammar_go::LANGUAGE.into())
+        .parse(&source)
+        .unwrap();
+    let nodes = tree.root_node().descendants();
+    assert_eq!(nodes.filter(|n| n.kind() == "comment").count(), count);
+}
+
 #[test]
 fn positions_count_bytes() {
     let tree = json::parse(SOURCE);
