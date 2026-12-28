@@ -1119,7 +1119,7 @@ fn graph_channel_shares_a_graph_only_for_the_same_files() -> FriggResult<()> {
 }
 
 #[test]
-fn graph_channel_reuses_snapshot_scoped_projected_graph_adjacency() -> FriggResult<()> {
+fn graph_channel_reuses_the_relations_of_a_snapshot() -> FriggResult<()> {
     let root = temp_workspace_root("hybrid-graph-artifact-cache-reuse");
     prepare_workspace(
         &root,
@@ -1162,7 +1162,10 @@ fn graph_channel_reuses_snapshot_scoped_projected_graph_adjacency() -> FriggResu
 
     let searcher = TextSearcher::new(FriggConfig::from_workspace_roots(vec![root.clone()])?);
     assert_eq!(searcher.projection_store_service.hybrid_graphs.len(), 0);
-    assert_eq!(searcher.projected_graph_adjacency_cache_len(), 0);
+    assert_eq!(
+        searcher.projection_store_service.path_relation_cache_len(),
+        0
+    );
 
     let first = searcher.search_hybrid(SearchHybridQuery {
         query: "OrderHandler handle listener".to_owned(),
@@ -1178,7 +1181,10 @@ fn graph_channel_reuses_snapshot_scoped_projected_graph_adjacency() -> FriggResu
         first.matches
     );
     assert_eq!(searcher.projection_store_service.hybrid_graphs.len(), 0);
-    assert_eq!(searcher.projected_graph_adjacency_cache_len(), 1);
+    assert_eq!(
+        searcher.projection_store_service.path_relation_cache_len(),
+        1
+    );
 
     let second = searcher.search_hybrid(SearchHybridQuery {
         query: "OrderHandler handle listener".to_owned(),
@@ -1188,14 +1194,17 @@ fn graph_channel_reuses_snapshot_scoped_projected_graph_adjacency() -> FriggResu
     })?;
     assert_eq!(first.matches, second.matches);
     assert_eq!(searcher.projection_store_service.hybrid_graphs.len(), 0);
-    assert_eq!(searcher.projected_graph_adjacency_cache_len(), 1);
+    assert_eq!(
+        searcher.projection_store_service.path_relation_cache_len(),
+        1
+    );
 
     cleanup_workspace(&root);
     Ok(())
 }
 
 #[test]
-fn graph_channel_rebuilds_projected_graph_adjacency_after_snapshot_change() -> FriggResult<()> {
+fn graph_channel_uses_the_relations_of_a_new_snapshot() -> FriggResult<()> {
     let root = temp_workspace_root("hybrid-graph-artifact-cache-snapshot-change");
     prepare_workspace(
         &root,
@@ -1251,7 +1260,10 @@ fn graph_channel_rebuilds_projected_graph_adjacency_after_snapshot_change() -> F
         first.matches
     );
     assert_eq!(searcher.projection_store_service.hybrid_graphs.len(), 0);
-    assert_eq!(searcher.projected_graph_adjacency_cache_len(), 1);
+    assert_eq!(
+        searcher.projection_store_service.path_relation_cache_len(),
+        1
+    );
 
     prepare_workspace(
         &root,
@@ -1296,16 +1308,17 @@ fn graph_channel_rebuilds_projected_graph_adjacency_after_snapshot_change() -> F
         .matches
         .iter()
         .find(|entry| entry.document.path.contains("Payment") && entry.graph_score > 0.0)
-        .expect(
-            "snapshot change should rebuild projected graph adjacency for the new payment paths",
-        );
+        .expect("the new snapshot should link the new payment paths");
     assert!(
         payment_graph_hit.graph_score > 0.0,
         "rebuilt graph artifact should contribute graph evidence for new snapshot content: {:?}",
         second.matches
     );
     assert_eq!(searcher.projection_store_service.hybrid_graphs.len(), 0);
-    assert_eq!(searcher.projected_graph_adjacency_cache_len(), 2);
+    assert_eq!(
+        searcher.projection_store_service.path_relation_cache_len(),
+        2
+    );
 
     cleanup_workspace(&root);
     Ok(())

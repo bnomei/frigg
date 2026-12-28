@@ -3,7 +3,7 @@
 //! Builds a bounded candidate pool by walking symbol definitions, PHP/Blade evidence edges, and
 //! projected path relations, then emits graph-channel hits with deterministic ordering.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -334,12 +334,26 @@ fn search_projected_graph_channel_hits(
     if anchors.is_empty() {
         return Some(Vec::new());
     }
-    let emittable_paths =
-        expand_projected_graph_emittable_paths(repository, &projected, allowed_paths, &anchors);
+    let adjacency = anchors
+        .par_iter()
+        .map(|anchor| projected.adjacent_relations(&anchor.path))
+        .collect::<Vec<_>>();
+    let adjacent_paths = adjacency
+        .iter()
+        .flatten()
+        .map(|adjacent| adjacent.target_path)
+        .collect::<HashSet<_>>();
+    let emittable_paths = repository
+        .candidates
+        .iter()
+        .map(|candidate| candidate.relative_path.as_str())
+        .filter(|path| adjacent_paths.contains(path))
+        .chain(allowed_paths.iter().map(String::as_str))
+        .collect::<HashSet<_>>();
 
     let mut hits = Vec::new();
     let mut emitted_neighbor = false;
-    for anchor in anchors.iter().take(HYBRID_GRAPH_MAX_ANCHORS) {
+    for (anchor, adjacency) in anchors.iter().zip(&adjacency) {
         hits.push(HybridChannelHit {
             channel: EvidenceChannel::GraphPrecise,
             document: HybridDocumentRef {
@@ -358,22 +372,18 @@ fn search_projected_graph_channel_hits(
             )],
         });
 
-        let Some(adjacency) = projected.adjacency_by_path.get(&anchor.path) else {
-            continue;
-        };
         let mut emitted_neighbors = 0usize;
         for adjacent in adjacency {
-            if !emittable_paths.contains(&adjacent.target_path) {
+            if !emittable_paths.contains(adjacent.target_path) {
                 continue;
             }
-            let relation = &projected.relations[adjacent.relation_index];
-            let target_path = &adjacent.target_path;
+            let (relation, target_path) = (adjacent.relation, adjacent.target_path);
             let (line, excerpt) = projected_anchor_excerpt_for_path(&projected, target_path);
             hits.push(HybridChannelHit {
                 channel: EvidenceChannel::GraphPrecise,
                 document: HybridDocumentRef {
                     repository_id: repository.repository_id.clone(),
-                    path: target_path.clone(),
+                    path: target_path.to_owned(),
                     line,
                     column: 1,
                 },
@@ -414,33 +424,6 @@ fn search_projected_graph_channel_hits(
     });
     hits.truncate(limit);
     Some(hits)
-}
-
-fn expand_projected_graph_emittable_paths(
-    repository: &super::RepositoryCandidateUniverse,
-    projected: &ProjectedGraphContext,
-    seed_paths: &BTreeSet<String>,
-    anchors: &[ProjectedGraphAnchor],
-) -> BTreeSet<String> {
-    let mut expanded = seed_paths.clone();
-    let candidate_paths = repository
-        .candidates
-        .iter()
-        .map(|candidate| candidate.relative_path.as_str())
-        .collect::<BTreeSet<_>>();
-
-    for anchor in anchors.iter().take(HYBRID_GRAPH_MAX_ANCHORS) {
-        let Some(adjacency) = projected.adjacency_by_path.get(&anchor.path) else {
-            continue;
-        };
-        for adjacent in adjacency {
-            if candidate_paths.contains(adjacent.target_path.as_str()) {
-                expanded.insert(adjacent.target_path.clone());
-            }
-        }
-    }
-
-    expanded
 }
 
 fn select_projected_graph_anchors(

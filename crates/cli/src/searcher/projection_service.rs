@@ -81,8 +81,6 @@ pub(crate) struct ProjectionStoreService {
             >,
         >,
     >,
-    projected_graph_adjacency_cache:
-        Arc<RwLock<BTreeMap<HybridPathWitnessProjectionCacheKey, Arc<ProjectedGraphRelations>>>>,
     /// Changed files per repository, as the last question found them.
     changed_files: Arc<Mutex<BTreeMap<String, Arc<ChangedFiles>>>>,
     /// Graphs for queries that stored relations cannot answer.
@@ -92,19 +90,12 @@ pub(crate) struct ProjectionStoreService {
     observed_scip_keys: Arc<Mutex<BTreeMap<String, String>>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ProjectedGraphAdjacentRelation {
+/// A relation as seen from the file at one of its ends.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ProjectedGraphAdjacentRelation<'a> {
     pub direction_rank: u8,
-    pub target_path: String,
-    pub relation_index: usize,
-}
-
-/// Relations of a snapshot with the positions that touch each path. They are cached as one value,
-/// because a snapshot's rows can be rebuilt and positions into other rows are wrong.
-#[derive(Debug)]
-struct ProjectedGraphRelations {
-    relations: Arc<Vec<PathRelationProjection>>,
-    adjacency_by_path: Arc<BTreeMap<String, Vec<ProjectedGraphAdjacentRelation>>>,
+    pub target_path: &'a str,
+    pub relation: &'a PathRelationProjection,
 }
 
 #[derive(Clone)]
@@ -113,7 +104,6 @@ pub(super) struct ProjectedGraphContext {
     pub relations: Arc<Vec<PathRelationProjection>>,
     pub surface_terms_by_path: RowsByPath<PathSurfaceTermProjection>,
     pub anchors_by_path: RowsByPath<Vec<PathAnchorSketchProjection>>,
-    pub adjacency_by_path: Arc<BTreeMap<String, Vec<ProjectedGraphAdjacentRelation>>>,
 }
 
 impl ProjectionStoreService {
@@ -177,7 +167,6 @@ impl ProjectionStoreService {
         forget(&self.test_subject_cache, repository_id);
         forget(&self.path_relation_cache, repository_id);
         forget(&self.subtree_coverage_cache, repository_id);
-        forget(&self.projected_graph_adjacency_cache, repository_id);
     }
 
     /// Frees the graphs of a repository whose files changed. They describe the files, not the index.
@@ -218,14 +207,6 @@ impl ProjectionStoreService {
     #[cfg(test)]
     pub(crate) fn path_witness_cache_len(&self) -> usize {
         self.path_witness_cache
-            .read()
-            .map(|cache| cache.len())
-            .unwrap_or_default()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn projected_graph_adjacency_cache_len(&self) -> usize {
-        self.projected_graph_adjacency_cache
             .read()
             .map(|cache| cache.len())
             .unwrap_or_default()

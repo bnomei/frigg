@@ -403,12 +403,6 @@ impl TextSearcher {
     }
 
     #[cfg(test)]
-    pub(crate) fn projected_graph_adjacency_cache_len(&self) -> usize {
-        self.projection_store_service
-            .projected_graph_adjacency_cache_len()
-    }
-
-    #[cfg(test)]
     pub(crate) fn first_repository_candidate_universe(
         &self,
     ) -> Option<RepositoryCandidateUniverse> {

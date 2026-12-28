@@ -36,10 +36,7 @@ use super::super::surfaces::coverage_subtree_root;
 use super::super::types::{HybridPathWitnessProjectionCacheKey, RepositoryCandidateUniverse};
 
 use super::changed_files::{FileLinks, QuestionTerms, RowsByPath};
-use super::{
-    ProjectedGraphAdjacentRelation, ProjectedGraphContext, ProjectedGraphRelations,
-    ProjectionStoreService,
-};
+use super::{ProjectedGraphAdjacentRelation, ProjectedGraphContext, ProjectionStoreService};
 
 impl ProjectionStoreService {
     pub(in crate::searcher) fn load_projected_graph_context_for_repository(
@@ -47,18 +44,8 @@ impl ProjectionStoreService {
         repository: &RepositoryCandidateUniverse,
     ) -> Option<ProjectedGraphContext> {
         let snapshot_id = repository.snapshot_id.as_deref()?;
-        let graph = match self.file_links(repository, snapshot_id) {
-            Some(links) => Arc::clone(&links.graph),
-            None => self.load_projected_graph_relations(repository, snapshot_id, || {
-                self.load_read_only_path_relation_projections_for_repository(
-                    repository,
-                    snapshot_id,
-                )
-            })?,
-        };
         Some(ProjectedGraphContext {
-            relations: Arc::clone(&graph.relations),
-            adjacency_by_path: Arc::clone(&graph.adjacency_by_path),
+            relations: self.path_relations(repository, snapshot_id)?,
             surface_terms_by_path: self.surface_terms_by_path(repository, snapshot_id)?,
             anchors_by_path: self.anchors_by_path(repository)?,
         })
@@ -115,7 +102,7 @@ impl ProjectionStoreService {
         snapshot_id: &str,
     ) -> Option<Arc<Vec<PathRelationProjection>>> {
         match self.file_links(repository, snapshot_id) {
-            Some(links) => Some(Arc::clone(&links.graph.relations)),
+            Some(links) => Some(Arc::clone(&links.relations)),
             None => self
                 .load_read_only_path_relation_projections_for_repository(repository, snapshot_id),
         }
@@ -159,40 +146,6 @@ impl ProjectionStoreService {
             Arc::clone(&repository.changed_files),
             stored,
         ))
-    }
-
-    fn load_projected_graph_relations(
-        &self,
-        repository: &RepositoryCandidateUniverse,
-        snapshot_id: &str,
-        load_relations: impl FnOnce() -> Option<Arc<Vec<PathRelationProjection>>>,
-    ) -> Option<Arc<ProjectedGraphRelations>> {
-        let cache_key = HybridPathWitnessProjectionCacheKey {
-            repository_id: repository.repository_id.clone(),
-            root: repository.root.clone(),
-            snapshot_id: snapshot_id.to_owned(),
-            heuristic_version: PATH_RELATION_PROJECTION_HEURISTIC_VERSION,
-        };
-        if let Some(cached) = self
-            .projected_graph_adjacency_cache
-            .read()
-            .ok()?
-            .get(&cache_key)
-            .cloned()
-        {
-            return Some(cached);
-        }
-
-        let load_epoch = self.capture_projection_cache_epoch();
-        let relations = load_relations()?;
-        let graph = Arc::new(ProjectedGraphRelations::new(relations));
-        self.insert_cached_projection_entry(
-            &self.projected_graph_adjacency_cache,
-            cache_key,
-            Arc::clone(&graph),
-            load_epoch,
-        )?;
-        Some(graph)
     }
 
     pub(in crate::searcher) fn stored_path_facts(
@@ -578,51 +531,37 @@ impl ProjectionStoreService {
     }
 }
 
-impl ProjectedGraphRelations {
-    pub(super) fn new(relations: Arc<Vec<PathRelationProjection>>) -> Self {
-        Self {
-            adjacency_by_path: Arc::new(build_projected_graph_adjacency_index(&relations)),
-            relations,
+impl ProjectedGraphContext {
+    /// Relations of a file, strongest first. A question asks for a handful of files, so it looks
+    /// through all relations rather than keeping an index of them.
+    pub(in crate::searcher) fn adjacent_relations(
+        &self,
+        path: &str,
+    ) -> Vec<ProjectedGraphAdjacentRelation<'_>> {
+        let mut adjacent = Vec::new();
+        for relation in self.relations.iter() {
+            for (direction_rank, own_path, target_path) in [
+                (0, &relation.src_path, &relation.dst_path),
+                (1, &relation.dst_path, &relation.src_path),
+            ] {
+                if own_path == path {
+                    adjacent.push(ProjectedGraphAdjacentRelation {
+                        direction_rank,
+                        target_path,
+                        relation,
+                    });
+                }
+            }
         }
-    }
-}
-
-fn build_projected_graph_adjacency_index(
-    relations: &[PathRelationProjection],
-) -> BTreeMap<String, Vec<ProjectedGraphAdjacentRelation>> {
-    let mut adjacency = BTreeMap::<String, Vec<ProjectedGraphAdjacentRelation>>::new();
-    for (relation_index, relation) in relations.iter().enumerate() {
-        adjacency
-            .entry(relation.src_path.clone())
-            .or_default()
-            .push(ProjectedGraphAdjacentRelation {
-                direction_rank: 0,
-                target_path: relation.dst_path.clone(),
-                relation_index,
-            });
-        adjacency
-            .entry(relation.dst_path.clone())
-            .or_default()
-            .push(ProjectedGraphAdjacentRelation {
-                direction_rank: 1,
-                target_path: relation.src_path.clone(),
-                relation_index,
-            });
-    }
-
-    for entries in adjacency.values_mut() {
-        entries.sort_by(|left, right| {
-            let left_relation = &relations[left.relation_index];
-            let right_relation = &relations[right.relation_index];
-            projected_graph_relation_order_key(left_relation)
-                .cmp(&projected_graph_relation_order_key(right_relation))
+        adjacent.sort_by(|left, right| {
+            projected_graph_relation_order_key(left.relation)
+                .cmp(&projected_graph_relation_order_key(right.relation))
                 .reverse()
                 .then(left.direction_rank.cmp(&right.direction_rank))
-                .then(left.target_path.cmp(&right.target_path))
+                .then(left.target_path.cmp(right.target_path))
         });
+        adjacent
     }
-
-    adjacency
 }
 
 fn projected_graph_relation_order_key(relation: &PathRelationProjection) -> (usize, &str, &str) {
@@ -700,56 +639,4 @@ fn live_path_witness_projections_for_repository(
             .map(|candidate| StoredPathWitnessProjection::from_path(&candidate.relative_path))
             .collect(),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn graph_positions_never_outlive_the_relations_they_point_into() {
-        let relations = |targets: &[&str]| {
-            let relation = |target: &&str| PathRelationProjection {
-                src_path: "src/user.rs".to_owned(),
-                dst_path: (*target).to_owned(),
-                relation_kind: "symbol_reference".to_owned(),
-                evidence_source: "scip".to_owned(),
-                src_symbol_id: None,
-                dst_symbol_id: None,
-                src_family_bits: 0,
-                dst_family_bits: 0,
-                shared_terms: Vec::new(),
-                score_hint: 120,
-            };
-            Some(Arc::new(targets.iter().map(relation).collect::<Vec<_>>()))
-        };
-        let targets = |graph: &ProjectedGraphRelations| {
-            graph.adjacency_by_path["src/user.rs"]
-                .iter()
-                .map(|adjacent| graph.relations[adjacent.relation_index].dst_path.clone())
-                .collect::<Vec<_>>()
-        };
-        let service = ProjectionStoreService::new();
-        let repository = RepositoryCandidateUniverse {
-            repository_id: "repo-001".to_owned(),
-            storage_repository_id: "repo-001".to_owned(),
-            root: "/tmp/repo-001".into(),
-            snapshot_id: Some("snapshot-001".to_owned()),
-            changed_files: Arc::default(),
-            candidates: Vec::new(),
-        };
-
-        // While one query loads the rows, they are replaced and the caches are dropped.
-        let running = service.load_projected_graph_relations(&repository, "snapshot-001", || {
-            let old = relations(&["src/a.rs", "src/b.rs", "src/c.rs"]);
-            service.invalidate_repository("repo-001");
-            old
-        });
-        assert_eq!(targets(&running.expect("running query")).len(), 3);
-
-        let next = service.load_projected_graph_relations(&repository, "snapshot-001", || {
-            relations(&["src/d.rs"])
-        });
-        assert_eq!(targets(&next.expect("next query")), ["src/d.rs"]);
-    }
 }

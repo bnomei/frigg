@@ -32,7 +32,7 @@ use super::super::retrieval_projection::{
     file_may_have_terms, normalize_path_relation_projection_records, read_file_rows,
     scip_anchors_by_path, words_in_any_case,
 };
-use super::{ProjectedGraphRelations, ProjectionStoreService};
+use super::ProjectionStoreService;
 
 /// A syntax tree takes many times the memory of its file. When every thread parses a large file, the
 /// trees add up to hundreds of megabytes, so only a few threads do.
@@ -77,7 +77,7 @@ impl Eq for ChangedFiles {}
 pub(super) struct FileLinks {
     pub(super) test_subjects: Arc<Vec<StoredTestSubjectProjection>>,
     pub(super) coverage: Arc<Vec<SubtreeCoverageProjection>>,
-    pub(super) graph: Arc<ProjectedGraphRelations>,
+    pub(super) relations: Arc<Vec<PathRelationProjection>>,
 }
 
 impl ChangedFiles {
@@ -272,7 +272,7 @@ fn build_file_links(
     Ok(FileLinks {
         test_subjects: Arc::new(test_subjects),
         coverage: Arc::new(build_subtree_coverage_projection_records(&path_witness)),
-        graph: Arc::new(ProjectedGraphRelations::new(Arc::new(relations))),
+        relations: Arc::new(relations),
     })
 }
 
