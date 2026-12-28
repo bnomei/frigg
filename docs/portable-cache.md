@@ -10,8 +10,9 @@ The archive contains a SQLite online-backup snapshot, semantic rows when they ex
 version, storage schema and compatibility fingerprint, source repository partition, semantic
 provider/model partitions, payload sizes, and a BLAKE3 digest for every payload. On load, Frigg
 rebases the source partition to the destination checkout's stable identity so independently loaded
-workspaces do not collide. WAL/SHM files, context logs, temporary files, model caches, and the Frigg
-binary are never included.
+workspaces do not collide. It also compares the content of every file with the archive, so the
+following `frigg index --changed` reads and embeds only files that differ. WAL/SHM files, context
+logs, temporary files, model caches, and the Frigg binary are never included.
 
 ## Commands
 

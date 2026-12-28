@@ -152,6 +152,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   the last line.
 - The index no longer depends on how the root is written. After `frigg index` inside a repository, a
   server or a command with the full path or a symlink took every unchanged file for a new one.
+- After `frigg cache load`, `frigg index --changed` reads and embeds only the files that differ from
+  the archive. It took every file for a new one and computed all embeddings again.
 - On Linux, the watcher no longer hears of files that are only read, so searches cost less CPU time.
 - Fixed two cases in which HTTP sessions stopped hearing of edits, while `workspace` still called the
   repository clean: one session started while the last one ended, or the directory was deleted and

@@ -5,7 +5,7 @@
 //! localizes the sole repository partition to the destination checkout, then installs database and
 //! SCIP state with online SQLite backup and coordinated error rollback.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
@@ -14,6 +14,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use frigg::domain::model::stable_repository_id_for_root;
+use frigg::indexer::ManifestBuilder;
 use frigg::searcher::stable_cache_fingerprint_hex;
 use frigg::settings::FriggConfig;
 use frigg::storage::{
@@ -21,7 +22,7 @@ use frigg::storage::{
     latest_storage_schema_version, resolve_provenance_db_path,
     resolve_workspace_relative_write_path,
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use walkdir::WalkDir;
@@ -605,6 +606,12 @@ fn rebase_repository_partition(
             [destination_repository_id, source_repository_id],
         )?;
     }
+    let source_root = transaction.query_row(
+        "SELECT root_path FROM repository WHERE repository_id = ?1",
+        [source_repository_id],
+        |row| row.get::<_, String>(0),
+    )?;
+    rebase_file_manifests(&transaction, Path::new(&source_root), destination_root)?;
     let display_name = destination_root
         .file_name()
         .and_then(|name| name.to_str())
@@ -624,6 +631,64 @@ fn rebase_repository_partition(
         return Err(io::Error::other("cache repository partition disappeared during load").into());
     }
     transaction.commit()?;
+    Ok(())
+}
+
+/// Points the stored file lists at the files of the destination checkout.
+///
+/// A file with the recorded content takes the modification time that it has here, so it counts as
+/// unchanged. Any other file gets none, which no file on disk has, so the next index run reads it.
+fn rebase_file_manifests(
+    transaction: &Transaction<'_>,
+    source_root: &Path,
+    destination_root: &Path,
+) -> Result<(), Box<dyn Error>> {
+    let files = ManifestBuilder::default()
+        .build_with_diagnostics(destination_root)?
+        .entries
+        .into_iter()
+        .map(|file| (file.path.clone(), file))
+        .collect::<HashMap<_, _>>();
+    let snapshot_ids = transaction
+        .prepare("SELECT DISTINCT snapshot_id FROM file_manifest")?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for snapshot_id in snapshot_ids {
+        let rows = transaction
+            .prepare(
+                "SELECT path, sha256, size_bytes, mtime_ns FROM file_manifest
+                 WHERE snapshot_id = ?1",
+            )?
+            .query_map([&snapshot_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        // One checkout can lie inside the other, and then a new path can equal an old one.
+        transaction.execute(
+            "DELETE FROM file_manifest WHERE snapshot_id = ?1",
+            [&snapshot_id],
+        )?;
+        let mut insert = transaction.prepare(
+            "INSERT INTO file_manifest (snapshot_id, path, sha256, size_bytes, mtime_ns)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
+        for (mut path, hash, size_bytes, mut mtime_ns) in rows {
+            if let Ok(relative) = Path::new(&path).strip_prefix(source_root) {
+                let destination = destination_root.join(relative);
+                mtime_ns = files
+                    .get(&destination)
+                    .filter(|file| file.hash_blake3_hex == hash)
+                    .and_then(|file| i64::try_from(file.mtime_ns?).ok());
+                path = destination.to_string_lossy().into_owned();
+            }
+            insert.execute((&snapshot_id, path, hash, size_bytes, mtime_ns))?;
+        }
+    }
     Ok(())
 }
 
@@ -755,6 +820,10 @@ mod tests {
     #![allow(clippy::panic)]
 
     use super::*;
+    use frigg::indexer::{IndexMode, SemanticRefreshMode, index_repository_with_runtime_config};
+    use frigg::settings::{
+        SemanticRuntimeConfig, SemanticRuntimeCredentials, SemanticRuntimeProvider,
+    };
     use frigg::storage::{ManifestEntry, SemanticChunkEmbeddingRecord, Storage};
 
     #[test]
@@ -932,6 +1001,120 @@ mod tests {
             existing_digest,
             "an invalid database must not replace existing storage"
         );
+
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_loaded_cache_leaves_only_files_with_other_content_to_index() {
+        let base = std::env::temp_dir().join(format!("frigg-cache-content-{}", Uuid::now_v7()));
+        let files = [
+            ("src/edited.rs", "pub fn edited() -> u8 { 1 }\n"),
+            ("src/removed.rs", "pub fn removed() {}\n"),
+            ("src/same.rs", "pub fn same() {}\n"),
+        ];
+        let checkout = |name: &str| {
+            let root = base.join(name);
+            fs::create_dir_all(root.join("src")).expect("create checkout");
+            for (path, content) in files {
+                fs::write(root.join(path), content).expect("write file");
+            }
+            root.canonicalize().expect("canonical checkout")
+        };
+        let database = |root: &Path| root.join(PROVENANCE_STORAGE_DIR).join(CACHE_DB_PATH);
+        // Nothing listens there, so a run that wants an embedding fails.
+        let semantic = SemanticRuntimeConfig {
+            enabled: true,
+            provider: Some(SemanticRuntimeProvider::OpenAiCompat),
+            model: Some("model".to_owned()),
+            strict_mode: true,
+            openai_compat_endpoint: Some("http://127.0.0.1:9/v1/embeddings".to_owned()),
+        };
+        let index = |repository_id: &str, root: &Path, mode, semantic: &SemanticRuntimeConfig| {
+            index_repository_with_runtime_config(
+                repository_id,
+                root,
+                &database(root),
+                mode,
+                semantic,
+                &SemanticRuntimeCredentials {
+                    openai_compat_api_key: Some("key".to_owned()),
+                    ..Default::default()
+                },
+            )
+            .expect("index checkout")
+        };
+        let scratch = |name: &str| {
+            let scratch = base.join(name);
+            fs::create_dir(&scratch).expect("create scratch");
+            scratch
+        };
+
+        let source = checkout("source");
+        seed_git_repository(&source);
+        fs::create_dir(source.join(PROVENANCE_STORAGE_DIR)).expect("create state directory");
+        let indexed = index("repo-001", &source, IndexMode::Full, &Default::default());
+        let embeddings = files.map(|(path, content)| SemanticChunkEmbeddingRecord {
+            chunk_id: format!("chunk-{path}"),
+            repository_id: "repo-001".to_owned(),
+            snapshot_id: indexed.snapshot_id.clone(),
+            path: path.to_owned(),
+            language: "rust".to_owned(),
+            chunk_index: 0,
+            start_line: 1,
+            end_line: 1,
+            provider: "openai_compat".to_owned(),
+            model: "model".to_owned(),
+            trace_id: None,
+            content_hash_blake3: blake3::hash(content.as_bytes()).to_hex().to_string(),
+            content_text: content.to_owned(),
+            embedding: vec![0.5; frigg::storage::DEFAULT_VECTOR_DIMENSIONS],
+        });
+        Storage::new(database(&source))
+            .replace_semantic_embeddings_for_repository(
+                "repo-001",
+                &indexed.snapshot_id,
+                "openai_compat",
+                "model",
+                &embeddings,
+            )
+            .expect("store embeddings");
+        let archive = base.join("frigg-cache.zip");
+        make_archive(&source, &database(&source), &archive, &scratch("make")).expect("make cache");
+
+        let same = checkout("same");
+        fs::write(same.join("fixture.rs"), "pub struct Fixture;\n").expect("write fixture");
+        load_archive(&same, &archive, &scratch("load-same")).expect("load cache");
+        let repository_id = stable_repository_id_for_root(&same).0;
+        let summary = index(&repository_id, &same, IndexMode::ChangedOnly, &semantic);
+        assert_eq!((summary.files_changed, summary.files_deleted), (0, 0));
+        assert_eq!(
+            summary.semantic_refresh_mode,
+            SemanticRefreshMode::ReuseExisting
+        );
+
+        // An edit that keeps the size and the time of the archived file is still found.
+        let other = checkout("other");
+        fs::write(other.join("fixture.rs"), "pub struct Fixture;\n").expect("write fixture");
+        fs::remove_file(other.join("src/removed.rs")).expect("remove file");
+        fs::write(other.join("src/edited.rs"), "pub fn edited() -> u8 { 2 }\n").expect("edit file");
+        let archived_time = fs::metadata(source.join("src/edited.rs"))
+            .and_then(|metadata| metadata.modified())
+            .expect("time of the archived file");
+        File::options()
+            .write(true)
+            .open(other.join("src/edited.rs"))
+            .and_then(|file| file.set_modified(archived_time))
+            .expect("set file time");
+        load_archive(&other, &archive, &scratch("load-other")).expect("load cache");
+        let summary = index(
+            &stable_repository_id_for_root(&other).0,
+            &other,
+            IndexMode::ChangedOnly,
+            &Default::default(),
+        );
+        assert_eq!(summary.changed_paths, ["src/edited.rs"]);
+        assert_eq!(summary.deleted_paths, ["src/removed.rs"]);
 
         let _ = fs::remove_dir_all(base);
     }
