@@ -207,6 +207,17 @@ pub(super) fn search_root_scoped_runtime_config_candidates_for_repository(
 }
 
 pub(super) fn normalize_repository_relative_path(root: &Path, path: &Path) -> String {
+    // Every search does this for every file, and nearly all of them only need the root cut off.
+    if let (Some(root), Some(path)) = (root.to_str(), path.to_str())
+        && !root.is_empty()
+        && let Some(relative) = path.strip_prefix(root)
+        && let Some(relative) = relative.strip_prefix('/')
+        && !relative.contains('\\')
+        && !relative.starts_with(['/', '.'])
+        && !relative.ends_with(['/', '.'])
+    {
+        return relative.to_owned();
+    }
     path.strip_prefix(root)
         .ok()
         .map(|path| path.to_string_lossy().to_string())
