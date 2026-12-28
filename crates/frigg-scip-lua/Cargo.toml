@@ -1,0 +1,21 @@
+[package]
+name = "frigg-scip-lua"
+authors.workspace = true
+categories.workspace = true
+description = "Finds what the names in Lua files refer to, for Frigg's navigation."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+frigg-grammar-lua.workspace = true
+frigg-scip.workspace = true
+frigg-syntax.workspace = true
+rayon.workspace = true
+rustc-hash.workspace = true
+serde_json.workspace = true

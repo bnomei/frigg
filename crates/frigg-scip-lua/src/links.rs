@@ -1,0 +1,394 @@
+//! What the names of a file mean.
+//!
+//! [`links`] works from the facts of the project alone, and [`write`] adds the places.
+
+use frigg_scip::{Definition, Key, SymbolKind, Target as To, Writer, written};
+use rustc_hash::FxHashSet;
+
+use crate::Lua;
+use crate::eval::{Eval, Meaning};
+use crate::facts::{Expr, Facts, LocalKind, NONE, Name, Type};
+use crate::library::Known;
+use crate::lower::Places;
+use crate::project::{Project, Target};
+use crate::syntax::Span;
+use crate::value::{Kind, Val, Vals};
+
+written! {
+    /// A place in the code, by the number of the fact.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Spot {
+        Expr(u32),
+        Set(u32),
+        Type(u32),
+        Class(u32),
+        Alias(u32),
+        Open(u32),
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Link {
+        Key(Key),
+        /// The project does not declare it.
+        Outside,
+        Open,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum DeclaredKind { Class, Alias, Function, Method, Table, Variable, Field }
+
+    #[derive(Debug)]
+    pub(crate) struct Declared {
+        key: Key,
+        kind: DeclaredKind,
+        /// The function of a parent that a function replaces, or the parents of a class.
+        implements: Vec<Key>,
+        of_type: Option<Key>,
+    }
+
+    /// The names of a file that other files can have a say in.
+    #[derive(Debug)]
+    pub struct Links {
+        module: Key,
+        spots: Vec<(Spot, Link)>,
+        declared: Vec<(Spot, Declared)>,
+        /// The symbols of variables that a table hands on.
+        shared: Vec<(u32, Key)>,
+        /// The classes of variables.
+        classes: Vec<(u32, Key)>,
+    }
+}
+
+struct Linker<'p> {
+    eval: Eval<'p>,
+    out: Links,
+}
+
+/// Finds out what the names of a file mean. Also returns the steps that are left of `work`. If
+/// there are none, the links can be incomplete.
+pub(crate) fn links(project: &Project, file: u32, work: usize) -> Option<(Links, usize)> {
+    let mut linker = Linker {
+        eval: Eval::new(project, file, work),
+        out: Links {
+            module: project.keys.get(Target::File(file))?,
+            spots: Vec::new(),
+            declared: Vec::new(),
+            shared: Vec::new(),
+            classes: Vec::new(),
+        },
+    };
+    linker.all();
+    Some((linker.out, linker.eval.work()))
+}
+
+/// The class of a value, if it is certain.
+fn class_of(project: &Project, value: Vals) -> Option<Key> {
+    match value.single()?.kind() {
+        Kind::Class(name) => project.keys.get(Target::Class(name)),
+        _ => None,
+    }
+}
+
+impl Linker<'_> {
+    fn all(&mut self) {
+        let facts = self.eval.facts;
+        let project = self.eval.project;
+        for (id, expr) in (0..).zip(&facts.exprs) {
+            match *expr {
+                Expr::Field { base, name } => {
+                    let base = self.eval.eval(base);
+                    let meaning = self.eval.field(base, name).0;
+                    self.refer(Spot::Expr(id), meaning, name);
+                }
+                Expr::Global(name) => {
+                    let meaning = self.eval.global(name).0;
+                    self.refer(Spot::Expr(id), meaning, name);
+                }
+                Expr::Call(call) => self.modules(call),
+                _ => {}
+            }
+        }
+        for (id, set) in (0..).zip(&facts.sets) {
+            if set.name == NONE {
+                continue;
+            }
+            let (meaning, is_definition) = self.eval.set_meaning(id);
+            match meaning {
+                Meaning::Known(target) if is_definition => self.define(Spot::Set(id), target),
+                _ => self.refer(Spot::Set(id), meaning, set.name),
+            }
+        }
+        for (id, ty) in (0..).zip(&facts.types) {
+            if let Type::Named { name, .. } | Type::Quoted(name) = *ty {
+                let link = project.keys.get(Target::Class(name));
+                let link = match project.is_known {
+                    true => link.map_or(Link::Outside, Link::Key),
+                    false => link.map_or(Link::Open, Link::Key),
+                };
+                self.out.spots.push((Spot::Type(id), link));
+            }
+        }
+        for (id, class) in (0..).zip(&facts.classes) {
+            self.define(Spot::Class(id), Target::Class(class.name));
+        }
+        for (id, alias) in (0..).zip(&facts.aliases) {
+            self.define(Spot::Alias(id), Target::Class(alias.name));
+        }
+        if !facts.open.is_empty() {
+            let locals = facts.locals.iter().map(|local| local.name);
+            let locals = locals.collect::<FxHashSet<_>>();
+            for (id, name) in (0..).zip(&facts.open) {
+                match locals.contains(name) {
+                    true => self.out.spots.push((Spot::Open(id), Link::Open)),
+                    false => self.refer(Spot::Open(id), Meaning::Open, *name),
+                }
+            }
+        }
+        for (id, local) in (0..).zip(&facts.locals) {
+            if let Some(key) = project.keys.get(Target::Local(self.eval.id, id)) {
+                self.out.shared.push((id, key));
+            }
+            if local.kind != LocalKind::Receiver {
+                let value = self.eval.local(id);
+                let class = class_of(project, value);
+                self.out.classes.extend(class.map(|class| (id, class)));
+            }
+        }
+    }
+
+    /// The text in `require "module"` and `pcall(require, "module")`.
+    fn modules(&mut self, call: crate::facts::Call) {
+        let known = |linker: &mut Self, expr| {
+            let callee = linker.eval.eval(expr);
+            match callee.single().map(Val::kind) {
+                Some(Kind::Library(id)) => Some(linker.eval.project.library[id as usize]),
+                _ => None,
+            }
+        };
+        let arguments = &self.eval.facts.values[call.arguments.range()];
+        let Some(library) = known(self, call.callee) else {
+            return;
+        };
+        let argument = match library.known {
+            Known::Require => arguments.first(),
+            Known::ProtectedCall => {
+                let Some(inner) = arguments.first().and_then(|inner| known(self, *inner)) else {
+                    return;
+                };
+                if inner.known != Known::Require {
+                    return;
+                }
+                arguments.get(1 + usize::from(library.skips_handler))
+            }
+            _ => return,
+        };
+        if let Some(argument) = argument
+            && let Meaning::Known(target) = self.eval.required(Some(*argument)).0
+            && let Some(key) = self.eval.project.keys.get(target)
+        {
+            self.out.spots.push((Spot::Expr(*argument), Link::Key(key)));
+        }
+    }
+
+    fn refer(&mut self, spot: Spot, meaning: Meaning, name: Name) {
+        let project = self.eval.project;
+        let link = match meaning {
+            Meaning::Outside => Link::Outside,
+            // Nothing in the project has the name.
+            Meaning::Open if project.world.is_complete && !project.declared[name as usize] => {
+                Link::Outside
+            }
+            Meaning::Known(target) => project.keys.get(target).map_or(Link::Open, Link::Key),
+            Meaning::Open => Link::Open,
+        };
+        self.out.spots.push((spot, link));
+    }
+
+    fn define(&mut self, spot: Spot, target: Target) {
+        let project = self.eval.project;
+        let Some(key) = project.keys.get(target) else {
+            self.out.spots.push((spot, Link::Open));
+            return;
+        };
+        let mut declared = Declared {
+            key,
+            kind: DeclaredKind::Field,
+            implements: Vec::new(),
+            of_type: None,
+        };
+        match target {
+            Target::Class(name) if project.classes.contains_key(&name) => {
+                declared.kind = DeclaredKind::Class;
+                let link = project.world.links.get(&Val::class(name));
+                let parents = link.iter().flat_map(|link| link.parents.list());
+                let parents = parents.filter_map(|parent| match parent.kind() {
+                    Kind::Class(parent) => project.keys.get(Target::Class(parent)),
+                    _ => None,
+                });
+                declared.implements = parents.collect();
+            }
+            Target::Class(_) => declared.kind = DeclaredKind::Alias,
+            Target::Field(owner, name) => {
+                let Some(field) = project.world.fields.get(&(owner, name)) else {
+                    return;
+                };
+                let value = field.value();
+                let is_table = |value: &Val| {
+                    matches!(
+                        value.kind(),
+                        Kind::Table(..) | Kind::Made(..) | Kind::Class(_)
+                    )
+                };
+                declared.kind = if field.is_function {
+                    match field.takes_self {
+                        true => DeclaredKind::Method,
+                        false => DeclaredKind::Function,
+                    }
+                } else if value.list().iter().any(is_table) {
+                    DeclaredKind::Table
+                } else if matches!(owner.kind(), Kind::Globals(_)) {
+                    DeclaredKind::Variable
+                } else {
+                    DeclaredKind::Field
+                };
+                declared.of_type = class_of(project, value);
+                if field.is_function {
+                    let replaced = self.eval.replaced(owner, name);
+                    let replaced = replaced.and_then(|target| project.keys.get(target));
+                    declared.implements.extend(replaced);
+                }
+            }
+            Target::File(_) | Target::Local(..) => {}
+        }
+        self.out.declared.push((spot, declared));
+    }
+}
+
+/// Writes down what is known about a file. `facts` and `places` come from its text. Without links,
+/// all names are open that other files can have a say in.
+pub(crate) fn write(
+    path: &str,
+    text: &str,
+    facts: &Facts,
+    places: &Places,
+    links: Option<&Links>,
+    out: &mut Writer<'_, Lua>,
+) {
+    let range = |span: Span| span.start as usize..span.end as usize;
+    let span = |spot: Spot| match spot {
+        Spot::Expr(id) => places.exprs.get(id as usize),
+        Spot::Set(id) => places.sets.get(id as usize),
+        Spot::Type(id) => places.types.get(id as usize),
+        Spot::Class(id) => places.classes.get(id as usize),
+        Spot::Alias(id) => places.aliases.get(id as usize),
+        Spot::Open(id) => places.open.get(id as usize),
+    };
+    // What has no name in the text has no place.
+    let place = |spot: Spot| span(spot).filter(|span| **span != Span::default()).copied();
+
+    if let Some(links) = links {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let name = name.strip_suffix(".lua").unwrap_or(name);
+        out.define(
+            0..0,
+            links.module,
+            Definition::new(name, SymbolKind::Module),
+        );
+        for (spot, declared) in &links.declared {
+            let Some(span) = place(*spot) else {
+                continue;
+            };
+            let kind = match declared.kind {
+                DeclaredKind::Class => SymbolKind::Class,
+                DeclaredKind::Alias => SymbolKind::TypeAlias,
+                DeclaredKind::Function => SymbolKind::Function,
+                DeclaredKind::Method => SymbolKind::Method,
+                DeclaredKind::Table => SymbolKind::Object,
+                DeclaredKind::Variable => SymbolKind::Variable,
+                DeclaredKind::Field => SymbolKind::Field,
+            };
+            let definition = Definition {
+                name: &text[range(span)],
+                kind,
+                implements: &declared.implements,
+                of_type: declared.of_type,
+            };
+            out.define(range(span), declared.key, definition);
+        }
+    }
+
+    let mut shared = vec![None; facts.locals.len()];
+    let mut classes = shared.clone();
+    for (list, keys) in [
+        (links.map(|links| &links.shared), &mut shared),
+        (links.map(|links| &links.classes), &mut classes),
+    ] {
+        for (id, key) in list.into_iter().flatten() {
+            if let Some(known) = keys.get_mut(*id as usize) {
+                *known = Some(*key);
+            }
+        }
+    }
+    for (span, id, is_definition) in &places.locals {
+        let local = facts.locals[*id as usize];
+        if local.kind == LocalKind::Receiver {
+            // `self` is declared nowhere in the text.
+            out.outside(range(*span));
+            continue;
+        }
+        let target = shared[*id as usize].map_or(To::Local(*id), To::Symbol);
+        if !is_definition {
+            out.refer(range(*span), target);
+            continue;
+        }
+        let value = match facts.values[local.values.range()] {
+            [value] => Some(facts.exprs[value as usize]),
+            _ => None,
+        };
+        let kind = match (local.kind, value) {
+            (LocalKind::Parameter, _) => SymbolKind::Parameter,
+            (_, Some(Expr::Function(_))) => SymbolKind::Function,
+            (_, Some(Expr::Table(_))) => SymbolKind::Object,
+            _ => SymbolKind::Variable,
+        };
+        let definition = Definition {
+            of_type: classes[*id as usize],
+            ..Definition::new(facts.text(local.name), kind)
+        };
+        out.define(range(*span), target, definition);
+    }
+    for (span, id, is_definition) in &places.labels {
+        // Labels have numbers after those of the variables.
+        let target = To::Local(facts.locals.len() as u32 + id);
+        match is_definition {
+            true => {
+                let name = &text[range(*span)];
+                out.define(
+                    range(*span),
+                    target,
+                    Definition::new(name, SymbolKind::Variable),
+                );
+            }
+            false => out.refer(range(*span), target),
+        }
+    }
+
+    let Some(links) = links else {
+        let lists = [&places.exprs, &places.sets, &places.types, &places.open];
+        for span in lists.into_iter().flatten() {
+            if *span != Span::default() {
+                out.open(range(*span));
+            }
+        }
+        return;
+    };
+    for (spot, link) in &links.spots {
+        if let Some(span) = place(*spot) {
+            match link {
+                Link::Key(key) => out.refer(range(span), *key),
+                Link::Outside => out.outside(range(span)),
+                Link::Open => out.open(range(span)),
+            }
+        }
+    }
+}

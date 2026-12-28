@@ -1,0 +1,162 @@
+//! Gives a symbol to everything that a file can refer to in another one.
+
+use frigg_scip::{Budget, Key, Suffix, Symbols};
+use rustc_hash::FxHashMap;
+
+use crate::facts::{EntityId, EntityKind, Expr, LocalId, NONE, Name};
+use crate::project::{Project, Target};
+use crate::value::{Kind, Val};
+
+#[derive(Debug, Default)]
+pub(crate) struct Keys {
+    pub files: Vec<Key>,
+    /// The functions and tables of each file. The first one is the file.
+    entities: Vec<Vec<Option<Key>>>,
+    classes: FxHashMap<Name, Key>,
+    /// Tables that have fields.
+    tables: FxHashMap<Val, Key>,
+    fields: FxHashMap<(Val, Name), Key>,
+    /// Variables that a table hands on.
+    locals: FxHashMap<(u32, LocalId), Key>,
+}
+
+impl Keys {
+    /// Stops when the budget is spent.
+    pub(crate) fn new(project: &Project, symbols: &mut Symbols, budget: &Budget) -> Self {
+        let mut out = Self::default();
+        let package = symbols.package("");
+        for file in &project.files {
+            if !budget.spend(1 + file.facts.entities.len() + file.path.len() / 16) {
+                return out;
+            }
+            let mut around = package;
+            let mut rest = &*file.path;
+            while let Some((directory, inner)) = rest.split_once('/') {
+                around = symbols.share(around, Suffix::Namespace, directory);
+                rest = inner;
+            }
+            let key = symbols.add(around, Suffix::Namespace, rest);
+            out.files.push(key);
+            out.add_entities(project, key, symbols);
+        }
+        let classes = symbols.share(package, Suffix::Namespace, "@class");
+        for (id, file) in (0..).zip(&project.files) {
+            let facts = &file.facts;
+            let aliases = facts.aliases.iter().map(|alias| alias.name);
+            for name in facts.classes.iter().map(|class| class.name).chain(aliases) {
+                let add = || symbols.add(classes, Suffix::Type, project.text(name));
+                out.classes.entry(name).or_insert_with(add);
+            }
+            for (local, known) in (0..).zip(&facts.locals) {
+                if known.is_shared {
+                    let suffix = match facts.is_function(local) {
+                        true => Suffix::Method,
+                        false => Suffix::Term,
+                    };
+                    let around = out.around(id, known.entity, project);
+                    let key = symbols.add(around, suffix, project.text(known.name));
+                    out.locals.insert((id, local), key);
+                }
+            }
+        }
+        for results in &project.world.files {
+            for (field, _) in &results.fields {
+                let field = *field;
+                if !budget.spend(1) {
+                    return out;
+                }
+                if out.fields.contains_key(&field) {
+                    continue;
+                }
+                if let Some(around) = out.table(field.0, project, symbols) {
+                    let known = project.world.fields.get(&field);
+                    let suffix = match known.is_some_and(|known| known.is_function) {
+                        true => Suffix::Method,
+                        false => Suffix::Term,
+                    };
+                    let key = symbols.add(around, suffix, project.text(field.1));
+                    out.fields.insert(field, key);
+                }
+            }
+        }
+        out
+    }
+
+    fn add_entities(&mut self, project: &Project, file: Key, symbols: &mut Symbols) {
+        let entities = &project.files[self.entities.len()].facts.entities;
+        let mut keys = vec![Some(file)];
+        for entity in entities.iter().skip(1) {
+            let around = keys.get(entity.parent as usize).copied().flatten();
+            let suffix = match entity.kind {
+                EntityKind::Function => Suffix::Method,
+                EntityKind::Table => Suffix::Type,
+                EntityKind::Variable => {
+                    keys.push(None);
+                    continue;
+                }
+            };
+            let name = match entity.name {
+                NONE => "_",
+                name => project.text(name),
+            };
+            keys.push(Some(symbols.add(around.unwrap_or(file), suffix, name)));
+        }
+        self.entities.push(keys);
+    }
+
+    /// The function or table around something.
+    fn around(&self, file: u32, entity: EntityId, project: &Project) -> Key {
+        let parent = project.files[file as usize].facts.entities[entity as usize].parent;
+        let key = self.entities[file as usize].get(parent as usize);
+        key.copied().flatten().unwrap_or(self.files[file as usize])
+    }
+
+    /// The symbol of a table whose fields need one.
+    fn table(&mut self, table: Val, project: &Project, symbols: &mut Symbols) -> Option<Key> {
+        if let Some(key) = self.tables.get(&table) {
+            return Some(*key);
+        }
+        let facts = |file: u32| &project.files[file as usize].facts;
+        let entity = |file: u32, entity: EntityId| {
+            let keys = &self.entities[file as usize];
+            keys.get(entity as usize).copied().flatten()
+        };
+        let key = match table.kind() {
+            Kind::Table(file, id) => entity(file, facts(file).tables[id as usize].entity)?,
+            Kind::Made(file, id) => match facts(file).exprs[id as usize] {
+                Expr::Call(call) => entity(file, call.entity)?,
+                _ => return None,
+            },
+            Kind::Local(file, id) => {
+                let local = facts(file).locals[id as usize];
+                let around = self.around(file, local.entity, project);
+                symbols.add(around, Suffix::Type, project.text(local.name))
+            }
+            Kind::Type(file, _) => symbols.add(self.files[file as usize], Suffix::Type, "@type"),
+            Kind::Class(name) => *self.classes.get(&name)?,
+            Kind::Globals(file) => symbols.share(self.files[file as usize], Suffix::Type, "_G"),
+            Kind::Global(file, name) => {
+                let globals = symbols.share(self.files[file as usize], Suffix::Type, "_G");
+                symbols.add(globals, Suffix::Type, project.text(name))
+            }
+            Kind::Nested => {
+                let (around, name) = project.world.nested.get(&table)?.0;
+                // Each one is inside of fewer others than the one before.
+                let around = self.table(around, project, symbols)?;
+                symbols.add(around, Suffix::Type, project.text(name))
+            }
+            Kind::Function(..) | Kind::Text | Kind::Library(_) | Kind::External => return None,
+        };
+        self.tables.insert(table, key);
+        Some(key)
+    }
+
+    pub(crate) fn get(&self, target: Target) -> Option<Key> {
+        match target {
+            Target::File(file) => self.files.get(file as usize).copied(),
+            Target::Local(file, local) => self.locals.get(&(file, local)).copied(),
+            Target::Field(owner, name) => self.fields.get(&(owner, name)).copied(),
+            Target::Class(name) => self.classes.get(&name).copied(),
+        }
+    }
+}

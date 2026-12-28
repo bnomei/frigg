@@ -3,6 +3,7 @@ members = [
   "crates/cli",
   "crates/frigg-embed",
   "crates/frigg-scip",
+  "crates/frigg-scip-lua",
   "crates/grammar-convert",
   "crates/grammars/*",
   "crates/blade-syntax",
@@ -12,6 +13,7 @@ members = [
 default-members = [
   "crates/cli",
   "crates/frigg-scip",
+  "crates/frigg-scip-lua",
   "crates/grammars/*",
   "crates/blade-syntax",
   "crates/syntax",
