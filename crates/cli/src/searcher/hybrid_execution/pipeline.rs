@@ -25,11 +25,11 @@ use crate::searcher::{
     SearchExecutionOutput, SearchFilters, SearchHybridExecutionOutput, SearchHybridQuery,
     SearchStageAttribution, SearchStageSample, SearchTextQuery, TextSearcher,
     apply_post_selection_guardrails_with_trace, build_hybrid_lexical_recall_regex,
-    build_hybrid_path_witness_hits_with_intent, build_regex_prefilter_plan, compile_safe_regex,
-    empty_channel_result, hybrid_execution_note_from_channel_results, hybrid_lexical_only_mode,
+    build_hybrid_path_witness_hits_with_intent, empty_channel_result,
+    hybrid_execution_note_from_channel_results, hybrid_lexical_only_mode,
     hybrid_lexical_recall_tokens, hybrid_path_has_exact_stem_match,
-    merge_hybrid_lexical_search_output, normalize_search_filters, regex_error_to_frigg_error,
-    search_graph_channel_hits, search_semantic_channel_hits,
+    merge_hybrid_lexical_search_output, normalize_search_filters, search_graph_channel_hits,
+    search_semantic_channel_hits,
 };
 use crate::settings::SemanticRuntimeCredentials;
 
@@ -144,15 +144,6 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
             lexical_working_limit,
             lexical_candidate_universe,
             true,
-        )?
-    } else if prefers_compact_seed_set {
-        searcher.search_literal_prefix_with_candidate_universe(
-            &SearchTextQuery {
-                query: query_text.clone(),
-                path_regex: None,
-                limit: lexical_working_limit,
-            },
-            &candidate_universe,
         )?
     } else {
         searcher.search_literal_with_candidate_universe(
@@ -283,8 +274,8 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
                     path_regex: None,
                     limit: lexical_working_limit,
                 };
-                let expanded =
-                    search_regex_with_universe(searcher, &expanded_query, &candidate_universe)?;
+                let expanded = searcher
+                    .search_regex_with_candidate_universe(&expanded_query, &candidate_universe)?;
                 merge_hybrid_lexical_search_output(
                     &mut lexical_output,
                     expanded,
@@ -347,8 +338,8 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
                     path_regex: None,
                     limit: lexical_working_limit,
                 };
-                let expanded =
-                    search_regex_with_universe(searcher, &expanded_query, &candidate_universe)?;
+                let expanded = searcher
+                    .search_regex_with_candidate_universe(&expanded_query, &candidate_universe)?;
                 merge_hybrid_lexical_search_output(
                     &mut lexical_output,
                     expanded,
@@ -576,21 +567,6 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
     })
 }
 
-fn search_regex_with_universe(
-    searcher: &TextSearcher,
-    query: &SearchTextQuery,
-    candidate_universe: &SearchCandidateUniverse,
-) -> FriggResult<SearchExecutionOutput> {
-    let matcher = compile_safe_regex(&query.query).map_err(regex_error_to_frigg_error)?;
-    let prefilter_plan = build_regex_prefilter_plan(&query.query);
-    searcher.search_regex_with_candidate_universe(
-        query,
-        candidate_universe,
-        matcher,
-        prefilter_plan,
-    )
-}
-
 fn search_case_insensitive_recall_terms_with_universe(
     searcher: &TextSearcher,
     terms: &[String],
@@ -616,13 +592,13 @@ fn search_case_insensitive_recall_terms_with_universe(
         },
         limit,
     };
-    let scoped_output = search_regex_with_universe(searcher, &scoped_query, candidate_universe)?;
+    let scoped_output =
+        searcher.search_regex_with_candidate_universe(&scoped_query, candidate_universe)?;
     if !scoped_output.matches.is_empty() || scoped_query.path_regex.is_none() {
         return Ok(scoped_output);
     }
 
-    search_regex_with_universe(
-        searcher,
+    searcher.search_regex_with_candidate_universe(
         &SearchTextQuery {
             query: regex_query,
             path_regex: None,

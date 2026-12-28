@@ -1,416 +1,161 @@
-//! Native lexical scan engine over the candidate universe.
+//! Text search over the candidate files, on all threads.
 //!
-//! Streams file bytes line-by-line with optional content scrubbing and bounded match retention,
-//! producing `TextMatch` rows when ripgrep is unavailable or unsuitable.
+//! Every file is read once and searched as a whole. Lines are only looked at where something
+//! matches.
 
-use std::{collections::BTreeMap, fs, sync::Arc};
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::Path;
+use std::sync::{Arc, atomic::Ordering};
 
-use memchr::memchr_iter;
-use smallvec::SmallVec;
+use memchr::{memchr, memchr_iter, memrchr};
+use rayon::prelude::*;
 
-use crate::domain::{FriggResult, model::TextMatch};
+use crate::domain::{FriggError, FriggResult};
 
 use super::{
     FileMatchSummary, SearchCandidateUniverse, SearchDiagnostic, SearchDiagnosticKind,
     SearchExecutionOutput, SearchLexicalBackend, SearchTextQuery,
-    content_scrub::{scrub_search_content, should_scrub_leading_markdown_comment},
-    ordering::BoundedTextMatches,
-    sort_search_diagnostics_deterministically, text_match_candidate_order,
+    content_scrub::scrub_search_content, regex_support::LinePattern,
+    sort_search_diagnostics_deterministically, types::FileMatch,
 };
 
-pub(super) type MatchColumnsBuffer = SmallVec<[usize; 8]>;
+/// Files that one thread searches with the same read buffer, at least.
+const FILES_PER_BUFFER: usize = 16;
 
-pub(super) fn search_with_streaming_lines_in_universe<F>(
+pub(super) fn search_candidates(
     query: &SearchTextQuery,
     candidate_universe: &SearchCandidateUniverse,
-    mut match_columns: F,
-) -> FriggResult<SearchExecutionOutput>
-where
-    F: FnMut(&str, &mut MatchColumnsBuffer),
-{
+    pattern: &LinePattern,
+) -> FriggResult<SearchExecutionOutput> {
     if query.limit == 0 {
         return Ok(SearchExecutionOutput::default());
     }
 
-    let use_bounded_retention = query.limit != usize::MAX;
-    let mut matches = BoundedTextMatches::with_limit(query.limit, use_bounded_retention);
-    let mut total_matches = 0usize;
-    let mut file_matches = BTreeMap::new();
-    let mut diagnostics = candidate_universe.diagnostics.clone();
-    let mut match_columns_buffer = MatchColumnsBuffer::new();
-
-    for repository in &candidate_universe.repositories {
-        for candidate in &repository.candidates {
-            if crate::mcp::search_work_should_stop() {
-                return Err(crate::domain::FriggError::Internal(
-                    "search work cancelled".to_owned(),
-                ));
-            }
-            let repository_id = &repository.repository_id;
-            let rel_path = &candidate.relative_path;
-            let path = &candidate.absolute_path;
-            if query
+    let files = candidate_universe
+        .repositories
+        .iter()
+        .flat_map(|repository| {
+            let candidates = repository.candidates.iter();
+            candidates.map(|candidate| (&repository.repository_id, candidate))
+        })
+        .collect::<Vec<_>>();
+    let cancellation = crate::mcp::search_work_cancellation_token();
+    let is_cancelled = || {
+        cancellation
+            .as_ref()
+            .is_some_and(|cancelled| cancelled.load(Ordering::Relaxed))
+    };
+    let searched = files
+        .par_iter()
+        .with_min_len(FILES_PER_BUFFER)
+        .map_init(Vec::new, |buffer, (repository_id, candidate)| {
+            let path = &candidate.relative_path;
+            let in_scope = query
                 .path_regex
                 .as_ref()
-                .is_some_and(|path_regex| !path_regex.is_match(rel_path))
-            {
-                continue;
-            }
-
-            let Some(bytes) =
-                load_searchable_bytes(repository_id, rel_path, path, &mut diagnostics.entries)
-            else {
-                continue;
-            };
-
-            let outcome = collect_line_matches(
-                repository_id,
-                rel_path,
-                &bytes,
-                &mut matches,
-                &mut total_matches,
-                &mut file_matches,
-                query.limit,
-                &mut match_columns_buffer,
-                &mut match_columns,
-                use_bounded_retention,
-                false,
-            );
-            if let Err(err) = outcome {
-                diagnostics.entries.push(SearchDiagnostic {
-                    repository_id: repository_id.clone(),
-                    path: Some(rel_path.clone()),
-                    kind: SearchDiagnosticKind::Read,
-                    message: err,
-                });
-            }
-        }
-    }
-
-    sort_search_diagnostics_deterministically(&mut diagnostics.entries);
-    let matches = matches.into_final_matches(query.limit);
-
-    Ok(SearchExecutionOutput {
-        total_matches,
-        matches,
-        file_matches,
-        diagnostics,
-        lexical_backend: Some(SearchLexicalBackend::Native),
-        lexical_backend_note: None,
-    })
-}
-
-pub(super) fn search_with_streaming_lines_prefix_in_universe<F>(
-    query: &SearchTextQuery,
-    candidate_universe: &SearchCandidateUniverse,
-    mut match_columns: F,
-) -> FriggResult<SearchExecutionOutput>
-where
-    F: FnMut(&str, &mut MatchColumnsBuffer),
-{
-    if query.limit == 0 {
-        return Ok(SearchExecutionOutput::default());
-    }
-
-    let mut matches = BoundedTextMatches::with_limit(query.limit, true);
-    let mut total_matches = 0usize;
-    let mut file_matches = BTreeMap::new();
-    let mut diagnostics = candidate_universe.diagnostics.clone();
-    let mut match_columns_buffer = MatchColumnsBuffer::new();
-
-    'repositories: for repository in &candidate_universe.repositories {
-        for candidate in &repository.candidates {
-            if crate::mcp::search_work_should_stop() {
-                return Err(crate::domain::FriggError::Internal(
-                    "search work cancelled".to_owned(),
-                ));
-            }
-            let repository_id = &repository.repository_id;
-            let rel_path = &candidate.relative_path;
-            let path = &candidate.absolute_path;
-            if query
-                .path_regex
-                .as_ref()
-                .is_some_and(|path_regex| !path_regex.is_match(rel_path))
-            {
-                continue;
-            }
-
-            let Some(bytes) =
-                load_searchable_bytes(repository_id, rel_path, path, &mut diagnostics.entries)
-            else {
-                continue;
-            };
-
-            match collect_line_matches(
-                repository_id,
-                rel_path,
-                &bytes,
-                &mut matches,
-                &mut total_matches,
-                &mut file_matches,
-                query.limit,
-                &mut match_columns_buffer,
-                &mut match_columns,
-                false,
-                true,
-            ) {
-                Ok(true) => break 'repositories,
-                Ok(false) => {}
-                Err(err) => diagnostics.entries.push(SearchDiagnostic {
-                    repository_id: repository_id.clone(),
-                    path: Some(rel_path.clone()),
-                    kind: SearchDiagnosticKind::Read,
-                    message: err,
-                }),
-            }
-        }
-    }
-
-    sort_search_diagnostics_deterministically(&mut diagnostics.entries);
-    let matches = matches.into_final_matches(query.limit);
-
-    Ok(SearchExecutionOutput {
-        total_matches,
-        matches,
-        file_matches,
-        diagnostics,
-        lexical_backend: Some(SearchLexicalBackend::Native),
-        lexical_backend_note: None,
-    })
-}
-
-pub(super) fn search_with_matcher_in_universe<F, P>(
-    query: &SearchTextQuery,
-    candidate_universe: &SearchCandidateUniverse,
-    mut file_may_match: P,
-    mut match_columns: F,
-) -> FriggResult<SearchExecutionOutput>
-where
-    P: FnMut(&str) -> bool,
-    F: FnMut(&str, &mut MatchColumnsBuffer),
-{
-    let use_bounded_retention = query.limit != usize::MAX;
-    let mut matches = BoundedTextMatches::with_limit(query.limit, use_bounded_retention);
-    let mut total_matches = 0usize;
-    let mut file_matches = BTreeMap::new();
-    let mut diagnostics = candidate_universe.diagnostics.clone();
-    let mut match_columns_buffer = MatchColumnsBuffer::new();
-    for repository in &candidate_universe.repositories {
-        for candidate in &repository.candidates {
-            if crate::mcp::search_work_should_stop() {
-                return Err(crate::domain::FriggError::Internal(
-                    "search work cancelled".to_owned(),
-                ));
-            }
-            let repository_id = &repository.repository_id;
-            let rel_path = &candidate.relative_path;
-            let path = &candidate.absolute_path;
-            if query
-                .path_regex
-                .as_ref()
-                .is_some_and(|path_regex| !path_regex.is_match(rel_path))
-            {
-                continue;
-            }
-            let content = match fs::read_to_string(path) {
-                Ok(content) => content,
-                Err(err) => {
-                    diagnostics.entries.push(SearchDiagnostic {
-                        repository_id: repository_id.clone(),
-                        path: Some(rel_path.clone()),
-                        kind: SearchDiagnosticKind::Read,
-                        message: err.to_string(),
-                    });
-                    continue;
-                }
-            };
-            let content = scrub_search_content(rel_path, &content);
-            if !file_may_match(content.as_ref()) {
-                continue;
-            }
-
-            let outcome = collect_line_matches(
-                repository_id,
-                rel_path,
-                content.as_bytes(),
-                &mut matches,
-                &mut total_matches,
-                &mut file_matches,
-                query.limit,
-                &mut match_columns_buffer,
-                &mut match_columns,
-                use_bounded_retention,
-                false,
-            );
-            if let Err(err) = outcome {
-                diagnostics.entries.push(SearchDiagnostic {
-                    repository_id: repository_id.clone(),
-                    path: Some(rel_path.clone()),
-                    kind: SearchDiagnosticKind::Read,
-                    message: err,
-                });
-            }
-        }
-    }
-
-    sort_search_diagnostics_deterministically(&mut diagnostics.entries);
-    let matches = matches.into_final_matches(query.limit);
-
-    Ok(SearchExecutionOutput {
-        total_matches,
-        matches,
-        file_matches,
-        diagnostics,
-        lexical_backend: Some(SearchLexicalBackend::Native),
-        lexical_backend_note: None,
-    })
-}
-
-fn load_searchable_bytes(
-    repository_id: &str,
-    rel_path: &str,
-    path: &std::path::Path,
-    diagnostics: &mut Vec<SearchDiagnostic>,
-) -> Option<Vec<u8>> {
-    if should_scrub_leading_markdown_comment(rel_path) {
-        let content = match fs::read_to_string(path) {
-            Ok(content) => content,
-            Err(err) => {
-                diagnostics.push(SearchDiagnostic {
-                    repository_id: repository_id.to_owned(),
-                    path: Some(rel_path.to_owned()),
-                    kind: SearchDiagnosticKind::Read,
-                    message: err.to_string(),
-                });
+                .is_none_or(|scope| scope.is_match(path));
+            if !in_scope || is_cancelled() {
                 return None;
             }
-        };
-        return Some(
-            scrub_search_content(rel_path, &content)
-                .into_owned()
-                .into_bytes(),
-        );
+            let found = read_file(&candidate.absolute_path, buffer)
+                .map(|()| search_file(pattern, path, buffer, query.limit));
+            match found {
+                Ok(found) if found.count == 0 => None,
+                found => Some(((*repository_id).clone(), path.clone(), found)),
+            }
+        })
+        .flatten_iter()
+        .collect::<Vec<_>>();
+    if is_cancelled() {
+        return Err(FriggError::Internal("search work cancelled".to_owned()));
     }
 
-    match fs::read(path) {
-        // Preserve the native scanner's established lossy UTF-8 line policy. Ripgrep candidates
-        // with invalid UTF-8 are routed here before execution, keeping backend output identical.
-        Ok(bytes) => Some(bytes),
-        Err(err) => {
-            diagnostics.push(SearchDiagnostic {
-                repository_id: repository_id.to_owned(),
-                path: Some(rel_path.to_owned()),
+    let mut total_matches = 0usize;
+    let mut file_matches = BTreeMap::<_, FileMatchSummary>::new();
+    let mut diagnostics = candidate_universe.diagnostics.clone();
+    for (repository_id, path, found) in searched {
+        match found {
+            Ok(found) => {
+                total_matches = total_matches.saturating_add(found.count);
+                file_matches.insert((repository_id, path), found);
+            }
+            Err(error) => diagnostics.entries.push(SearchDiagnostic {
+                repository_id,
+                path: Some(path),
                 kind: SearchDiagnosticKind::Read,
-                message: err.to_string(),
-            });
-            None
+                message: error.to_string(),
+            }),
         }
     }
+    sort_search_diagnostics_deterministically(&mut diagnostics.entries);
+    // The map and the matches of each file are in the order of the answer.
+    let matches = file_matches
+        .iter()
+        .flat_map(|(file, found)| found.retained.iter().map(|found| found.to_text_match(file)))
+        .take(query.limit)
+        .collect();
+
+    Ok(SearchExecutionOutput {
+        total_matches,
+        matches,
+        file_matches,
+        diagnostics,
+        lexical_backend: Some(SearchLexicalBackend::Native),
+        lexical_backend_note: None,
+    })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_line_matches<F>(
-    repository_id: &str,
-    rel_path: &str,
-    bytes: &[u8],
-    matches: &mut BoundedTextMatches,
-    total_matches: &mut usize,
-    file_matches: &mut BTreeMap<(String, String), FileMatchSummary>,
-    per_file_limit: usize,
-    match_columns_buffer: &mut MatchColumnsBuffer,
-    match_columns: &mut F,
-    use_bounded_retention: bool,
-    stop_on_non_improving_prefix: bool,
-) -> Result<bool, String>
-where
-    F: FnMut(&str, &mut MatchColumnsBuffer),
-{
-    let mut should_stop = false;
-    for_each_utf8_line(bytes, |line_number, line| {
-        match_columns(line, match_columns_buffer);
-        if match_columns_buffer.is_empty() {
-            return true;
-        }
-
-        let mut excerpt_for_line: Option<Arc<str>> = None;
-        for &column in match_columns_buffer.iter() {
-            *total_matches = total_matches.saturating_add(1);
-            let file_summary = file_matches
-                .entry((repository_id.to_owned(), rel_path.to_owned()))
-                .or_default();
-            file_summary.count = file_summary.count.saturating_add(1);
-            let retain_for_file =
-                per_file_limit != usize::MAX && file_summary.retained.len() < per_file_limit;
-            let is_non_improving = matches.is_full()
-                && matches.worst().is_some_and(|worst| {
-                    !text_match_candidate_order(
-                        repository_id,
-                        rel_path,
-                        line_number,
-                        column,
-                        line,
-                        worst,
-                    )
-                    .is_lt()
-                });
-            if is_non_improving {
-                if stop_on_non_improving_prefix {
-                    should_stop = true;
-                    break;
-                }
-                if use_bounded_retention && !retain_for_file {
-                    continue;
-                }
-            }
-
-            let candidate = TextMatch {
-                match_id: None,
-                target_ref: None,
-                repository_id: repository_id.to_owned(),
-                path: rel_path.to_owned(),
-                line: line_number,
-                column,
-                excerpt: excerpt_for_line.get_or_insert_with(|| line.into()).clone(),
-                witness_score_hint_millis: None,
-                witness_provenance_ids: None,
-            };
-            if retain_for_file {
-                file_summary.retained.push(candidate.clone());
-            }
-            matches.push(candidate);
-        }
-
-        !should_stop
-    })?;
-    Ok(should_stop)
-}
-
-fn for_each_utf8_line<F>(bytes: &[u8], mut visit: F) -> Result<(), String>
-where
-    F: FnMut(usize, &str) -> bool,
-{
-    let mut line_start = 0usize;
-    let mut line_number = 0usize;
-
-    for newline_index in memchr_iter(b'\n', bytes) {
-        line_number = line_number.saturating_add(1);
-        let mut line_bytes = &bytes[line_start..newline_index];
-        if line_bytes.ends_with(b"\r") {
-            line_bytes = &line_bytes[..line_bytes.len().saturating_sub(1)];
-        }
-        let line = String::from_utf8_lossy(line_bytes);
-        if !visit(line_number, &line) {
-            return Ok(());
-        }
-        line_start = newline_index.saturating_add(1);
-    }
-
-    if line_start < bytes.len() {
-        line_number = line_number.saturating_add(1);
-        let line = String::from_utf8_lossy(&bytes[line_start..]);
-        let _ = visit(line_number, &line);
-    }
-
+fn read_file(path: &Path, buffer: &mut Vec<u8>) -> io::Result<()> {
+    buffer.clear();
+    // `take` hides the file from the standard library, which would ask for its size first.
+    File::open(path)?.take(u64::MAX).read_to_end(buffer)?;
     Ok(())
+}
+
+/// Counts all matches of a file and keeps the first `limit`.
+fn search_file(
+    pattern: &LinePattern,
+    path: &str,
+    content: &[u8],
+    limit: usize,
+) -> FileMatchSummary {
+    let mut found = FileMatchSummary::default();
+    let content = content.strip_prefix(b"\xef\xbb\xbf").unwrap_or(content);
+    if content.is_empty() {
+        return found;
+    }
+    // Text that is not UTF-8 is searched and shown with replacement characters. Checking first is
+    // faster than leaving it all to `from_utf8_lossy`.
+    let text = std::str::from_utf8(content)
+        .map_or_else(|_| String::from_utf8_lossy(content), Cow::Borrowed);
+    let text = pattern.prepare(scrub_search_content(path, &text));
+    let text = text.strip_suffix('\n').unwrap_or(&text);
+
+    let bytes = text.as_bytes();
+    let mut line = 1;
+    let mut line_start = 0;
+    let mut line_end = None;
+    let mut excerpt = Arc::default();
+    pattern.for_each_start(text, |start| {
+        found.count += 1;
+        if found.retained.len() >= limit {
+            return;
+        }
+        if line_end.is_none_or(|end| start > end) {
+            line += memchr_iter(b'\n', &bytes[line_start..start]).count();
+            line_start = memrchr(b'\n', &bytes[..start]).map_or(0, |end| end + 1);
+            let end = memchr(b'\n', &bytes[start..]).map_or(bytes.len(), |end| start + end);
+            line_end = Some(end);
+            excerpt = Arc::from(text[line_start..end].trim_end_matches('\r'));
+        }
+        found.retained.push(FileMatch {
+            line,
+            column: start - line_start + 1,
+            excerpt: Arc::clone(&excerpt),
+        });
+    });
+    found
 }

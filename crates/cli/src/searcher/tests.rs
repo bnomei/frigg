@@ -39,9 +39,8 @@ use crate::searcher::{
     SemanticRuntimeQueryEmbeddingExecutor, StoredPathWitnessProjection, TextSearcher,
     ValidatedManifestCandidateCache, build_hybrid_lexical_hits,
     build_hybrid_lexical_hits_for_query, build_hybrid_lexical_recall_regex,
-    build_regex_prefilter_plan, clear_ripgrep_availability_cache, compile_safe_regex,
-    hybrid_lexical_recall_tokens, normalize_search_filters, rank_hybrid_evidence,
-    rank_hybrid_evidence_for_query,
+    clear_ripgrep_availability_cache, compile_safe_regex, hybrid_lexical_recall_tokens,
+    normalize_search_filters, rank_hybrid_evidence, rank_hybrid_evidence_for_query,
 };
 
 use super::graph_channel;

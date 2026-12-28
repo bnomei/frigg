@@ -6,7 +6,7 @@
 //! snapshots and filesystem walks, fans out across lexical, path-witness, graph, and semantic
 //! channels, then fuses evidence through the ranker and post-selection policy guardrails.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
@@ -48,7 +48,6 @@ pub use crate::manifest_validation::ValidatedManifestCandidateCache;
 use crate::settings::DEFAULT_MAX_FILE_BYTES;
 use crate::settings::{FriggConfig, SemanticRuntimeCredentials};
 use crate::storage::{DEFAULT_VECTOR_DIMENSIONS, latest_storage_schema_version};
-use aho_corasick::AhoCorasick;
 /// Stage timing and cardinality samples for hybrid search profiling.
 pub use attribution::{SearchStageAttribution, SearchStageSample};
 use graph_channel::search_graph_channel_hits;
@@ -75,10 +74,7 @@ use lexical_channel::{
     semantic_excerpt,
 };
 use lexical_recall::{build_hybrid_lexical_recall_regex, hybrid_lexical_recall_tokens};
-use ordering::{
-    sort_matches_deterministically, sort_search_diagnostics_deterministically,
-    text_match_candidate_order,
-};
+use ordering::{sort_matches_deterministically, sort_search_diagnostics_deterministically};
 #[cfg(test)]
 use overlay_projection::StoredEntrypointSurfaceProjection;
 #[cfg(test)]
@@ -100,10 +96,9 @@ use ranker::blend_hybrid_evidence;
 use ranker::group_hybrid_ranked_evidence;
 /// Blends lexical, graph, and semantic channel hits into a bounded ranked anchor list.
 pub use ranker::rank_hybrid_evidence;
-use regex::Regex;
+use regex_support::{LinePattern, regex_error_to_frigg_error};
 /// Bounded regex compilation helpers used by [`TextSearcher::search_regex`].
 pub use regex_support::{RegexSearchError, compile_safe_regex};
-use regex_support::{build_regex_prefilter_plan, regex_error_to_frigg_error};
 #[cfg(test)]
 use reranker::diversify_hybrid_ranked_evidence;
 #[cfg(test)]
@@ -116,7 +111,7 @@ pub(crate) use ripgrep_backend::clear_ripgrep_availability_cache;
 use ripgrep_backend::{
     RipgrepPatternMode, resolve_ripgrep_executable, search_with_ripgrep_in_universe,
 };
-use scan_engine::MatchColumnsBuffer;
+use scan_engine::search_candidates;
 use semantic::{
     RuntimeSemanticQueryEmbeddingExecutor, SemanticRuntimeQueryEmbeddingExecutor,
     search_semantic_channel_hits,
@@ -306,9 +301,6 @@ const HYBRID_SEMANTIC_CANDIDATE_POOL_MIN: usize = 24;
 const HYBRID_SEMANTIC_RETAINED_DOCUMENT_MULTIPLIER: usize = 8;
 const HYBRID_SEMANTIC_RETAINED_DOCUMENT_MIN: usize = 24;
 const HYBRID_SEMANTIC_RETAIN_RELATIVE_FLOOR: f32 = 0.72;
-const REGEX_TRIGRAM_BITMAP_BITS: usize = 1 << 16;
-const REGEX_TRIGRAM_BITMAP_WORDS: usize = REGEX_TRIGRAM_BITMAP_BITS / 64;
-const REGEX_TRIGRAM_HASH_MULTIPLIER: u32 = 0x9E37_79B1;
 
 /// Frigg-owned stability fingerprint for persisted search/index cache compatibility.
 pub fn stable_cache_fingerprint_hex() -> String {
@@ -512,15 +504,9 @@ impl TextSearcher {
             return Ok(SearchExecutionOutput::default());
         }
 
-        let matcher = AhoCorasick::new([query.query.as_str()])
-            .map_err(|err| FriggError::InvalidInput(format!("invalid query: {err}")))?;
         let normalized_filters = normalize_search_filters(filters)?;
         let candidate_universe = self.build_candidate_universe(&query, &normalized_filters);
-        self.search_literal_with_candidate_universe_using_matcher(
-            &query,
-            &candidate_universe,
-            &matcher,
-        )
+        self.search_literal_with_candidate_universe(&query, &candidate_universe)
     }
 
     /// Runs literal search with one normalized candidate predicate and row aggregation policy.
@@ -552,52 +538,15 @@ impl TextSearcher {
         query: &SearchTextQuery,
         candidate_universe: &SearchCandidateUniverse,
     ) -> FriggResult<SearchExecutionOutput> {
-        let matcher = AhoCorasick::new([query.query.as_str()])
-            .map_err(|err| FriggError::InvalidInput(format!("invalid query: {err}")))?;
-        self.search_literal_with_candidate_universe_using_matcher(
-            query,
-            candidate_universe,
-            &matcher,
-        )
+        self.search_text_in_universe(query, candidate_universe, RipgrepPatternMode::Literal)
     }
 
-    fn search_literal_with_candidate_universe_using_matcher(
-        &self,
-        query: &SearchTextQuery,
-        candidate_universe: &SearchCandidateUniverse,
-        matcher: &AhoCorasick,
-    ) -> FriggResult<SearchExecutionOutput> {
-        if let Some(output) =
-            self.search_literal_with_ripgrep_if_available(query, candidate_universe)?
-        {
-            return Ok(output);
-        }
-        self.search_with_streaming_lines_in_universe(query, candidate_universe, |line, columns| {
-            columns.clear();
-            columns.extend(matcher.find_iter(line).map(|mat| mat.start() + 1));
-        })
-    }
-
-    fn search_literal_prefix_with_candidate_universe(
+    fn search_regex_with_candidate_universe(
         &self,
         query: &SearchTextQuery,
         candidate_universe: &SearchCandidateUniverse,
     ) -> FriggResult<SearchExecutionOutput> {
-        if let Some(output) =
-            self.search_literal_with_ripgrep_if_available(query, candidate_universe)?
-        {
-            return Ok(output);
-        }
-        let matcher = AhoCorasick::new([query.query.as_str()])
-            .map_err(|err| FriggError::InvalidInput(format!("invalid query: {err}")))?;
-        self.search_with_streaming_lines_prefix_in_universe(
-            query,
-            candidate_universe,
-            |line, columns| {
-                columns.clear();
-                columns.extend(matcher.find_iter(line).map(|mat| mat.start() + 1));
-            },
-        )
+        self.search_text_in_universe(query, candidate_universe, RipgrepPatternMode::Regex)
     }
 
     /// Runs bounded-regex search, optionally scoping to one repository id.
@@ -636,16 +585,9 @@ impl TextSearcher {
             return Ok(SearchExecutionOutput::default());
         }
 
-        let matcher = compile_safe_regex(&query.query).map_err(regex_error_to_frigg_error)?;
-        let prefilter_plan = build_regex_prefilter_plan(&query.query);
         let normalized_filters = normalize_search_filters(filters)?;
         let candidate_universe = self.build_candidate_universe(&query, &normalized_filters);
-        self.search_regex_with_candidate_universe(
-            &query,
-            &candidate_universe,
-            matcher,
-            prefilter_plan,
-        )
+        self.search_regex_with_candidate_universe(&query, &candidate_universe)
     }
 
     /// Regex equivalent of [`Self::search_literal_with_execution_options_diagnostics`].
@@ -675,70 +617,12 @@ impl TextSearcher {
             self.build_candidate_universe(&query, &normalized_filters),
             &options,
         );
-        let output = match mode {
-            RipgrepPatternMode::Literal => {
-                let matcher = AhoCorasick::new([query.query.as_str()])
-                    .map_err(|err| FriggError::InvalidInput(format!("invalid query: {err}")))?;
-                self.search_literal_with_candidate_universe_using_matcher(
-                    &query,
-                    &candidate_universe,
-                    &matcher,
-                )?
-            }
-            RipgrepPatternMode::Regex => {
-                let matcher =
-                    compile_safe_regex(&query.query).map_err(regex_error_to_frigg_error)?;
-                let prefilter_plan = build_regex_prefilter_plan(&query.query);
-                self.search_regex_with_candidate_universe(
-                    &query,
-                    &candidate_universe,
-                    matcher,
-                    prefilter_plan,
-                )?
-            }
-        };
+        let output = self.search_text_in_universe(&query, &candidate_universe, mode)?;
         Ok(finalize_exact_search_output(
             output,
             query.limit,
             options.row_mode,
         ))
-    }
-
-    fn search_regex_with_candidate_universe(
-        &self,
-        query: &SearchTextQuery,
-        candidate_universe: &SearchCandidateUniverse,
-        matcher: Regex,
-        prefilter_plan: Option<regex_support::RegexPrefilterPlan>,
-    ) -> FriggResult<SearchExecutionOutput> {
-        if let Some(output) =
-            self.search_regex_with_ripgrep_if_available(query, candidate_universe)?
-        {
-            return Ok(output);
-        }
-        if prefilter_plan.is_none() {
-            return self.search_with_streaming_lines_in_universe(
-                query,
-                candidate_universe,
-                |line, columns| {
-                    columns.clear();
-                    columns.extend(matcher.find_iter(line).map(|mat| mat.start() + 1));
-                },
-            );
-        }
-        self.search_with_matcher_in_universe(
-            query,
-            candidate_universe,
-            |content| {
-                prefilter_plan
-                    .as_ref()
-                    .is_none_or(|plan| plan.file_may_match(content))
-            },
-            |line, columns| {
-                columns.clear();
-                columns.extend(matcher.find_iter(line).map(|mat| mat.start() + 1));
-            },
-        )
     }
 
     /// Runs multi-channel hybrid retrieval with default filters.
@@ -821,126 +705,35 @@ impl TextSearcher {
         )
     }
 
-    fn search_with_streaming_lines_in_universe<F>(
-        &self,
-        query: &SearchTextQuery,
-        candidate_universe: &SearchCandidateUniverse,
-        match_columns: F,
-    ) -> FriggResult<SearchExecutionOutput>
-    where
-        F: FnMut(&str, &mut MatchColumnsBuffer),
-    {
-        scan_engine::search_with_streaming_lines_in_universe(
-            query,
-            candidate_universe,
-            match_columns,
-        )
-    }
-
-    fn search_with_streaming_lines_prefix_in_universe<F>(
-        &self,
-        query: &SearchTextQuery,
-        candidate_universe: &SearchCandidateUniverse,
-        match_columns: F,
-    ) -> FriggResult<SearchExecutionOutput>
-    where
-        F: FnMut(&str, &mut MatchColumnsBuffer),
-    {
-        scan_engine::search_with_streaming_lines_prefix_in_universe(
-            query,
-            candidate_universe,
-            match_columns,
-        )
-    }
-
-    fn search_with_matcher_in_universe<F, P>(
-        &self,
-        query: &SearchTextQuery,
-        candidate_universe: &SearchCandidateUniverse,
-        file_may_match: P,
-        match_columns: F,
-    ) -> FriggResult<SearchExecutionOutput>
-    where
-        P: FnMut(&str) -> bool,
-        F: FnMut(&str, &mut MatchColumnsBuffer),
-    {
-        scan_engine::search_with_matcher_in_universe(
-            query,
-            candidate_universe,
-            file_may_match,
-            match_columns,
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn search_with_matcher<F, P>(
-        &self,
-        query: &SearchTextQuery,
-        filters: &NormalizedSearchFilters,
-        file_may_match: P,
-        match_columns: F,
-    ) -> FriggResult<SearchExecutionOutput>
-    where
-        P: FnMut(&str) -> bool,
-        F: FnMut(&str, &mut MatchColumnsBuffer),
-    {
-        let candidate_universe = self.build_candidate_universe(query, filters);
-        self.search_with_matcher_in_universe(
-            query,
-            &candidate_universe,
-            file_may_match,
-            match_columns,
-        )
-    }
-
-    fn search_literal_with_ripgrep_if_available(
-        &self,
-        query: &SearchTextQuery,
-        candidate_universe: &SearchCandidateUniverse,
-    ) -> FriggResult<Option<SearchExecutionOutput>> {
-        self.search_with_ripgrep_if_available(
-            query,
-            candidate_universe,
-            RipgrepPatternMode::Literal,
-        )
-    }
-
-    fn search_regex_with_ripgrep_if_available(
-        &self,
-        query: &SearchTextQuery,
-        candidate_universe: &SearchCandidateUniverse,
-    ) -> FriggResult<Option<SearchExecutionOutput>> {
-        self.search_with_ripgrep_if_available(query, candidate_universe, RipgrepPatternMode::Regex)
-    }
-
-    /// Prefer in-process native search for small Auto universes (≤256 candidates); spawn rg only
-    /// when Auto sees a larger set or the backend is forced to Ripgrep.
-    fn search_with_ripgrep_if_available(
+    /// Searches inside this process, unless the settings ask for `rg`.
+    fn search_text_in_universe(
         &self,
         query: &SearchTextQuery,
         candidate_universe: &SearchCandidateUniverse,
         mode: RipgrepPatternMode,
-    ) -> FriggResult<Option<SearchExecutionOutput>> {
-        match self.config.lexical_runtime.backend {
-            crate::settings::LexicalBackendMode::Native => return Ok(None),
-            crate::settings::LexicalBackendMode::Auto
-            | crate::settings::LexicalBackendMode::Ripgrep => {}
-        }
-
-        if matches!(
-            self.config.lexical_runtime.backend,
-            crate::settings::LexicalBackendMode::Auto
-        ) {
-            let candidate_count = candidate_universe
-                .repositories
-                .iter()
-                .map(|repository| repository.candidates.len())
-                .sum::<usize>();
-            if candidate_count <= 256 {
-                return Ok(None);
+    ) -> FriggResult<SearchExecutionOutput> {
+        let pattern = match mode {
+            RipgrepPatternMode::Literal => LinePattern::literal(&query.query),
+            RipgrepPatternMode::Regex => {
+                LinePattern::regex(&query.query).map_err(regex_error_to_frigg_error)?
             }
+        };
+        if self.config.lexical_runtime.backend == crate::settings::LexicalBackendMode::Ripgrep
+            && let Some(output) =
+                self.search_with_ripgrep(query, candidate_universe, mode, &pattern)?
+        {
+            return Ok(output);
         }
+        search_candidates(query, candidate_universe, &pattern)
+    }
 
+    fn search_with_ripgrep(
+        &self,
+        query: &SearchTextQuery,
+        candidate_universe: &SearchCandidateUniverse,
+        mode: RipgrepPatternMode,
+        pattern: &LinePattern,
+    ) -> FriggResult<Option<SearchExecutionOutput>> {
         let Some((ripgrep_universe, native_universe)) =
             partition_candidate_universe_for_ripgrep(query, candidate_universe)
         else {
@@ -954,8 +747,7 @@ impl TextSearcher {
             Ok(Some(executable)) => executable,
             Ok(None) => return Ok(None),
             Err(reason) => {
-                let mut fallback =
-                    self.search_with_native_backend(query, candidate_universe, mode)?;
+                let mut fallback = search_candidates(query, candidate_universe, pattern)?;
                 fallback.lexical_backend_note = Some(format!(
                     "ripgrep unavailable; fell back to native scanner: {reason}"
                 ));
@@ -967,8 +759,7 @@ impl TextSearcher {
             match search_with_ripgrep_in_universe(&executable, query, &ripgrep_universe, mode) {
                 Ok(output) => output,
                 Err(err) => {
-                    let mut fallback =
-                        self.search_with_native_backend(query, candidate_universe, mode)?;
+                    let mut fallback = search_candidates(query, candidate_universe, pattern)?;
                     fallback.lexical_backend_note = Some(format!(
                         "ripgrep execution failed; fell back to native scanner: {err}"
                     ));
@@ -983,7 +774,7 @@ impl TextSearcher {
         output.diagnostics.entries.dedup();
 
         if let Some(native_universe) = native_universe {
-            let native_output = self.search_with_native_backend(query, &native_universe, mode)?;
+            let native_output = search_candidates(query, &native_universe, pattern)?;
             merge_hybrid_lexical_search_output(&mut output, native_output, query.limit);
             output.lexical_backend = Some(SearchLexicalBackend::Mixed);
             output.lexical_backend_note = Some(
@@ -993,56 +784,6 @@ impl TextSearcher {
 
         Ok(Some(output))
     }
-
-    fn search_with_native_backend(
-        &self,
-        query: &SearchTextQuery,
-        candidate_universe: &SearchCandidateUniverse,
-        mode: RipgrepPatternMode,
-    ) -> FriggResult<SearchExecutionOutput> {
-        match mode {
-            RipgrepPatternMode::Literal => {
-                let matcher = AhoCorasick::new([query.query.as_str()])
-                    .map_err(|err| FriggError::InvalidInput(format!("invalid query: {err}")))?;
-                self.search_with_streaming_lines_in_universe(
-                    query,
-                    candidate_universe,
-                    |line, columns| {
-                        columns.clear();
-                        columns.extend(matcher.find_iter(line).map(|mat| mat.start() + 1));
-                    },
-                )
-            }
-            RipgrepPatternMode::Regex => {
-                let matcher =
-                    compile_safe_regex(&query.query).map_err(regex_error_to_frigg_error)?;
-                let prefilter_plan = build_regex_prefilter_plan(&query.query);
-                if prefilter_plan.is_none() {
-                    return self.search_with_streaming_lines_in_universe(
-                        query,
-                        candidate_universe,
-                        |line, columns| {
-                            columns.clear();
-                            columns.extend(matcher.find_iter(line).map(|mat| mat.start() + 1));
-                        },
-                    );
-                }
-                self.search_with_matcher_in_universe(
-                    query,
-                    candidate_universe,
-                    |content| {
-                        prefilter_plan
-                            .as_ref()
-                            .is_none_or(|plan| plan.file_may_match(content))
-                    },
-                    |line, columns| {
-                        columns.clear();
-                        columns.extend(matcher.find_iter(line).map(|mat| mat.start() + 1));
-                    },
-                )
-            }
-        }
-    }
 }
 
 fn finalize_exact_search_output(
@@ -1050,47 +791,24 @@ fn finalize_exact_search_output(
     limit: usize,
     row_mode: SearchTextRowMode,
 ) -> ExactSearchExecutionOutput {
-    sort_matches_deterministically(&mut output.matches);
-    let mut rows = match row_mode {
-        SearchTextRowMode::Occurrence => output.matches.clone(),
-        SearchTextRowMode::UniqueFile if limit == usize::MAX => {
-            let mut first_by_file = BTreeMap::new();
-            for found in &output.matches {
-                first_by_file
-                    .entry((found.repository_id.clone(), found.path.clone()))
-                    .or_insert_with(|| found.clone());
-            }
-            first_by_file.into_values().collect()
-        }
-        SearchTextRowMode::UniqueFile => output
+    let first_of_each_file = |count: usize| {
+        output
             .file_matches
-            .values()
-            .filter_map(|summary| summary.retained.first().cloned())
-            .collect(),
-        SearchTextRowMode::PerFileCapped { max_count_per_file } if limit == usize::MAX => {
-            let mut retained_per_file = BTreeMap::<(String, String), usize>::new();
-            output
-                .matches
-                .iter()
-                .filter(|found| {
-                    let count = retained_per_file
-                        .entry((found.repository_id.clone(), found.path.clone()))
-                        .or_default();
-                    let retain = *count < max_count_per_file;
-                    *count = count.saturating_add(1);
-                    retain
-                })
-                .cloned()
-                .collect()
-        }
-        SearchTextRowMode::PerFileCapped { max_count_per_file } => output
-            .file_matches
-            .values()
-            .flat_map(|summary| summary.retained.iter().take(max_count_per_file))
-            .cloned()
-            .collect(),
+            .iter()
+            .flat_map(|(file, summary)| {
+                let retained = summary.retained.iter().take(count);
+                retained.map(|found| found.to_text_match(file))
+            })
+            .take(limit)
+            .collect()
     };
-    sort_matches_deterministically(&mut rows);
+    let rows = match row_mode {
+        SearchTextRowMode::Occurrence => std::mem::take(&mut output.matches),
+        SearchTextRowMode::UniqueFile => first_of_each_file(1),
+        SearchTextRowMode::PerFileCapped { max_count_per_file } => {
+            first_of_each_file(max_count_per_file)
+        }
+    };
     let total_rows = match row_mode {
         SearchTextRowMode::Occurrence => output.total_matches,
         SearchTextRowMode::UniqueFile => output.file_matches.len(),
@@ -1100,7 +818,6 @@ fn finalize_exact_search_output(
             .map(|summary| summary.count.min(max_count_per_file))
             .sum(),
     };
-    rows.truncate(limit);
     let coverage = if output.diagnostics.entries.iter().any(|diagnostic| {
         !diagnostic
             .message

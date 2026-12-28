@@ -4,9 +4,12 @@
 //! workflows, root-scoped runtime config) into per-repository candidate sets used by every
 //! retrieval channel.
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+use rayon::prelude::*;
 
 use crate::manifest_validation::latest_validated_manifest_snapshot;
 use crate::storage::{Storage, resolve_provenance_db_path};
@@ -330,10 +333,34 @@ fn contained_search_candidate_files(
     diagnostics: &mut SearchExecutionDiagnostics,
 ) -> Vec<SearchCandidateFile> {
     let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let resolves_inside_root = |path: &Path| match fs::canonicalize(path) {
+        Ok(canonical_path) => canonical_path.starts_with(&canonical_root),
+        Err(_) => true,
+    };
+    // Resolving a path reads every directory above it, so a directory is resolved once for all of
+    // its files.
+    let directories = candidates
+        .iter()
+        .filter_map(|(_, path)| path.parent())
+        .collect::<HashSet<_>>()
+        .into_par_iter()
+        .map(|directory| (directory, resolves_inside_root(directory)))
+        .collect::<HashMap<_, _>>();
+    let inside_root = candidates
+        .par_iter()
+        .map(|(_, path)| {
+            let is_link = fs::symlink_metadata(path).is_ok_and(|file| file.is_symlink());
+            match path.parent().and_then(|parent| directories.get(parent)) {
+                Some(inside_root) if !is_link => *inside_root,
+                _ => resolves_inside_root(path),
+            }
+        })
+        .collect::<Vec<_>>();
     candidates
         .into_iter()
-        .filter_map(|(relative_path, absolute_path)| {
-            if candidate_resolves_inside_root(&canonical_root, &absolute_path) {
+        .zip(inside_root)
+        .filter_map(|((relative_path, absolute_path), inside_root)| {
+            if inside_root {
                 return Some(SearchCandidateFile {
                     relative_path,
                     absolute_path,
@@ -351,13 +378,6 @@ fn contained_search_candidate_files(
             None
         })
         .collect()
-}
-
-fn candidate_resolves_inside_root(canonical_root: &Path, absolute_path: &Path) -> bool {
-    match fs::canonicalize(absolute_path) {
-        Ok(canonical_path) => canonical_path.starts_with(canonical_root),
-        Err(_) => true,
-    }
 }
 
 #[cfg(test)]
@@ -388,23 +408,41 @@ mod tests {
         fs::write(&outside_path, "pub fn outside_secret() {}\n")
             .expect("failed to seed outside fixture");
         let link_path = src_root.join("leak.rs");
+        let linked_directory = src_root.join("linked");
         std::os::unix::fs::symlink(&outside_path, &link_path)
+            .and_then(|()| std::os::unix::fs::symlink(&workspace, &linked_directory))
+            .and_then(|()| std::os::unix::fs::symlink("lib.rs", src_root.join("alias.rs")))
             .expect("failed to create symlink fixture");
+        fs::write(src_root.join("lib.rs"), "pub fn inside() {}\n")
+            .expect("failed to seed inside fixture");
 
         let mut diagnostics = SearchExecutionDiagnostics::default();
+        let paths = [
+            "src/alias.rs",
+            "src/leak.rs",
+            "src/lib.rs",
+            "src/linked/outside-secret.rs",
+            "src/missing.rs",
+        ];
         let candidates = contained_search_candidate_files(
             "repo",
             &repo_root,
-            vec![("src/leak.rs".to_owned(), link_path)],
+            paths
+                .map(|path| (path.to_owned(), repo_root.join(path)))
+                .into(),
             &mut diagnostics,
         );
 
+        let kept = candidates.iter().map(|file| file.relative_path.as_str());
         assert!(
-            candidates.is_empty(),
-            "escaped symlink candidates must not reach native scan or ripgrep"
+            kept.eq(["src/alias.rs", "src/lib.rs", "src/missing.rs"]),
+            "escaped symlink candidates must not be searched"
         );
-        assert_eq!(diagnostics.entries.len(), 1);
-        assert_eq!(diagnostics.entries[0].path.as_deref(), Some("src/leak.rs"));
+        let skipped = diagnostics
+            .entries
+            .iter()
+            .map(|entry| entry.path.as_deref());
+        assert!(skipped.eq([Some("src/leak.rs"), Some("src/linked/outside-secret.rs")]));
 
         let _ = fs::remove_dir_all(&workspace);
     }

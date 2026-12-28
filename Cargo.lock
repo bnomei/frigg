@@ -706,7 +706,6 @@ dependencies = [
 name = "frigg"
 version = "0.11.0"
 dependencies = [
- "aho-corasick",
  "async-trait",
  "axum",
  "blake3",
@@ -724,6 +723,7 @@ dependencies = [
  "ort",
  "rayon",
  "regex",
+ "regex-syntax",
  "reqwest",
  "ring",
  "rmcp",

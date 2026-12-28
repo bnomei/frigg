@@ -81,81 +81,66 @@ fn regex_search_applies_repository_and_path_filters() -> FriggResult<()> {
 }
 
 #[test]
-fn regex_prefilter_plan_extracts_required_literals_for_safe_patterns() {
-    let plan = build_regex_prefilter_plan(r"needle\s+\d+")
-        .expect("safe regex pattern should produce a deterministic prefilter plan");
-    assert_eq!(plan.required_literals(), vec!["needle"]);
-    assert!(plan.file_may_match("prefix needle 42 suffix"));
-    assert!(!plan.file_may_match("prefix token 42 suffix"));
-}
-
-#[test]
-fn regex_prefilter_plan_falls_back_for_unsupported_constructs() {
-    assert!(build_regex_prefilter_plan(r"(needle|token)\s+\d+").is_none());
-}
-
-#[test]
-fn regex_prefilter_matches_unfiltered_baseline_without_false_negatives() -> FriggResult<()> {
-    let root = temp_workspace_root("regex-prefilter-baseline-equivalence");
+fn regex_search_of_whole_files_matches_within_lines() -> FriggResult<()> {
+    let text = "needle first\r\nneedle\n\n  needle needle \r\nneedle 10\n20 end\nñeedle\tx\n\
+                a\rneedle\nend needle";
+    let root = temp_workspace_root("regex-search-lines");
+    // Neither the byte order mark nor the last line end is part of a line.
     prepare_workspace(
         &root,
         &[
-            ("src/a.rs", "needle 100\nneedle words\n"),
-            ("src/b.rs", "prefix needle 300 suffix\n"),
-            ("src/c.rs", "completely unrelated\n"),
-            ("src/nested/d.rs", "needle 101\nneedle 102\n"),
-            ("README.md", "needle 999\n"),
+            ("a.txt", text),
+            ("b.txt", &format!("\u{feff}{text}\n")),
+            ("empty.txt", ""),
         ],
     )?;
+    let searcher = TextSearcher::new(FriggConfig::from_workspace_roots(vec![root.clone()])?);
 
-    let config = FriggConfig::from_workspace_roots(vec![root.clone()])?;
-    let searcher = TextSearcher::new(config);
-    let query =
-        SearchTextQuery {
-            query: r"needle\s+\d+".to_owned(),
-            path_regex: Some(Regex::new(r"^src/.*\.rs$").map_err(|err| {
-                FriggError::InvalidInput(format!("invalid test path regex: {err}"))
-            })?),
-            limit: 3,
+    for pattern in [
+        r"needle\s+\d+",
+        r"needle\s*",
+        r"^\s*needle",
+        r"needle$",
+        r"[^a-z]+",
+        r"(?s)needle.*",
+        r"\Aneedle",
+        r"needle\z",
+        r"^$",
+        r"\s+$",
+        r"(?i)NEEDLE",
+        r"\bn|\B.$",
+        r"x*",
+        r"needle\n",
+        r"10\s20",
+        r"(?m)^(needle|end)$",
+        r"(?-u:\s)needle",
+    ] {
+        let line_pattern = Regex::new(pattern).expect("pattern");
+        let mut expected = Vec::new();
+        for path in ["a.txt", "b.txt"] {
+            for (line, content) in (1..).zip(text.lines()) {
+                expected.extend(
+                    line_pattern.find_iter(content).map(|found| {
+                        text_match("repo-001", path, line, found.start() + 1, content)
+                    }),
+                );
+            }
+        }
+        let query = SearchTextQuery {
+            query: pattern.to_owned(),
+            path_regex: None,
+            limit: 1000,
         };
-
-    assert!(
-        build_regex_prefilter_plan(&query.query).is_some(),
-        "expected prefilter plan for deterministic baseline comparison"
-    );
-
-    let accelerated =
-        searcher.search_regex_with_filters_diagnostics(query.clone(), SearchFilters::default())?;
-    let accelerated_again =
-        searcher.search_regex_with_filters_diagnostics(query.clone(), SearchFilters::default())?;
-
-    let matcher = compile_safe_regex(&query.query)
-        .map_err(|err| FriggError::InvalidInput(format!("test regex compile failed: {err}")))?;
-    let normalized_filters = normalize_search_filters(SearchFilters::default())?;
-    let baseline = searcher.search_with_matcher(
-        &query,
-        &normalized_filters,
-        |_| true,
-        |line, columns| {
-            columns.clear();
-            columns.extend(matcher.find_iter(line).map(|mat| mat.start() + 1));
-        },
-    )?;
-
-    assert_eq!(accelerated.matches, accelerated_again.matches);
-    assert_eq!(accelerated.matches, baseline.matches);
-    assert_eq!(
-        accelerated.diagnostics.entries,
-        baseline.diagnostics.entries
-    );
+        assert_eq!(searcher.search_regex(query, None)?, expected, "{pattern}");
+    }
 
     cleanup_workspace(&root);
     Ok(())
 }
 
 #[test]
-fn regex_prefilter_keeps_repeated_literal_quantifier_matches() -> FriggResult<()> {
-    let root = temp_workspace_root("regex-prefilter-repeated-quantifier");
+fn regex_search_keeps_repeated_literal_quantifier_matches() -> FriggResult<()> {
+    let root = temp_workspace_root("regex-repeated-quantifier");
     prepare_workspace(
         &root,
         &[("src/lib.rs", "abbc\nabc\n"), ("src/other.rs", "noise\n")],

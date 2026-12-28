@@ -1,6 +1,6 @@
 //! Lexical search backend selection for manifest-backed text retrieval.
 //!
-//! Chooses between native scanning and optional ripgrep acceleration so lexical channels honor the
+//! Chooses between the search inside Frigg and an external `rg` so lexical channels honor the
 //! same backend policy across CLI startup, MCP serve, and hybrid search execution.
 
 use std::path::PathBuf;
@@ -54,7 +54,7 @@ impl FromStr for LexicalBackendMode {
 /// Lexical backend mode and optional ripgrep executable override.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct LexicalRuntimeConfig {
-    /// Selected backend; `Auto` prefers ripgrep when available, else native scanning.
+    /// Selected backend; `Auto` searches inside Frigg, like `Native`.
     pub backend: LexicalBackendMode,
     /// Explicit `rg` path when PATH resolution is insufficient for the host environment.
     #[serde(skip_serializing_if = "Option::is_none")]

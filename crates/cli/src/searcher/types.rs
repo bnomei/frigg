@@ -134,10 +134,36 @@ impl SearchExecutionDiagnostics {
     }
 }
 
+/// The matches of one file. Its repository and path are the key in
+/// [`SearchExecutionOutput::file_matches`].
 #[derive(Debug, Clone, Default)]
 pub(super) struct FileMatchSummary {
     pub count: usize,
-    pub retained: Vec<TextMatch>,
+    pub retained: Vec<FileMatch>,
+}
+
+/// One match of a file.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct FileMatch {
+    pub line: usize,
+    pub column: usize,
+    pub excerpt: Arc<str>,
+}
+
+impl FileMatch {
+    pub(super) fn to_text_match(&self, (repository_id, path): &(String, String)) -> TextMatch {
+        TextMatch {
+            match_id: None,
+            target_ref: None,
+            repository_id: repository_id.clone(),
+            path: path.clone(),
+            line: self.line,
+            column: self.column,
+            excerpt: Arc::clone(&self.excerpt),
+            witness_score_hint_millis: None,
+            witness_provenance_ids: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]

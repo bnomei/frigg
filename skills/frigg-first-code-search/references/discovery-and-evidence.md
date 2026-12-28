@@ -189,9 +189,8 @@ Use it for the same class of code scans agents often reach for `rg` to run:
 - "which files contain this?" probes with `files_with_matches`
 
 Notes:
-- Frigg may use its native scanner, its ripgrep accelerator, or a mixed path depending on configuration and file content
-- on macOS and Linux, Frigg may use `rg` internally as a lexical accelerator when it is available
-- that does not change the public flow: Frigg still owns candidate scope, ordering, metadata, and fallback behavior
+- Frigg searches inside its own process and needs no installed `rg`; `--lexical-backend ripgrep` makes it run `rg` instead
+- the backend does not change the public flow: Frigg owns candidate scope, ordering, metadata, and fallback behavior
 - shell `rg` remains appropriate for explicit live-disk verification, unindexed/generated paths, or when Frigg is unavailable — not as a throwaway "confirm" pass on indexed source after a Frigg zero
 - for review-style work, `search_text` is often the best first proof surface when the repo has stable narrative terms, API names, or deterministic contract phrases
 - prefer `path_regex` under runtime roots for implementation questions; unscoped hits may rank docs/skills first

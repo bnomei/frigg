@@ -20,6 +20,7 @@ use super::{
     SearchExecutionDiagnostics, SearchExecutionOutput, SearchLexicalBackend, SearchTextQuery,
     ordering::{BoundedTextMatches, text_match_candidate_order},
     sort_matches_deterministically, sort_search_diagnostics_deterministically,
+    types::FileMatch,
 };
 
 const RIPGREP_BATCH_ARG_BYTES_LIMIT: usize = 96 * 1024;
@@ -192,12 +193,7 @@ pub(super) fn search_with_ripgrep_in_universe(
                     .entry((repository.repository_id.clone(), path))
                     .or_insert_with(FileMatchSummary::default);
                 merged.count = merged.count.saturating_add(summary.count);
-                merged
-                    .retained
-                    .extend(summary.retained.into_iter().map(|mut found| {
-                        found.repository_id = repository.repository_id.clone();
-                        found
-                    }));
+                merged.retained.extend(summary.retained);
                 merged.retained.truncate(query.limit);
             }
             total_matches = total_matches.saturating_add(output.total_matches);
@@ -316,7 +312,7 @@ fn run_ripgrep_batch(
             .or_insert_with(FileMatchSummary::default);
         summary.count = summary.count.saturating_add(matched_line.columns.len());
         for &column in &matched_line.columns {
-            let retain_for_file = limit != usize::MAX && summary.retained.len() < limit;
+            let retain_for_file = summary.retained.len() < limit;
             let is_non_improving = matches.is_full()
                 && matches.worst().is_some_and(|worst| {
                     !text_match_candidate_order(
@@ -329,12 +325,17 @@ fn run_ripgrep_batch(
                     )
                     .is_lt()
                 });
-            // A minified line can be megabytes long and match thousands of times, so the line is
-            // copied only for rows that are kept.
-            if is_non_improving && !retain_for_file {
+            if retain_for_file {
+                summary.retained.push(FileMatch {
+                    line: matched_line.line,
+                    column,
+                    excerpt: Arc::clone(&matched_line.excerpt),
+                });
+            }
+            if is_non_improving {
                 continue;
             }
-            let matched = TextMatch {
+            matches.push(TextMatch {
                 match_id: None,
                 target_ref: None,
                 repository_id: String::new(),
@@ -344,13 +345,7 @@ fn run_ripgrep_batch(
                 excerpt: Arc::clone(&matched_line.excerpt),
                 witness_score_hint_millis: None,
                 witness_provenance_ids: None,
-            };
-            if retain_for_file {
-                summary.retained.push(matched.clone());
-            }
-            if !is_non_improving {
-                matches.push(matched);
-            }
+            });
         }
     }
 

@@ -38,6 +38,15 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
     ignored. The server used to exit. A request with an invalid ID gets an error instead of nothing.
   - `completion/complete`, which Frigg never advertised, is error -32601 instead of an empty list.
     `tools/call` without `params` is error -32602 instead of -32601.
+- Text search runs inside Frigg on all threads and no longer starts `rg`, so an installed `rg` is not
+  needed. `search_text` on Ruff takes 0.23 seconds instead of 0.61, and the slowest pattern 0.45
+  instead of 7. `--lexical-backend ripgrep` still uses `rg`. Some answers change, because `rg` and
+  Frigg disagreed:
+  - `$` matches in front of a Windows line end, and `\r` is not part of a line. In repositories with
+    more than 256 files, `;$` found nothing in such files.
+  - A byte order mark is not part of the first line, so `^` matches there and columns do not count it.
+  - Every pattern searches files that are not valid UTF-8. Some regexes skipped them and marked the
+    answer as incomplete.
 - `search_structural` compiles its query once per request and searches files in parallel. Questions
   about all PHP files of Symfony take about 3 seconds instead of 54 to 105. It now stops after 30
   seconds with the same retryable `timeout` error as the other search tools.

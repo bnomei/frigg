@@ -35,7 +35,7 @@ VOLATILE = {
 }
 # Work counters. A faster search may legitimately touch fewer candidates, so these are reported
 # as drift and do not fail a comparison.
-DIAGNOSTIC = {"stage_attribution", "lexical_backend_note"}
+DIAGNOSTIC = {"stage_attribution", "lexical_backend", "lexical_backend_note"}
 ROW_IDENTITY = (
     "path",
     "line",
