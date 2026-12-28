@@ -105,11 +105,10 @@ use crate::mcp::server_state::{
     CachedPreciseGraph, DeterministicSignatureHasher, DisambiguationRequiredSymbolTarget,
     ExploreExecution, FindReferencesExecution, FindReferencesResourceBudgets,
     NavigationTargetSelection, PreciseArtifactFailureSample, PreciseCoverageMode,
-    PreciseGraphCacheKey, PreciseIngestStats, RankedSymbolMatch, ReadFileExecution,
-    RepositoryDiagnosticsSummary, RepositorySymbolCorpus, ResolvedNavigationTarget,
-    ResolvedSymbolTarget, RuntimeTaskGuard, RuntimeTaskRegistry, ScipArtifactDigest,
-    ScipArtifactDiscovery, ScipArtifactFormat, ScipCandidateDirectoryDigest, SearchHybridExecution,
-    SearchSymbolExecution, SearchTextExecution, SymbolCandidate,
+    PreciseIngestStats, RankedSymbolMatch, ReadFileExecution, RepositoryDiagnosticsSummary,
+    RepositorySymbolCorpus, ResolvedNavigationTarget, ResolvedSymbolTarget, RuntimeTaskGuard,
+    RuntimeTaskRegistry, ScipArtifactDigest, ScipArtifactDiscovery, ScipArtifactFormat,
+    SearchHybridExecution, SearchSymbolExecution, SearchTextExecution, SymbolCandidate,
 };
 use crate::mcp::tool_surface::{
     TOOL_SURFACE_PROFILE_ENV, ToolSurfaceParityDiff, ToolSurfaceProfile,
@@ -317,14 +316,7 @@ pub fn benchmark_precise_graph_for_server(
             "no attached workspace roots available for precise benchmark".to_owned(),
         )
     })?;
-    let reused_cache = server
-        .try_reuse_latest_precise_graph_for_repository(repository_id, &root)
-        .map_err(|err| {
-            FriggError::Internal(format!(
-                "failed to check precise graph cache for benchmark: {err:?}"
-            ))
-        })?
-        .is_some();
+    let reused_cache = server.cached_precise_graph(repository_id, &root).is_some();
     let cached = server
         .precise_graph_for_repository_root(
             repository_id,
@@ -432,7 +424,7 @@ struct WorkspaceAttachSessionState {
     default_confirmed: bool,
 }
 
-/// Build state of one repository's symbol corpus.
+/// Build state of one repository's symbol corpus and SCIP data.
 #[derive(Default)]
 struct SymbolCorpusBuilds {
     reported: Mutex<ReportedFiles>,
@@ -444,6 +436,8 @@ struct SymbolCorpusBuilds {
     /// The last list of files and its signature. Hashing a long list takes milliseconds, and warm
     /// requests share one list.
     signature: Mutex<(std::sync::Weak<Vec<FileMetadataDigest>>, String)>,
+    /// Held while the repository's SCIP files are loaded.
+    precise_graph_load: Mutex<()>,
 }
 
 /// Files that may have changed since the cached corpus read them.
@@ -470,8 +464,8 @@ struct FriggMcpCacheState {
     symbol_corpus_builds: Arc<Mutex<BTreeMap<String, Arc<SymbolCorpusBuilds>>>>,
     /// Orders corpus requests against the manifest reads of corpus builds.
     symbol_corpus_clock: Arc<AtomicU64>,
-    precise_graph_cache: Arc<RwLock<BTreeMap<PreciseGraphCacheKey, Arc<CachedPreciseGraph>>>>,
-    latest_precise_graph_cache: Arc<RwLock<BTreeMap<String, Arc<CachedPreciseGraph>>>>,
+    /// SCIP data of each repository, which source edits leave valid.
+    precise_graph_cache: Arc<RwLock<ByteLruCache<String, Arc<CachedPreciseGraph>>>>,
     repository_response_freshness_cache: Arc<
         RwLock<BTreeMap<RepositoryResponseFreshnessCacheKey, CachedRepositoryResponseFreshness>>,
     >,
@@ -521,6 +515,7 @@ impl FriggMcpServer {
     const SEARCH_STRUCTURAL_MAX_QUERY_CHARS: usize = 4_096;
     const PROVENANCE_MATCH_SAMPLE_LIMIT: usize = 4;
     const SYMBOL_CORPUS_CACHE_MAX_BYTES: usize = 256 * 1024 * 1024;
+    const PRECISE_GRAPH_CACHE_MAX_BYTES: usize = 256 * 1024 * 1024;
     const REPOSITORY_RESPONSE_FRESHNESS_CACHE_MAX_ENTRIES: usize = 64;
     const PRECISE_GENERATOR_PROBE_CACHE_TTL: Duration = Duration::from_secs(30);
     const PRECISE_GENERATOR_PROBE_CACHE_MAX_ENTRIES: usize = 128;
@@ -625,8 +620,9 @@ impl FriggMcpServer {
                 ))),
                 symbol_corpus_builds: Arc::new(Mutex::new(BTreeMap::new())),
                 symbol_corpus_clock: Arc::new(AtomicU64::new(0)),
-                precise_graph_cache: Arc::new(RwLock::new(BTreeMap::new())),
-                latest_precise_graph_cache: Arc::new(RwLock::new(BTreeMap::new())),
+                precise_graph_cache: Arc::new(RwLock::new(ByteLruCache::new(
+                    Self::PRECISE_GRAPH_CACHE_MAX_BYTES,
+                ))),
                 repository_response_freshness_cache: Arc::new(RwLock::new(BTreeMap::new())),
                 repository_response_freshness_cache_epoch: Arc::new(AtomicU64::new(0)),
                 precise_generator_probe_cache: Arc::new(RwLock::new(BTreeMap::new())),
@@ -1446,7 +1442,7 @@ impl FriggMcpServer {
         self.invalidate_repository_response_freshness_cache(&workspace.repository_id);
         self.invalidate_repository_precise_generator_probe_cache(&workspace.repository_id);
         self.scip_invalidate_repository_precise_generation_cache(&workspace.repository_id);
-        self.invalidate_repository_precise_graph_caches(&workspace.repository_id);
+        drop(self.take_cached_precise_graph(&workspace.repository_id));
         let active_session_count = self
             .runtime_state
             .workspace_registry

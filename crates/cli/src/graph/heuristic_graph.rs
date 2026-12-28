@@ -126,7 +126,7 @@ impl SymbolGraph {
         self.heuristic.outgoing.len()
     }
 
-    /// Heap estimate for the heuristic symbols and relations, used by caches with a byte budget.
+    /// Heap estimate, used by caches with a byte budget.
     pub(crate) fn estimated_heap_bytes(&self) -> usize {
         let graph = &self.heuristic;
         // B-tree nodes are about two thirds full on average.
@@ -138,6 +138,11 @@ impl SymbolGraph {
             + graph.labels.heap_bytes()
             + graph.nodes.capacity() * size_of::<StoredNode>()
             + relations
+            + self
+                .precise
+                .values()
+                .map(PreciseRepository::heap_bytes)
+                .sum::<usize>()
     }
 
     /// Adds a directed heuristic edge if both endpoints exist and the edge is not already present.

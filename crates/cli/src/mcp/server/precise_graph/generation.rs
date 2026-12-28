@@ -370,22 +370,6 @@ impl FriggMcpServer {
         cache.retain(|key, _| !key.starts_with(&prefix));
     }
 
-    pub(in crate::mcp::server) fn invalidate_repository_precise_graph_caches(
-        &self,
-        repository_id: &str,
-    ) {
-        self.cache_state
-            .latest_precise_graph_cache
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(repository_id);
-        self.cache_state
-            .precise_graph_cache
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .retain(|key, _| key.repository_id != repository_id);
-    }
-
     fn resolve_generator_candidate(
         workspace_root: &Path,
         candidate: &str,
@@ -1557,7 +1541,7 @@ impl FriggMcpServer {
         if any_success {
             self.refresh_projections_for_generated_scip(&workspace);
             self.invalidate_repository_navigation_caches(&workspace.repository_id);
-            self.invalidate_repository_precise_graph_caches(&workspace.repository_id);
+            drop(self.take_cached_precise_graph(&workspace.repository_id));
         }
 
         Ok(WorkspacePreciseGenerationRunSummary {
@@ -1750,7 +1734,7 @@ impl FriggMcpServer {
                     server.refresh_projections_for_generated_scip(&workspace);
                 }
                 server.invalidate_repository_navigation_caches(&workspace.repository_id);
-                server.invalidate_repository_precise_graph_caches(&workspace.repository_id);
+                drop(server.take_cached_precise_graph(&workspace.repository_id));
                 server.maybe_spawn_workspace_runtime_prewarm(&workspace);
                 let detail = Some(format!(
                     "generators={} succeeded={} failed={}",

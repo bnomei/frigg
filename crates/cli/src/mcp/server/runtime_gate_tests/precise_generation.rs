@@ -2122,11 +2122,8 @@ exit 1
             .expect("precise graph prewarm should seed cache before sync generation");
         assert!(
             server
-                .cache_state
-                .latest_precise_graph_cache
-                .read()
-                .expect("latest precise graph cache should not be poisoned")
-                .contains_key(&workspace.repository_id),
+                .cached_precise_graph(&workspace.repository_id, &workspace.root)
+                .is_some(),
             "precise graph cache should be seeded before sync generation"
         );
         let navigation_before = server
@@ -2163,11 +2160,8 @@ exit 1
 
         assert!(
             server
-                .cache_state
-                .latest_precise_graph_cache
-                .read()
-                .expect("latest precise graph cache should not be poisoned")
-                .contains_key(&workspace.repository_id),
+                .cached_precise_graph(&workspace.repository_id, &workspace.root)
+                .is_some(),
             "total generator failure must not evict the precise graph cache"
         );
         let navigation_after = server

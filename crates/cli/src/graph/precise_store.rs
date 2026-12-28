@@ -108,6 +108,21 @@ pub(super) fn symbol_tail(symbol: &str) -> &str {
 }
 
 impl PreciseRepository {
+    pub(super) fn heap_bytes(&self) -> usize {
+        [&self.paths, &self.symbols, &self.labels]
+            .map(StringTable::heap_bytes)
+            .iter()
+            .sum::<usize>()
+            + size_of_val(self.symbol_labels.as_slice())
+            + size_of_val(self.occurrences.as_slice())
+            + size_of_val(self.occurrences_by_path.ends())
+            + size_of_val(self.symbol_index.as_slice())
+            + size_of_val(self.symbol_index_by_symbol.ends())
+            + size_of_val(self.relationships.as_slice())
+            + size_of_val(self.relationships_by_target.as_slice())
+            + size_of_val(self.symbols_by_name.as_slice())
+    }
+
     /// Rebuilds the indexes from the sorted arrays.
     pub(super) fn rebuild_indexes(&mut self) {
         let mut ends = vec![0u32; self.symbols.len()];

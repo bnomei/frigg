@@ -60,7 +60,7 @@ fn lock_reporting_wait<T>(mutex: &Mutex<T>) -> (MutexGuard<'_, T>, bool) {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -612,7 +612,7 @@ impl FriggMcpServer {
             .remove(repository_id)
     }
 
-    fn symbol_corpus_builds(&self, repository_id: &str) -> Arc<SymbolCorpusBuilds> {
+    pub(super) fn symbol_corpus_builds(&self, repository_id: &str) -> Arc<SymbolCorpusBuilds> {
         let mut builds = lock(&self.cache_state.symbol_corpus_builds);
         if let Some(existing) = builds.get(repository_id) {
             return Arc::clone(existing);
@@ -851,6 +851,7 @@ impl FriggMcpServer {
             },
             Arc::unwrap_or_clone,
         );
+        self.retry_failed_precise_artifacts(&repository_id);
         let reported = lock(&builds.reported).clone();
         corpus.root_signature = manifest.root_signature;
         corpus.diagnostics = manifest.diagnostics;
@@ -893,29 +894,6 @@ impl FriggMcpServer {
             return Ok(None);
         }
         check(&Storage::new(db_path)).map_err(Self::map_frigg_error)
-    }
-
-    pub(super) fn current_root_signature_for_repository(
-        &self,
-        root: &Path,
-        repository_id: &str,
-    ) -> Result<String, ErrorData> {
-        let snapshot = Self::with_manifest_storage(root, |storage| {
-            recheck_latest_manifest_snapshot(
-                storage,
-                repository_id,
-                root,
-                &self.runtime_state.validated_manifest_candidate_cache,
-            )
-        })?;
-        if let Some(snapshot) = snapshot {
-            return Ok(Self::symbol_corpus_root_signature(&snapshot.digests));
-        }
-
-        ManifestBuilder::default()
-            .build_metadata_with_diagnostics(root)
-            .map(|output| Self::symbol_corpus_root_signature(&output.entries))
-            .map_err(Self::map_frigg_error)
     }
 
     fn symbol_corpus_root_signature(file_digests: &[FileMetadataDigest]) -> String {

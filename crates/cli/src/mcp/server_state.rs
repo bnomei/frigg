@@ -1,4 +1,4 @@
-//! Shared execution-state types for the MCP server: symbol corpora, precise graph cache keys,
+//! Shared execution-state types for the MCP server: symbol corpora, cached SCIP data,
 //! navigation target resolution envelopes, and per-tool execution result bundles.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -754,21 +754,14 @@ pub(crate) struct FindReferencesResourceBudgets {
     pub source_max_elapsed_ms: u64,
 }
 
-/// Cache key for one ingested precise symbol graph.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct PreciseGraphCacheKey {
-    pub repository_id: String,
-    pub scip_signature: String,
-    pub corpus_signature: String,
-}
-
-/// Cached precise graph with ingest stats and artifact discovery metadata.
+/// SCIP data of one repository and what it was loaded from.
 #[derive(Debug, Clone)]
 pub(crate) struct CachedPreciseGraph {
     pub graph: Arc<SymbolGraph>,
     pub ingest_stats: PreciseIngestStats,
-    pub corpus_signature: String,
     pub discovery: ScipArtifactDiscovery,
+    /// Size and modification time of the precise config, which can exclude SCIP files.
+    pub config_digest: Option<(u64, Option<u64>)>,
     pub coverage_mode: PreciseCoverageMode,
 }
 
@@ -800,20 +793,11 @@ pub(crate) struct ScipArtifactDigest {
     pub mtime_ns: Option<u64>,
 }
 
-/// Discovered SCIP artifact and candidate-directory digests for precise ingest.
+/// SCIP files found for precise ingest, and the directories that were searched.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ScipArtifactDiscovery {
     pub candidate_directories: Vec<String>,
-    pub candidate_directory_digests: Vec<ScipCandidateDirectoryDigest>,
     pub artifact_digests: Vec<ScipArtifactDigest>,
-}
-
-/// Stable existence and freshness digest for a directory probed during SCIP discovery.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct ScipCandidateDirectoryDigest {
-    pub path: PathBuf,
-    pub exists: bool,
-    pub mtime_ns: Option<u64>,
 }
 
 /// On-disk encoding supported for SCIP precise-artifact ingest.

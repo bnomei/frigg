@@ -1,40 +1,12 @@
 //! Precise graph discovery, ingest, and process-wide cache reuse.
 //!
-//! Parsed precise graphs are reused across requests while their originating SCIP discovery
-//! signatures remain current, and the process-wide caches are capped so optional precise support
-//! does not grow without bound on long-lived servers.
+//! SCIP data depends on the SCIP files and the precise config only, so it stays cached while source
+//! files change. Concurrent requests share one load, and the cache has a byte budget.
 
+use super::symbol_index::lock;
 use super::*;
 
-const PRECISE_GRAPH_CACHE_MAX_ENTRIES: usize = 16;
-const LATEST_PRECISE_GRAPH_CACHE_MAX_ENTRIES: usize = 32;
-
 impl FriggMcpServer {
-    fn trim_precise_graph_cache(
-        &self,
-        cache: &mut BTreeMap<PreciseGraphCacheKey, Arc<CachedPreciseGraph>>,
-    ) {
-        while cache.len() > PRECISE_GRAPH_CACHE_MAX_ENTRIES {
-            let _ = cache.pop_first();
-        }
-    }
-
-    fn cache_latest_precise_graph(
-        &self,
-        repository_id: String,
-        cached_graph: Arc<CachedPreciseGraph>,
-    ) {
-        let mut cache = self
-            .cache_state
-            .latest_precise_graph_cache
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        cache.insert(repository_id, cached_graph);
-        while cache.len() > LATEST_PRECISE_GRAPH_CACHE_MAX_ENTRIES {
-            let _ = cache.pop_first();
-        }
-    }
-
     pub(in crate::mcp::server) fn scip_candidate_directories(root: &Path) -> [PathBuf; 1] {
         [root.join(".frigg/scip")]
     }
@@ -76,20 +48,9 @@ impl FriggMcpServer {
     ) -> ScipArtifactDiscovery {
         let mut artifacts = Vec::new();
         let mut candidate_directories = Vec::new();
-        let mut candidate_directory_digests = Vec::new();
         let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         for directory in Self::scip_candidate_directories(root) {
             candidate_directories.push(directory.display().to_string());
-            let directory_metadata = fs::metadata(&directory).ok();
-            let directory_mtime_ns = directory_metadata
-                .as_ref()
-                .and_then(|metadata| metadata.modified().ok())
-                .and_then(Self::system_time_to_unix_nanos);
-            candidate_directory_digests.push(ScipCandidateDirectoryDigest {
-                path: directory.clone(),
-                exists: directory_metadata.is_some(),
-                mtime_ns: directory_mtime_ns,
-            });
             let read_dir = match fs::read_dir(&directory) {
                 Ok(read_dir) => read_dir,
                 Err(_) => continue,
@@ -136,7 +97,6 @@ impl FriggMcpServer {
         artifacts.dedup_by(|left, right| left.path == right.path);
         ScipArtifactDiscovery {
             candidate_directories,
-            candidate_directory_digests,
             artifact_digests: artifacts,
         }
     }
@@ -429,89 +389,31 @@ impl FriggMcpServer {
         Ok(stats)
     }
 
-    fn try_reuse_cached_precise_graph(
-        &self,
-        corpus: &RepositorySymbolCorpus,
-    ) -> Option<CachedPreciseGraph> {
-        let cached = self
-            .cache_state
-            .latest_precise_graph_cache
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&corpus.repository_id)
-            .cloned()?;
-        if cached.corpus_signature != corpus.root_signature {
-            return None;
-        }
-        if !Self::cached_scip_discovery_is_current(&corpus.root, &cached.discovery) {
-            return None;
-        }
-        Some((*cached).clone())
+    fn precise_config_digest(root: &Path) -> Option<(u64, Option<u64>)> {
+        let metadata = fs::metadata(root.join(PRECISE_WORKSPACE_CONFIG_FILE)).ok()?;
+        let modified = metadata.modified().ok();
+        Some((
+            metadata.len(),
+            modified.and_then(Self::system_time_to_unix_nanos),
+        ))
     }
 
-    pub(in crate::mcp::server) fn try_reuse_latest_precise_graph_for_repository(
+    /// Returns the cached SCIP data if the SCIP files and the precise config are still the same.
+    pub(in crate::mcp::server) fn cached_precise_graph(
         &self,
         repository_id: &str,
         root: &Path,
-    ) -> Result<Option<CachedPreciseGraph>, ErrorData> {
-        let current_root_signature =
-            self.current_root_signature_for_repository(root, repository_id)?;
+    ) -> Option<Arc<CachedPreciseGraph>> {
         let cached = self
             .cache_state
-            .latest_precise_graph_cache
-            .read()
+            .precise_graph_cache
+            .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(repository_id)
-            .cloned();
-        let Some(cached) = cached else {
-            return Ok(None);
-        };
-        if cached.corpus_signature != current_root_signature {
-            return Ok(None);
-        }
-        if !Self::cached_scip_discovery_is_current(root, &cached.discovery) {
-            return Ok(None);
-        }
-        Ok(Some((*cached).clone()))
-    }
-
-    fn cached_scip_discovery_is_current(root: &Path, discovery: &ScipArtifactDiscovery) -> bool {
-        let expected_directories = Self::scip_candidate_directories(root);
-        if discovery.candidate_directory_digests.len() != expected_directories.len() {
-            return false;
-        }
-
-        for (expected_path, cached_digest) in expected_directories
-            .iter()
-            .zip(discovery.candidate_directory_digests.iter())
-        {
-            if cached_digest.path != *expected_path {
-                return false;
-            }
-            let metadata = fs::metadata(expected_path).ok();
-            let exists = metadata.is_some();
-            let mtime_ns = metadata
-                .as_ref()
-                .and_then(|value| value.modified().ok())
-                .and_then(Self::system_time_to_unix_nanos);
-            if cached_digest.exists != exists || cached_digest.mtime_ns != mtime_ns {
-                return false;
-            }
-        }
-
-        discovery.artifact_digests.iter().all(|artifact| {
-            let metadata = match fs::metadata(&artifact.path) {
-                Ok(metadata) => metadata,
-                Err(_) => return false,
-            };
-            metadata.is_file()
-                && metadata.len() == artifact.size_bytes
-                && metadata
-                    .modified()
-                    .ok()
-                    .and_then(Self::system_time_to_unix_nanos)
-                    == artifact.mtime_ns
-        })
+            .get(repository_id)?;
+        let is_current = Self::collect_scip_artifact_digests(root).artifact_digests
+            == cached.discovery.artifact_digests
+            && Self::precise_config_digest(root) == cached.config_digest;
+        is_current.then_some(cached)
     }
 
     pub(in crate::mcp::server) fn precise_graph_for_corpus(
@@ -519,42 +421,42 @@ impl FriggMcpServer {
         corpus: &RepositorySymbolCorpus,
         budgets: FindReferencesResourceBudgets,
     ) -> Result<CachedPreciseGraph, ErrorData> {
-        if let Some(cached) = self.try_reuse_cached_precise_graph(corpus) {
-            return Ok(cached);
+        self.precise_graph_for_repository_root(&corpus.repository_id, &corpus.root, budgets)
+    }
+
+    /// Returns the SCIP data of a repository, loading it at most once for all waiting requests.
+    ///
+    /// Decoding a large SCIP file takes about a second and several times the memory of the result.
+    pub(in crate::mcp::server) fn precise_graph_for_repository_root(
+        &self,
+        repository_id: &str,
+        root: &Path,
+        budgets: FindReferencesResourceBudgets,
+    ) -> Result<CachedPreciseGraph, ErrorData> {
+        if let Some(cached) = self.cached_precise_graph(repository_id, root) {
+            return Ok((*cached).clone());
         }
-
-        let discovery = Self::collect_scip_artifact_digests(&corpus.root);
-        let scip_signature = Self::scip_signature(&discovery.artifact_digests);
-        let cache_key = PreciseGraphCacheKey {
-            repository_id: corpus.repository_id.clone(),
-            scip_signature: scip_signature.clone(),
-            corpus_signature: corpus.root_signature.clone(),
-        };
-
-        if let Some(cached) = self
-            .cache_state
-            .precise_graph_cache
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&cache_key)
-            .cloned()
-        {
-            self.cache_latest_precise_graph(corpus.repository_id.clone(), cached.clone());
+        let builds = self.symbol_corpus_builds(repository_id);
+        let _one_load = lock(&builds.precise_graph_load);
+        if let Some(cached) = self.cached_precise_graph(repository_id, root) {
             return Ok((*cached).clone());
         }
 
+        drop(self.take_cached_precise_graph(repository_id));
+        let config_digest = Self::precise_config_digest(root);
+        let discovery = Self::collect_scip_artifact_digests(root);
         let mut graph = SymbolGraph::default();
         let ingest_stats = Self::ingest_precise_artifacts_for_repository(
             &mut graph,
-            &corpus.root,
-            &corpus.repository_id,
+            root,
+            repository_id,
             &discovery,
             budgets,
         )?;
         let coverage_mode = Self::precise_coverage_mode(&ingest_stats);
         if coverage_mode == PreciseCoverageMode::Partial {
             warn!(
-                repository_id = corpus.repository_id,
+                repository_id,
                 artifacts_ingested = ingest_stats.artifacts_ingested,
                 artifacts_failed = ingest_stats.artifacts_failed,
                 "retaining partial precise graph because some SCIP artifacts ingested successfully"
@@ -562,121 +464,52 @@ impl FriggMcpServer {
         }
         if coverage_mode == PreciseCoverageMode::None && ingest_stats.artifacts_failed > 0 {
             warn!(
-                repository_id = corpus.repository_id,
+                repository_id,
                 artifacts_ingested = ingest_stats.artifacts_ingested,
                 artifacts_failed = ingest_stats.artifacts_failed,
                 "precise graph has no usable artifact data after SCIP ingest failures"
             );
         }
-        let cached_graph = CachedPreciseGraph {
+        let bytes = graph.estimated_heap_bytes();
+        let cached = CachedPreciseGraph {
             graph: Arc::new(graph),
             ingest_stats,
-            corpus_signature: corpus.root_signature.clone(),
-            discovery: discovery.clone(),
-            coverage_mode,
-        };
-
-        let mut cache = self
-            .cache_state
-            .precise_graph_cache
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        cache.retain(|key, _| {
-            key.repository_id != corpus.repository_id
-                || (key.scip_signature == scip_signature
-                    && key.corpus_signature == corpus.root_signature)
-        });
-        let cached_graph = Arc::new(cached_graph);
-        cache.insert(cache_key, cached_graph.clone());
-        self.trim_precise_graph_cache(&mut cache);
-        drop(cache);
-        self.cache_latest_precise_graph(corpus.repository_id.clone(), cached_graph.clone());
-
-        Ok((*cached_graph).clone())
-    }
-
-    pub(in crate::mcp::server) fn precise_graph_for_repository_root(
-        &self,
-        repository_id: &str,
-        root: &Path,
-        budgets: FindReferencesResourceBudgets,
-    ) -> Result<CachedPreciseGraph, ErrorData> {
-        let discovery = Self::collect_scip_artifact_digests(root);
-        self.precise_graph_for_repository_root_with_discovery(
-            repository_id,
-            root,
-            &discovery,
-            budgets,
-        )
-    }
-
-    pub(in crate::mcp::server) fn precise_graph_for_repository_root_with_discovery(
-        &self,
-        repository_id: &str,
-        root: &Path,
-        discovery: &ScipArtifactDiscovery,
-        budgets: FindReferencesResourceBudgets,
-    ) -> Result<CachedPreciseGraph, ErrorData> {
-        if let Some(cached) =
-            self.try_reuse_latest_precise_graph_for_repository(repository_id, root)?
-        {
-            return Ok(cached);
-        }
-
-        let current_root_signature =
-            self.current_root_signature_for_repository(root, repository_id)?;
-        let scip_signature = Self::scip_signature(&discovery.artifact_digests);
-        let cache_key = PreciseGraphCacheKey {
-            repository_id: repository_id.to_owned(),
-            scip_signature: scip_signature.clone(),
-            corpus_signature: current_root_signature.clone(),
-        };
-
-        if let Some(cached) = self
-            .cache_state
-            .precise_graph_cache
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&cache_key)
-            .cloned()
-        {
-            self.cache_latest_precise_graph(repository_id.to_owned(), cached.clone());
-            return Ok((*cached).clone());
-        }
-
-        let mut graph = SymbolGraph::default();
-        let ingest_stats = Self::ingest_precise_artifacts_for_repository(
-            &mut graph,
-            root,
-            repository_id,
             discovery,
-            budgets,
-        )?;
-        let coverage_mode = Self::precise_coverage_mode(&ingest_stats);
-        let cached_graph = CachedPreciseGraph {
-            graph: Arc::new(graph),
-            ingest_stats,
-            corpus_signature: current_root_signature,
-            discovery: discovery.clone(),
+            config_digest,
             coverage_mode,
         };
+        self.cache_state
+            .precise_graph_cache
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(repository_id.to_owned(), Arc::new(cached.clone()), bytes);
+        Ok(cached)
+    }
 
+    pub(in crate::mcp::server) fn take_cached_precise_graph(
+        &self,
+        repository_id: &str,
+    ) -> Option<Arc<CachedPreciseGraph>> {
+        self.cache_state
+            .precise_graph_cache
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(repository_id)
+    }
+
+    /// Lets the next request load SCIP files again that failed, for example because the machine
+    /// was too busy to decode them in time.
+    pub(in crate::mcp::server) fn retry_failed_precise_artifacts(&self, repository_id: &str) {
         let mut cache = self
             .cache_state
             .precise_graph_cache
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        cache.retain(|key, _| {
-            key.repository_id != repository_id
-                || (key.scip_signature == scip_signature
-                    && key.corpus_signature == cached_graph.corpus_signature)
-        });
-        let cached_graph = Arc::new(cached_graph);
-        cache.insert(cache_key, cached_graph.clone());
-        self.trim_precise_graph_cache(&mut cache);
-        drop(cache);
-        self.cache_latest_precise_graph(repository_id.to_owned(), cached_graph.clone());
-
-        Ok((*cached_graph).clone())
+        if cache
+            .get(repository_id)
+            .is_some_and(|cached| cached.ingest_stats.artifacts_failed > 0)
+        {
+            cache.remove(repository_id);
+        }
     }
 }

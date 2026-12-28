@@ -44,13 +44,8 @@ fn precise_graph_prewarm_populates_latest_precise_cache() {
     let _ = server.prewarm_precise_graph_for_workspace(&workspace);
 
     let cached = server
-        .cache_state
-        .latest_precise_graph_cache
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&workspace.repository_id)
-        .cloned()
-        .expect("precise prewarm should populate the latest precise graph cache");
+        .cached_precise_graph(&workspace.repository_id, &workspace.root)
+        .expect("precise prewarm should populate the precise graph cache");
     assert_eq!(cached.ingest_stats.artifacts_ingested, 1);
     assert_eq!(cached.ingest_stats.artifacts_failed, 0);
     assert_eq!(
@@ -124,6 +119,122 @@ async fn hybrid_search_finds_symbols_of_its_results_without_a_corpus() {
             .take_cached_symbol_corpus(&workspace.repository_id)
             .is_none(),
         "a search must not wait for the symbols of the whole repository"
+    );
+
+    let _ = fs::remove_dir_all(workspace_root);
+}
+
+#[test]
+fn scip_data_is_loaded_once_and_kept_until_the_set_of_scip_files_changes() {
+    let workspace_root = temp_workspace_root("scip-data-kept");
+    let source = workspace_root.join("src/lib.rs");
+    fs::create_dir_all(workspace_root.join("src")).expect("failed to create source directory");
+    fs::write(
+        &source,
+        "pub struct User;\n\npub fn current_user() -> User { User }\n",
+    )
+    .expect("failed to write source fixture");
+    write_scip_protobuf_fixture(&workspace_root, "one.scip");
+
+    let config = FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
+        .expect("workspace root must produce valid config");
+    let server = FriggMcpServer::new_with_runtime_options(config, false);
+    let workspace = server
+        .known_workspaces()
+        .into_iter()
+        .next()
+        .expect("server should register workspace");
+    server
+        .adopt_workspace(&workspace, true)
+        .expect("server should adopt known workspace");
+    let load = || {
+        let corpus = server
+            .collect_repository_symbol_corpora(Some(&workspace.repository_id))
+            .expect("symbol corpus should build")
+            .remove(0);
+        server
+            .precise_graph_for_corpus(&corpus, server.find_references_resource_budgets())
+            .expect("SCIP data should load")
+    };
+
+    let first = load();
+    assert_eq!(first.graph.precise_counts().occurrences, 2);
+    let corpus = server
+        .collect_repository_symbol_corpora(Some(&workspace.repository_id))
+        .expect("symbol corpus should build")
+        .remove(0);
+    for _ in 0..20 {
+        drop(server.take_cached_precise_graph(&workspace.repository_id));
+        let start = std::sync::Barrier::new(8);
+        let graphs = std::thread::scope(|scope| {
+            let requests = std::array::from_fn::<_, 8, _>(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    server
+                        .precise_graph_for_corpus(
+                            &corpus,
+                            server.find_references_resource_budgets(),
+                        )
+                        .expect("SCIP data should load")
+                        .graph
+                })
+            });
+            requests.map(|request| request.join().expect("request should not panic"))
+        });
+        assert!(
+            graphs.iter().all(|graph| Arc::ptr_eq(graph, &graphs[0])),
+            "concurrent requests must share one load"
+        );
+    }
+    let first = load();
+
+    let edit_source = |content: &str| {
+        fs::write(&source, content).expect("failed to edit source fixture");
+        let report = server.repository_cache_invalidation_callback();
+        let paths = ["src/lib.rs".to_owned()];
+        for change in [
+            RepositoryCacheInvalidation::FilesChanged,
+            RepositoryCacheInvalidation::IndexChanged,
+        ] {
+            report(&workspace.repository_id, change(&paths));
+        }
+    };
+    edit_source("pub struct User;\n");
+    assert!(
+        Arc::ptr_eq(&load().graph, &first.graph),
+        "a source edit must not cost a load"
+    );
+    server.invalidate_workspace_index_runtime_caches(&workspace, true);
+    assert!(
+        Arc::ptr_eq(&load().graph, &first.graph),
+        "an attach must not cost a load"
+    );
+
+    write_scip_protobuf_fixture(&workspace_root, "two.scip");
+    assert_eq!(load().ingest_stats.artifacts_ingested, 2, "file added");
+    let exclude = |patterns: &str| {
+        fs::write(
+            workspace_root.join(".frigg/precise.json"),
+            format!(r#"{{"precise": {{"ingest_excludes": [{patterns}]}}}}"#),
+        )
+        .expect("failed to write precise config");
+    };
+    exclude(r#"".frigg/scip/two.scip""#);
+    assert_eq!(load().ingest_stats.artifacts_ingested, 1, "file excluded");
+    exclude("");
+    assert_eq!(load().ingest_stats.artifacts_ingested, 2, "file back");
+    fs::remove_file(workspace_root.join(".frigg/scip/one.scip")).expect("failed to remove SCIP");
+    assert_eq!(load().ingest_stats.artifacts_ingested, 1, "file removed");
+
+    fs::write(workspace_root.join(".frigg/scip/two.scip"), [0xff; 64])
+        .expect("failed to break SCIP fixture");
+    let broken = load();
+    assert_eq!(broken.ingest_stats.artifacts_failed, 1, "file replaced");
+    assert!(Arc::ptr_eq(&load().graph, &broken.graph));
+    edit_source("pub struct User;\npub struct Group;\n");
+    assert!(
+        !Arc::ptr_eq(&load().graph, &broken.graph),
+        "a failed file gets another try after an edit"
     );
 
     let _ = fs::remove_dir_all(workspace_root);

@@ -66,7 +66,6 @@ impl FriggMcpServer {
             server.invalidate_repository_response_freshness_cache(repository_id);
             server.invalidate_repository_precise_generator_probe_cache(repository_id);
             server.scip_invalidate_repository_precise_generation_cache(repository_id);
-            server.invalidate_repository_precise_graph_caches(repository_id);
             server.invalidate_repository_navigation_caches(repository_id);
             match dirty_paths {
                 None => {
@@ -433,7 +432,6 @@ impl FriggMcpServer {
         if invalidate_precise_generation {
             self.scip_invalidate_repository_precise_generation_cache(&workspace.repository_id);
         }
-        self.invalidate_repository_precise_graph_caches(&workspace.repository_id);
         self.invalidate_repository_navigation_caches(&workspace.repository_id);
     }
 

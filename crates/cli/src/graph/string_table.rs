@@ -33,6 +33,10 @@ impl StringTable {
         self.spans.len()
     }
 
+    pub(super) fn heap_bytes(&self) -> usize {
+        self.text.capacity() + self.spans.capacity() * size_of::<(u32, u32)>()
+    }
+
     pub(super) fn get(&self, id: u32) -> &str {
         let (start, end) = self.spans[id as usize];
         &self.text[start as usize..end as usize]
@@ -80,9 +84,7 @@ impl Interner {
     }
 
     pub(super) fn heap_bytes(&self) -> usize {
-        self.table.text.capacity()
-            + self.table.spans.capacity() * size_of::<(u32, u32)>()
-            + self.slots.capacity() * size_of::<Slot>()
+        self.table.heap_bytes() + self.slots.capacity() * size_of::<Slot>()
     }
 
     pub(super) fn get(&self, id: u32) -> &str {

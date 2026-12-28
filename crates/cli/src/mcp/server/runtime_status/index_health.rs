@@ -202,20 +202,9 @@ impl FriggMcpServer {
             };
         }
 
-        if let Ok(Some(cached)) = self.try_reuse_latest_precise_graph_for_repository(
+        match self.precise_graph_for_repository_root(
             &workspace.repository_id,
             &workspace.root,
-        ) {
-            return Self::precise_ingest_summary_from_stats(
-                &cached.ingest_stats,
-                cached.coverage_mode,
-            );
-        }
-
-        match self.precise_graph_for_repository_root_with_discovery(
-            &workspace.repository_id,
-            &workspace.root,
-            discovery,
             self.find_references_resource_budgets(),
         ) {
             Ok(cached) => {
