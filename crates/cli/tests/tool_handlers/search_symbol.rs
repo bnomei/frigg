@@ -585,7 +585,7 @@ async fn search_symbol_returns_additional_language_symbols_from_runtime_corpus()
     .expect("failed to seed temporary nim fixture");
     fs::write(
         src_root.join("main.roc"),
-        concat!("UserId := U64\n", "rocGreet = \\name -> name\n",),
+        concat!("UserId := U64\n", "rocGreet = |name| name\n",),
     )
     .expect("failed to seed temporary roc fixture");
     let server = server_for_workspace_root(&workspace_root).await;

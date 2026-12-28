@@ -9,14 +9,24 @@ const NEWLINE: u16 = 0;
 const END_NEWLINE: u16 = 1;
 const INDENT: u16 = 2;
 const DEDENT: u16 = 3;
+const EXCEPT: u16 = 8;
+const ELSE_IF_START: u16 = 9;
+const RECORD_FUNCTION_PARAM_COMMA: u16 = 10;
+const TIGHT_BINARY_MINUS: u16 = 11;
 
-/// The indentation of the blocks around this place, innermost last. The first one is always 0.
 struct Scanner {
+    /// The indentation of the blocks around this place, innermost last. The first one is always 0.
     indents: Vec<u16>,
+    /// The commas that the scanner last read about, by position, and whether each one separates
+    /// parameters. This is no state of the scanner, because it depends only on the file.
+    commas: Vec<(usize, bool)>,
 }
 
 pub(crate) fn create() -> Box<dyn ExternalScanner> {
-    Box::new(Scanner { indents: vec![0] })
+    Box::new(Scanner {
+        indents: vec![0],
+        commas: Vec::new(),
+    })
 }
 
 /// The state starts with two bytes that count the string delimiters. They are always 0, but they
@@ -57,13 +67,122 @@ fn sees(lexer: &Lexer<'_>, byte: u8) -> bool {
     lexer.lookahead() == i32::from(byte)
 }
 
+/// Moves over a word, if it is here and nothing continues it.
+fn word(lexer: &mut Lexer<'_>, word: &[u8]) -> bool {
+    for byte in word {
+        if !sees(lexer, *byte) {
+            return false;
+        }
+        lexer.advance(false);
+    }
+    let next = u8::try_from(lexer.lookahead());
+    !next.is_ok_and(|next| next.is_ascii_alphanumeric() || next == b'_')
+}
+
+/// `else if`, which can have line breaks between the words.
+fn else_if(lexer: &mut Lexer<'_>) -> bool {
+    if !word(lexer, b"else") {
+        return false;
+    }
+    let mut is_separated = false;
+    while matches!(
+        u8::try_from(lexer.lookahead()),
+        Ok(b' ' | b'\t' | b'\r' | b'\n')
+    ) {
+        is_separated = true;
+        lexer.advance(true);
+    }
+    if !is_separated || !word(lexer, b"if") {
+        return false;
+    }
+    lexer.mark_end();
+    true
+}
+
 impl Scanner {
+    /// Whether a comma separates the parameters of a function and not the fields of a record. An
+    /// arrow follows those parameters, and a colon the name of the next field.
+    fn separates_parameters(&mut self, lexer: &mut Lexer<'_>) -> bool {
+        let comma = lexer.position();
+        lexer.advance(false);
+        lexer.mark_end();
+        let known = self.commas.binary_search_by_key(&comma, |known| known.0);
+        let known = known.unwrap_or_else(|_| {
+            self.read_about(comma, lexer);
+            0
+        });
+        // Upstream reads on as if blank space came before the token, so the token has no length.
+        lexer.advance(true);
+        self.commas[known].1
+    }
+
+    /// Reads on until it is known what a comma separates, up to the end of the file. That says it
+    /// for the commas on the way as well. Upstream reads the same text again for each of them.
+    fn read_about(&mut self, comma: usize, lexer: &mut Lexer<'_>) {
+        self.commas.clear();
+        self.commas.push((comma, false));
+        // The commas inside each open bracket that nothing has decided yet.
+        let mut undecided = vec![vec![0]];
+        let mut is_comment = false;
+        // Its own comma is the first one, so the end of a bracket that was open before says enough.
+        while undecided.first().is_some_and(|first| !first.is_empty())
+            && let Some(here) = undecided.last_mut()
+            && !lexer.eof()
+        {
+            let next = u8::try_from(lexer.lookahead()).unwrap_or(b'x');
+            match next {
+                _ if is_comment => is_comment = !matches!(next, 0 | b'\n'),
+                b'#' => is_comment = true,
+                b',' => {
+                    here.push(self.commas.len());
+                    self.commas.push((lexer.position(), false));
+                }
+                b':' => here.clear(),
+                b'(' | b'[' | b'{' => undecided.push(Vec::new()),
+                b')' | b']' | b'}' => drop(undecided.pop()),
+                b'-' | b'=' => {
+                    lexer.advance(true);
+                    if sees(lexer, b'>') {
+                        for comma in here.drain(..) {
+                            self.commas[comma].1 = true;
+                        }
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            lexer.advance(true);
+        }
+    }
+
     fn token(&mut self, lexer: &mut Lexer<'_>, valid_symbols: &[bool]) -> Option<u16> {
         let valid = |token: u16| valid_symbols[usize::from(token)];
-        // C also asks for an `except` token past the end of `valid_symbols`. No state of the grammar
-        // makes that matter.
-        let comments = valid(INDENT) || valid(DEDENT) || valid(NEWLINE);
+        let comments = valid(INDENT) || valid(DEDENT) || valid(NEWLINE) || valid(EXCEPT);
         lexer.mark_end();
+
+        if valid(ELSE_IF_START) && sees(lexer, b'e') {
+            return else_if(lexer).then_some(ELSE_IF_START);
+        }
+        if valid(RECORD_FUNCTION_PARAM_COMMA) && sees(lexer, b',') {
+            return self
+                .separates_parameters(lexer)
+                .then_some(RECORD_FUNCTION_PARAM_COMMA);
+        }
+        // `value-1` is a subtraction, although `-1` is a number elsewhere. `INDENT` is valid here
+        // only during error recovery.
+        if valid(TIGHT_BINARY_MINUS) && !valid(INDENT) && sees(lexer, b'-') {
+            lexer.advance(false);
+            let is_digit = u8::try_from(lexer.lookahead()).is_ok_and(|next| next.is_ascii_digit());
+            if is_digit {
+                lexer.mark_end();
+            }
+            return is_digit.then_some(TIGHT_BINARY_MINUS);
+        }
+        let has_word =
+            valid(TIGHT_BINARY_MINUS) || valid(ELSE_IF_START) || valid(RECORD_FUNCTION_PARAM_COMMA);
+        if has_word && !comments && !valid(END_NEWLINE) {
+            return None;
+        }
 
         let mut line_ended = false;
         let mut indent = 0u32;

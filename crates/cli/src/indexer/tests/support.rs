@@ -529,7 +529,7 @@ pub(super) fn roc_symbols_fixture() -> &'static str {
         "UserId := U64\n",
         "id : U64\n",
         "id = 1\n",
-        "greet = \\name -> name\n",
+        "greet = |name| name\n",
     )
 }
 

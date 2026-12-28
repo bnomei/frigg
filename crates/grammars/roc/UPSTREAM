@@ -1,6 +1,6 @@
 repository: https://github.com/faldor20/tree-sitter-roc
-commit: 036c641bb0e1f7445887825f27bb61b85dcc353d
+commit: dbff3e8d78c7c2defd727188466fc91d4ee61ca8
 parser: src/parser.c src
 scanner: src/scanner.c
-scanner-commit: 036c641bb0e1f7445887825f27bb61b85dcc353d
+scanner-commit: dbff3e8d78c7c2defd727188466fc91d4ee61ca8
 copy: LICENSE LICENSE

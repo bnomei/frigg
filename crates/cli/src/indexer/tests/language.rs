@@ -524,12 +524,44 @@ fn symbols_roc_extracts_definition_metadata() -> FriggResult<()> {
         "expected Roc nominal type symbol"
     );
     assert!(
-        find_symbol(&symbols, SymbolKind::Const, "id", 2).is_some(),
+        find_symbol(&symbols, SymbolKind::Const, "id", 3).is_some(),
         "expected Roc value symbol"
     );
     assert!(
         find_symbol(&symbols, SymbolKind::Function, "greet", 4).is_some(),
         "expected Roc function value symbol"
+    );
+
+    // The platform implements `print!`, and `$m = ` changes a variable that is there already.
+    let methods = concat!(
+        "Console := [].{\n",
+        "    print! : Str => {}\n",
+        "    twice : U64 -> U64\n",
+        "    twice = |n| {\n",
+        "        var $m = n\n",
+        "        $m = $m + n\n",
+        "        $m\n",
+        "    }\n",
+        "    is_eq : _\n",
+        "}\n",
+        "Ok(first) = parse(text)\n",
+        "{ name, size: _ } = first\n",
+    );
+    let symbols = extract_symbols_from_source(SymbolLanguage::Roc, path, methods)?;
+    let symbols = symbols
+        .iter()
+        .map(|symbol| (symbol.kind, symbol.name.as_str(), symbol.line));
+    assert_eq!(
+        symbols.collect::<Vec<_>>(),
+        [
+            (SymbolKind::TypeAlias, "Console", 1),
+            (SymbolKind::Function, "print!", 2),
+            (SymbolKind::Function, "twice", 4),
+            (SymbolKind::Const, "$m", 5),
+            (SymbolKind::Function, "is_eq", 9),
+            (SymbolKind::Const, "first", 11),
+            (SymbolKind::Const, "name", 12),
+        ]
     );
 
     Ok(())

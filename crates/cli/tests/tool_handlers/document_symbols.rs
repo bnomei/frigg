@@ -331,7 +331,7 @@ async fn document_symbols_returns_additional_baseline_language_outlines() {
     .expect("failed to seed temporary lua fixture");
     fs::write(
         src_root.join("main.roc"),
-        concat!("UserId := U64\n", "greet = \\name -> name\n",),
+        concat!("UserId := U64\n", "greet = |name| name\n",),
     )
     .expect("failed to seed temporary roc fixture");
     fs::write(

@@ -263,7 +263,7 @@ fn structural_search_roc_returns_deterministic_captures() -> FriggResult<()> {
 
     assert_eq!(first, second);
     assert_eq!(first.len(), 2);
-    assert_eq!(first[0].span.start_line, 2);
+    assert_eq!(first[0].span.start_line, 3);
     assert_eq!(first[1].span.start_line, 4);
 
     Ok(())

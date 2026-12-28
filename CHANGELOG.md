@@ -36,6 +36,10 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   shortly. A name that the sources do not settle keeps its heuristic answer. An index of Rust code
   in `.frigg/scip/` wins, and the order of `search_hybrid` answers stays as it was.
   `"disabled_generators": ["rust"]` in `.frigg/precise.json` switches it off.
+- Roc files are read in the syntax of Roc 0.1.0. Methods in `.{ … }`, names from patterns, and
+  functions that the platform or the compiler provides are symbols now, functions have the kind
+  `function`, and `$n = …` no longer counts as a declaration. Names of nodes for `search_structural`
+  changed too. Files in the older syntax, with functions like `\x -> x`, can lose symbols.
 - `frigg serve` uses far less memory under searches and edits. Requests share one symbol corpus and
   one PHP and Blade graph per repository, matched lines are copied only for the rows that are
   returned, file-open events stay out of the watch queue, and on Linux with glibc freed memory goes

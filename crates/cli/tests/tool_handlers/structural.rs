@@ -301,7 +301,7 @@ async fn search_structural_returns_additional_baseline_language_matches() {
     .expect("failed to seed temporary lua fixture");
     fs::write(
         src_root.join("main.roc"),
-        concat!("greet = \\name -> name\n", "id = 1\n",),
+        concat!("greet = |name| name\n", "id = 1\n",),
     )
     .expect("failed to seed temporary roc fixture");
     fs::write(
