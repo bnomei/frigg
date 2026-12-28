@@ -1233,9 +1233,12 @@ impl FriggMcpServer {
             return false;
         };
         let range = &occurrence.range;
-        if source.is_lua || crate::graph::is_local_symbol(&precise_target.symbol) {
-            // Names of local variables are short and part of many words, so only the text right
-            // behind the occurrence tells. In Lua the end of a text would look like a call.
+        if source.is_lua
+            || crate::graph::is_local_symbol(&precise_target.symbol)
+            || is_symbol_of_own_index(&precise_target.symbol)
+        {
+            // Names of variables are short and part of many words, so only the text right behind
+            // the occurrence tells. In Lua the end of a text would look like a call.
             return source.calls(range);
         }
         let name = Self::precise_target_call_name(precise_target);

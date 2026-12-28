@@ -3032,7 +3032,8 @@ fn python_calls_without_a_type_count_as_guesses_for_the_only_symbol_with_the_nam
             "class Cache:\n    def fetch_mask(self):\n        return 1\n\n\
              class Fast(Cache):\n    def close(self):\n        pass\n\n\
              class Other:\n    def close(self):\n        pass\n    \
-             def split(self):\n        pass\n",
+             def split(self):\n        pass\n\n\
+             def refresh(mask):\n    pass\n\ndef renew(e):\n    refresh(e)\n",
         ),
         (
             "app.py",
@@ -3111,6 +3112,11 @@ fn python_calls_without_a_type_count_as_guesses_for_the_only_symbol_with_the_nam
             ]
             .map(|(name, precision)| (name.to_owned(), precision.to_owned()))
         );
+
+        // The name of the parameter is part of the name that is called.
+        let calls = ask!(outgoing_calls, OutgoingCallsParams, 18, 5).matches;
+        let names = calls.into_iter().map(|call| call.target_symbol);
+        assert_eq!(names.collect::<Vec<_>>(), ["refresh"]);
 
         // A parameter with this type does not implement it.
         let implementations = ask!(find_implementations, FindImplementationsParams, 1, 7).matches;
