@@ -5,6 +5,7 @@
 //! to be resolved again only when an answer that it used is another one now.
 
 use frigg_scip::{Key, Mixer, Symbols};
+use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
 use crate::ast::{Item, ItemData, Name, Visibility};
@@ -503,31 +504,22 @@ pub(crate) fn key_of_file(path: &str) -> u64 {
 /// has no answer.
 pub(crate) fn answers(project: &Project, ids: &Ids) -> FxHashMap<u64, u64> {
     let prints = Prints { project, ids };
-    let mut answers = FxHashMap::default();
     let key = |question| ids.key(question, |name| project.names.text(name));
 
     let mut derived = FxHashMap::<DefId, Vec<u64>>::default();
     for (def, implemented) in project.derived() {
         derived.entry(def).or_default().push(ids.def(implemented));
     }
-    for number in 0..project.defs.len() as u32 {
-        let id = DefId(number);
-        if project.is_std(id) {
-            continue;
-        }
-        let derived = derived.get_mut(&id).map_or(&[] as &[u64], |derived| {
-            derived.sort_unstable();
-            derived
-        });
-        answers.insert(key(Question::Def(id)), prints.def(id, derived));
-    }
+    derived
+        .values_mut()
+        .for_each(|derived| derived.sort_unstable());
+    let defs = (0..project.defs.len() as u32).into_par_iter().map(DefId);
+    let defs = defs.filter(|id| !project.is_std(*id)).map(|id| {
+        let derived = derived.get(&id).map_or(&[][..], Vec::as_slice);
+        (key(Question::Def(id)), prints.def(id, derived))
+    });
+    let mut answers = FxHashMap::from_iter(defs.collect::<Vec<_>>());
 
-    // Scopes have no order, so what they say about a name is added up.
-    let mut scopes = FxHashMap::<Name, u64>::default();
-    let mut add = |name: Name, mixer: Mixer| {
-        let sum = scopes.entry(name).or_default();
-        *sum = sum.wrapping_add(mixer.finish());
-    };
     // The modules inside each scope with macros, in the order of the text. Which macros the files of
     // a module can see depends on what comes before it.
     let mut inside = FxHashMap::<ModuleId, Vec<(TextPlace, u64)>>::default();
@@ -550,18 +542,21 @@ pub(crate) fn answers(project: &Project, ids: &Ids) -> FxHashMap<u64, u64> {
             *module = sum;
         }
     }
-    for number in 0..project.modules.len() as u32 {
-        let id = ModuleId(number);
+    let modules = (0..project.modules.len() as u32)
+        .into_par_iter()
+        .map(ModuleId);
+    let modules = modules.map(|id| {
         let module = project.module(id);
+        // What the scope says about names.
+        let mut said = Vec::new();
+        let mut add = |name: Name, mixer: Mixer| said.push((name, mixer.finish()));
         let mut mixer = Mixer::new(0);
         mix_flag(&mut mixer, module.has_foreign_glob);
         mix_flag(&mut mixer, module.has_foreign_trait);
         mix_flag(&mut mixer, module.file.is_some());
-        // Blocks share their question with others.
-        let sum: &mut u64 = answers.entry(key(Question::Module(id))).or_default();
-        *sum = sum.wrapping_add(mixer.finish());
+        let answer = (key(Question::Module(id)), mixer.finish());
         if module.krate == crate::project::STD {
-            continue;
+            return (answer, said);
         }
         let start = |kind: u64| {
             let mut mixer = Mixer::new(kind);
@@ -603,6 +598,18 @@ pub(crate) fn answers(project: &Project, ids: &Ids) -> FxHashMap<u64, u64> {
                 mixer.number(before.checked_sub(1).map_or(0, |last| modules[last].1));
             }
             add(name, mixer);
+        }
+        (answer, said)
+    });
+    // Scopes have no order, so what they say about a name is added up.
+    let mut scopes = FxHashMap::<Name, u64>::default();
+    for ((key, answer), said) in modules.collect::<Vec<_>>() {
+        // Blocks share their question with others.
+        let sum: &mut u64 = answers.entry(key).or_default();
+        *sum = sum.wrapping_add(answer);
+        for (name, print) in said {
+            let sum = scopes.entry(name).or_default();
+            *sum = sum.wrapping_add(print);
         }
     }
     for (name, sum) in scopes {
