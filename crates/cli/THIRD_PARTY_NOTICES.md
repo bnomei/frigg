@@ -50,6 +50,14 @@ from its published documentation, and Frigg reads them to find what Rust code re
   - Copyright (c) The Rust Project Contributors
   - License: MIT OR Apache-2.0
 
+Data in this package:
+
+- `vendor-grammars/tree-sitter-blood/std.sig`, the public declarations of Blood's standard library
+  - Upstream: <https://github.com/anomalyco/blood>, `api-sigs.tar.gz` of the release in the `UPSTREAM` file next to it. Upstream builds it from `std/` at the release commit and does not commit it
+  - Copyright (c) 2026 Anomaly
+  - License: MIT
+  - Update with `vendor-grammars/tree-sitter-blood/update.sh <commit> <release>`
+
 License texts shipped with this crate:
 
 - `LICENSES/Apache-2.0.txt`

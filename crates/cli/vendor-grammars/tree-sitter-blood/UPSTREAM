@@ -1,0 +1,4 @@
+repository: https://github.com/anomalyco/blood
+release: v0.0.25
+commit: 427981f4d5a53da52eaa1f70b75170bd23c2de46
+api-sigs-sha256: 883caa2f849d8f7f03694a097e93ef65e1ef83fe80e18307e02a44de76405721
