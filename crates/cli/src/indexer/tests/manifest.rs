@@ -476,7 +476,6 @@ fn index_materializes_authoritative_retrieval_projection_heads() -> FriggResult<
             )?
             .unwrap_or_else(|| panic!("expected retrieval projection head for family '{family}'"));
         assert_eq!(head.heuristic_version, 1);
-        assert_eq!(head.input_modes, vec!["path".to_owned()]);
     }
     let path_relation_head = storage
         .load_retrieval_projection_head_for_repository_snapshot_family(
@@ -486,7 +485,6 @@ fn index_materializes_authoritative_retrieval_projection_heads() -> FriggResult<
         )?
         .expect("expected path relation head");
     assert_eq!(path_relation_head.heuristic_version, 2);
-    assert_eq!(path_relation_head.input_modes, vec!["path".to_owned()]);
 
     let path_surface_term_head = storage
         .load_retrieval_projection_head_for_repository_snapshot_family(
@@ -496,10 +494,6 @@ fn index_materializes_authoritative_retrieval_projection_heads() -> FriggResult<
         )?
         .expect("expected path surface term head");
     assert_eq!(path_surface_term_head.heuristic_version, 2);
-    assert_eq!(
-        path_surface_term_head.input_modes,
-        vec!["ast".to_owned(), "path".to_owned()]
-    );
 
     let path_anchor_sketch_head = storage
         .load_retrieval_projection_head_for_repository_snapshot_family(
@@ -509,10 +503,6 @@ fn index_materializes_authoritative_retrieval_projection_heads() -> FriggResult<
         )?
         .expect("expected path anchor sketch head");
     assert_eq!(path_anchor_sketch_head.heuristic_version, 2);
-    assert_eq!(
-        path_anchor_sketch_head.input_modes,
-        vec!["ast".to_owned(), "path".to_owned()]
-    );
     assert!(
         !storage
             .load_path_witness_projections_for_repository_snapshot(
@@ -544,7 +534,7 @@ fn index_materializes_authoritative_retrieval_projection_heads() -> FriggResult<
 }
 
 #[test]
-fn index_materializes_retrieval_projection_heads_with_scip_inputs() -> FriggResult<()> {
+fn index_stores_the_relations_of_scip_files() -> FriggResult<()> {
     let db_path = temp_db_path("index-materializes-retrieval-projections-scip");
     let workspace_root = temp_workspace_root("index-materializes-retrieval-projections-scip");
     prepare_workspace(
@@ -584,42 +574,6 @@ fn index_materializes_retrieval_projection_heads_with_scip_inputs() -> FriggResu
     )?;
 
     let storage = Storage::new(&db_path);
-    let path_relation_head = storage
-        .load_retrieval_projection_head_for_repository_snapshot_family(
-            "repo-001",
-            &summary.snapshot_id,
-            "path_relation",
-        )?
-        .expect("expected path relation head");
-    assert_eq!(
-        path_relation_head.input_modes,
-        vec!["path".to_owned(), "scip".to_owned()]
-    );
-
-    let path_surface_term_head = storage
-        .load_retrieval_projection_head_for_repository_snapshot_family(
-            "repo-001",
-            &summary.snapshot_id,
-            "path_surface_term",
-        )?
-        .expect("expected path surface term head");
-    assert_eq!(
-        path_surface_term_head.input_modes,
-        vec!["ast".to_owned(), "path".to_owned()]
-    );
-
-    let path_anchor_sketch_head = storage
-        .load_retrieval_projection_head_for_repository_snapshot_family(
-            "repo-001",
-            &summary.snapshot_id,
-            "path_anchor_sketch",
-        )?
-        .expect("expected path anchor sketch head");
-    assert_eq!(
-        path_anchor_sketch_head.input_modes,
-        vec!["ast".to_owned(), "path".to_owned(), "scip".to_owned()]
-    );
-
     let path_relations = storage
         .load_path_relation_projections_for_repository_snapshot("repo-001", &summary.snapshot_id)?;
     assert!(
@@ -660,25 +614,7 @@ fn changed_only_index_stores_the_same_projections_as_a_fresh_full_index() -> Fri
     )?;
 
     let assert_same_as_fresh_index = |step: &str| -> FriggResult<()> {
-        let fresh_db_path = temp_db_path("index-source-facts-fresh");
-        let index = |db_path: &Path, mode| {
-            index_repository_with_runtime_config(
-                "repo-001",
-                &workspace_root,
-                db_path,
-                mode,
-                &SemanticRuntimeConfig::default(),
-                &SemanticRuntimeCredentials::default(),
-            )
-        };
-        let changed = index(&db_path, IndexMode::ChangedOnly)?;
-        let fresh = index(&fresh_db_path, IndexMode::Full)?;
-        assert_eq!(
-            stored_projection_rows(&db_path, &changed.snapshot_id)?,
-            stored_projection_rows(&fresh_db_path, &fresh.snapshot_id)?,
-            "{step}"
-        );
-        cleanup_db(&fresh_db_path);
+        let changed = assert_changed_run_equals_new_index(&workspace_root, &db_path, step)?;
         // The index computes the ids of symbols only where a relation can name them.
         let relations = Storage::new(&db_path)
             .load_path_relation_projections_for_repository_snapshot(
@@ -709,6 +645,22 @@ fn changed_only_index_stores_the_same_projections_as_a_fresh_full_index() -> Fri
     assert_same_as_fresh_index("edit")?;
     fs::write(&mailer, original_mailer).map_err(FriggError::Io)?;
     assert_same_as_fresh_index("undo")?;
+    let guide = workspace_root.join("app/Invoice.md");
+    fs::write(&guide, "# Invoice\n").map_err(FriggError::Io)?;
+    assert_same_as_fresh_index("add a file without symbols")?;
+    fs::write(&guide, "# Invoices\n").map_err(FriggError::Io)?;
+    assert_same_as_fresh_index("edit a file without symbols")?;
+    let conn = rusqlite::Connection::open(&db_path).expect("open index database");
+    let damaged = conn.execute(
+        "UPDATE row_block SET rows = replace(rows, 'Mailer', 'Nailer')
+         WHERE id IN (SELECT value FROM retrieval_projection_head AS head, json_each(head.blocks))",
+        [],
+    );
+    assert!(damaged.is_ok_and(|blocks| blocks > 0));
+    fs::write(&guide, "# Invoicing\n").map_err(FriggError::Io)?;
+    assert_same_as_fresh_index("edit one file after the rows of others were damaged")?;
+    fs::remove_file(&guide).map_err(FriggError::Io)?;
+    assert_same_as_fresh_index("remove a file without symbols")?;
     fs::write(&mailer, original_mailer.replace("Mailer", "Queue")).map_err(FriggError::Io)?;
     fs::rename(&mailer, &queue).map_err(FriggError::Io)?;
     assert_same_as_fresh_index("rename a class that an unchanged file refers to")?;
@@ -729,6 +681,152 @@ fn changed_only_index_stores_the_same_projections_as_a_fresh_full_index() -> Fri
 
     cleanup_workspace(&workspace_root);
     cleanup_db(&db_path);
+    Ok(())
+}
+
+#[test]
+fn files_at_the_edges_of_stored_blocks_come_and_go() -> FriggResult<()> {
+    let db_path = temp_db_path("index-block-edges");
+    let workspace_root = temp_workspace_root("index-block-edges");
+    let text = |number: usize| format!("# Chapter {number}\n");
+    let names = (0..300)
+        .map(|number| format!("docs/{number:03}.md"))
+        .collect::<Vec<_>>();
+    let texts = (0..300).map(text).collect::<Vec<_>>();
+    let files = names.iter().map(String::as_str);
+    prepare_workspace(
+        &workspace_root,
+        &files
+            .zip(texts.iter().map(String::as_str))
+            .collect::<Vec<_>>(),
+    )?;
+    let first =
+        assert_changed_run_equals_new_index(&workspace_root, &db_path, "first index")?.snapshot_id;
+
+    // The first file of each block, and the one after it.
+    let edges = rusqlite::Connection::open(&db_path)
+        .expect("open index database")
+        .prepare(
+            "SELECT json_extract(rows, '$[0][0]'), json_extract(rows, '$[1][0]')
+             FROM retrieval_projection_head AS head, json_each(head.blocks) AS entry
+             JOIN row_block AS block ON block.id = entry.value
+             WHERE snapshot_id = ?1 AND head.family = 'path_surface_term'",
+        )
+        .and_then(|mut query| {
+            query
+                .query_map([first], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<(String, Option<String>)>>>()
+        })
+        .expect("read the edges of blocks");
+    assert!(edges.len() > 3, "{edges:?}");
+    let change = |files: &[&String], exist: bool| {
+        files.iter().try_for_each(|file| {
+            let path = workspace_root.join(file);
+            if exist {
+                fs::write(path, "# Chapter\n")
+            } else {
+                fs::remove_file(path)
+            }
+        })
+    };
+    let firsts = edges.iter().map(|(first, _)| first).collect::<Vec<_>>();
+    let seconds = edges.iter().filter_map(|(_, second)| second.as_ref());
+    let seconds = seconds.collect::<Vec<_>>();
+    for (files, step) in [
+        (&firsts[2..3], "one first file"),
+        (&firsts[..], "all first files"),
+        (&seconds[..], "the files after them"),
+    ] {
+        for exist in [false, true] {
+            change(files, exist).map_err(FriggError::Io)?;
+            let step = format!("{step}, exist: {exist}");
+            assert_changed_run_equals_new_index(&workspace_root, &db_path, &step)?;
+        }
+    }
+
+    cleanup_workspace(&workspace_root);
+    cleanup_db(&db_path);
+    Ok(())
+}
+
+#[test]
+fn files_that_change_while_an_index_run_reads_them_are_read_again_by_the_next() -> FriggResult<()> {
+    let texts = |version: &str| {
+        [
+            ("README.md", format!("# Ledger {version}\n")),
+            (
+                "app/Mailer.php",
+                format!("<?php\nclass Mailer{version} {{}}\n"),
+            ),
+        ]
+    };
+    for keeps_time in [false, true] {
+        let db_path = temp_db_path("index-files-change-while-read");
+        let workspace_root = temp_workspace_root("index-files-change-while-read");
+        let write = |version: &str| {
+            for (path, text) in texts(version) {
+                fs::write(workspace_root.join(path), text).expect("write source");
+            }
+        };
+        prepare_workspace(
+            &workspace_root,
+            &[("README.md", ""), ("app/Mailer.php", "")],
+        )?;
+        index_repository_without_semantic(
+            "repo-001",
+            &workspace_root,
+            &db_path,
+            IndexMode::ChangedOnly,
+        )?;
+
+        write("One");
+        let times = texts("").map(|(path, _)| {
+            let metadata = fs::metadata(workspace_root.join(path)).expect("read metadata");
+            metadata.modified().expect("read modification time")
+        });
+        let summary =
+            index_repository_with_runtime_config_and_dirty_paths_and_progress_and_commit_callback(
+                "repo-001",
+                &workspace_root,
+                &db_path,
+                IndexMode::ChangedOnly,
+                &SemanticRuntimeConfig::default(),
+                &SemanticRuntimeCredentials::default(),
+                &[],
+                |_| Ok(()),
+                |_| {
+                    // The files are listed by now, but not read.
+                    write("Two");
+                    Ok(())
+                },
+                |_| {},
+            )?;
+        let rows = stored_projections(&db_path, &summary.snapshot_id).concat();
+        assert!(
+            rows.contains("MailerTwo") && !rows.contains("MailerOne"),
+            "{rows}"
+        );
+
+        write("One");
+        if keeps_time {
+            for ((path, _), time) in texts("").into_iter().zip(times) {
+                fs::File::options()
+                    .write(true)
+                    .open(workspace_root.join(path))
+                    .and_then(|file| file.set_modified(time))
+                    .expect("set modification time");
+            }
+        }
+        let next = assert_changed_run_equals_new_index(
+            &workspace_root,
+            &db_path,
+            &format!("keeps time: {keeps_time}"),
+        )?;
+        assert_eq!(next.snapshot_id == summary.snapshot_id, keeps_time);
+
+        cleanup_workspace(&workspace_root);
+        cleanup_db(&db_path);
+    }
     Ok(())
 }
 
@@ -758,8 +856,25 @@ fn every_index_run_names_the_files_on_which_the_parser_gives_up() -> FriggResult
     assert_eq!(files_without_tree(IndexMode::Full)?, expected);
     assert_eq!(files_without_tree(IndexMode::Full)?, expected);
     assert_eq!(files_without_tree(IndexMode::ChangedOnly)?, expected);
+    let stored_at = || {
+        rusqlite::Connection::open(&db_path)
+            .and_then(|conn| {
+                conn.query_row(
+                    "SELECT rowid FROM source_facts WHERE path = 'src/Endless.java'",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+            })
+            .expect("a file without a tree should be remembered")
+    };
+    let first_stored_at = stored_at();
     fs::write(workspace_root.join("src/Main.java"), "class Start {}").map_err(FriggError::Io)?;
     assert_eq!(files_without_tree(IndexMode::ChangedOnly)?, expected);
+    assert_eq!(
+        stored_at(),
+        first_stored_at,
+        "it should not be parsed again"
+    );
     fs::write(&endless, "class Endless {}").map_err(FriggError::Io)?;
     assert_eq!(files_without_tree(IndexMode::ChangedOnly)?, []);
 
@@ -809,8 +924,8 @@ fn stored_projections_follow_scip_files_that_change_after_an_index() -> FriggRes
             IndexMode::Full,
         )?;
         assert_eq!(
-            stored_projection_rows(&db_path, snapshot_id)?,
-            stored_projection_rows(&fresh_db_path, &fresh.snapshot_id)?
+            stored_projections(&db_path, snapshot_id),
+            stored_projections(&fresh_db_path, &fresh.snapshot_id)
         );
         cleanup_db(&fresh_db_path);
         Ok(Storage::new(&db_path)
@@ -845,38 +960,84 @@ fn stored_projections_follow_scip_files_that_change_after_an_index() -> FriggRes
     assert!(related_files(&snapshot_id)?.is_empty());
 
     // The rows must describe the files of their snapshot, so an edit leaves them to the next run.
-    let rows_before_edit = stored_projection_rows(&db_path, &snapshot_id)?;
+    let rows_before_edit = stored_projections(&db_path, &snapshot_id);
     relate_user_to("src/order.rs")?;
     let edited = "use crate::user::User;\npub struct Order;\n";
     fs::write(workspace_root.join("src/order.rs"), edited).map_err(FriggError::Io)?;
     assert!(!refresh()?, "a file was edited after the snapshot");
-    assert_eq!(
-        stored_projection_rows(&db_path, &snapshot_id)?,
-        rows_before_edit
-    );
+    assert_eq!(stored_projections(&db_path, &snapshot_id), rows_before_edit);
     let edited_snapshot_id = index(IndexMode::ChangedOnly)?.snapshot_id;
     assert_ne!(edited_snapshot_id, snapshot_id);
     assert_eq!(related_files(&edited_snapshot_id)?, ["src/order.rs"]);
+
+    // Edits beside the same SCIP file, of a file with a definition and of one without.
+    for (path, edited) in [
+        ("src/user.rs", "pub struct User;\npub struct Guest;\n"),
+        (
+            "src/order.rs",
+            "use crate::user::User;\npub struct Orders;\n",
+        ),
+    ] {
+        fs::write(workspace_root.join(path), edited).map_err(FriggError::Io)?;
+        let edited_snapshot_id = index(IndexMode::ChangedOnly)?.snapshot_id;
+        assert_eq!(
+            related_files(&edited_snapshot_id)?,
+            ["src/order.rs"],
+            "{path}"
+        );
+    }
 
     cleanup_workspace(&workspace_root);
     cleanup_db(&db_path);
     Ok(())
 }
 
-fn stored_projection_rows(db_path: &Path, snapshot_id: &str) -> FriggResult<Vec<String>> {
-    let storage = Storage::new(db_path);
-    let relations =
-        storage.load_path_relation_projections_for_repository_snapshot("repo-001", snapshot_id)?;
-    let terms = storage
-        .load_path_surface_term_projections_for_repository_snapshot("repo-001", snapshot_id)?;
-    let anchors = storage
-        .load_path_anchor_sketch_projections_for_repository_snapshot("repo-001", snapshot_id)?;
-    Ok(relations
-        .iter()
-        .map(|row| format!("{row:?}"))
-        .chain(terms.iter().map(|row| format!("{row:?}")))
-        .chain(anchors.iter().map(|row| format!("{row:?}")))
-        .collect())
+/// Heads of a snapshot and all its rows, in the blocks in which they are stored.
+fn stored_projections(db_path: &Path, snapshot_id: &str) -> Vec<String> {
+    let conn = rusqlite::Connection::open(db_path).expect("open index database");
+    let mut stmt = conn
+        .prepare(
+            "SELECT head.family, heuristic_version, row_count, scip_key, outdated_paths,
+                    rows
+             FROM retrieval_projection_head AS head, json_each(head.blocks) AS entry
+             JOIN row_block AS block ON block.id = entry.value
+             WHERE snapshot_id = ?1 ORDER BY head.family, entry.key",
+        )
+        .expect("prepare projection query");
+    stmt.query_map([snapshot_id], |row| {
+        Ok(format!(
+            "{} v{} {} rows, scip '{}', outdated {}: {}",
+            row.get::<_, String>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, String>(5)?,
+        ))
+    })
+    .and_then(Iterator::collect)
+    .expect("read stored projections")
+}
+
+/// Checks that an index run for changed files stores what a new index of the same files has.
+fn assert_changed_run_equals_new_index(
+    workspace_root: &Path,
+    db_path: &Path,
+    step: &str,
+) -> FriggResult<IndexSummary> {
+    let new_db_path = temp_db_path("index-of-the-same-files");
+    let index = |db_path, mode| {
+        index_repository_without_semantic("repo-001", workspace_root, db_path, mode)
+    };
+    let changed = index(db_path, IndexMode::ChangedOnly)?;
+    let new = index(&new_db_path, IndexMode::Full)?;
+    assert_eq!(
+        stored_projections(db_path, &changed.snapshot_id),
+        stored_projections(&new_db_path, &new.snapshot_id),
+        "{step}"
+    );
+    cleanup_db(&new_db_path);
+    Ok(changed)
 }
 
 #[test]

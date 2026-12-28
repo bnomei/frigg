@@ -3,13 +3,14 @@
 //! Orchestrates path-, AST-, and SCIP-backed builders into one `RetrievalProjectionBundle` with
 //! versioned heuristic metadata for each projection family.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::Path;
 
 use crate::domain::FriggResult;
 use crate::storage::{
     EntrypointSurfaceProjection, PathRelationProjection, PathWitnessProjection,
-    RetrievalProjectionBundle, SourceFactsRecord, SubtreeCoverageProjection, TestSubjectProjection,
+    RetrievalProjectionBundle, RetrievalProjectionHeadRecord, SourceFactsRecord,
+    SubtreeCoverageProjection, TestSubjectProjection,
 };
 
 use super::super::overlay_projection::{
@@ -21,7 +22,9 @@ use super::super::path_witness_projection::{
     PATH_WITNESS_PROJECTION_HEURISTIC_VERSION, StoredPathWitnessProjection,
     build_path_witness_projection_records_from_paths, decode_path_witness_projection_records,
 };
-use super::ast::{push_symbol_relations, read_sources};
+use super::ast::{
+    KnownFiles, has_symbol_relations, push_symbol_relations, read_sources, stored_links,
+};
 use super::{
     ENTRYPOINT_SURFACE_PROJECTION_HEURISTIC_VERSION,
     PATH_ANCHOR_SKETCH_PROJECTION_HEURISTIC_VERSION, PATH_RELATION_PROJECTION_HEURISTIC_VERSION,
@@ -29,17 +32,10 @@ use super::{
     RETRIEVAL_PROJECTION_FAMILY_PATH_ANCHOR_SKETCH, RETRIEVAL_PROJECTION_FAMILY_PATH_RELATION,
     RETRIEVAL_PROJECTION_FAMILY_PATH_SURFACE_TERM, RETRIEVAL_PROJECTION_FAMILY_PATH_WITNESS,
     RETRIEVAL_PROJECTION_FAMILY_SUBTREE_COVERAGE, RETRIEVAL_PROJECTION_FAMILY_TEST_SUBJECT,
-    RETRIEVAL_PROJECTION_INPUT_MODE_AST, RETRIEVAL_PROJECTION_INPUT_MODE_PATH,
     SUBTREE_COVERAGE_PROJECTION_HEURISTIC_VERSION, TEST_SUBJECT_PROJECTION_HEURISTIC_VERSION,
     build_path_relation_projection_records, build_subtree_coverage_projection_records,
     normalize_path_anchor_sketch_projection_records, normalize_path_relation_projection_records,
 };
-
-pub(super) struct RetrievalProjectionInputModes {
-    pub(super) path_relation: std::collections::BTreeSet<String>,
-    pub(super) path_surface_term: std::collections::BTreeSet<String>,
-    pub(super) path_anchor_sketch: std::collections::BTreeSet<String>,
-}
 
 /// Rows that follow from the paths of all files.
 struct PathRows {
@@ -72,54 +68,70 @@ fn build_path_rows(paths: &[String]) -> FriggResult<PathRows> {
     })
 }
 
-/// Builds every projection family of a snapshot.
+/// How the files of a new snapshot differ from those of an earlier one.
+pub(crate) struct FileChanges {
+    /// New files, and files whose stored rows or facts came from another text.
+    pub(crate) to_read: Vec<String>,
+    pub(crate) removed: Vec<String>,
+    /// Whether files were added or removed.
+    pub(crate) other_paths: bool,
+}
+
+impl FileChanges {
+    /// Whether relations between files can differ. A file keeps only a few of them, chosen from
+    /// those of all kinds, so a new file of any language can also displace those of PHP files.
+    pub(crate) fn change_relations(&self) -> bool {
+        self.other_paths || self.to_read.iter().any(|path| has_symbol_relations(path))
+    }
+}
+
+/// Builds the projections of a snapshot.
 ///
-/// Files listed in `unchanged_facts` are not parsed. The facts of the others go to `on_parsed` a
-/// batch at a time, so they can be stored for other requests and the next run meanwhile.
+/// With `changes`, the result has heads and rows only of the families that can differ from those of
+/// the earlier snapshot, and without a head the search terms and anchors of the files that it read.
+///
+/// The facts of parsed files go to `on_parsed` a batch at a time, so they can be stored for other
+/// requests and the next run meanwhile.
 pub(crate) fn build_retrieval_projection_bundle(
     repository_id: &str,
     workspace_root: &Path,
     manifest_paths: &[String],
-    unchanged_facts: &HashMap<String, Vec<u8>>,
+    known: &KnownFiles<'_>,
+    changes: Option<&FileChanges>,
     on_parsed: impl FnMut(Vec<SourceFactsRecord>),
 ) -> FriggResult<RetrievalProjectionBundle> {
+    let to_read = changes.map_or(manifest_paths, |changes| &changes.to_read);
+    let change_relations = changes.is_none_or(FileChanges::change_relations);
     // Neither of the two runs on a thread of the pool. They give it one piece of work after the
     // other, and it takes those of other requests in between.
-    let (path_rows, sources) = std::thread::scope(|scope| {
-        let path_rows = scope.spawn(|| build_path_rows(manifest_paths));
-        let sources = read_sources(workspace_root, manifest_paths, unchanged_facts, on_parsed);
-        let path_rows = path_rows
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    let (path_rows, mut sources) = std::thread::scope(|scope| {
+        let path_rows = change_relations.then(|| scope.spawn(|| build_path_rows(manifest_paths)));
+        let mut sources = read_sources(workspace_root, to_read, known, on_parsed);
+        if changes.is_some() && change_relations {
+            let read = to_read.iter().collect::<HashSet<_>>();
+            let linked = manifest_paths
+                .iter()
+                .filter(|path| has_symbol_relations(path) && !read.contains(path))
+                .cloned()
+                .collect::<Vec<_>>();
+            sources
+                .linked
+                .extend(stored_links(workspace_root, &linked, known));
+        }
+        let path_rows = path_rows.map(|path_rows| {
+            path_rows
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        });
         (path_rows, sources)
     });
-    let PathRows {
-        path_witness,
-        decoded_path_witness,
-        test_subject,
-        entrypoint_surface,
-        mut path_relations,
-        subtree_coverage,
-    } = path_rows?;
-
-    let from_path = || [RETRIEVAL_PROJECTION_INPUT_MODE_PATH.to_owned()].into();
-    let mut input_modes = RetrievalProjectionInputModes {
-        path_relation: from_path(),
-        path_surface_term: from_path(),
-        path_anchor_sketch: from_path(),
-    };
-    if push_symbol_relations(sources.linked, &decoded_path_witness, &mut path_relations) {
-        input_modes
-            .path_relation
-            .insert(RETRIEVAL_PROJECTION_INPUT_MODE_AST.to_owned());
-    }
-    if sources.has_symbols {
-        for modes in [
-            &mut input_modes.path_surface_term,
-            &mut input_modes.path_anchor_sketch,
-        ] {
-            modes.insert(RETRIEVAL_PROJECTION_INPUT_MODE_AST.to_owned());
-        }
+    let mut path_rows = path_rows.transpose()?;
+    if let Some(path_rows) = &mut path_rows {
+        push_symbol_relations(
+            std::mem::take(&mut sources.linked),
+            &path_rows.decoded_path_witness,
+            &mut path_rows.path_relations,
+        );
     }
     let mut path_surface_terms = Vec::with_capacity(sources.rows.len());
     let mut path_anchor_sketches = Vec::new();
@@ -131,96 +143,98 @@ pub(crate) fn build_retrieval_projection_bundle(
     let scip_artifacts = super::scip::read_scip_artifact_inputs(workspace_root);
     let scip_key = super::scip::scip_input_key(&scip_artifacts);
     if !scip_artifacts.is_empty() {
+        let witness_of_read_files;
+        let (path_witness, path_relations) = match &mut path_rows {
+            Some(path_rows) => (
+                &path_rows.decoded_path_witness,
+                Some(&mut path_rows.path_relations),
+            ),
+            None => {
+                witness_of_read_files = to_read
+                    .iter()
+                    .map(|path| StoredPathWitnessProjection::from_path(path))
+                    .collect::<Vec<_>>();
+                (&witness_of_read_files, None)
+            }
+        };
+        let read = changes.map(|_| to_read.iter().map(String::as_str).collect::<HashSet<_>>());
         super::scip::apply_scip_projection_contributions(
             repository_id,
             scip_artifacts,
-            &decoded_path_witness,
-            &mut path_relations,
+            path_witness,
+            path_relations,
+            |path| read.as_ref().is_none_or(|read| read.contains(path)),
             &mut path_anchor_sketches,
-            &mut input_modes,
         );
         normalize_path_anchor_sketch_projection_records(&mut path_anchor_sketches);
     }
-    normalize_path_relation_projection_records(&mut path_relations);
 
-    Ok(RetrievalProjectionBundle {
+    let mut bundle = RetrievalProjectionBundle {
         scip_key,
-        heads: vec![
-            head(
-                RETRIEVAL_PROJECTION_FAMILY_PATH_WITNESS,
-                PATH_WITNESS_PROJECTION_HEURISTIC_VERSION,
-                path_witness.len(),
-                &[RETRIEVAL_PROJECTION_INPUT_MODE_PATH.to_owned()],
-            ),
-            head(
-                RETRIEVAL_PROJECTION_FAMILY_TEST_SUBJECT,
-                TEST_SUBJECT_PROJECTION_HEURISTIC_VERSION,
-                test_subject.len(),
-                &[RETRIEVAL_PROJECTION_INPUT_MODE_PATH.to_owned()],
-            ),
-            head(
-                RETRIEVAL_PROJECTION_FAMILY_ENTRYPOINT_SURFACE,
-                ENTRYPOINT_SURFACE_PROJECTION_HEURISTIC_VERSION,
-                entrypoint_surface.len(),
-                &[RETRIEVAL_PROJECTION_INPUT_MODE_PATH.to_owned()],
-            ),
-            head(
-                RETRIEVAL_PROJECTION_FAMILY_PATH_RELATION,
-                PATH_RELATION_PROJECTION_HEURISTIC_VERSION,
-                path_relations.len(),
-                &input_modes
-                    .path_relation
-                    .iter()
-                    .cloned()
-                    .collect::<Vec<_>>(),
-            ),
-            head(
-                RETRIEVAL_PROJECTION_FAMILY_SUBTREE_COVERAGE,
-                SUBTREE_COVERAGE_PROJECTION_HEURISTIC_VERSION,
-                subtree_coverage.len(),
-                &[RETRIEVAL_PROJECTION_INPUT_MODE_PATH.to_owned()],
-            ),
+        outdated_paths: sources.outdated_paths,
+        path_surface_terms,
+        path_anchor_sketches,
+        ..Default::default()
+    };
+    if changes.is_none() {
+        bundle.heads.extend([
             head(
                 RETRIEVAL_PROJECTION_FAMILY_PATH_SURFACE_TERM,
                 PATH_SURFACE_TERM_PROJECTION_HEURISTIC_VERSION,
-                path_surface_terms.len(),
-                &input_modes
-                    .path_surface_term
-                    .iter()
-                    .cloned()
-                    .collect::<Vec<_>>(),
+                bundle.path_surface_terms.len(),
             ),
             head(
                 RETRIEVAL_PROJECTION_FAMILY_PATH_ANCHOR_SKETCH,
                 PATH_ANCHOR_SKETCH_PROJECTION_HEURISTIC_VERSION,
-                path_anchor_sketches.len(),
-                &input_modes
-                    .path_anchor_sketch
-                    .iter()
-                    .cloned()
-                    .collect::<Vec<_>>(),
+                bundle.path_anchor_sketches.len(),
             ),
-        ],
-        path_witness,
-        test_subject,
-        entrypoint_surface,
-        path_relations,
-        subtree_coverage,
-        path_surface_terms,
-        path_anchor_sketches,
-    })
+        ]);
+    }
+    let Some(path_rows) = path_rows else {
+        return Ok(bundle);
+    };
+    bundle.path_relations = path_rows.path_relations;
+    normalize_path_relation_projection_records(&mut bundle.path_relations);
+    bundle.heads.push(head(
+        RETRIEVAL_PROJECTION_FAMILY_PATH_RELATION,
+        PATH_RELATION_PROJECTION_HEURISTIC_VERSION,
+        bundle.path_relations.len(),
+    ));
+    if changes.is_none_or(|changes| changes.other_paths) {
+        bundle.path_witness = path_rows.path_witness;
+        bundle.test_subject = path_rows.test_subject;
+        bundle.entrypoint_surface = path_rows.entrypoint_surface;
+        bundle.subtree_coverage = path_rows.subtree_coverage;
+        bundle.heads.extend([
+            head(
+                RETRIEVAL_PROJECTION_FAMILY_PATH_WITNESS,
+                PATH_WITNESS_PROJECTION_HEURISTIC_VERSION,
+                bundle.path_witness.len(),
+            ),
+            head(
+                RETRIEVAL_PROJECTION_FAMILY_TEST_SUBJECT,
+                TEST_SUBJECT_PROJECTION_HEURISTIC_VERSION,
+                bundle.test_subject.len(),
+            ),
+            head(
+                RETRIEVAL_PROJECTION_FAMILY_ENTRYPOINT_SURFACE,
+                ENTRYPOINT_SURFACE_PROJECTION_HEURISTIC_VERSION,
+                bundle.entrypoint_surface.len(),
+            ),
+            head(
+                RETRIEVAL_PROJECTION_FAMILY_SUBTREE_COVERAGE,
+                SUBTREE_COVERAGE_PROJECTION_HEURISTIC_VERSION,
+                bundle.subtree_coverage.len(),
+            ),
+        ]);
+    }
+    Ok(bundle)
 }
 
-fn head(
-    family: &str,
-    heuristic_version: i64,
-    row_count: usize,
-    input_modes: &[String],
-) -> crate::storage::RetrievalProjectionHeadRecord {
-    crate::storage::RetrievalProjectionHeadRecord {
+fn head(family: &str, heuristic_version: i64, row_count: usize) -> RetrievalProjectionHeadRecord {
+    RetrievalProjectionHeadRecord {
         family: family.to_owned(),
         heuristic_version,
-        input_modes: input_modes.to_vec(),
         row_count,
     }
 }

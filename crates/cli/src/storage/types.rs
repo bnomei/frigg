@@ -139,7 +139,6 @@ pub struct EntrypointSurfaceProjection {
 pub struct RetrievalProjectionHeadRecord {
     pub family: String,
     pub heuristic_version: i64,
-    pub input_modes: Vec<String>,
     pub row_count: usize,
 }
 
@@ -201,6 +200,9 @@ pub(crate) struct SourceFactsRecord {
 pub struct RetrievalProjectionBundle {
     /// Names the SCIP files the rows were built from. Empty without any.
     pub scip_key: String,
+    /// Files that changed after the file list of the snapshot was made and before they were read, so
+    /// their rows are of another text.
+    pub outdated_paths: Vec<String>,
     pub heads: Vec<RetrievalProjectionHeadRecord>,
     pub path_witness: Vec<PathWitnessProjection>,
     pub test_subject: Vec<TestSubjectProjection>,

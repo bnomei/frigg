@@ -243,9 +243,9 @@ pub(super) fn apply_scip_projection_contributions(
     repository_id: &str,
     scip_artifacts: Vec<ScipArtifactInput>,
     path_witness: &[StoredPathWitnessProjection],
-    path_relations: &mut Vec<PathRelationProjection>,
+    path_relations: Option<&mut Vec<PathRelationProjection>>,
+    adds_anchors_to: impl Fn(&str) -> bool,
     path_anchor_sketches: &mut Vec<PathAnchorSketchProjection>,
-    input_modes: &mut super::bundle::RetrievalProjectionInputModes,
 ) {
     let Some(prepared) =
         prepare_scip_projection_context(repository_id, scip_artifacts, path_witness)
@@ -253,36 +253,12 @@ pub(super) fn apply_scip_projection_contributions(
         return;
     };
 
-    let relation_count_before = path_relations.len();
-    push_scip_path_relations(&prepared, path_relations);
-    if path_relations.len() > relation_count_before {
-        input_modes
-            .path_relation
-            .insert(RETRIEVAL_PROJECTION_INPUT_MODE_SCIP.to_owned());
+    if let Some(path_relations) = path_relations {
+        push_scip_path_relations(&prepared, path_relations);
     }
-
-    let mut anchor_candidates = path_anchor_sketches
-        .drain(..)
-        .map(|projection| (projection.path.clone(), projection))
-        .fold(
-            BTreeMap::<String, Vec<PathAnchorSketchProjection>>::new(),
-            |mut acc, (path, row)| {
-                acc.entry(path).or_default().push(row);
-                acc
-            },
-        );
-
-    for anchor in definition_anchors(&prepared) {
-        anchor_candidates
-            .entry(anchor.path.clone())
-            .or_default()
-            .push(anchor);
-        input_modes
-            .path_anchor_sketch
-            .insert(RETRIEVAL_PROJECTION_INPUT_MODE_SCIP.to_owned());
-    }
-
-    *path_anchor_sketches = anchor_candidates.into_values().flatten().collect();
+    // Normalizing sorts the anchors, so their order does not matter here.
+    let anchors = definition_anchors(&prepared);
+    path_anchor_sketches.extend(anchors.filter(|anchor| adds_anchors_to(&anchor.path)));
 }
 
 /// The strongest anchors that the SCIP files of a workspace give each of `paths`.

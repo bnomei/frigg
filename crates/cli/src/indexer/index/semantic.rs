@@ -422,6 +422,7 @@ fn index_repository_with_semantic_executor_and_dirty_paths(
         workspace_root,
         db_path,
         &plan,
+        previous_manifest.as_ref(),
         semantic_runtime,
         credentials,
         executor,

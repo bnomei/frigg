@@ -181,7 +181,6 @@ fn damaged_projection_rows_count_as_missing_until_they_are_stored_again() -> Fri
                 heads: vec![RetrievalProjectionHeadRecord {
                     family: "path_relation".to_owned(),
                     heuristic_version: 1,
-                    input_modes: vec!["path".to_owned()],
                     row_count: relations.len(),
                 }],
                 path_relations: relations.clone(),
@@ -555,47 +554,41 @@ fn retrieval_projection_bundle_replace_and_load_roundtrip() -> FriggResult<()> {
 
     let bundle = RetrievalProjectionBundle {
         scip_key: String::new(),
+        outdated_paths: Vec::new(),
         heads: vec![
             RetrievalProjectionHeadRecord {
                 family: "path_witness".to_owned(),
                 heuristic_version: 1,
-                input_modes: vec!["path".to_owned()],
                 row_count: 1,
             },
             RetrievalProjectionHeadRecord {
                 family: "test_subject".to_owned(),
                 heuristic_version: 1,
-                input_modes: vec!["path".to_owned()],
                 row_count: 2,
             },
             RetrievalProjectionHeadRecord {
                 family: "entrypoint_surface".to_owned(),
                 heuristic_version: 1,
-                input_modes: vec!["path".to_owned()],
                 row_count: 1,
             },
             RetrievalProjectionHeadRecord {
                 family: "path_relation".to_owned(),
                 heuristic_version: 1,
-                input_modes: vec!["path".to_owned()],
                 row_count: path_relations.len(),
             },
             RetrievalProjectionHeadRecord {
                 family: "subtree_coverage".to_owned(),
                 heuristic_version: 1,
-                input_modes: vec!["path".to_owned()],
                 row_count: 1,
             },
             RetrievalProjectionHeadRecord {
                 family: "path_surface_term".to_owned(),
                 heuristic_version: 1,
-                input_modes: vec!["path".to_owned()],
                 row_count: 1,
             },
             RetrievalProjectionHeadRecord {
                 family: "path_anchor_sketch".to_owned(),
                 heuristic_version: 1,
-                input_modes: vec!["path".to_owned()],
                 row_count: 1,
             },
         ],
@@ -659,7 +652,6 @@ fn retrieval_projection_bundle_replace_and_load_roundtrip() -> FriggResult<()> {
         )?
         .expect("expected path relation head");
     assert_eq!(head.row_count, path_relations.len());
-    assert_eq!(head.input_modes, vec!["path".to_owned()]);
     assert_eq!(
         storage.load_path_relation_projections_for_repository_snapshot("repo-1", "snapshot-001")?,
         path_relations
@@ -719,10 +711,10 @@ fn delete_snapshot_removes_retrieval_projection_bundle_rows() -> FriggResult<()>
         "snapshot-001",
         RetrievalProjectionBundle {
             scip_key: String::new(),
+            outdated_paths: Vec::new(),
             heads: vec![RetrievalProjectionHeadRecord {
                 family: "path_anchor_sketch".to_owned(),
                 heuristic_version: 1,
-                input_modes: vec!["path".to_owned()],
                 row_count: 1,
             }],
             path_witness: Vec::new(),
@@ -814,7 +806,6 @@ fn projections_are_not_rebuilt_for_a_superseded_snapshot() -> FriggResult<()> {
     let head = RetrievalProjectionHeadRecord {
         family: "path_relation".to_owned(),
         heuristic_version: 1,
-        input_modes: vec!["scip".to_owned()],
         row_count: 0,
     };
     for (snapshot_id, written) in [("snapshot-001", false), ("snapshot-002", true)] {
@@ -857,10 +848,10 @@ fn stale_or_missing_retrieval_projection_families_flags_version_mismatch() -> Fr
         "snapshot-001",
         RetrievalProjectionBundle {
             scip_key: String::new(),
+            outdated_paths: Vec::new(),
             heads: vec![RetrievalProjectionHeadRecord {
                 family: "path_anchor_sketch".to_owned(),
                 heuristic_version: 1,
-                input_modes: vec!["path".to_owned()],
                 row_count: 1,
             }],
             path_witness: Vec::new(),
@@ -972,7 +963,6 @@ fn snapshots_share_projection_blocks_until_the_last_one_is_deleted() -> FriggRes
                 heads: vec![RetrievalProjectionHeadRecord {
                     family: "path_anchor_sketch".to_owned(),
                     heuristic_version: 1,
-                    input_modes: vec!["path".to_owned()],
                     row_count: rows.len(),
                 }],
                 path_anchor_sketches: rows.to_vec(),

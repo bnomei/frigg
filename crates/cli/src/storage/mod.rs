@@ -34,7 +34,9 @@ use db_runtime::{
     usize_to_i64,
 };
 pub use manifest_store::rewrite_snapshot_files;
-pub(crate) use projection_store::{FileRow, ProjectionRow, ProjectionRows, RowsInOrder};
+pub(crate) use projection_store::{
+    FileRow, ProjectionBase, ProjectionRow, ProjectionRows, RowsInOrder,
+};
 pub use provenance_path::{
     ensure_provenance_db_parent_dir, resolve_provenance_db_path,
     resolve_workspace_relative_write_path,

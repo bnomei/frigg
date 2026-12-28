@@ -800,10 +800,10 @@ fn hybrid_path_witness_recall_treats_partial_snapshot_rows_as_read_only_fallback
         "snapshot-001",
         crate::storage::RetrievalProjectionBundle {
             scip_key: String::new(),
+            outdated_paths: Vec::new(),
             heads: vec![crate::storage::RetrievalProjectionHeadRecord {
                 family: "path_witness".to_owned(),
                 heuristic_version: PATH_WITNESS_PROJECTION_HEURISTIC_VERSION,
-                input_modes: vec!["path".to_owned()],
                 row_count: 2,
             }],
             path_witness: vec![crate::storage::PathWitnessProjection {
@@ -871,10 +871,10 @@ fn hybrid_path_witness_recall_uses_authoritative_current_snapshot_projection_row
         "snapshot-001",
         crate::storage::RetrievalProjectionBundle {
             scip_key: String::new(),
+            outdated_paths: Vec::new(),
             heads: vec![crate::storage::RetrievalProjectionHeadRecord {
                 family: "path_witness".to_owned(),
                 heuristic_version: 1,
-                input_modes: vec!["path".to_owned()],
                 row_count: 1,
             }],
             path_witness: vec![crate::storage::PathWitnessProjection {
@@ -949,17 +949,16 @@ fn hybrid_path_witness_recall_prefers_authoritative_anchor_sketch_excerpt() -> F
         "snapshot-001",
         crate::storage::RetrievalProjectionBundle {
             scip_key: String::new(),
+            outdated_paths: Vec::new(),
             heads: vec![
                 crate::storage::RetrievalProjectionHeadRecord {
                     family: "path_witness".to_owned(),
                     heuristic_version: 1,
-                    input_modes: vec!["path".to_owned()],
                     row_count: 1,
                 },
                 crate::storage::RetrievalProjectionHeadRecord {
                     family: "path_anchor_sketch".to_owned(),
                     heuristic_version: 2,
-                    input_modes: vec!["path".to_owned()],
                     row_count: 1,
                 },
             ],

@@ -334,10 +334,10 @@ fn projected_path_witness_candidates_treat_partial_test_subject_rows_as_read_onl
         "snapshot-001",
         crate::storage::RetrievalProjectionBundle {
             scip_key: String::new(),
+            outdated_paths: Vec::new(),
             heads: vec![crate::storage::RetrievalProjectionHeadRecord {
                 family: "test_subject".to_owned(),
                 heuristic_version: TEST_SUBJECT_PROJECTION_HEURISTIC_VERSION,
-                input_modes: vec!["path".to_owned()],
                 row_count: 2,
             }],
             path_witness: Vec::new(),
@@ -627,23 +627,21 @@ fn projected_path_witness_candidates_apply_relation_overlay_boosts_from_snapshot
         "snapshot-001",
         crate::storage::RetrievalProjectionBundle {
             scip_key: String::new(),
+            outdated_paths: Vec::new(),
             heads: vec![
                 crate::storage::RetrievalProjectionHeadRecord {
                     family: "path_witness".to_owned(),
                     heuristic_version: 1,
-                    input_modes: vec!["path".to_owned()],
                     row_count: path_witness.len(),
                 },
                 crate::storage::RetrievalProjectionHeadRecord {
                     family: "path_relation".to_owned(),
                     heuristic_version: 2,
-                    input_modes: vec!["path".to_owned()],
                     row_count: 1,
                 },
                 crate::storage::RetrievalProjectionHeadRecord {
                     family: "path_surface_term".to_owned(),
                     heuristic_version: 2,
-                    input_modes: vec!["path".to_owned()],
                     row_count: 2,
                 },
             ],
@@ -940,6 +938,7 @@ fn hybrid_search_finds_the_same_text_with_and_without_scip_files() -> FriggResul
             &root,
             &paths.map(str::to_owned),
             &Default::default(),
+            None,
             |_| (),
         )?;
         Storage::new(resolve_provenance_db_path(&root)?)
@@ -1243,6 +1242,7 @@ fn path_relations_include_scip_rows_whether_stored_or_rebuilt() -> FriggResult<(
         &root,
         &paths.map(str::to_owned),
         &Default::default(),
+        None,
         |_| (),
     )?
     .path_relations;

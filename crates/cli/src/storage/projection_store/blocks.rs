@@ -14,8 +14,8 @@ use crate::storage::{
     PathSurfaceTermProjection, PathWitnessProjection, RetrievalProjectionBundle, Storage,
     SubtreeCoverageProjection, TestSubjectProjection,
 };
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use rayon::prelude::*;
@@ -118,15 +118,31 @@ impl BlockList {
 
 /// Text of one block and the hash that names it.
 pub(in crate::storage) struct EncodedBlock {
-    pub(in crate::storage) hash: [u8; 32],
+    hash: [u8; 32],
     rows: String,
+}
+
+/// A block of a new list.
+pub(in crate::storage) enum Block {
+    /// One that another list has already.
+    Stored(ListedBlock),
+    New(EncodedBlock),
+}
+
+impl Block {
+    pub(in crate::storage) fn hash(&self) -> [u8; 32] {
+        match self {
+            Self::Stored(block) => block.hash,
+            Self::New(block) => block.hash,
+        }
+    }
 }
 
 /// Encodes the rows of one head of `bundle`, in the order they are read back.
 pub(super) fn encode_family(
     bundle: &mut RetrievalProjectionBundle,
     family: &str,
-) -> FriggResult<Vec<EncodedBlock>> {
+) -> FriggResult<Vec<Block>> {
     match family {
         PathWitnessProjection::FAMILY => {
             let mut rows = std::mem::take(&mut bundle.path_witness);
@@ -168,33 +184,178 @@ pub(super) fn encode_family(
             });
             encode_blocks(&rows)
         }
-        PathSurfaceTermProjection::FAMILY => {
-            let mut rows = std::mem::take(&mut bundle.path_surface_terms);
-            rows.sort_by(|left, right| left.path.cmp(&right.path));
-            rows.dedup_by(|left, right| left.path == right.path);
-            encode_blocks(&rows)
-        }
-        PathAnchorSketchProjection::FAMILY => {
-            let mut rows = std::mem::take(&mut bundle.path_anchor_sketches);
-            rows.sort_by(|left, right| {
-                (&left.path, left.anchor_rank).cmp(&(&right.path, right.anchor_rank))
-            });
-            rows.dedup_by(|left, right| {
-                left.path == right.path && left.anchor_rank == right.anchor_rank
-            });
-            encode_blocks(&rows)
-        }
+        PathSurfaceTermProjection::FAMILY => encode_blocks(&surface_terms_in_order(bundle)),
+        PathAnchorSketchProjection::FAMILY => encode_blocks(&anchors_in_order(bundle)),
         family => Err(FriggError::Internal(format!(
             "unknown retrieval projection family '{family}'"
         ))),
     }
 }
 
+fn surface_terms_in_order(
+    bundle: &mut RetrievalProjectionBundle,
+) -> Vec<PathSurfaceTermProjection> {
+    let mut rows = std::mem::take(&mut bundle.path_surface_terms);
+    rows.sort_by(|left, right| left.path.cmp(&right.path));
+    rows.dedup_by(|left, right| left.path == right.path);
+    rows
+}
+
+fn anchors_in_order(bundle: &mut RetrievalProjectionBundle) -> Vec<PathAnchorSketchProjection> {
+    let mut rows = std::mem::take(&mut bundle.path_anchor_sketches);
+    rows.sort_by(|left, right| {
+        (&left.path, left.anchor_rank).cmp(&(&right.path, right.anchor_rank))
+    });
+    rows.dedup_by(|left, right| left.path == right.path && left.anchor_rank == right.anchor_rank);
+    rows
+}
+
+/// Replaces the rows of `files` in the stored blocks of a family by those in `bundle`, and returns
+/// the blocks and the number of rows of the new head. They are those that [`encode_family`] would
+/// make of all rows. A family with one set of rows for all files keeps its blocks.
+///
+/// Returns `None` if a stored text does not fit its hash. Taken over, it would stay damaged until
+/// the files around it change.
+pub(super) fn change_family(
+    conn: &Connection,
+    family: &str,
+    blocks: &[ListedBlock],
+    row_count: usize,
+    files: &BTreeSet<&str>,
+    bundle: &mut RetrievalProjectionBundle,
+) -> FriggResult<Option<(Vec<Block>, usize)>> {
+    let failed = |err: rusqlite::Error| {
+        FriggError::Internal(format!("failed to take over stored {family} rows: {err}"))
+    };
+    match family {
+        PathSurfaceTermProjection::FAMILY => {
+            let rows = surface_terms_in_order(bundle);
+            change_blocks(conn, blocks, row_count, files, rows)
+        }
+        PathAnchorSketchProjection::FAMILY => {
+            let rows = anchors_in_order(bundle);
+            change_blocks(conn, blocks, row_count, files, rows)
+        }
+        _ => {
+            let checked = read_texts(conn, blocks, |_| Some(())).map_err(failed)?;
+            let blocks = blocks.iter().copied().map(Block::Stored).collect();
+            Ok(checked.map(|_| (blocks, row_count)))
+        }
+    }
+}
+
+fn change_blocks<R: ProjectionRow>(
+    conn: &Connection,
+    blocks: &[ListedBlock],
+    row_count: usize,
+    files: &BTreeSet<&str>,
+    new_rows: Vec<R>,
+) -> FriggResult<Option<(Vec<Block>, usize)>> {
+    let failed = |err: &dyn std::fmt::Display| {
+        FriggError::Internal(format!("failed to change stored {} rows: {err}", R::FAMILY))
+    };
+    if blocks.is_empty() {
+        let row_count = new_rows.len();
+        return Ok(Some((encode_blocks(&new_rows)?, row_count)));
+    }
+    let first_paths = read_texts(conn, blocks, first_path::<R>).map_err(|err| failed(&err))?;
+    let Some(first_paths) = first_paths else {
+        return Ok(None);
+    };
+    // The rows of a file are in the last block that does not start after it.
+    let block_of = |path: &str| {
+        first_paths
+            .partition_point(|first| first.as_str() <= path)
+            .saturating_sub(1)
+    };
+    let has_new_rows = |path: &str| {
+        new_rows
+            .binary_search_by(|row| row.block_path().cmp(path))
+            .is_ok()
+    };
+    let mut changed = vec![false; blocks.len()];
+    for path in files {
+        let block = block_of(path);
+        changed[block] = true;
+        // Without the rows that it starts with, a block is a part of the one before it.
+        if block > 0 && first_paths[block] == *path && !has_new_rows(path) {
+            changed[block - 1] = true;
+        }
+    }
+
+    let mut row_count = row_count + new_rows.len();
+    let mut new_rows = new_rows.into_iter().peekable();
+    let mut result = Vec::with_capacity(blocks.len());
+    let mut next = 0;
+    for run in changed.chunk_by(|left, right| left == right) {
+        let blocks_of_run = &blocks[next..next + run.len()];
+        next += run.len();
+        if !run[0] {
+            result.extend(blocks_of_run.iter().copied().map(Block::Stored));
+            continue;
+        }
+        let texts = read_texts(conn, blocks_of_run, |text| Some(text.to_vec()))
+            .map_err(|err| failed(&err))?;
+        let Some(texts) = texts else {
+            return Ok(None);
+        };
+        let decoded = texts
+            .into_par_iter()
+            .map(|text| {
+                let mut rows = serde_json::from_slice::<Vec<R>>(&text)?;
+                let stored = rows.len();
+                rows.retain(|row| !files.contains(row.block_path()));
+                Ok((stored - rows.len(), rows))
+            })
+            .collect::<serde_json::Result<Vec<_>>>()
+            .map_err(|err| failed(&err))?;
+        let mut rows = Vec::new();
+        for (dropped, kept) in decoded {
+            row_count -= dropped;
+            rows.extend(kept);
+        }
+        let end = first_paths.get(next);
+        while let Some(row) =
+            new_rows.next_if(|row| end.is_none_or(|end| row.block_path() < end.as_str()))
+        {
+            rows.push(row);
+        }
+        // Keeps the order of the rows of one file.
+        rows.sort_by(|left, right| left.block_path().cmp(right.block_path()));
+        result.extend(encode_blocks(&rows)?);
+    }
+    Ok(Some((result, row_count)))
+}
+
+/// Reads something from the text of each block. Returns `None` if a text is gone or does not fit its
+/// hash.
+fn read_texts<T>(
+    conn: &Connection,
+    blocks: &[ListedBlock],
+    mut read: impl FnMut(&[u8]) -> Option<T>,
+) -> rusqlite::Result<Option<Vec<T>>> {
+    let mut find = conn.prepare("SELECT rows FROM row_block WHERE id = ?1")?;
+    let mut read_text = |block: &ListedBlock| {
+        let read = find.query_row([block.id], |row| {
+            let text = row.get_ref(0)?.as_bytes()?;
+            let is_intact = blake3::hash(text) == block.hash;
+            Ok(is_intact.then(|| read(text)).flatten())
+        });
+        read.optional().map(Option::flatten)
+    };
+    blocks.iter().map(&mut read_text).collect()
+}
+
+/// Path of the first row in the text of a block.
+fn first_path<R: ProjectionRow>(text: &[u8]) -> Option<String> {
+    let after_bracket = text.get(1..)?;
+    let mut rows = serde_json::Deserializer::from_slice(after_bracket).into_iter::<R>();
+    Some(rows.next()?.ok()?.block_path().to_owned())
+}
+
 /// Cuts rows before some paths, chosen by the path alone. Adding or removing a file then moves the
 /// cuts next to it and leaves every other block as it is.
-pub(in crate::storage) fn encode_blocks<R: ProjectionRow>(
-    rows: &[R],
-) -> FriggResult<Vec<EncodedBlock>> {
+pub(in crate::storage) fn encode_blocks<R: ProjectionRow>(rows: &[R]) -> FriggResult<Vec<Block>> {
     let starts_block =
         |path: &str| blake3::hash(path.as_bytes()).as_bytes()[0].is_multiple_of(PATHS_PER_BLOCK);
     rows.chunk_by(|left, right| {
@@ -206,10 +367,10 @@ pub(in crate::storage) fn encode_blocks<R: ProjectionRow>(
         let rows = serde_json::to_string(rows).map_err(|err| {
             FriggError::Internal(format!("failed to encode {} rows: {err}", R::FAMILY))
         })?;
-        Ok(EncodedBlock {
+        Ok(Block::New(EncodedBlock {
             hash: *blake3::hash(rows.as_bytes()).as_bytes(),
             rows,
-        })
+        }))
     })
     .collect()
 }
@@ -228,7 +389,7 @@ pub(in crate::storage) fn hash_of_list(hashes: impl IntoIterator<Item = [u8; 32]
 /// A stored block with another text than its hash says is damaged. It gets the right text again.
 pub(in crate::storage) fn store_blocks(
     tx: &Transaction<'_>,
-    blocks: &[EncodedBlock],
+    blocks: &[Block],
 ) -> rusqlite::Result<String> {
     let mut find = tx.prepare("SELECT id FROM row_block WHERE hash = ?1 AND rows = ?2")?;
     let mut insert = tx.prepare(
@@ -237,12 +398,15 @@ pub(in crate::storage) fn store_blocks(
     )?;
     let mut ids = Vec::with_capacity(blocks.len());
     for block in blocks {
-        let block = (block.hash, &block.rows);
-        let id = match find.query_row(block, |row| row.get(0)).optional()? {
-            Some(id) => id,
-            None => insert.query_row(block, |row| row.get::<_, i64>(0))?,
-        };
-        ids.push(id);
+        ids.push(match block {
+            Block::Stored(block) => block.id,
+            Block::New(EncodedBlock { hash, rows }) => {
+                match find.query_row((hash, rows), |row| row.get(0)).optional()? {
+                    Some(id) => id,
+                    None => insert.query_row((hash, rows), |row| row.get(0))?,
+                }
+            }
+        });
     }
     Ok(serde_json::Value::from(ids).to_string())
 }
@@ -456,15 +620,18 @@ impl Storage {
 }
 
 /// The stored state of one projection family.
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct StoredHead {
     pub(super) heuristic_version: i64,
     pub(super) scip_key: String,
-    row_count: i64,
+    pub(super) outdated_paths: String,
+    pub(super) row_count: i64,
     /// The blocks of its rows in their order, or `None` if the list does not fit its hash.
     pub(super) blocks: Option<Vec<ListedBlock>>,
 }
 
-pub(super) struct ListedBlock {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::storage) struct ListedBlock {
     id: i64,
     hash: [u8; 32],
 }
@@ -479,8 +646,8 @@ pub(super) fn load_heads(
     family: Option<&str>,
 ) -> rusqlite::Result<BTreeMap<String, StoredHead>> {
     let mut statement = conn.prepare(&format!(
-        "SELECT owner.family, owner.heuristic_version, owner.scip_key, owner.row_count,
-                owner.blocks_hash, entry.key, block.id, block.hash
+        "SELECT owner.family, owner.heuristic_version, owner.scip_key, owner.outdated_paths,
+                owner.row_count, owner.blocks_hash, entry.key, block.id, block.hash
          FROM {}
          LEFT JOIN row_block AS block ON block.id = entry.value
          WHERE owner.repository_id = ?1 AND owner.snapshot_id = ?2
@@ -496,16 +663,17 @@ pub(super) fn load_heads(
                 let stored = StoredHead {
                     heuristic_version: row.get(1)?,
                     scip_key: row.get(2)?,
-                    row_count: row.get(3)?,
+                    outdated_paths: row.get(3)?,
+                    row_count: row.get(4)?,
                     blocks: None,
                 };
-                head.insert((stored, row.get::<_, Vec<u8>>(4)?, Vec::new()))
+                head.insert((stored, row.get::<_, Vec<u8>>(5)?, Vec::new()))
             }
         };
         // Without a block that is gone or has no such hash, the hash of the list is another one.
-        if let Ok(hash) = row.get(7) {
-            let id = row.get(6)?;
-            blocks.push((row.get::<_, i64>(5)?, ListedBlock { id, hash }));
+        if let Ok(hash) = row.get(8) {
+            let id = row.get(7)?;
+            blocks.push((row.get::<_, i64>(6)?, ListedBlock { id, hash }));
         }
     }
     let heads = heads

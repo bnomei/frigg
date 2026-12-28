@@ -71,12 +71,15 @@ pub(crate) fn insert_bounded<T: Ord>(kept: &mut Vec<T>, value: T, limit: usize) 
     }
 }
 
-pub(crate) use ast::augment_path_relation_projection_records_with_ast_relation_evidence;
+pub(crate) use ast::{
+    KnownFiles, augment_path_relation_projection_records_with_ast_relation_evidence,
+    has_symbol_relations,
+};
 pub(crate) use builders::{
     build_path_anchor_sketch_projection_records, build_path_relation_projection_records,
     build_path_surface_term_projection_records, build_subtree_coverage_projection_records,
 };
-pub(crate) use bundle::build_retrieval_projection_bundle;
+pub(crate) use bundle::{FileChanges, build_retrieval_projection_bundle};
 pub(crate) use file_rows::{FileRows, file_may_have_terms, read_file_rows, words_in_any_case};
 use normalize::normalize_path_anchor_sketch_projection_records;
 pub(crate) use normalize::normalize_path_relation_projection_records;

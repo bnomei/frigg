@@ -22,6 +22,7 @@ pub(super) use super::super::{
     build_semantic_chunk_candidates, diff, extract_blade_source_evidence_from_source,
     extract_php_source_evidence_from_source, extract_symbols_for_paths,
     extract_symbols_from_source, file_digest_order, index_repository_with_runtime_config,
+    index_repository_with_runtime_config_and_dirty_paths_and_progress_and_commit_callback,
     index_repository_with_semantic_executor, index_repository_with_semantic_executor_and_progress,
     inspect_syntax_tree_with_follow_up_in_source, navigation_symbol_target_rank,
     register_symbol_definitions, resolve_heuristic_references, search_structural_in_source,

@@ -354,8 +354,14 @@ fn reading_one_file_gives_the_rows_that_an_index_run_stores() -> FriggResult<()>
         .filter(|path| !path.starts_with(".frigg/"))
         .collect::<Vec<_>>();
 
-    let stored =
-        build_retrieval_projection_bundle("repo-001", &root, &paths, &Default::default(), |_| ())?;
+    let stored = build_retrieval_projection_bundle(
+        "repo-001",
+        &root,
+        &paths,
+        &Default::default(),
+        None,
+        |_| (),
+    )?;
     let scip_anchors = scip_anchors_by_path("repo-001", &root, paths.iter().map(String::as_str));
     assert!(
         stored

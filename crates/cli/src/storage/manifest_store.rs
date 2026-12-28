@@ -11,8 +11,8 @@ use crate::context_efficiency::{
 use rusqlite::{Transaction, TransactionBehavior};
 
 use super::projection_store::{
-    EncodedBlock, FILES_OF_SNAPSHOT, delete_unused_blocks, encode_blocks, hash_of_list,
-    load_listed_rows, store_blocks,
+    Block, FILES_OF_SNAPSHOT, delete_unused_blocks, encode_blocks, hash_of_list, load_listed_rows,
+    store_blocks,
 };
 use super::*;
 
@@ -295,10 +295,10 @@ fn upsert_manifest_on_connection(
 }
 
 /// Encodes the files of a snapshot, and returns their blocks and the hash of the list.
-fn encode_files(mut files: Vec<ManifestEntry>) -> FriggResult<(Vec<EncodedBlock>, [u8; 32])> {
+fn encode_files(mut files: Vec<ManifestEntry>) -> FriggResult<(Vec<Block>, [u8; 32])> {
     files.sort_by(|left, right| left.path.cmp(&right.path));
     let blocks = encode_blocks(&files)?;
-    let files_hash = hash_of_list(blocks.iter().map(|block| block.hash));
+    let files_hash = hash_of_list(blocks.iter().map(Block::hash));
     Ok((blocks, files_hash))
 }
 

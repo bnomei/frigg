@@ -47,72 +47,74 @@ pub(super) struct LinkedSource {
     evidence: SourceEvidence,
 }
 
-/// The files of a repository after one pass over them.
-pub(super) struct ReadSources {
-    /// In the order of the paths.
-    pub(super) rows: Vec<FileRows>,
-    pub(super) linked: Vec<LinkedSource>,
-    pub(super) has_symbols: bool,
+/// What an index run knows about the files before it reads them.
+#[derive(Default)]
+pub(crate) struct KnownFiles<'a> {
+    /// Hash of the content of each file in the file list.
+    pub(crate) hashes: HashMap<&'a str, &'a str>,
+    /// Stored parse results. Each one is used only for the text that it came from.
+    pub(crate) facts: HashMap<String, SourceFactsRecord>,
 }
 
-/// Reads all files, and parses those without `unchanged_facts`. The facts of the files that it parsed
-/// go to `on_parsed` in batches.
-///
-/// Keeps only a few pieces of work in the thread pool, so that other requests get their turn after
-/// them. It waits for them, so it must not run on a thread of the pool.
+/// What reading files yields.
+pub(super) struct ReadSources {
+    pub(super) rows: Vec<FileRows>,
+    pub(super) linked: Vec<LinkedSource>,
+    /// Files that no longer had the text of the file list.
+    pub(super) outdated_paths: Vec<String>,
+}
+
+/// Whether a file can have relations that follow from its symbols.
+pub(crate) fn has_symbol_relations(path: &str) -> bool {
+    matches!(
+        SymbolLanguage::from_path(Path::new(path)),
+        Some(SymbolLanguage::Php | SymbolLanguage::Blade)
+    )
+}
+
+/// Reads `paths` and builds their rows from the text that it parses, so both are always of the same
+/// version of a file. The facts of the files that it parsed go to `on_parsed` in batches.
 pub(super) fn read_sources(
     workspace_root: &Path,
     paths: &[String],
-    unchanged_facts: &HashMap<String, Vec<u8>>,
+    known: &KnownFiles<'_>,
     mut on_parsed: impl FnMut(Vec<SourceFactsRecord>),
 ) -> ReadSources {
-    debug_assert!(rayon::current_thread_index().is_none());
     let read = |path: &String| {
-        let source = fs::read_to_string(workspace_root.join(path)).ok();
+        let text = fs::read(workspace_root.join(path)).ok();
+        let hash = text.as_deref().map(|text| blake3::hash(text).to_hex());
+        let is_outdated = hash.as_deref() != known.hashes.get(path.as_str()).copied();
+        let source = text.and_then(|text| String::from_utf8(text).ok());
         let (facts, parsed) = source
             .as_deref()
-            .and_then(|source| facts_of_source(workspace_root, path, source, unchanged_facts))
+            .zip(hash.as_deref())
+            .and_then(|(source, hash)| {
+                let content_key = source_facts_key(hash);
+                match stored_facts(workspace_root, path, &content_key, known) {
+                    Some(facts) => Some((facts, None)),
+                    None => {
+                        let facts = parse_facts(workspace_root, path, source)?;
+                        let parsed = facts.encode().ok().map(|encoded| SourceFactsRecord {
+                            path: path.clone(),
+                            content_key,
+                            facts: encoded,
+                        });
+                        Some((facts, parsed))
+                    }
+                }
+            })
             .unzip();
         let symbols = facts.as_ref().map_or(&[][..], |facts| &facts.symbols);
         let rows = build_file_rows(path, source.as_deref(), symbols, &[]);
-        let has_symbols = !symbols.is_empty();
-        let read = (rows, has_symbols, linked_source(path, facts));
+        let outdated_path = is_outdated.then(|| path.clone());
+        let read = (rows, outdated_path, linked_source(path, facts));
         (read, parsed.flatten())
     };
-    let read = &read;
-
-    let mut pieces = paths.chunks(FILES_PER_PIECE).enumerate();
-    let mut files_by_piece = Vec::new();
-    files_by_piece.resize_with(pieces.len(), Vec::new);
     let mut parsed_files = Vec::new();
-    let (done, results) = mpsc::channel();
-    rayon::in_place_scope(|scope| {
-        let mut start_piece = || {
-            let (piece, paths) = pieces.next()?;
-            let done = done.clone();
-            scope.spawn(move |_| {
-                // The loop below waits for every piece, so it must also hear of one that panics.
-                let files = catch_unwind(AssertUnwindSafe(|| {
-                    paths.iter().map(read).collect::<Vec<_>>()
-                }));
-                _ = done.send((piece, files));
-            });
-            Some(())
-        };
-        let in_pool = PIECES_PER_THREAD * rayon::current_num_threads();
-        let mut running = std::iter::from_fn(&mut start_piece).take(in_pool).count();
-        while running > 0
-            && let Ok((piece, files)) = results.recv()
-        {
-            running -= 1;
-            running += usize::from(start_piece().is_some());
-            for (file, parsed) in files.unwrap_or_else(|panic| resume_unwind(panic)) {
-                files_by_piece[piece].push(file);
-                parsed_files.extend(parsed);
-            }
-            if parsed_files.len() >= FILES_PER_BATCH {
-                on_parsed(std::mem::take(&mut parsed_files));
-            }
+    let files = in_pieces(paths, read, |parsed| {
+        parsed_files.extend(parsed);
+        if parsed_files.len() >= FILES_PER_BATCH {
+            on_parsed(std::mem::take(&mut parsed_files));
         }
     });
     if !parsed_files.is_empty() {
@@ -122,42 +124,111 @@ pub(super) fn read_sources(
     let mut sources = ReadSources {
         rows: Vec::with_capacity(paths.len()),
         linked: Vec::new(),
-        has_symbols: false,
+        outdated_paths: Vec::new(),
     };
-    for (rows, has_symbols, linked) in files_by_piece.into_iter().flatten() {
+    for (rows, outdated_path, linked) in files {
         sources.rows.push(rows);
+        sources.outdated_paths.extend(outdated_path);
         sources.linked.extend(linked);
-        sources.has_symbols |= has_symbols;
     }
     sources
 }
 
-/// Returns the facts of a file, and once more as stored if it had to be parsed.
-fn facts_of_source(
+/// Links of the files among `paths` that have stored facts of their current content.
+pub(super) fn stored_links(
+    workspace_root: &Path,
+    paths: &[String],
+    known: &KnownFiles<'_>,
+) -> Vec<LinkedSource> {
+    let links = |path: &String| {
+        let content_key = source_facts_key(known.hashes.get(path.as_str())?);
+        linked_source(
+            path,
+            stored_facts(workspace_root, path, &content_key, known),
+        )
+    };
+    in_pieces(paths, |path| (links(path), None::<()>), |_| ())
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// Does `work` for each path and returns the first part of the results in their order. The second
+/// parts go to `on_done` as soon as they are there.
+///
+/// Keeps only a few pieces of work in the thread pool, so that other requests get their turn after
+/// them. It waits for them, so it must not run on a thread of the pool.
+fn in_pieces<T: Send, D: Send>(
+    paths: &[String],
+    work: impl Fn(&String) -> (T, Option<D>) + Sync,
+    mut on_done: impl FnMut(Vec<D>),
+) -> Vec<T> {
+    debug_assert!(rayon::current_thread_index().is_none());
+    let work = &work;
+    let mut pieces = paths.chunks(FILES_PER_PIECE).enumerate();
+    let mut results_by_piece = Vec::new();
+    results_by_piece.resize_with(pieces.len(), Vec::new);
+    let (done, results) = mpsc::channel();
+    rayon::in_place_scope(|scope| {
+        let mut start_piece = || {
+            let (piece, paths) = pieces.next()?;
+            let done = done.clone();
+            scope.spawn(move |_| {
+                // The loop below waits for every piece, so it must also hear of one that panics.
+                let results = catch_unwind(AssertUnwindSafe(|| {
+                    paths.iter().map(work).collect::<Vec<_>>()
+                }));
+                _ = done.send((piece, results));
+            });
+            Some(())
+        };
+        let in_pool = PIECES_PER_THREAD * rayon::current_num_threads();
+        let mut running = std::iter::from_fn(&mut start_piece).take(in_pool).count();
+        while running > 0
+            && let Ok((piece, results)) = results.recv()
+        {
+            running -= 1;
+            running += usize::from(start_piece().is_some());
+            let results = results.unwrap_or_else(|panic| resume_unwind(panic));
+            let (first, second) = results.into_iter().unzip::<_, _, Vec<_>, Vec<_>>();
+            results_by_piece[piece] = first;
+            on_done(second.into_iter().flatten().collect());
+        }
+    });
+    results_by_piece.into_iter().flatten().collect()
+}
+
+/// Only relations from PHP and Blade files name symbols by id, and all of them lead to PHP.
+fn identity_path(path: &str) -> Option<&Path> {
+    has_symbol_relations(path).then(|| Path::new(path))
+}
+
+fn stored_facts(
     workspace_root: &Path,
     path: &str,
-    source: &str,
-    unchanged_facts: &HashMap<String, Vec<u8>>,
-) -> Option<(SourceFacts, Option<SourceFactsRecord>)> {
+    content_key: &str,
+    known: &KnownFiles<'_>,
+) -> Option<SourceFacts> {
+    let record = known.facts.get(path)?;
+    if record.content_key != content_key {
+        return None;
+    }
     let absolute_path = workspace_root.join(path);
     let language = SymbolLanguage::from_path(&absolute_path)?;
-    // Only relations from PHP and Blade files name symbols by id, and all of them lead to PHP.
-    let identity_path =
-        matches!(language, SymbolLanguage::Php | SymbolLanguage::Blade).then(|| Path::new(path));
-    if let Some(facts) = unchanged_facts
-        .get(path)
-        .and_then(|facts| SourceFacts::decode(facts, language, &absolute_path, identity_path))
-    {
-        return Some((facts, None));
-    }
-    let facts = SourceFacts::extract(language, &absolute_path, identity_path, source).ok()?;
-    let parsed = facts.encode().ok().map(|encoded| SourceFactsRecord {
-        path: path.to_owned(),
-        // The file may have changed since the manifest was built, so the key names what was parsed.
-        content_key: source_facts_key(&blake3::hash(source.as_bytes()).to_hex()),
-        facts: encoded,
-    });
-    Some((facts, parsed))
+    SourceFacts::decode(&record.facts, language, &absolute_path, identity_path(path))
+}
+
+/// Returns `None` for files that are not parsed.
+fn parse_facts(workspace_root: &Path, path: &str, source: &str) -> Option<SourceFacts> {
+    let absolute_path = workspace_root.join(path);
+    let language = SymbolLanguage::from_path(&absolute_path)?;
+    let facts = SourceFacts::extract(language, &absolute_path, identity_path(path), source);
+    // Stored as well, so the next run does not try again.
+    Some(facts.unwrap_or(SourceFacts {
+        symbols: Vec::new(),
+        evidence: None,
+        parser_gave_up: true,
+    }))
 }
 
 fn linked_source(path: &str, facts: Option<SourceFacts>) -> Option<LinkedSource> {
@@ -171,13 +242,12 @@ fn linked_source(path: &str, facts: Option<SourceFacts>) -> Option<LinkedSource>
     })
 }
 
-/// Adds the relations of PHP and Blade files that follow from their symbols, and returns whether
-/// there are any.
+/// Adds the relations of PHP and Blade files that follow from their symbols.
 pub(super) fn push_symbol_relations(
     mut linked: Vec<LinkedSource>,
     path_witness: &[StoredPathWitnessProjection],
     path_relations: &mut Vec<PathRelationProjection>,
-) -> bool {
+) {
     // The first of several symbols with the same name wins, so the files need a fixed order.
     linked.sort_by(|left, right| left.path.cmp(&right.path));
     let witness_by_path = path_witness
@@ -201,7 +271,7 @@ pub(super) fn push_symbol_relations(
         }
     }
     if symbols.is_empty() {
-        return false;
+        return;
     }
     let symbol_index_by_stable_id = symbols
         .iter()
@@ -221,7 +291,6 @@ pub(super) fn push_symbol_relations(
     let positions_by_full_name = order_by_name(full_names.as_slice(), named);
     let symbols_by_full_name = SymbolsByFullName::new(&full_names, &positions_by_full_name);
 
-    let relations_before = path_relations.len();
     let mut push_edges = |edges: Vec<(usize, usize, RelationKind)>| {
         for (source, target, relation) in edges {
             let (src, dst) = (witness_by_symbol[source], witness_by_symbol[target]);
@@ -256,7 +325,6 @@ pub(super) fn push_symbol_relations(
             ));
         }
     }
-    path_relations.len() > relations_before
 }
 
 /// Parses the PHP and Blade files among `paths` and adds the relations between them.
@@ -269,16 +337,10 @@ pub(crate) fn augment_path_relation_projection_records_with_ast_relation_evidenc
     let linked = paths
         .par_iter()
         .with_max_len(8)
-        .filter(|path| {
-            matches!(
-                SymbolLanguage::from_path(Path::new(path)),
-                Some(SymbolLanguage::Php | SymbolLanguage::Blade)
-            )
-        })
+        .filter(|path| has_symbol_relations(path))
         .filter_map(|path| {
             let source = fs::read_to_string(workspace_root.join(path)).ok()?;
-            let (facts, _) = facts_of_source(workspace_root, path, &source, &HashMap::new())?;
-            linked_source(path, Some(facts))
+            linked_source(path, parse_facts(workspace_root, path, &source))
         })
         .collect::<Vec<_>>();
     push_symbol_relations(linked, path_witness, path_relations);
