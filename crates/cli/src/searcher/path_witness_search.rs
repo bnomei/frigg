@@ -20,7 +20,8 @@ use super::types::{
     SearchCandidateUniverse,
 };
 use super::{
-    SearchExecutionOutput, SearchFilters, SearchTextQuery, TextSearcher, normalize_search_filters,
+    ProjectionStoreService, SearchExecutionOutput, SearchFilters, SearchTextQuery, TextSearcher,
+    normalize_search_filters,
 };
 
 #[derive(Debug)]
@@ -168,6 +169,8 @@ impl TextSearcher {
             candidates.extend(repository_candidates);
         }
 
+        // Loaded once per question, because the shared cache can be cleared at any time.
+        let mut anchors_by_repository = BTreeMap::new();
         let mut matches = Vec::with_capacity(materialized_limit);
         for candidate in best_candidates(candidates, top_k, path_witness_candidate_order)
             .into_iter()
@@ -180,15 +183,16 @@ impl TextSearcher {
                 path,
                 witness_provenance_ids,
             } = candidate;
-            let projected_anchor = base_repositories
-                .get(&repository_id)
-                .and_then(|repository| {
-                    self.projection_store_service
-                        .best_path_witness_anchor_for_repository(
-                            repository,
-                            &rel_path,
-                            &query_context,
-                        )
+            let projected_anchor = anchors_by_repository
+                .entry(repository_id.clone())
+                .or_insert_with_key(|repository_id| {
+                    let repository = base_repositories.get(repository_id)?;
+                    self.projection_store_service.anchors_by_path(repository)
+                })
+                .as_ref()
+                .and_then(|anchors| {
+                    let anchors = anchors.get(&rel_path)?;
+                    ProjectionStoreService::best_path_witness_anchor(anchors, &query_context)
                 });
             let projected_needs_build_anchor_upgrade =
                 projected_anchor.as_ref().is_some_and(|(_, excerpt)| {

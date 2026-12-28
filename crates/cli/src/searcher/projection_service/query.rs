@@ -58,7 +58,7 @@ impl ProjectionStoreService {
             relations: Arc::clone(&graph.relations),
             adjacency_by_path: Arc::clone(&graph.adjacency_by_path),
             surface_terms_by_path: self.surface_terms_by_path(repository, snapshot_id)?,
-            anchors_by_path: self.anchors_by_path(repository, snapshot_id)?,
+            anchors_by_path: self.anchors_by_path(repository)?,
         })
     }
 
@@ -146,11 +146,11 @@ impl ProjectionStoreService {
         ))
     }
 
-    fn anchors_by_path(
+    pub(in crate::searcher) fn anchors_by_path(
         &self,
         repository: &RepositoryCandidateUniverse,
-        snapshot_id: &str,
     ) -> Option<RowsByPath<Vec<PathAnchorSketchProjection>>> {
+        let snapshot_id = repository.snapshot_id.as_deref()?;
         let stored =
             self.load_read_only_path_anchor_sketches_for_repository(repository, snapshot_id)?;
         Some(RowsByPath::anchors(
@@ -511,15 +511,11 @@ impl ProjectionStoreService {
         hints
     }
 
-    pub(crate) fn best_path_witness_anchor_for_repository(
-        &self,
-        repository: &RepositoryCandidateUniverse,
-        rel_path: &str,
+    /// Line and excerpt of the anchor that fits the query best.
+    pub(crate) fn best_path_witness_anchor(
+        anchors: &[PathAnchorSketchProjection],
         query_context: &HybridPathWitnessQueryContext,
     ) -> Option<(usize, String)> {
-        let snapshot_id = repository.snapshot_id.as_deref()?;
-        let sketches = self.anchors_by_path(repository, snapshot_id)?;
-        let anchors = sketches.get(rel_path)?;
         anchors
             .iter()
             .filter_map(|anchor| {
