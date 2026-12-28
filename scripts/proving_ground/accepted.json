@@ -74,8 +74,8 @@
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "precise:search_hybrid/showcase-default:config-and-workflows",
-    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "7097c97aa2b506f6"
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "bdbfe00c825d4d33"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
@@ -86,14 +86,14 @@
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "precise:search_hybrid/showcase-default:runtime-entrypoints",
-    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "82284a44f001537a"
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "38585feef7b74826"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "precise:search_hybrid/showcase-default:standalone-tests-and-example-plugin",
-    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1488d9d55e7a4924"
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "3734a7a2763261f3"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
@@ -110,20 +110,20 @@
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "precise:search_hybrid/showcase:runtime-entrypoints",
-    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "f4ef8469c43e9ff6"
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "3677c4662000cdc0"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "precise:search_hybrid/showcase:standalone-tests-and-example-plugin",
-    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "8d80f693243ad033"
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "f278384c9bf986dd"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "precise:search_hybrid/tests:rust",
-    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "563a674a7e75296a"
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "5bda6c215c0a28f4"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
@@ -203,8 +203,8 @@
   {
     "corpus": "wagoodman/dive",
     "answer": "precise:search_hybrid/showcase-default:testdata-runtime-and-workflows",
-    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. The names of SCIP symbols are no search terms anymore (c8c4a89). search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "61e2d4f10b68eec6"
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. The names of SCIP symbols are no search terms anymore (c8c4a89). search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "b10429cf22e0ff8b"
   },
   {
     "corpus": "wagoodman/dive",
@@ -227,8 +227,8 @@
   {
     "corpus": "wagoodman/dive",
     "answer": "precise:search_hybrid/showcase:testdata-runtime-and-workflows",
-    "reason": "The names of SCIP symbols are no search terms anymore (c8c4a89). search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "29fbd9816763e2f8"
+    "reason": "The names of SCIP symbols are no search terms anymore (c8c4a89). search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "0bb77fd6bd4e47d5"
   },
   {
     "corpus": "wagoodman/dive",
@@ -335,8 +335,8 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "search_hybrid/showcase-default:assets-tests-and-services",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "062773114cdaa129"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "9e613c8194637723"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
@@ -347,8 +347,8 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "search_hybrid/showcase-default:execution-tests-and-engine",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "21b05b9f96e0ec0e"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "56942607333c1378"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
@@ -383,8 +383,8 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "search_hybrid/showcase:execution-tests-and-engine",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "03397d17b7ccfebd"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "e0e989e9b34c5b20"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
@@ -761,20 +761,20 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "edited:search_hybrid/showcase-default:runtime-entrypoints",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "8063d3e542744d22"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "25b84baeb8100bfa"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "edited:search_hybrid/showcase-default:tests-and-ui",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "e22f39aee2e62b85"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "9129b35541da6beb"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "edited:search_hybrid/showcase-default:ui-and-instrumentation-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "e22f39aee2e62b85"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "9129b35541da6beb"
   },
   {
     "corpus": "android/architecture-samples",
@@ -785,8 +785,8 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "edited:search_hybrid/showcase:ui-and-instrumentation-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "ce245ebd51751725"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "9dcecdbc2d5cf7e9"
   },
   {
     "corpus": "android/architecture-samples",
@@ -803,20 +803,20 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "native:search_hybrid/showcase-default:runtime-entrypoints",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "89d4c826b55c542f"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "dff3b42e9d083b16"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "native:search_hybrid/showcase-default:tests-and-ui",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "d07dbfb372dbf61d"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "62aee17fac9063e3"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "native:search_hybrid/showcase-default:ui-and-instrumentation-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "d07dbfb372dbf61d"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "62aee17fac9063e3"
   },
   {
     "corpus": "android/architecture-samples",
@@ -827,8 +827,8 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "native:search_hybrid/showcase:ui-and-instrumentation-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "6bc1e2a5f6e848b7"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "b76a9fe3a484a017"
   },
   {
     "corpus": "android/architecture-samples",
@@ -845,20 +845,20 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "restored:search_hybrid/showcase-default:runtime-entrypoints",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "89d4c826b55c542f"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "dff3b42e9d083b16"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "restored:search_hybrid/showcase-default:tests-and-ui",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "d07dbfb372dbf61d"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "62aee17fac9063e3"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "restored:search_hybrid/showcase-default:ui-and-instrumentation-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "d07dbfb372dbf61d"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "62aee17fac9063e3"
   },
   {
     "corpus": "android/architecture-samples",
@@ -869,8 +869,8 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "restored:search_hybrid/showcase:ui-and-instrumentation-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "6bc1e2a5f6e848b7"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "b76a9fe3a484a017"
   },
   {
     "corpus": "android/architecture-samples",
@@ -893,26 +893,26 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "search_hybrid/showcase-default:runtime-entrypoints",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "89d4c826b55c542f"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "dff3b42e9d083b16"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "search_hybrid/showcase-default:tests-and-ui",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "d07dbfb372dbf61d"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "62aee17fac9063e3"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "search_hybrid/showcase-default:todo-navigation-and-compose",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "7ad4dc6b9778ed8d"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "ff8798e8647edde2"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "search_hybrid/showcase-default:ui-and-instrumentation-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "d07dbfb372dbf61d"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "62aee17fac9063e3"
   },
   {
     "corpus": "android/architecture-samples",
@@ -923,32 +923,32 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "search_hybrid/showcase:runtime-entrypoints",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "dddd47d80e185cf7"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "1a956337d0dd7f4b"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "search_hybrid/showcase:tests-and-ui",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "6bc1e2a5f6e848b7"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "b76a9fe3a484a017"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "search_hybrid/showcase:todo-navigation-and-compose",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "47b88b506f353e3c"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "8e781641317157e5"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "search_hybrid/showcase:ui-and-instrumentation-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "6bc1e2a5f6e848b7"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "b76a9fe3a484a017"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "search_hybrid/tests:kotlin",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "2e0d31ba93284901"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "437385b0dee6f420"
   },
   {
     "corpus": "android/architecture-samples",
@@ -1313,14 +1313,14 @@
   {
     "corpus": "fatedier/frp",
     "answer": "edited:search_hybrid/tests:go",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "5f267e77710a2813"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "edited:search_hybrid/tests:typescript",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "182c5d1f61e34258"
   },
   {
     "corpus": "fatedier/frp",
@@ -1349,14 +1349,14 @@
   {
     "corpus": "fatedier/frp",
     "answer": "native:search_hybrid/tests:go",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "5f267e77710a2813"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "native:search_hybrid/tests:typescript",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "182c5d1f61e34258"
   },
   {
     "corpus": "fatedier/frp",
@@ -1385,14 +1385,14 @@
   {
     "corpus": "fatedier/frp",
     "answer": "restored:search_hybrid/tests:go",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "5f267e77710a2813"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "restored:search_hybrid/tests:typescript",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "182c5d1f61e34258"
   },
   {
     "corpus": "fatedier/frp",
@@ -1457,14 +1457,14 @@
   {
     "corpus": "fatedier/frp",
     "answer": "search_hybrid/tests:go",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "5f267e77710a2813"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "search_hybrid/tests:typescript",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "182c5d1f61e34258"
   },
   {
     "corpus": "fatedier/frp",
@@ -1487,8 +1487,8 @@
   {
     "corpus": "google/gson",
     "answer": "edited:search_hybrid/tests:java",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "7c0551a29412fe26"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "c6504d6e933b321e"
   },
   {
     "corpus": "google/gson",
@@ -1505,8 +1505,8 @@
   {
     "corpus": "google/gson",
     "answer": "native:search_hybrid/tests:java",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "448ed423c309adef"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "ddab60f8dbf6867f"
   },
   {
     "corpus": "google/gson",
@@ -1523,8 +1523,8 @@
   {
     "corpus": "google/gson",
     "answer": "restored:search_hybrid/tests:java",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "448ed423c309adef"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "ddab60f8dbf6867f"
   },
   {
     "corpus": "google/gson",
@@ -1541,8 +1541,8 @@
   {
     "corpus": "google/gson",
     "answer": "search_hybrid/tests:java",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "448ed423c309adef"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "ddab60f8dbf6867f"
   },
   {
     "corpus": "google/gson",
@@ -1553,20 +1553,20 @@
   {
     "corpus": "mpeterv/luacheck",
     "answer": "edited:search_hybrid/showcase-default:runtime-entrypoints",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "5cd93139d427a7b4"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "fd76615de847afce"
   },
   {
     "corpus": "mpeterv/luacheck",
     "answer": "native:search_hybrid/showcase-default:runtime-entrypoints",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "5cd93139d427a7b4"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "fd76615de847afce"
   },
   {
     "corpus": "mpeterv/luacheck",
     "answer": "restored:search_hybrid/showcase-default:runtime-entrypoints",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "5cd93139d427a7b4"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "fd76615de847afce"
   },
   {
     "corpus": "mpeterv/luacheck",
@@ -1595,8 +1595,8 @@
   {
     "corpus": "mpeterv/luacheck",
     "answer": "search_hybrid/showcase-default:runtime-entrypoints",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "5cd93139d427a7b4"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "fd76615de847afce"
   },
   {
     "corpus": "mpeterv/luacheck",
@@ -1619,8 +1619,8 @@
   {
     "corpus": "mpeterv/luacheck",
     "answer": "search_hybrid/tests:lua",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
-    "differences": "450755c76f97c4a5"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "2165a504e85b4082"
   },
   {
     "corpus": "mpeterv/luacheck",
@@ -2033,20 +2033,20 @@
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "edited:search_hybrid/showcase-default:config-and-workflows",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "8a29f6d5776d6957"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "8fb0a765138fa1b6"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "edited:search_hybrid/showcase-default:runtime-entrypoints",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "cd2d4d4bd1812db5"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "95b478d9068d2586"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "edited:search_hybrid/tests:rust",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "394e47a488a10b4e"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "4f01431d8b404bfa"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
@@ -2063,20 +2063,20 @@
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "native:search_hybrid/showcase-default:config-and-workflows",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "c3a93fbffef79288"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "6f2298955fe5c02b"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "native:search_hybrid/showcase-default:runtime-entrypoints",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "9edb0f343aadb21e"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "8f0324c30b6e6c65"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "native:search_hybrid/tests:rust",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "394e47a488a10b4e"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "4f01431d8b404bfa"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
@@ -2117,20 +2117,20 @@
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "restored:search_hybrid/showcase-default:config-and-workflows",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "c3a93fbffef79288"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "6f2298955fe5c02b"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "restored:search_hybrid/showcase-default:runtime-entrypoints",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "9edb0f343aadb21e"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "8f0324c30b6e6c65"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "restored:search_hybrid/tests:rust",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "394e47a488a10b4e"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "4f01431d8b404bfa"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
@@ -2153,8 +2153,8 @@
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "search_hybrid/showcase-default:config-and-workflows",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "c3a93fbffef79288"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "6f2298955fe5c02b"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
@@ -2165,14 +2165,14 @@
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "search_hybrid/showcase-default:runtime-entrypoints",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "9edb0f343aadb21e"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "8f0324c30b6e6c65"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "search_hybrid/showcase-default:standalone-tests-and-example-plugin",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "d58c21edc1d9a999"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "11a08ea75ec68250"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
@@ -2189,14 +2189,14 @@
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "search_hybrid/showcase:runtime-entrypoints",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "b3c295847ef57b1b"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "6bb070f93c50f335"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "search_hybrid/showcase:standalone-tests-and-example-plugin",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "da477c16848508b0"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "f4197b3ad1a129df"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
@@ -2207,8 +2207,8 @@
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "search_hybrid/tests:rust",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "394e47a488a10b4e"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "4f01431d8b404bfa"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
@@ -2285,14 +2285,14 @@
   {
     "corpus": "fatedier/frp",
     "answer": "precise:search_hybrid/tests:go",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "5f267e77710a2813"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:search_hybrid/tests:typescript",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "182c5d1f61e34258"
   },
   {
     "corpus": "fatedier/frp",
@@ -2633,14 +2633,14 @@
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-edited:search_hybrid/tests:go",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "7e3f960229b301ca"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-edited:search_hybrid/tests:typescript",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "182c5d1f61e34258"
   },
   {
     "corpus": "fatedier/frp",
@@ -2717,14 +2717,14 @@
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-restored:search_hybrid/tests:go",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "7e3f960229b301ca"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-restored:search_hybrid/tests:typescript",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "182c5d1f61e34258"
   },
   {
     "corpus": "fatedier/frp",
@@ -2801,14 +2801,14 @@
   {
     "corpus": "fatedier/frp",
     "answer": "semantic:search_hybrid/tests:go",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "7e3f960229b301ca"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic:search_hybrid/tests:typescript",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "182c5d1f61e34258"
   },
   {
     "corpus": "fatedier/frp",
@@ -2831,8 +2831,8 @@
   {
     "corpus": "google/gson",
     "answer": "semantic-edited:search_hybrid/tests:java",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "7c0551a29412fe26"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "c6504d6e933b321e"
   },
   {
     "corpus": "google/gson",
@@ -2855,8 +2855,8 @@
   {
     "corpus": "google/gson",
     "answer": "semantic-restored:search_hybrid/tests:java",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "448ed423c309adef"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "ddab60f8dbf6867f"
   },
   {
     "corpus": "google/gson",
@@ -2879,8 +2879,8 @@
   {
     "corpus": "google/gson",
     "answer": "semantic:search_hybrid/tests:java",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "448ed423c309adef"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "ddab60f8dbf6867f"
   },
   {
     "corpus": "google/gson",
@@ -2951,8 +2951,8 @@
   {
     "corpus": "wagoodman/dive",
     "answer": "edited:search_hybrid/showcase-default:testdata-runtime-and-workflows",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "4d7b4647e4a3978b"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "db13fb48cb59937b"
   },
   {
     "corpus": "wagoodman/dive",
@@ -2963,8 +2963,8 @@
   {
     "corpus": "wagoodman/dive",
     "answer": "native:search_hybrid/showcase-default:testdata-runtime-and-workflows",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "5d02f8d985f0a25d"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "8529ac15d482fb7e"
   },
   {
     "corpus": "wagoodman/dive",
@@ -2987,8 +2987,8 @@
   {
     "corpus": "wagoodman/dive",
     "answer": "restored:search_hybrid/showcase-default:testdata-runtime-and-workflows",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "5d02f8d985f0a25d"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "8529ac15d482fb7e"
   },
   {
     "corpus": "wagoodman/dive",
@@ -3023,8 +3023,8 @@
   {
     "corpus": "wagoodman/dive",
     "answer": "search_hybrid/showcase-default:testdata-runtime-and-workflows",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "5d02f8d985f0a25d"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "8529ac15d482fb7e"
   },
   {
     "corpus": "wagoodman/dive",
@@ -3035,8 +3035,8 @@
   {
     "corpus": "wagoodman/dive",
     "answer": "search_hybrid/showcase:testdata-runtime-and-workflows",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "47c56ec995354096"
   },
   {
     "corpus": "wagoodman/dive",
@@ -3317,8 +3317,8 @@
   {
     "corpus": "caddyserver/caddy",
     "answer": "edited:search_hybrid/tests:go",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "95b47d45cca69d7f"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "864ff2aaa7982c9d"
   },
   {
     "corpus": "caddyserver/caddy",
@@ -3335,8 +3335,8 @@
   {
     "corpus": "caddyserver/caddy",
     "answer": "native:search_hybrid/tests:go",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "08ab7935723fc01e"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "338ea54cbfa6f6fc"
   },
   {
     "corpus": "caddyserver/caddy",
@@ -3353,8 +3353,8 @@
   {
     "corpus": "caddyserver/caddy",
     "answer": "restored:search_hybrid/tests:go",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "08ab7935723fc01e"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "338ea54cbfa6f6fc"
   },
   {
     "corpus": "caddyserver/caddy",
@@ -3365,8 +3365,8 @@
   {
     "corpus": "caddyserver/caddy",
     "answer": "search_hybrid/showcase-default:admin-cli-and-integration-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "b1a6deefc446d96b"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "87998e002b81bb82"
   },
   {
     "corpus": "caddyserver/caddy",
@@ -3389,8 +3389,8 @@
   {
     "corpus": "caddyserver/caddy",
     "answer": "search_hybrid/showcase:admin-cli-and-integration-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "db8be7f6f9c81436"
   },
   {
     "corpus": "caddyserver/caddy",
@@ -3413,8 +3413,8 @@
   {
     "corpus": "caddyserver/caddy",
     "answer": "search_hybrid/tests:go",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "08ab7935723fc01e"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "338ea54cbfa6f6fc"
   },
   {
     "corpus": "caddyserver/caddy",
@@ -3443,8 +3443,8 @@
   {
     "corpus": "junit-team/junit-framework",
     "answer": "edited:search_hybrid/tests:java",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "6aeb1e327d753dd9"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "c8ed6fd060aa6ad3"
   },
   {
     "corpus": "junit-team/junit-framework",
@@ -3467,8 +3467,8 @@
   {
     "corpus": "junit-team/junit-framework",
     "answer": "native:search_hybrid/tests:java",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "6aeb1e327d753dd9"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "c8ed6fd060aa6ad3"
   },
   {
     "corpus": "junit-team/junit-framework",
@@ -3491,8 +3491,8 @@
   {
     "corpus": "junit-team/junit-framework",
     "answer": "restored:search_hybrid/tests:java",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "6aeb1e327d753dd9"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "c8ed6fd060aa6ad3"
   },
   {
     "corpus": "junit-team/junit-framework",
@@ -3521,14 +3521,14 @@
   {
     "corpus": "junit-team/junit-framework",
     "answer": "search_hybrid/tests:java",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "6aeb1e327d753dd9"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "c8ed6fd060aa6ad3"
   },
   {
     "corpus": "junit-team/junit-framework",
     "answer": "search_hybrid/tests:kotlin",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "687ea931e81f9062"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "5924ee76dfe0c624"
   },
   {
     "corpus": "junit-team/junit-framework",
@@ -3581,8 +3581,8 @@
   {
     "corpus": "microsoft/vscode",
     "answer": "search_hybrid/tests:rust",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "79123c929fe33e40"
   },
   {
     "corpus": "microsoft/vscode",
@@ -4463,26 +4463,26 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "semantic-edited:search_hybrid/showcase-default:runtime-entrypoints",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "2c161ef44d59b1a9"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "1d95c84a28519f5e"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "semantic-edited:search_hybrid/showcase-default:tests-and-ui",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "2b52191d5c360592"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "fe12c0d79d3f219b"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "semantic-edited:search_hybrid/showcase-default:todo-navigation-and-compose",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "3ef1ee98e88fed26"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "bfac8cb5c4cd46b2"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "semantic-edited:search_hybrid/showcase-default:ui-and-instrumentation-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "71d888e454c4cffc"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "9142953fe82df119"
   },
   {
     "corpus": "android/architecture-samples",
@@ -4493,32 +4493,32 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "semantic-edited:search_hybrid/showcase:runtime-entrypoints",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "fd0f751f7d7fbb84"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "5cab9f76d214ae49"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "semantic-edited:search_hybrid/showcase:tests-and-ui",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "d1fbcf07e2b9a7a8"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "44c340c104349d35"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "semantic-edited:search_hybrid/showcase:todo-navigation-and-compose",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "8e72e3fd3b73ecee"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "58bd9a420efc17a1"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "semantic-edited:search_hybrid/showcase:ui-and-instrumentation-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "6e6403ac85ea41fe"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "9ee10e5502e9b955"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "semantic-edited:search_hybrid/tests:kotlin",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "f8bc60e592b26996"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "127a208a7d8c1a42"
   },
   {
     "corpus": "android/architecture-samples",
@@ -4553,26 +4553,26 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "semantic-restored:search_hybrid/showcase-default:runtime-entrypoints",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "d5ec62b24ed2bc24"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "b1ac452193ec5e30"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "semantic-restored:search_hybrid/showcase-default:tests-and-ui",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "5e20fcf339213a7c"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "126b1c4ccf47f390"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "semantic-restored:search_hybrid/showcase-default:todo-navigation-and-compose",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "85e710605f03d53c"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "07c2f7abc882bc74"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "semantic-restored:search_hybrid/showcase-default:ui-and-instrumentation-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "e0b1a20ad5fea945"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "b69bc386c136b627"
   },
   {
     "corpus": "android/architecture-samples",
@@ -4583,32 +4583,32 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "semantic-restored:search_hybrid/showcase:runtime-entrypoints",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "dddd47d80e185cf7"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "1a956337d0dd7f4b"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "semantic-restored:search_hybrid/showcase:tests-and-ui",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "01bb49efdc80302c"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "57302aeb3d511059"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "semantic-restored:search_hybrid/showcase:todo-navigation-and-compose",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "a9eb2328b1108451"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "84382ad90e9b3292"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "semantic-restored:search_hybrid/showcase:ui-and-instrumentation-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "eb3dbe98529aca22"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "5c8fbfe5feb0d105"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "semantic-restored:search_hybrid/tests:kotlin",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "e04094df33b9a44c"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "eb42716dced47b9c"
   },
   {
     "corpus": "android/architecture-samples",
@@ -4643,26 +4643,26 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "semantic:search_hybrid/showcase-default:runtime-entrypoints",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "d5ec62b24ed2bc24"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "b1ac452193ec5e30"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "semantic:search_hybrid/showcase-default:tests-and-ui",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "5e20fcf339213a7c"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "126b1c4ccf47f390"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "semantic:search_hybrid/showcase-default:todo-navigation-and-compose",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "85e710605f03d53c"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "07c2f7abc882bc74"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "semantic:search_hybrid/showcase-default:ui-and-instrumentation-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "e0b1a20ad5fea945"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "b69bc386c136b627"
   },
   {
     "corpus": "android/architecture-samples",
@@ -4673,32 +4673,32 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "semantic:search_hybrid/showcase:runtime-entrypoints",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "dddd47d80e185cf7"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "1a956337d0dd7f4b"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "semantic:search_hybrid/showcase:tests-and-ui",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "01bb49efdc80302c"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "57302aeb3d511059"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "semantic:search_hybrid/showcase:todo-navigation-and-compose",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "a9eb2328b1108451"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "84382ad90e9b3292"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "semantic:search_hybrid/showcase:ui-and-instrumentation-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "eb3dbe98529aca22"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "5c8fbfe5feb0d105"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "semantic:search_hybrid/tests:kotlin",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "e04094df33b9a44c"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "eb42716dced47b9c"
   },
   {
     "corpus": "android/architecture-samples",
@@ -4919,8 +4919,8 @@
   {
     "corpus": "mpeterv/luacheck",
     "answer": "semantic-edited:search_hybrid/showcase-default:runtime-entrypoints",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "08e95ba0648e07e9"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "cc5e448d653dee80"
   },
   {
     "corpus": "mpeterv/luacheck",
@@ -4943,8 +4943,8 @@
   {
     "corpus": "mpeterv/luacheck",
     "answer": "semantic-edited:search_hybrid/tests:lua",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
-    "differences": "f18730953e38af1e"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "18c7cc551613c084"
   },
   {
     "corpus": "mpeterv/luacheck",
@@ -4985,8 +4985,8 @@
   {
     "corpus": "mpeterv/luacheck",
     "answer": "semantic-restored:search_hybrid/showcase-default:runtime-entrypoints",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "08e95ba0648e07e9"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "cc5e448d653dee80"
   },
   {
     "corpus": "mpeterv/luacheck",
@@ -5009,8 +5009,8 @@
   {
     "corpus": "mpeterv/luacheck",
     "answer": "semantic-restored:search_hybrid/tests:lua",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
-    "differences": "60e663f7fe842af3"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "2c3376a12e00dfc5"
   },
   {
     "corpus": "mpeterv/luacheck",
@@ -5051,8 +5051,8 @@
   {
     "corpus": "mpeterv/luacheck",
     "answer": "semantic:search_hybrid/showcase-default:runtime-entrypoints",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "08e95ba0648e07e9"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "cc5e448d653dee80"
   },
   {
     "corpus": "mpeterv/luacheck",
@@ -5075,8 +5075,8 @@
   {
     "corpus": "mpeterv/luacheck",
     "answer": "semantic:search_hybrid/tests:lua",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
-    "differences": "60e663f7fe842af3"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
+    "differences": "2c3376a12e00dfc5"
   },
   {
     "corpus": "mpeterv/luacheck",
