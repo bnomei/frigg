@@ -19,7 +19,6 @@ use crate::storage::{
     TestSubjectProjection,
 };
 use rayon::prelude::*;
-use serde::{Deserialize, Serialize};
 
 use super::{
     GenericWitnessSurfaceFamily, HybridRankingIntent, StoredPathWitnessProjection,
@@ -116,7 +115,7 @@ impl PathOverlayBoost {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(in crate::searcher) struct TestSubjectProjectionFlags {
     pub(in crate::searcher) exact_stem_match: bool,
     pub(in crate::searcher) same_language: bool,
@@ -133,7 +132,7 @@ pub(crate) struct StoredTestSubjectProjection {
     pub(in crate::searcher) flags: TestSubjectProjectionFlags,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(in crate::searcher) struct EntrypointSurfaceProjectionFlags {
     pub(in crate::searcher) is_runtime_entrypoint: bool,
     pub(in crate::searcher) is_build_workflow: bool,
@@ -154,7 +153,7 @@ pub(crate) struct StoredEntrypointSurfaceProjection {
 
 pub(crate) fn build_test_subject_projection_records(
     paths: &[String],
-) -> FriggResult<Vec<TestSubjectProjection>> {
+) -> Vec<TestSubjectProjection> {
     let candidates = paths
         .par_iter()
         .map(|path| TestSubjectCandidate::from_path(path))
@@ -164,7 +163,7 @@ pub(crate) fn build_test_subject_projection_records(
 
 pub(crate) fn encode_test_subject_projection_records(
     links: &[StoredTestSubjectProjection],
-) -> FriggResult<Vec<TestSubjectProjection>> {
+) -> Vec<TestSubjectProjection> {
     links
         .par_iter()
         .map(encode_test_subject_projection_record)
@@ -352,13 +351,6 @@ pub(in crate::searcher) fn decode_test_subject_projection_record(
     record: &TestSubjectProjection,
 ) -> FriggResult<StoredTestSubjectProjection> {
     let _stored_terms = &record.shared_terms;
-    let _stored_flags: TestSubjectProjectionFlags = serde_json::from_str(&record.flags_json)
-        .map_err(|err| {
-            FriggError::Internal(format!(
-                "failed to decode stored test subject projection flags for '{} -> {}': {err}",
-                record.test_path, record.subject_path
-            ))
-        })?;
 
     let test_candidate = TestSubjectCandidate::from_path(&record.test_path);
     let subject_candidate = TestSubjectCandidate::from_path(&record.subject_path);
@@ -374,36 +366,27 @@ pub(in crate::searcher) fn decode_test_subject_projection_record(
 
 pub(in crate::searcher) fn build_entrypoint_surface_projection_record(
     path: &str,
-) -> FriggResult<Option<EntrypointSurfaceProjection>> {
-    let Some(projection) = StoredEntrypointSurfaceProjection::from_path(path) else {
-        return Ok(None);
-    };
-    let flags_json = serde_json::to_string(&projection.flags).map_err(|err| {
-        FriggError::Internal(format!(
-            "failed to encode entrypoint surface flags for '{path}': {err}"
-        ))
-    })?;
-
-    Ok(Some(EntrypointSurfaceProjection {
+) -> Option<EntrypointSurfaceProjection> {
+    let projection = StoredEntrypointSurfaceProjection::from_path(path)?;
+    Some(EntrypointSurfaceProjection {
         path: path.to_owned(),
         path_class: projection.path_class,
         source_class: projection.source_class,
         path_terms: projection.path_terms,
         surface_terms: projection.surface_terms,
-        flags_json,
-    }))
+    })
 }
 
 pub(crate) fn build_entrypoint_surface_projection_records_from_paths(
     paths: &[String],
-) -> FriggResult<Vec<EntrypointSurfaceProjection>> {
+) -> Vec<EntrypointSurfaceProjection> {
     let mut rows = paths
         .par_iter()
-        .filter_map(|path| build_entrypoint_surface_projection_record(path).transpose())
-        .collect::<FriggResult<Vec<_>>>()?;
+        .filter_map(|path| build_entrypoint_surface_projection_record(path))
+        .collect::<Vec<_>>();
     rows.sort_by(|left, right| left.path.cmp(&right.path));
     rows.dedup_by(|left, right| left.path == right.path);
-    Ok(rows)
+    rows
 }
 
 pub(in crate::searcher) fn decode_entrypoint_surface_projection_record(
@@ -413,13 +396,6 @@ pub(in crate::searcher) fn decode_entrypoint_surface_projection_record(
     let source_class = record.source_class;
     let _stored_terms = &record.path_terms;
     let _stored_surface_terms = &record.surface_terms;
-    let _stored_flags: EntrypointSurfaceProjectionFlags = serde_json::from_str(&record.flags_json)
-        .map_err(|err| {
-            FriggError::Internal(format!(
-                "failed to decode stored entrypoint surface flags for '{}': {err}",
-                record.path
-            ))
-        })?;
 
     let Some(projection) = StoredEntrypointSurfaceProjection::from_path(&record.path) else {
         return Err(FriggError::Internal(format!(
@@ -1073,21 +1049,13 @@ fn relation_overlay_bonus(
 
 fn encode_test_subject_projection_record(
     projection: &StoredTestSubjectProjection,
-) -> FriggResult<TestSubjectProjection> {
-    let flags_json = serde_json::to_string(&projection.flags).map_err(|err| {
-        FriggError::Internal(format!(
-            "failed to encode test subject projection flags for '{} -> {}': {err}",
-            projection.test_path, projection.subject_path
-        ))
-    })?;
-
-    Ok(TestSubjectProjection {
+) -> TestSubjectProjection {
+    TestSubjectProjection {
         test_path: projection.test_path.clone(),
         subject_path: projection.subject_path.clone(),
         shared_terms: projection.shared_terms.clone(),
         score_hint: projection.score_hint,
-        flags_json,
-    })
+    }
 }
 
 fn build_test_subject_projection_from_candidates(
@@ -1428,8 +1396,7 @@ mod tests {
             "tests/unit/user_service_test.rs".to_owned(),
             "src/user_service.rs".to_owned(),
             "src/other.rs".to_owned(),
-        ])
-        .expect("projection rows should build");
+        ]);
 
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].test_path, "tests/unit/user_service_test.rs");
@@ -1451,7 +1418,7 @@ mod tests {
             ]
             .map(str::to_owned),
         );
-        let rows = build_test_subject_projection_records(&paths).expect("projection rows");
+        let rows = build_test_subject_projection_records(&paths);
         let subjects = |test: &str| {
             rows.iter()
                 .filter(|row| row.test_path == test)
@@ -1498,8 +1465,6 @@ mod tests {
             subject_path: "src/user_service.rs".to_owned(),
             shared_terms: vec!["stale".to_owned()],
             score_hint: 1,
-            flags_json: serde_json::to_string(&TestSubjectProjectionFlags::default())
-                .expect("flags json"),
         };
 
         let decoded =
@@ -1521,8 +1486,6 @@ mod tests {
             source_class: SourceClass::Project,
             path_terms: Vec::new(),
             surface_terms: Vec::new(),
-            flags_json: serde_json::to_string(&EntrypointSurfaceProjectionFlags::default())
-                .expect("flags json"),
         };
 
         let decoded = decode_entrypoint_surface_projection_record(&record)

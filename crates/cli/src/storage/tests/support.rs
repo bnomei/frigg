@@ -187,7 +187,7 @@ pub(super) fn path_witness_projection_record(
     path_class: &str,
     source_class: &str,
     path_terms_json: &str,
-    flags_json: &str,
+    flag_bits: u64,
 ) -> PathWitnessProjection {
     PathWitnessProjection {
         path: path.to_owned(),
@@ -201,7 +201,7 @@ pub(super) fn path_witness_projection_record(
         path_terms: serde_json::from_str(path_terms_json).expect("valid path terms json"),
         subtree_root: None,
         family_bits: 0,
-        flags_json: flags_json.to_owned(),
+        flag_bits,
         heuristic_version: 1,
     }
 }
@@ -213,18 +213,15 @@ pub(super) fn test_subject_projection_record(
     subject_path: &str,
     shared_terms_json: &str,
     score_hint: usize,
-    flags_json: &str,
 ) -> TestSubjectProjection {
     TestSubjectProjection {
         test_path: test_path.to_owned(),
         subject_path: subject_path.to_owned(),
         shared_terms: serde_json::from_str(shared_terms_json).expect("valid shared terms json"),
         score_hint,
-        flags_json: flags_json.to_owned(),
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn entrypoint_surface_projection_record(
     _repository_id: &str,
     _snapshot_id: &str,
@@ -233,7 +230,6 @@ pub(super) fn entrypoint_surface_projection_record(
     source_class: &str,
     path_terms_json: &str,
     surface_terms_json: &str,
-    flags_json: &str,
 ) -> EntrypointSurfaceProjection {
     EntrypointSurfaceProjection {
         path: path.to_owned(),
@@ -241,6 +237,5 @@ pub(super) fn entrypoint_surface_projection_record(
         source_class: SourceClass::from_label(source_class).expect("valid source_class"),
         path_terms: serde_json::from_str(path_terms_json).expect("valid path terms json"),
         surface_terms: serde_json::from_str(surface_terms_json).expect("valid surface terms json"),
-        flags_json: flags_json.to_owned(),
     }
 }

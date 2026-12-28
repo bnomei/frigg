@@ -73,8 +73,8 @@ impl ProjectionStoreService {
                 return None;
             }
 
-            let rows = build_path_witness_projection_records_from_paths(&candidate_paths).ok()?;
-            let projections = Arc::new(decode_path_witness_projection_records(&rows).ok()?);
+            let rows = build_path_witness_projection_records_from_paths(&candidate_paths);
+            let projections = Arc::new(decode_path_witness_projection_records(&rows));
             Some(projections)
         };
 
@@ -103,7 +103,7 @@ impl ProjectionStoreService {
                 )
                 .ok()?;
             if rows.len() == head.row_count {
-                let projections = Arc::new(decode_path_witness_projection_records(&rows).ok()?);
+                let projections = Arc::new(decode_path_witness_projection_records(&rows));
                 self.insert_cached_projection_entry(
                     &self.path_witness_cache,
                     cache_key,
@@ -149,7 +149,7 @@ impl ProjectionStoreService {
             if candidate_paths.is_empty() {
                 return None;
             }
-            let rows = build_test_subject_projection_records_from_paths(&candidate_paths).ok()?;
+            let rows = build_test_subject_projection_records_from_paths(&candidate_paths);
             let projections = Arc::new(decode_test_subject_projection_records(&rows).ok()?);
             Some(projections)
         };
@@ -225,8 +225,7 @@ impl ProjectionStoreService {
             if candidate_paths.is_empty() {
                 return None;
             }
-            let rows =
-                build_entrypoint_surface_projection_records_from_paths(&candidate_paths).ok()?;
+            let rows = build_entrypoint_surface_projection_records_from_paths(&candidate_paths);
             let projections = Arc::new(decode_entrypoint_surface_projection_records(&rows).ok()?);
             Some(projections)
         };

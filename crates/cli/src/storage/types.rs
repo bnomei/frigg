@@ -111,7 +111,7 @@ pub struct PathWitnessProjection {
     pub path_terms: Vec<String>,
     pub subtree_root: Option<String>,
     pub family_bits: u64,
-    pub flags_json: String,
+    pub flag_bits: u64,
     pub heuristic_version: i64,
 }
 
@@ -122,7 +122,6 @@ pub struct TestSubjectProjection {
     pub subject_path: String,
     pub shared_terms: Vec<String>,
     pub score_hint: usize,
-    pub flags_json: String,
 }
 
 /// Entrypoint surface projection for onboarding and build-flow retrieval.
@@ -133,7 +132,6 @@ pub struct EntrypointSurfaceProjection {
     pub source_class: SourceClass,
     pub path_terms: Vec<String>,
     pub surface_terms: Vec<String>,
-    pub flags_json: String,
 }
 
 /// Header row describing one retrieval projection family in a snapshot bundle.

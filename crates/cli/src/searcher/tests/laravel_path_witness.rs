@@ -814,8 +814,7 @@ fn hybrid_path_witness_recall_treats_partial_snapshot_rows_as_read_only_fallback
                 path_terms: authoritative_projection.path_terms.clone(),
                 subtree_root: authoritative_projection.subtree_root.clone(),
                 family_bits: family_bits_for_projection(&authoritative_projection),
-                flags_json: serde_json::to_string(&authoritative_projection.flags)
-                    .expect("valid authoritative flags json"),
+                flag_bits: authoritative_projection.flags.to_bits(),
                 heuristic_version: PATH_WITNESS_PROJECTION_HEURISTIC_VERSION,
             }],
             test_subject: Vec::new(),
@@ -886,8 +885,7 @@ fn hybrid_path_witness_recall_uses_authoritative_current_snapshot_projection_row
                 path_terms: vec!["bespokeprojectionterm".to_owned()],
                 subtree_root: authoritative_projection.subtree_root.clone(),
                 family_bits: family_bits_for_projection(&authoritative_projection),
-                flags_json: serde_json::to_string(&authoritative_projection.flags)
-                    .expect("valid authoritative flags json"),
+                flag_bits: authoritative_projection.flags.to_bits(),
                 heuristic_version: 1,
             }],
             test_subject: Vec::new(),
@@ -977,8 +975,7 @@ fn hybrid_path_witness_recall_prefers_authoritative_anchor_sketch_excerpt() -> F
                 ],
                 subtree_root: authoritative_projection.subtree_root.clone(),
                 family_bits: family_bits_for_projection(&authoritative_projection),
-                flags_json: serde_json::to_string(&authoritative_projection.flags)
-                    .expect("valid authoritative flags json"),
+                flag_bits: authoritative_projection.flags.to_bits(),
                 heuristic_version: 1,
             }],
             test_subject: Vec::new(),

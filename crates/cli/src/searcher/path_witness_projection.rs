@@ -6,11 +6,10 @@
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use crate::domain::{FriggError, FriggResult, PathClass, SourceClass};
+use crate::domain::{PathClass, SourceClass};
 use crate::path_class::{classify_repository_path, lower_path};
 use crate::storage::PathWitnessProjection;
 use rayon::prelude::*;
-use serde::{Deserialize, Serialize};
 
 use super::policy::SharedPathFacts;
 use super::{
@@ -49,40 +48,66 @@ const FAMILY_BUILD_CONFIG_BIT: u64 = 1 << 3;
 const FAMILY_ENTRYPOINT_BIT: u64 = 1 << 4;
 const FAMILY_WORKSPACE_CONFIG_BIT: u64 = 1 << 5;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
-pub(super) struct PathWitnessProjectionFlags {
-    pub(super) is_entrypoint_runtime: bool,
-    pub(super) is_entrypoint_build_workflow: bool,
-    pub(super) is_ci_workflow: bool,
-    pub(super) is_runtime_config_artifact: bool,
-    pub(super) is_package_surface: bool,
-    pub(super) is_build_config_surface: bool,
-    pub(super) is_runtime_companion_surface: bool,
-    pub(super) is_workspace_config_surface: bool,
-    pub(super) is_kotlin_android_ui_runtime_surface: bool,
-    pub(super) is_python_runtime_config: bool,
-    pub(super) is_python_test_witness: bool,
-    pub(super) is_example_support: bool,
-    pub(super) is_bench_support: bool,
-    pub(super) is_cli_test_support: bool,
-    pub(super) is_test_harness: bool,
-    pub(super) is_scripts_ops: bool,
-    pub(super) is_frontend_runtime_noise: bool,
-    pub(super) is_test_support: bool,
-    pub(super) is_laravel_non_livewire_blade_view: bool,
-    pub(super) is_laravel_livewire_view: bool,
-    pub(super) is_laravel_blade_component: bool,
-    pub(super) is_laravel_nested_blade_component: bool,
-    pub(super) is_laravel_form_action_blade: bool,
-    pub(super) is_laravel_livewire_component: bool,
-    pub(super) is_laravel_view_component_class: bool,
-    pub(super) is_laravel_command_or_middleware: bool,
-    pub(super) is_laravel_job_or_listener: bool,
-    pub(super) is_laravel_layout_blade_view: bool,
-    pub(super) is_laravel_route: bool,
-    pub(super) is_laravel_bootstrap_entrypoint: bool,
-    pub(super) is_laravel_core_provider: bool,
-    pub(super) is_laravel_provider: bool,
+/// Declares the flags of a path. They are stored as one number, with one bit per flag in the order of
+/// this list, so a change of the list needs a new [`PATH_WITNESS_PROJECTION_HEURISTIC_VERSION`].
+macro_rules! path_witness_projection_flags {
+    ($($flag:ident),+ $(,)?) => {
+        #[derive(Debug, Clone, PartialEq, Eq, Default)]
+        pub(super) struct PathWitnessProjectionFlags {
+            $(pub(super) $flag: bool,)+
+        }
+
+        impl PathWitnessProjectionFlags {
+            pub(super) fn to_bits(&self) -> u64 {
+                [$(self.$flag),+]
+                    .into_iter()
+                    .enumerate()
+                    .fold(0, |bits, (position, flag)| bits | (u64::from(flag) << position))
+            }
+
+            fn from_bits(bits: u64) -> Self {
+                let mut flags = (0..u64::BITS).map(|position| (bits >> position) & 1 == 1);
+                Self {
+                    $($flag: flags.next().unwrap_or_default(),)+
+                }
+            }
+        }
+    };
+}
+
+path_witness_projection_flags! {
+    is_entrypoint_runtime,
+    is_entrypoint_build_workflow,
+    is_ci_workflow,
+    is_runtime_config_artifact,
+    is_package_surface,
+    is_build_config_surface,
+    is_runtime_companion_surface,
+    is_workspace_config_surface,
+    is_kotlin_android_ui_runtime_surface,
+    is_python_runtime_config,
+    is_python_test_witness,
+    is_example_support,
+    is_bench_support,
+    is_cli_test_support,
+    is_test_harness,
+    is_scripts_ops,
+    is_frontend_runtime_noise,
+    is_test_support,
+    is_laravel_non_livewire_blade_view,
+    is_laravel_livewire_view,
+    is_laravel_blade_component,
+    is_laravel_nested_blade_component,
+    is_laravel_form_action_blade,
+    is_laravel_livewire_component,
+    is_laravel_view_component_class,
+    is_laravel_command_or_middleware,
+    is_laravel_job_or_listener,
+    is_laravel_layout_blade_view,
+    is_laravel_route,
+    is_laravel_bootstrap_entrypoint,
+    is_laravel_core_provider,
+    is_laravel_provider,
 }
 
 /// In-memory path-witness row: path class, source class, terms, and ecosystem flags for one path.
@@ -201,16 +226,11 @@ pub(crate) fn generic_surface_family_from_name(value: &str) -> Option<GenericWit
     }
 }
 
-pub(super) fn build_path_witness_projection(path: &str) -> FriggResult<PathWitnessProjection> {
+pub(super) fn build_path_witness_projection(path: &str) -> PathWitnessProjection {
     let projection = StoredPathWitnessProjection::from_path(path);
     let family_bits = family_bits_for_projection(&projection);
-    let flags_json = serde_json::to_string(&projection.flags).map_err(|err| {
-        FriggError::Internal(format!(
-            "failed to encode path witness projection flags for '{path}': {err}"
-        ))
-    })?;
 
-    Ok(PathWitnessProjection {
+    PathWitnessProjection {
         path: path.to_owned(),
         path_class: projection.path_class,
         source_class: projection.source_class,
@@ -218,40 +238,33 @@ pub(super) fn build_path_witness_projection(path: &str) -> FriggResult<PathWitne
         path_terms: projection.path_terms,
         subtree_root: projection.subtree_root,
         family_bits,
-        flags_json,
+        flag_bits: projection.flags.to_bits(),
         heuristic_version: PATH_WITNESS_PROJECTION_HEURISTIC_VERSION,
-    })
+    }
 }
 
 pub(crate) fn build_path_witness_projection_records_from_paths(
     paths: &[String],
-) -> FriggResult<Vec<PathWitnessProjection>> {
+) -> Vec<PathWitnessProjection> {
     let mut rows = paths
         .par_iter()
         .map(|path| build_path_witness_projection(path))
-        .collect::<FriggResult<Vec<_>>>()?;
+        .collect::<Vec<_>>();
     rows.sort_by(|left, right| left.path.cmp(&right.path));
     rows.dedup_by(|left, right| left.path == right.path);
-    Ok(rows)
+    rows
 }
 
 /// Decode a stored path-witness row. Legacy `Playbooks` source class maps to `Project`.
 pub(super) fn decode_path_witness_projection(
     record: &PathWitnessProjection,
-) -> FriggResult<StoredPathWitnessProjection> {
+) -> StoredPathWitnessProjection {
     let path_class = record.path_class;
     let source_class = record.source_class;
     let source_class = match source_class {
         SourceClass::Playbooks => SourceClass::Project,
         other => other,
     };
-    let stored_flags: PathWitnessProjectionFlags = serde_json::from_str(&record.flags_json)
-        .map_err(|err| {
-            FriggError::Internal(format!(
-                "failed to decode stored path witness flags for '{}': {err}",
-                record.path
-            ))
-        })?;
     let trust_stored = record.heuristic_version == PATH_WITNESS_PROJECTION_HEURISTIC_VERSION
         && !record.file_stem.is_empty();
     let path_terms = if trust_stored {
@@ -260,12 +273,12 @@ pub(super) fn decode_path_witness_projection(
         hybrid_path_overlap_tokens(&record.path)
     };
     let flags = if trust_stored {
-        stored_flags
+        PathWitnessProjectionFlags::from_bits(record.flag_bits)
     } else {
         build_path_witness_projection_flags(&record.path)
     };
 
-    Ok(StoredPathWitnessProjection {
+    StoredPathWitnessProjection {
         path: record.path.clone(),
         path_class,
         source_class,
@@ -282,12 +295,12 @@ pub(super) fn decode_path_witness_projection(
         },
         flags,
         path_facts: OnceLock::new(),
-    })
+    }
 }
 
 pub(crate) fn decode_path_witness_projection_records(
     rows: &[PathWitnessProjection],
-) -> FriggResult<Vec<StoredPathWitnessProjection>> {
+) -> Vec<StoredPathWitnessProjection> {
     rows.par_iter()
         .map(decode_path_witness_projection)
         .collect()
@@ -357,6 +370,21 @@ mod tests {
     use crate::storage::PathWitnessProjection;
 
     #[test]
+    fn stored_path_witness_projections_keep_every_part() {
+        for path in [
+            "src/main.rs",
+            "tests/unit/user_service_test.rs",
+            "app/Providers/AppServiceProvider.php",
+            "resources/views/layouts/app.blade.php",
+        ] {
+            assert_eq!(
+                decode_path_witness_projection(&build_path_witness_projection(path)),
+                StoredPathWitnessProjection::from_path(path)
+            );
+        }
+    }
+
+    #[test]
     fn decode_path_witness_projection_record_recomputes_live_terms_for_stale_rows() {
         let path = "autogpt_platform/backend/backend/blocks/mcp/test_helpers.py";
         let projection = StoredPathWitnessProjection::from_path(path);
@@ -376,11 +404,11 @@ mod tests {
             path_terms: stale_terms.clone(),
             subtree_root: projection.subtree_root.clone(),
             family_bits: family_bits_for_projection(&projection),
-            flags_json: serde_json::to_string(&projection.flags).expect("flags json"),
+            flag_bits: projection.flags.to_bits(),
             heuristic_version: 0,
         };
 
-        let decoded = decode_path_witness_projection(&record).expect("decode should succeed");
+        let decoded = decode_path_witness_projection(&record);
 
         assert!(
             decoded.path_terms.iter().any(|term| term == "helpers"),
@@ -404,12 +432,11 @@ mod tests {
             path_terms: Vec::new(),
             subtree_root: None,
             family_bits: 0,
-            flags_json: serde_json::to_string(&PathWitnessProjectionFlags::default())
-                .expect("flags json"),
+            flag_bits: 0,
             heuristic_version: 0,
         };
 
-        let decoded = decode_path_witness_projection(&record).expect("decode should succeed");
+        let decoded = decode_path_witness_projection(&record);
 
         assert!(
             decoded.flags.is_runtime_config_artifact,

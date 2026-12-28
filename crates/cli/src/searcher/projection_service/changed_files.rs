@@ -255,11 +255,11 @@ fn build_file_links(
     relations_from_content: Vec<PathRelationProjection>,
 ) -> FriggResult<FileLinks> {
     let path_witness = decode_path_witness_projection_records(
-        &build_path_witness_projection_records_from_paths(paths)?,
-    )?;
+        &build_path_witness_projection_records_from_paths(paths),
+    );
     let test_subjects = link_tests_to_subjects(&path_witness);
     let entrypoints = decode_entrypoint_surface_projection_records(
-        &build_entrypoint_surface_projection_records_from_paths(paths)?,
+        &build_entrypoint_surface_projection_records_from_paths(paths),
     )?;
     let mut relations =
         build_path_relation_projection_records(&path_witness, &test_subjects, &entrypoints);

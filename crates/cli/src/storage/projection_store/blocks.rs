@@ -55,12 +55,12 @@ macro_rules! projection_row {
 }
 
 projection_row!(PathWitnessProjection, "path_witness",
-    path, path_class, source_class, file_stem, path_terms, subtree_root, family_bits, flags_json,
+    path, path_class, source_class, file_stem, path_terms, subtree_root, family_bits, flag_bits,
     heuristic_version; path);
 projection_row!(TestSubjectProjection, "test_subject",
-    test_path, subject_path, shared_terms, score_hint, flags_json; test_path);
+    test_path, subject_path, shared_terms, score_hint; test_path);
 projection_row!(EntrypointSurfaceProjection, "entrypoint_surface",
-    path, path_class, source_class, path_terms, surface_terms, flags_json; path);
+    path, path_class, source_class, path_terms, surface_terms; path);
 projection_row!(PathRelationProjection, "path_relation",
     src_path, dst_path, relation_kind, evidence_source, src_symbol_id, dst_symbol_id,
     src_family_bits, dst_family_bits, shared_terms, score_hint; src_path);

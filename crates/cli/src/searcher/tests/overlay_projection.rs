@@ -346,7 +346,6 @@ fn projected_path_witness_candidates_treat_partial_test_subject_rows_as_read_onl
                 subject_path: "src/user_service.rs".to_owned(),
                 shared_terms: vec!["user".to_owned(), "service".to_owned()],
                 score_hint: 19,
-                flags_json: r#"{"exact_stem_match":true}"#.to_owned(),
             }],
             entrypoint_surface: Vec::new(),
             path_relations: Vec::new(),
@@ -622,7 +621,7 @@ fn projected_path_witness_candidates_apply_relation_overlay_boosts_from_snapshot
         "packages/editor-ui/src/main.ts".to_owned(),
         "packages/editor-ui/package.json".to_owned(),
         "README.md".to_owned(),
-    ])?;
+    ]);
     storage.replace_retrieval_projection_bundle_for_repository_snapshot(
         "repo-001",
         "snapshot-001",

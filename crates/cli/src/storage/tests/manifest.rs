@@ -431,7 +431,6 @@ fn retrieval_projection_bundle_replace_and_load_roundtrip() -> FriggResult<()> {
             subject_path,
             r#"["service"]"#,
             19,
-            r#"{"exact_stem_match":true}"#,
         )
     };
 
@@ -488,7 +487,7 @@ fn retrieval_projection_bundle_replace_and_load_roundtrip() -> FriggResult<()> {
             "runtime",
             "runtime",
             r#"["src","main","rs"]"#,
-            r#"{"is_entrypoint_runtime":true}"#,
+            0b1,
         )],
         test_subject: vec![
             test_subject("tests/unit/user_service_test.rs", "src/user_service.rs"),
@@ -502,7 +501,6 @@ fn retrieval_projection_bundle_replace_and_load_roundtrip() -> FriggResult<()> {
             "project",
             r#"["ci","workflow"]"#,
             r#"["automation","workflow"]"#,
-            r#"{"is_ci_workflow":true}"#,
         )],
         path_relations: path_relations.clone(),
         subtree_coverage: vec![SubtreeCoverageProjection {
