@@ -89,9 +89,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   file now fills the empty rows. Files that were in the answer before stay in it.
 - `frigg index --changed` and the watcher parse only the files whose content changed. Per-file
   parse results are stored in SQLite, and the first symbol request reads them too.
-- `frigg serve` keeps up with a branch switch that changes thousands of files. It took up to 30
-  seconds to go through the file events of a switch in Kubernetes, and then it indexed twice. The
-  index is current after 14 seconds instead of 30.
+- `frigg serve` keeps up with a branch switch that changes thousands of files, and indexes once
+  after it, not twice. In Kubernetes, with 18,000 changed files, the index is current after 10
+  seconds.
 - The index no longer depends on how the root is written. After `frigg index` inside a repository, a
   server or a command with the full path or a symlink took every unchanged file for a new one.
 - On Linux, the watcher no longer hears of files that are only read, so searches cost less CPU time.
