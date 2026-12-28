@@ -1,0 +1,20 @@
+[package]
+name = "frigg-scip-go"
+authors.workspace = true
+categories.workspace = true
+description = "Finds what the names in a Go project refer to, for Frigg's navigation."
+version.workspace = true
+edition.workspace = true
+# The declarations of the standard library in `std` are under the licence of Go.
+license = "MIT AND BSD-3-Clause"
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+frigg-scip.workspace = true
+rayon.workspace = true
+rustc-hash.workspace = true
+smallvec.workspace = true

@@ -1,0 +1,308 @@
+//! Goes through a file and writes down what its names refer to.
+
+use std::collections::BTreeMap;
+
+use frigg_scip::{Definition, Key, SymbolKind, Writer};
+use rustc_hash::FxHashMap;
+
+use crate::Go;
+use crate::ast::{Decl, DeclData, File, ImportKind, Params};
+use crate::lexer::{Tok, Token};
+use crate::names::Name;
+use crate::parser;
+use crate::project::{Answer, DeclInfo, Found, Imported, Kind, Picked, Question};
+use crate::resolver::{Resolver, Target, View};
+use crate::scope::Scope;
+use crate::types::{Form, Ty, Tys};
+
+impl Kind {
+    fn symbol_kind(self) -> SymbolKind {
+        match self {
+            Self::Function => SymbolKind::Function,
+            Self::Method => SymbolKind::Method,
+            Self::Struct => SymbolKind::Struct,
+            Self::Interface => SymbolKind::Interface,
+            Self::Type => SymbolKind::Class,
+            Self::Alias => SymbolKind::TypeAlias,
+            Self::Var => SymbolKind::Variable,
+            Self::Const => SymbolKind::Constant,
+        }
+    }
+}
+
+impl<'a> Resolver<'a, '_> {
+    /// Goes through a whole file.
+    fn file(&mut self, file: &'a File) {
+        if let Some(package) = &file.package {
+            let target = Target::Key(self.own.package.key);
+            match self.own.is_first {
+                true => self.define(package.ident, target, SymbolKind::Package, None),
+                false => self.link(package.ident, target),
+            }
+        }
+        for (import, imported) in file.imports.iter().zip(&self.own.imports) {
+            if let ImportKind::Named(ident) = import.kind {
+                self.link(ident, imported.target());
+            }
+        }
+        for (decl, info) in file.decls.iter().zip(&self.own.decls) {
+            self.env.decl = info.keys.iter().flatten().next().copied();
+            self.env.literals = &info.literals;
+            self.env.params = Tys::NONE;
+            self.env.scope = Scope::default();
+            self.decl(decl, info);
+        }
+    }
+
+    fn decl(&mut self, decl: &'a Decl, info: &DeclInfo) {
+        let kind = Kind::of(decl);
+        for (name, key) in decl.names.iter().zip(&info.keys) {
+            let Some(key) = *key else { continue };
+            // Only values have a type of their own.
+            let ty = matches!(kind, Kind::Var | Kind::Const).then(|| {
+                self.type_of(Found {
+                    key,
+                    kind,
+                    is_generic: false,
+                    is_std: false,
+                })
+            });
+            self.define(name.ident, Target::Key(key), kind.symbol_kind(), ty);
+        }
+        match &decl.data {
+            DeclData::Function {
+                receiver,
+                type_params,
+                signature,
+                body,
+            } => {
+                let mut own = None;
+                if let Some(receiver) = receiver {
+                    let mut ty = self.name(receiver.base.ident, false).ty;
+                    if receiver.is_pointer {
+                        ty = self.make(Form::Pointer(ty));
+                    }
+                    own = Some((receiver.name, ty));
+                }
+                // They are in one block with the parameters.
+                self.type_params(decl, type_params);
+                self.signature(signature, true);
+                // Its name can only be used in the body, where it is like a parameter.
+                if let Some((name, ty)) = own {
+                    self.declare_local(name, SymbolKind::Parameter, ty);
+                }
+                if let Some(body) = body {
+                    self.function_body(body);
+                }
+            }
+            DeclData::Type { params, ty, .. } => {
+                self.type_params(decl, params);
+                self.ty(ty);
+            }
+            DeclData::Var { ty, values } | DeclData::Const { ty, values, .. } => {
+                for expr in ty.iter().chain(values) {
+                    self.expr(expr);
+                }
+            }
+        }
+    }
+
+    fn type_params(&mut self, decl: &'a Decl, params: &'a [Params]) {
+        self.bind_type_params(&decl.data);
+        for group in params {
+            self.constraint_type(&group.ty);
+        }
+    }
+
+    /// The type of the project that a value has, also behind a pointer.
+    fn key_of_type(&self, ty: Ty) -> Option<Key> {
+        let ty = match self.form(ty) {
+            Form::Pointer(inner) => inner,
+            _ => ty,
+        };
+        match self.form(ty) {
+            Form::Named(key, _) if self.types.is_own(ty) => Some(key),
+            _ => None,
+        }
+    }
+
+    /// The methods that an interface of the project declares itself.
+    fn declared_methods(&mut self, key: Key) -> Vec<(Name, Key)> {
+        let ty = self.right_side(key);
+        let Form::Interface(number, _) = self.form(ty) else {
+            return Vec::new();
+        };
+        let methods = self.interface_info(number).methods.iter();
+        let methods = methods.filter_map(|method| match method.target {
+            Target::Key(key) => Some((method.name, key)),
+            _ => None,
+        });
+        methods.collect()
+    }
+
+    /// What each type and method of the file implements, as far as there are steps for it.
+    fn all_implemented(&mut self, file: &File) -> FxHashMap<Key, Vec<Key>> {
+        // What implements an interface in a test does so everywhere.
+        self.sees_tests = true;
+        let mut all = FxHashMap::<Key, Vec<Key>>::default();
+        let mut with_methods = BTreeMap::<Name, Vec<(Name, Key)>>::new();
+        for (decl, info) in file.decls.iter().zip(&self.own.decls) {
+            if let (Some(receiver), [Some(key)]) = (info.receiver, &info.keys[..]) {
+                let method = (decl.names[0].ident.name, *key);
+                with_methods.entry(receiver).or_default().push(method);
+            }
+            if let ([Some(key)], DeclData::Type { .. }) = (&info.keys[..], &decl.data) {
+                let ty = decl.names[0].ident.name;
+                if let Some(Picked::One(found)) = self.in_package(self.own.package, ty) {
+                    let implemented = self.implements(found);
+                    if self.is_over() {
+                        self.is_cut = true;
+                        return all;
+                    }
+                    all.insert(*key, implemented.interfaces.clone());
+                }
+                if Kind::of(decl) == Kind::Interface {
+                    with_methods
+                        .entry(ty)
+                        .or_default()
+                        .extend(self.declared_methods(*key));
+                }
+            }
+        }
+        for (ty, methods) in with_methods {
+            let pairs = self.method_implements(self.own.package, ty, &methods);
+            if self.is_over() {
+                self.is_cut = true;
+                break;
+            }
+            for (own, target) in pairs {
+                all.entry(own).or_default().push(target);
+            }
+        }
+        for targets in all.values_mut() {
+            targets.sort_unstable();
+            targets.dedup();
+        }
+        all
+    }
+}
+
+impl Imported {
+    pub(crate) fn target(self) -> Target {
+        match self {
+            Self::Package(package) => package.target(Target::Key(package.key)),
+            Self::Unclear => Target::Open,
+            Self::Missing(_) | Self::Outside(_) | Self::Unnamed { .. } => Target::Outside,
+        }
+    }
+}
+
+/// Resolves a file. `tokens` is what it consists of.
+pub(crate) fn write(
+    path: &str,
+    text: &str,
+    tokens: &[Token],
+    view: &View<'_>,
+    out: &mut Writer<'_, Go>,
+) {
+    let idents = tokens.iter().filter(|token| token.kind == Tok::Ident);
+    let idents = idents.map(|token| token.start as usize..token.end as usize);
+    let idents = idents.filter(|place| &text[place.clone()] != "_");
+    // Nothing is known about a file that is too large, so neither about its names.
+    let Some(Answer::File(own)) = view.ask(Question::File(frigg_scip::Name::of(path))) else {
+        return idents.for_each(|place| out.open(place));
+    };
+    let file = &parser::parse(text, tokens, false);
+    if own.decls.len() != file.decls.len() {
+        return idents.for_each(|place| out.open(place));
+    }
+    let mut resolver = Resolver::new(view, path, file, own);
+    // Real files need up to 14 steps for a byte. A project can have many small ones.
+    resolver.limit = 50_000 + 40 * text.len();
+    resolver.file(file);
+    resolver.limit = usize::MAX;
+
+    // They come first, because the size of the document has a limit, and other files link to them.
+    resolver.reserve = 200_000 + 5 * text.len() as u64;
+    resolver.embedder_steps = 1_500_000 + 50 * text.len();
+    let implemented = resolver.all_implemented(file);
+    resolver.reserve = 0;
+    let mut definitions = std::mem::take(&mut resolver.definitions);
+    definitions.sort_by_key(|definition| definition.at);
+    let mut defined = definitions.iter().peekable();
+    for place in idents.clone() {
+        while let Some(definition) =
+            defined.next_if(|definition| definition.at as usize <= place.start)
+        {
+            let mut what = Definition::new(&text[place.clone()], definition.kind);
+            what.of_type = definition.ty.and_then(|ty| resolver.key_of_type(ty));
+            match definition.target {
+                Target::Key(key) => {
+                    what.implements = implemented.get(&key).map_or(&[], |keys| keys);
+                    out.define(place.clone(), key, what);
+                }
+                Target::Local(number) => {
+                    out.define(place.clone(), frigg_scip::Target::Local(number), what);
+                }
+                _ => out.open(place.clone()),
+            }
+        }
+    }
+
+    // Whether a name could be a field or method of something in the project.
+    let mut members = FxHashMap::<Name, bool>::default();
+    let mut links = std::mem::take(&mut resolver.links);
+    links.sort_by_key(|link| link.at);
+    let mut links = links.into_iter().peekable();
+    let mut defined = definitions.iter().peekable();
+    for place in idents {
+        let at = place.start as u32;
+        let mut is_known = false;
+        while let Some(link) = links.next_if(|link| link.at <= at) {
+            is_known |= link.at == at;
+            let target = match link.target {
+                Target::Member => {
+                    let is_member = members.entry(link.name).or_insert_with(|| {
+                        resolver.local_members.contains(&link.name)
+                            || view.ask(Question::Member(link.name)).is_some()
+                    });
+                    if *is_member {
+                        Target::Open
+                    } else {
+                        Target::Outside
+                    }
+                }
+                target => target,
+            };
+            match target {
+                Target::Key(key) => out.refer(place.clone(), key),
+                Target::Local(number) => {
+                    out.refer(place.clone(), frigg_scip::Target::Local(number));
+                }
+                Target::Open | Target::Member => out.open(place.clone()),
+                Target::Outside => out.outside(place.clone()),
+            }
+        }
+        while defined.next_if(|definition| definition.at <= at).is_some() {
+            is_known = true;
+        }
+        // It is in text that could not be read, or in code that is nested too deeply.
+        if !is_known {
+            out.open(place);
+        }
+    }
+    for (import, imported) in file.imports.iter().zip(&own.imports) {
+        let start = import.at as usize;
+        let place = start..start + import.path.len();
+        match imported.target() {
+            Target::Key(key) => out.refer(place, key),
+            Target::Open => out.open(place),
+            _ => out.outside(place),
+        }
+    }
+
+    // The next run must not take the document for a complete one.
+    if resolver.is_cut {
+        let _ = resolver.budget.spend(usize::MAX);
+    }
+}

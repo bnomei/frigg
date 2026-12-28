@@ -865,6 +865,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "frigg-scip-go"
+version = "0.11.0"
+dependencies = [
+ "frigg-scip",
+ "rayon",
+ "rustc-hash",
+ "smallvec",
+]
+
+[[package]]
 name = "frigg-scip-goose"
 version = "0.11.0"
 dependencies = [

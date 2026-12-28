@@ -3,6 +3,7 @@ members = [
   "crates/cli",
   "crates/frigg-embed",
   "crates/frigg-scip",
+  "crates/frigg-scip-go",
   "crates/frigg-scip-goose",
   "crates/frigg-scip-lua",
   "crates/frigg-scip-php",
@@ -17,6 +18,7 @@ members = [
 default-members = [
   "crates/cli",
   "crates/frigg-scip",
+  "crates/frigg-scip-go",
   "crates/frigg-scip-goose",
   "crates/frigg-scip-lua",
   "crates/frigg-scip-php",
@@ -112,6 +114,9 @@ opt-level = 3
 
 # Their tests parse and resolve whole projects again and again.
 [profile.dev.package.frigg-scip]
+opt-level = 2
+
+[profile.dev.package.frigg-scip-go]
 opt-level = 2
 
 [profile.dev.package.frigg-scip-goose]
