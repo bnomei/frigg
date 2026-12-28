@@ -89,8 +89,9 @@ pub(crate) enum Res {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Reach {
+    #[default]
     Public,
     /// Visible in this module and what is inside it.
     Within(ModuleId),
@@ -117,21 +118,63 @@ const RANK_OUTSIDE: u8 = 1;
 const RANK_EXPLICIT: u8 = 2;
 
 /// A name can mean a type, a value and a macro at once.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-struct Entries([Option<Entry>; 3]);
+///
+/// Every scope has one of these for each of its names. `cfg` has to do with few of them, so what it
+/// decides is kept apart.
+#[derive(Debug, Clone, Default)]
+struct Entries {
+    res: [Option<Res>; 3],
+    reach: [Reach; 3],
+    rank: [u8; 3],
+    /// `removal` and `disputed_by`, if one of them says something.
+    removals: Option<Box<[(Removal, Removal); 3]>>,
+}
 
 impl Entries {
-    fn meaning(self) -> Meaning {
+    fn get(&self, space: Space) -> Option<Entry> {
+        let space = space as usize;
+        let (removal, disputed_by) = match &self.removals {
+            Some(removals) => removals[space],
+            None => Default::default(),
+        };
+        Some(Entry {
+            res: self.res[space]?,
+            reach: self.reach[space],
+            rank: self.rank[space],
+            removal,
+            disputed_by,
+        })
+    }
+
+    fn set(&mut self, space: Space, entry: Entry) {
+        let space = space as usize;
+        self.res[space] = Some(entry.res);
+        self.reach[space] = entry.reach;
+        self.rank[space] = entry.rank;
+        let removals = (entry.removal, entry.disputed_by);
+        if self.removals.is_some() || removals != Default::default() {
+            self.removals.get_or_insert_default()[space] = removals;
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (Space, Entry)> + '_ {
+        let spaces = SPACES.into_iter();
+        spaces.filter_map(|space| Some((space, self.get(space)?)))
+    }
+
+    fn meaning(&self) -> Meaning {
+        if self.removals.is_none() {
+            return Meaning::from(self.res);
+        }
         let is_active = |entry: &Entry| entry.rank & RANK_ACTIVE != 0;
-        let entries = || self.0.iter().flatten();
-        let has_active = entries().any(is_active);
+        let has_active = self.iter().any(|(_, entry)| is_active(&entry));
         Meaning {
             // A removed struct must not lend its constructor to the type that takes its place.
-            each: self.0.map(|entry| match entry {
+            each: SPACES.map(|space| match self.get(space) {
                 Some(entry) if has_active && !is_active(&entry) => Some(Res::Unknown),
                 entry => entry.map(|entry| entry.res),
             }),
-            disputed_by: entries().fold(Removal::KEPT, |flags, entry| {
+            disputed_by: self.iter().fold(Removal::KEPT, |flags, (_, entry)| {
                 let own = if has_active {
                     entry.removal
                 } else {
@@ -1091,9 +1134,9 @@ impl Project {
         let traits = &self.module(module).traits;
         traits.get_or_init(|| {
             let entries = self.module(module).scope.values();
-            let types = entries.filter_map(|entries| entries.0[0]);
+            let types = entries.filter_map(|entries| entries.res[Space::Types as usize]);
             types
-                .filter_map(|entry| match entry.res {
+                .filter_map(|res| match res {
                     Res::Def(def) if matches!(self.item(def).data, ItemData::Trait) => Some(def),
                     _ => None,
                 })
@@ -1759,8 +1802,10 @@ impl Builder<'_> {
         let scope = &mut self.project.modules[module.0 as usize].scope;
         let entries = scope.entry(name).or_default();
         let mut has_changed = false;
-        for (slot, res) in entries.0.iter_mut().zip(meaning.each) {
-            let Some(res) = res else { continue };
+        for space in SPACES {
+            let Some(res) = meaning.get(space) else {
+                continue;
+            };
             let mut entry = Entry {
                 res,
                 reach,
@@ -1768,7 +1813,8 @@ impl Builder<'_> {
                 removal,
                 disputed_by: meaning.disputed_by,
             };
-            if let Some(old) = *slot {
+            let old = entries.get(space);
+            if let Some(old) = old {
                 let is_twin = old.res != res && (old.rank ^ rank) & RANK_ACTIVE != 0;
                 entry.disputed_by = entry.disputed_by.and(old.disputed_by);
                 if is_twin {
@@ -1787,8 +1833,10 @@ impl Builder<'_> {
                     }
                 }
             }
-            has_changed |= *slot != Some(entry);
-            *slot = Some(entry);
+            if old != Some(entry) {
+                has_changed = true;
+                entries.set(space, entry);
+            }
         }
         if has_changed {
             self.changes[module.0 as usize].push(name);
@@ -2046,11 +2094,8 @@ impl Builder<'_> {
             return false;
         }
         for name in names {
-            let entries = self.project.module(source).scope[&name];
-            for space in SPACES {
-                let Some(entry) = entries.0[space as usize] else {
-                    continue;
-                };
+            let entries = self.project.module(source).scope[&name].clone();
+            for (space, entry) in entries.iter() {
                 if !self.project.sees(target, entry.reach) {
                     continue;
                 }
@@ -2671,8 +2716,8 @@ impl Crate {
 impl Module {
     pub(crate) fn entries(&self) -> impl Iterator<Item = (Name, Space, Entry)> + '_ {
         self.scope.iter().flat_map(|(name, entries)| {
-            let entries = SPACES.into_iter().zip(entries.0);
-            entries.filter_map(|(space, entry)| Some((*name, space, entry?)))
+            let entries = entries.iter();
+            entries.map(|(space, entry)| (*name, space, entry))
         })
     }
 
