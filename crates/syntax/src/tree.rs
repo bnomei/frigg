@@ -12,7 +12,7 @@ use std::str::Utf8Error;
 
 use frigg_syntax_tables::{BUILTIN_SYM_ERROR, FieldId, LanguageTables, Symbol};
 
-use crate::arena::{Arena, ChildRange, EXTRA, MISSING, NodeId, VISIBLE};
+use crate::arena::{Arena, ChildRange, EXTRA, MISSING, NodeId, VISIBLE, clear};
 use crate::language::{
     Language, Productions, alias_at, alias_sequence, field_id_for_name, field_map, public_symbol,
     symbol_metadata,
@@ -453,6 +453,10 @@ impl Builder {
         }
     }
 
+    pub(crate) fn clear(&mut self) {
+        clear(&mut self.frames);
+    }
+
     pub(crate) fn build(
         &mut self,
         language: Language,
@@ -464,7 +468,6 @@ impl Builder {
         let count = arena.totals(root).node_count as usize;
         let mut nodes: Vec<Record> = Vec::with_capacity(count);
         nodes.push(self.record(arena, root, arena.symbol(root), (0, 0), 0));
-        self.frames.clear();
         self.frames.push(Frame {
             children: arena.child_range(root),
             production: arena.production(root),

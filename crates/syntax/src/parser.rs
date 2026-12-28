@@ -51,9 +51,6 @@ const DENSE_LENGTH: usize = 256 << 10;
 /// Keeps offsets into the arena below 32 bits.
 const MAX_BYTES: usize = 3 << 30;
 
-/// The memory that a parser keeps for the next file, for each of its two large arrays.
-const KEPT_BYTES: usize = 2 << 20;
-
 /// Parses files of one grammar.
 pub struct Parser {
     language: Language,
@@ -196,9 +193,14 @@ impl Parser {
         let tree = self
             .builder
             .build(self.language, &self.productions, &self.arena, root, lines);
-        self.arena.clear(KEPT_BYTES);
-        self.stack.clear(KEPT_BYTES);
+        self.clear();
         Some(tree)
+    }
+
+    fn clear(&mut self) {
+        self.arena.clear();
+        self.stack.clear();
+        self.builder.clear();
     }
 }
 

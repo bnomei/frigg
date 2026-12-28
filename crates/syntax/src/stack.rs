@@ -11,7 +11,7 @@
 
 use frigg_syntax_tables::{BUILTIN_SYM_ERROR, StateId};
 
-use crate::arena::{Arena, NodeId, Totals};
+use crate::arena::{Arena, NodeId, Totals, clear};
 use crate::language::{ERROR_COST_PER_RECOVERY, ERROR_STATE};
 
 const MAX_LINK_COUNT: usize = 8;
@@ -122,14 +122,13 @@ impl Stack {
             iterators: Vec::new(),
             spare: Vec::new(),
         };
-        stack.clear(0);
+        stack.clear();
         stack
     }
 
-    /// Goes back to one version in the start state. Keeps at most `keep` bytes.
-    pub(crate) fn clear(&mut self, keep: usize) {
-        self.nodes.clear();
-        self.nodes.shrink_to(keep / size_of::<StackNode>());
+    /// Goes back to one version in the start state.
+    pub(crate) fn clear(&mut self) {
+        clear(&mut self.nodes);
         self.nodes.push(StackNode {
             below: BASE,
             tree: NodeId::NONE,
@@ -140,9 +139,8 @@ impl Stack {
             is_extra: false,
             more_links: 0,
         });
-        self.links.clear();
-        self.links.shrink_to(64);
-        self.heads.clear();
+        clear(&mut self.links);
+        clear(&mut self.heads);
         self.heads.push(Head {
             node: BASE,
             node_count_at_last_error: 0,
@@ -152,8 +150,8 @@ impl Stack {
             summary: Vec::new(),
         });
         self.mark = 1;
-        self.changed.clear();
-        self.spare.clear();
+        clear(&mut self.changed);
+        clear(&mut self.spare);
     }
 
     /// The memory that the nodes take, also those that no version uses any more.

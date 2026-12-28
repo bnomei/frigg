@@ -77,6 +77,15 @@ impl ChildRange {
     }
 }
 
+/// The memory that each array of a parser keeps for the next file.
+const KEPT_BYTES: usize = 1 << 20;
+
+/// Empties an array, and gives its memory back if a large file made it large.
+pub(crate) fn clear<T>(array: &mut Vec<T>) {
+    array.clear();
+    array.shrink_to(KEPT_BYTES / size_of::<T>());
+}
+
 pub(crate) struct Arena {
     words: Vec<u32>,
     /// The numbers of children that callers see of hidden nodes, as far as an error asked for them.
@@ -138,10 +147,10 @@ impl Arena {
         }
     }
 
-    /// Forgets all nodes. Keeps at most `keep` bytes for the next parse.
-    pub(crate) fn clear(&mut self, keep: usize) {
-        self.words.truncate(1);
-        self.words.shrink_to(keep / size_of::<u32>());
+    /// Forgets all nodes.
+    pub(crate) fn clear(&mut self) {
+        clear(&mut self.words);
+        self.words.push(0);
         self.visible_child_counts = HashMap::new();
         self.scanner_states.clear();
     }
@@ -538,8 +547,9 @@ impl ScannerStates {
     }
 
     fn clear(&mut self) {
-        self.bytes.clear();
-        self.ends.truncate(1);
+        clear(&mut self.bytes);
+        clear(&mut self.ends);
+        self.ends.push(0);
     }
 
     pub(crate) fn get(&self, state: u32) -> &[u8] {
