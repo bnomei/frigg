@@ -2539,6 +2539,24 @@ fn edits_during_an_index_run_count_as_changed_in_the_next_one() {
 
         let nothing = (Vec::new(), Vec::new(), Vec::new());
         assert_eq!(index(IndexMode::ChangedOnly, &|| ()), nothing);
+
+        // As if a run had stopped after the database, and before the index of Rust code.
+        let names = ["index.scip", "index.state", "index.sources"];
+        let own = names.map(|name| workspace_root.join(".frigg/rust").join(name));
+        let outdated = own
+            .each_ref()
+            .map(|path| fs::read(path).expect("the file exists"));
+        write("src/added.rs", "pub fn more() {}\npub fn most() {}\n");
+        let edited = vec!["src/added.rs".to_owned()];
+        let detail = vec!["files=2 read=1 resolved=1".to_owned()];
+        let (changed, _, details) = index(IndexMode::ChangedOnly, &|| ());
+        assert_eq!((changed, &details), (edited, &detail));
+        for (path, bytes) in own.iter().zip(outdated) {
+            fs::write(path, bytes).expect("the file is writable");
+        }
+        let only_precise = (Vec::new(), Vec::new(), detail);
+        assert_eq!(index(IndexMode::ChangedOnly, &|| ()), only_precise);
+        assert_eq!(index(IndexMode::ChangedOnly, &|| ()), nothing);
     });
 
     let _ = fs::remove_dir_all(workspace_root);
@@ -2819,9 +2837,10 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
         assert!(generate(&[]).is_empty());
         fs::remove_file(workspace_root.join(".frigg/scip/other.json"))
             .expect("failed to remove an index");
-        assert!(generate(&["src/lib.rs"]).is_empty());
+        // It is outdated, whatever changed last.
         let renewed = ["toy files=2 read=1 resolved=1"];
-        assert_eq!(generate(&["toys/app.toy"]), renewed);
+        assert_eq!(generate(&["src/lib.rs"]), renewed);
+        assert!(generate(&["toys/app.toy"]).is_empty());
         assert_eq!(load().parts.len(), 3);
 
         // A damaged index is not read, and a later request has it written again.

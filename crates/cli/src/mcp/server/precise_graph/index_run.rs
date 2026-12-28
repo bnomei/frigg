@@ -58,12 +58,18 @@ impl FriggMcpServer {
                 self.workspace_precise_generation_needed(&workspace, spec, changed, deleted, &files)
             };
             let mut specs = Self::precise_generator_specs();
-            // An index of Frigg's own that is missing is made whatever changed.
-            let is_missing = |spec: &PreciseGeneratorSpec| {
+            // Whatever changed, an index of Frigg's own can be missing or outdated: the run that saw the
+            // last change may have stopped after the database, before it wrote this index.
+            let is_behind = |spec: &PreciseGeneratorSpec| {
                 let own = OwnIndex::of(&workspace.root, spec);
-                own.is_some_and(|own| !own.is_complete()) && is_needed(spec, &[], &[])
+                own.is_some_and(|own| match own.is_complete() {
+                    true => {
+                        !own.is_current(&files) && own.has_sources(&files) && !own.is_unwanted()
+                    }
+                    false => is_needed(spec, &[], &[]),
+                })
             };
-            specs.retain(|spec| is_needed(spec, changed_paths, deleted_paths) || is_missing(spec));
+            specs.retain(|spec| is_needed(spec, changed_paths, deleted_paths) || is_behind(spec));
             let begin = |spec: PreciseGeneratorSpec| {
                 let (root, turn) = (workspace.root.clone(), Arc::clone(&turn));
                 let begun = with_file_checks_of_request(move || {
