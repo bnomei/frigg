@@ -3,6 +3,9 @@
 //! Blood has no imports. A `namespace` line applies until the next one, and a method is declared
 //! outside its type as `fn Type.name`, so neither can be read from how the syntax tree nests.
 
+mod declarations;
+mod resolver;
+mod scip;
 mod skeleton;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -15,6 +18,7 @@ use crate::indexer::{SourceSpan, SymbolDefinition, SymbolKind, source_span};
 use super::registry::{SymbolLanguage, node_field_text};
 use super::rust::ImplementationMatchCandidate;
 
+pub(crate) use scip::Blood;
 pub(crate) use skeleton::parse_blood_declarations;
 
 pub(crate) fn is_blood_path(path: &Path) -> bool {
@@ -157,6 +161,7 @@ fn declaration_span(node: Node<'_>) -> SourceSpan {
 
 /// Full dotted names of one file's declarations, as the compiler binds them.
 ///
+/// Follows `declared_binding` in `compiler/syntax/surface.blood` of the Blood compiler.
 /// `file_symbol_indices` must be in source order. Namespaces, impls and tests have no such name.
 pub(crate) fn blood_symbol_names(
     source: &str,
@@ -363,6 +368,8 @@ pub(crate) fn blood_path_at(line: &str, offset: usize) -> Option<&str> {
 }
 
 /// Whether `written`, used inside `namespace`, is how the compiler would find `full_name`.
+///
+/// Follows the lookup in `compiler/resolve/names.blood` of the Blood compiler.
 pub(crate) fn blood_path_finds(namespace: &str, written: &str, full_name: &str) -> bool {
     let Some(prefix) = full_name.strip_suffix(written) else {
         return false;

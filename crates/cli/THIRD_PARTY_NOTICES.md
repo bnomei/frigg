@@ -58,6 +58,40 @@ Data in this package:
   - License: MIT
   - Update with `vendor-grammars/tree-sitter-blood/update.sh <commit> <release>`
 
+Rules taken from third-party source:
+
+- `src/languages/blood.rs` and `src/languages/blood/*`
+  - Frigg's own resolver for names in Blood code follows rules from the Blood compiler. No code was copied
+  - Upstream: <https://github.com/anomalyco/blood> at commit `a063899b551315d6c1f7d45cb735c668f032b554`
+  - `compiler/syntax/surface.blood`: the full name of a declaration
+  - `compiler/resolve/names.blood`: the names that need no path, and the order in which names are looked up
+  - `compiler/resolve/dots.blood` and `compiler/def.blood`: the `std` namespaces that hold the methods of built-in types
+  - `compiler/resolve/literal.blood`: what a string with a tag calls
+  - Copyright (c) 2026 Anomaly
+  - License: MIT, with this text:
+
+> MIT License
+>
+> Copyright (c) 2026 Anomaly
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
 License texts shipped with this crate:
 
 - `LICENSES/Apache-2.0.txt`

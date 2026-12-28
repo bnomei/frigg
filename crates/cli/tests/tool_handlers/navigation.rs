@@ -6140,13 +6140,14 @@ async fn blood_navigation_follows_dotted_names_without_imports() {
          namespace shop.stores\n\
          pub fn Basket.discount(b: Basket) -> u64 { b.size }\n\
          pub fn both(l: shop.cart.Line, baskets: Vec<Basket>) -> u64 {\n\
-             let mut b = Basket.new()\n\
+             let b = Basket.new()\n\
              let own = l.discount()\n\
              for l in baskets { b.size += l.discount() }\n\
              own + b.discount()\n\
          }\n\
-         pub fn Basket.double(b: Self) -> u64 { b.discount() * 2 }\n\
-         pub fn single() -> u64 { shop.cart.Line { sku: \"a\" }.discount() }\n",
+         pub fn Basket.double(b: Basket) -> u64 { b.discount() * 2 }\n\
+         pub fn single() -> u64 { shop.cart.Line { sku: \"a\" }.discount() }\n\
+         pub fn outside() -> u64 { image.load(1).discount() }\n",
     )
     .expect("failed to seed temporary fixture source");
     let server = server_for_workspace_root(&workspace_root).await;
@@ -6218,13 +6219,15 @@ async fn blood_navigation_follows_dotted_names_without_imports() {
             "Basket.new",
             vec![("shop/stores.blood", 7), ("shop/stores.blood", 13)],
         ),
-        // In line 15 `l` is a loop variable without a written type, so both stay possible.
+        // In line 15 `l` is a loop variable without a written type, and in line 20 the value comes
+        // from another package, so both stay possible.
         (
             "Line.discount",
             vec![
                 ("shop/stores.blood", 14),
                 ("shop/stores.blood", 15),
                 ("shop/stores.blood", 19),
+                ("shop/stores.blood", 20),
             ],
         ),
         (
@@ -6233,6 +6236,7 @@ async fn blood_navigation_follows_dotted_names_without_imports() {
                 ("shop/stores.blood", 15),
                 ("shop/stores.blood", 16),
                 ("shop/stores.blood", 18),
+                ("shop/stores.blood", 20),
             ],
         ),
     ] {
@@ -6277,6 +6281,84 @@ async fn blood_navigation_follows_dotted_names_without_imports() {
             .collect::<Vec<_>>();
         assert_eq!(found, [expected], "implementations of {symbol}");
     }
+
+    // The index that Frigg generates knows the type of `l`. It leaves the name in line 20 open, so
+    // the answers are partial.
+    fs::remove_file(workspace_root.join(".frigg/precise.json"))
+        .expect("the server should start without the Blood index");
+    let begun = server
+        .begin_precise_generation("repo-001", &[], &[], None, 2)
+        .expect("the Blood index should be generated");
+    let run = server.finish_precise_generation(begun);
+    let summary = &run.generators[0].summary;
+    assert_eq!(
+        (&*run.generators[0].generator_id, summary.detail.as_deref()),
+        ("blood", Some("files=2 read=2 resolved=2"))
+    );
+    let references = async |symbol: &str| {
+        let response = server
+            .find_references(Parameters(FindReferencesParams {
+                symbol: Some(symbol.to_owned()),
+                repository_id: repository_id.clone(),
+                include_definition: Some(false),
+                response_mode: Some(ResponseMode::Full),
+                ..Default::default()
+            }))
+            .await
+            .expect("find_references should use the generated index")
+            .0;
+        let lines = response.matches.iter().map(|matched| matched.line);
+        (response.mode, lines.collect::<Vec<_>>())
+    };
+    let (precise, partial) = (NavigationMode::Precise, NavigationMode::PrecisePartial);
+    assert_eq!(references("Line.discount").await, (partial, vec![14, 19]));
+    assert_eq!(
+        references("Basket.discount").await,
+        (partial, vec![15, 16, 18])
+    );
+    assert_eq!(references("Basket.double").await, (precise, vec![]));
+    // `Basket.discount` has no caller besides these, although `Line.discount` has others.
+    let callers = server
+        .incoming_calls(Parameters(IncomingCallsParams {
+            symbol: Some("Basket.double".to_owned()),
+            repository_id: repository_id.clone(),
+            response_mode: Some(ResponseMode::Full),
+            ..Default::default()
+        }))
+        .await
+        .expect("incoming_calls should use the generated index")
+        .0;
+    assert_eq!(callers.matches.len(), 0);
+    // The index has no entry for the local `own`. The call on the line before must not stand in.
+    let local = server
+        .go_to_definition(Parameters(GoToDefinitionParams {
+            repository_id: repository_id.clone(),
+            path: Some("shop/stores.blood".to_owned()),
+            line: Some(16),
+            column: Some(2),
+            response_mode: Some(ResponseMode::Full),
+            ..Default::default()
+        }))
+        .await;
+    if let Ok(local) = local {
+        assert!(local.0.matches.iter().all(|matched| matched.line != 11));
+    }
+
+    // After an edit the index has the wrong lines. Frigg does without it until a new one is there.
+    let stores = src_root.join("stores.blood");
+    let source = fs::read_to_string(&stores).expect("failed to read fixture source");
+    fs::write(&stores, format!("// moved\n{source}")).expect("failed to edit fixture source");
+    assert_eq!(references("Line.new").await.1, [4]);
+    let expected = (partial, vec![15, 20]);
+    let mut found = references("Line.discount").await;
+    for _ in 0..200 {
+        if found == expected {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        found = references("Line.discount").await;
+    }
+    assert_eq!(found, expected, "the edit should bring a new index");
 
     cleanup_workspace_root(&workspace_root);
 }

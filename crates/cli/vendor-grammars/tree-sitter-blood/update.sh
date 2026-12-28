@@ -34,4 +34,4 @@ release: $release
 commit: $commit
 api-sigs-sha256: $checksum
 PINNED
-echo "Updated the Blood grammar, and std.sig from $release. Now run: cargo test -p frigg blood"
+echo "Updated the Blood grammar, and std.sig from $release. Now raise the version in crates/cli/src/languages/blood/scip.rs and run: cargo test -p frigg blood"
