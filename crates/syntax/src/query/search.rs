@@ -439,7 +439,7 @@ impl<'q, 't> Search<'q, 't> {
         if does_match && step.negated_fields != 0 {
             let fields = self.patterns.negated_fields[usize::from(step.negated_fields)..].iter();
             let mut fields = fields.take_while(|&&field| field != 0);
-            does_match = !fields.any(|&field| node.children().any(|c| c.field_id() == field));
+            does_match = fields.all(|&field| node.child_by_field_id(field).is_none());
         }
         (does_match, later_can_match)
     }

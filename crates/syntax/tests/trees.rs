@@ -50,7 +50,7 @@ fn fields_name_children_through_hidden_nodes() {
 }
 
 /// The places where [`Node::child_by_field_name`] finds something else than the field names of the
-/// children say.
+/// children say. A query for nodes without a field agrees with it.
 #[test]
 fn a_field_leads_to_the_node_of_c() {
     let field = |language: LanguageFn, source: &str, kind: &str, field: &str| {
@@ -58,6 +58,9 @@ fn a_field_leads_to_the_node_of_c() {
         let node = find(&tree, kind);
         let found = node.child_by_field_name(field);
         let named = node.children().find(|c| c.field_name() == Some(field));
+        let query = Query::new(language.into(), &format!("({kind} !{field}) @node")).unwrap();
+        let mut without = query.captures(&tree, source.as_bytes());
+        assert_eq!(without.any(|c| c.node == node), found.is_none(), "{field}");
         [found, named].map(|node| node.map(|node| source[node.byte_range()].to_owned()))
     };
     let some = |text: &str| Some(text.to_owned());

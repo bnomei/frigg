@@ -288,6 +288,10 @@ impl<'tree> Node<'tree> {
         if field == 0 {
             return None;
         }
+        self.child_by_field_id(field)
+    }
+
+    pub(crate) fn child_by_field_id(&self, field: FieldId) -> Option<Self> {
         let is_listed =
             |node: &Self| node.info().field() == field && !node.info().has(Info::FIELD_IS_UNLISTED);
         // A child lends its own fields, and not those that only its children lend to it.
