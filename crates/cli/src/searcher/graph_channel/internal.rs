@@ -1124,7 +1124,11 @@ fn build_hybrid_graph(
         let batch = files
             .par_iter()
             .with_max_len(8)
-            .map(|file| stored_facts.current(&file.absolute_path, &file.relative_path))
+            .map(|file| {
+                let source = fs::read_to_string(&file.absolute_path).ok()?;
+                let hash = blake3::hash(source.as_bytes());
+                stored_facts.current(&file.absolute_path, &file.relative_path, &source, &hash)
+            })
             .collect::<Vec<_>>();
         for (file, facts) in files.iter().zip(batch) {
             let Some(facts) = facts else {

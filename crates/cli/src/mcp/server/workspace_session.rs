@@ -46,7 +46,7 @@ impl FriggMcpServer {
     ) -> crate::watch::RepositoryCacheInvalidationCallback {
         let server = self.clone();
         Arc::new(move |repository_id: &str, dirty_paths: Option<&[String]>| {
-            server.invalidate_repository_symbol_corpus_cache(repository_id);
+            server.report_symbol_corpus_files(repository_id, dirty_paths);
             server.invalidate_repository_response_freshness_cache(repository_id);
             server
                 .runtime_state
@@ -412,7 +412,7 @@ impl FriggMcpServer {
         self.runtime_state
             .searcher_projection_store_service
             .invalidate_repository(&workspace.repository_id);
-        self.invalidate_repository_symbol_corpus_cache(&workspace.repository_id);
+        self.report_symbol_corpus_files(&workspace.repository_id, None);
         self.invalidate_repository_response_freshness_cache(&workspace.repository_id);
         self.invalidate_repository_precise_generator_probe_cache(&workspace.repository_id);
         self.invalidate_session_result_handles_for_repository_ids([workspace

@@ -1397,6 +1397,7 @@ mod tests {
             runtime_repository_id: "repo".to_owned(),
             root,
             root_signature: "test-root-signature".to_owned(),
+            source_hashes: vec![None; source_paths.len()],
             source_paths,
             symbols: vec![target_symbol],
             container_symbol_index_by_index: vec![None],

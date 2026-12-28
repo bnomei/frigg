@@ -1787,6 +1787,7 @@ mod tests {
             root: PathBuf::from("/repo"),
             root_signature: "snapshot".to_owned(),
             source_paths: vec![PathBuf::from("src/lib.rs")],
+            source_hashes: vec![None],
             container_symbol_index_by_index: vec![None; symbols.len()],
             symbols_by_relative_path: BTreeMap::from([(
                 "src/lib.rs".to_owned(),

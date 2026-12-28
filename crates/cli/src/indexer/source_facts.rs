@@ -5,7 +5,6 @@
 //! never pick up the result of an older version of a file.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -401,19 +400,22 @@ impl StoredSourceFacts {
         )
     }
 
-    /// Facts of a file as it is on disk now. A stored result is used only when it came from the
-    /// same bytes. Returns `None` when the file cannot be read or parsed.
-    pub(crate) fn current(&self, path: &Path, relative_path: &str) -> Option<SourceFacts> {
+    /// Facts of a file with this source, whose hash is `hash`. A stored result is used only when
+    /// it came from the same bytes. Returns `None` when the file cannot be parsed.
+    pub(crate) fn current(
+        &self,
+        path: &Path,
+        relative_path: &str,
+        source: &str,
+        hash: &blake3::Hash,
+    ) -> Option<SourceFacts> {
         let language = SymbolLanguage::from_path(path)?;
         let identity_path = Path::new(relative_path);
-        let source = fs::read_to_string(path).ok()?;
         self.0
             .get(relative_path)
-            .filter(|record| {
-                record.content_key == source_facts_key(&blake3::hash(source.as_bytes()).to_hex())
-            })
+            .filter(|record| record.content_key == source_facts_key(&hash.to_hex()))
             .and_then(|record| SourceFacts::decode(&record.facts, language, path, identity_path))
-            .or_else(|| SourceFacts::extract(language, path, identity_path, &source).ok())
+            .or_else(|| SourceFacts::extract(language, path, identity_path, source).ok())
     }
 }
 

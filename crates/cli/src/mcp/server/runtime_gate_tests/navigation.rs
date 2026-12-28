@@ -64,7 +64,7 @@ fn precise_graph_prewarm_populates_latest_precise_cache() {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .keys()
-            .any(|key| key.repository_id == workspace.repository_id),
+            .any(|repository_id| *repository_id == workspace.repository_id),
         "precise prewarm should also warm the symbol corpus cache used by navigation"
     );
 
@@ -538,6 +538,94 @@ fn concurrent_requests_share_one_symbol_corpus_and_see_later_edits() {
                 .symbol_indices_by_name
                 .contains_key("after_edit_with_another_length"),
             "a request that arrives after an edit must see it"
+        );
+    }
+
+    let _ = fs::remove_dir_all(workspace_root);
+}
+
+#[test]
+fn symbol_corpus_outlives_index_runs_but_not_edits_that_keep_size_and_time() {
+    let workspace_root = temp_workspace_root("symbol-corpus-reported-files");
+    fs::create_dir_all(workspace_root.join("src"))
+        .expect("failed to create workspace src directory");
+    let edited = workspace_root.join("src/lib.rs");
+    fs::write(&edited, "fn first() {}\n").expect("failed to write source fixture");
+    fs::write(workspace_root.join("src/other.rs"), "fn other() {}\n")
+        .expect("failed to write source fixture");
+    let server = FriggMcpServer::new(
+        FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
+            .expect("workspace root must produce valid config"),
+    );
+    let workspace = server
+        .known_workspaces()
+        .into_iter()
+        .next()
+        .expect("server should register workspace");
+    server
+        .adopt_workspace(&workspace, true)
+        .expect("server should adopt known workspace");
+    let corpus = || {
+        server
+            .collect_repository_symbol_corpora(Some(&workspace.repository_id))
+            .expect("symbol corpus should build")
+            .remove(0)
+    };
+    let watcher_reports = |paths: Option<&[&str]>| {
+        let paths = paths.map(|paths| {
+            paths
+                .iter()
+                .map(|path| path.to_string())
+                .collect::<Vec<_>>()
+        });
+        server.repository_cache_invalidation_callback()(&workspace.repository_id, paths.as_deref());
+    };
+
+    let before_index = corpus();
+    let db_path = crate::storage::ensure_provenance_db_parent_dir(&workspace_root)
+        .expect("storage path should resolve");
+    Storage::new(&db_path)
+        .initialize()
+        .expect("storage should initialize");
+    crate::indexer::index_repository_with_runtime_config(
+        &before_index.runtime_repository_id,
+        &workspace.root,
+        &db_path,
+        IndexMode::Full,
+        &SemanticRuntimeConfig::default(),
+        &SemanticRuntimeCredentials::default(),
+    )
+    .expect("index should succeed");
+    for paths in [Some(&["src/lib.rs", "src/other.rs"][..]), Some(&[]), None] {
+        watcher_reports(paths);
+        assert!(
+            Arc::ptr_eq(&corpus(), &before_index),
+            "files with the same content must not cost a build: {paths:?}"
+        );
+    }
+
+    // Without a watcher there are no reports, but the edited file does not match the index any more.
+    for (name, reported) in [
+        ("quiet", None),
+        ("again", Some(Some(&["src/lib.rs"][..]))),
+        ("third", Some(Some(&["src"][..]))),
+        ("forth", Some(None)),
+    ] {
+        let modified = fs::metadata(&edited)
+            .and_then(|metadata| metadata.modified())
+            .expect("fixture should have a modification time");
+        fs::write(&edited, format!("fn {name}() {{}}\n")).expect("failed to edit fixture");
+        fs::File::options()
+            .write(true)
+            .open(&edited)
+            .and_then(|file| file.set_modified(modified))
+            .expect("modification time should be restorable");
+        if let Some(paths) = reported {
+            watcher_reports(paths);
+        }
+        assert!(
+            corpus().symbol_indices_by_name.contains_key(name),
+            "the edit must be seen: {reported:?}"
         );
     }
 

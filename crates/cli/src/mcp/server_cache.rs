@@ -89,6 +89,15 @@ impl<K: Ord + Clone, V: Clone> ByteLruCache<K, V> {
         }
     }
 
+    /// Takes the value of one key out of the cache.
+    pub(crate) fn remove<Q>(&mut self, key: &Q) -> Option<V>
+    where
+        K: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        self.entries.remove(key).map(|entry| entry.value)
+    }
+
     /// Keeps only the entries whose key satisfies `keep`.
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) {
         self.entries.retain(|key, _| keep(key));

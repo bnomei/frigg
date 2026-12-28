@@ -109,7 +109,7 @@ use crate::mcp::server_state::{
     RepositoryDiagnosticsSummary, RepositorySymbolCorpus, ResolvedNavigationTarget,
     ResolvedSymbolTarget, RuntimeTaskGuard, RuntimeTaskRegistry, ScipArtifactDigest,
     ScipArtifactDiscovery, ScipArtifactFormat, ScipCandidateDirectoryDigest, SearchHybridExecution,
-    SearchSymbolExecution, SearchTextExecution, SymbolCandidate, SymbolCorpusCacheKey,
+    SearchSymbolExecution, SearchTextExecution, SymbolCandidate,
 };
 use crate::mcp::tool_surface::{
     TOOL_SURFACE_PROFILE_ENV, ToolSurfaceParityDiff, ToolSurfaceProfile,
@@ -435,10 +435,24 @@ struct WorkspaceAttachSessionState {
 /// Build state of one repository's symbol corpus.
 #[derive(Default)]
 struct SymbolCorpusBuilds {
-    /// Raised when the repository is invalidated, so an outdated build is not cached.
-    epoch: AtomicU64,
+    reported: Mutex<ReportedFiles>,
     /// Held while the repository's corpus is built.
     latest: Mutex<LatestSymbolCorpus>,
+    /// Signature of the files at the last request without a watcher, and whether they matched the
+    /// index.
+    unwatched_files: Mutex<Option<(String, bool)>>,
+    /// The last list of files and its signature. Hashing a long list takes milliseconds, and warm
+    /// requests share one list.
+    signature: Mutex<(std::sync::Weak<Vec<FileMetadataDigest>>, String)>,
+}
+
+/// Files that may have changed since the cached corpus read them.
+#[derive(Default)]
+struct ReportedFiles {
+    /// Repository-relative files and directories with the number of their last report. The empty
+    /// path stands for the whole repository.
+    paths: BTreeMap<String, u64>,
+    reports: u64,
 }
 
 /// Newest corpus that requests waiting for a build may share.
@@ -451,8 +465,8 @@ struct LatestSymbolCorpus {
 
 #[derive(Clone)]
 struct FriggMcpCacheState {
-    symbol_corpus_cache:
-        Arc<RwLock<ByteLruCache<SymbolCorpusCacheKey, Arc<RepositorySymbolCorpus>>>>,
+    /// The last corpus of each repository, which may be older than the files on disk.
+    symbol_corpus_cache: Arc<RwLock<ByteLruCache<String, Arc<RepositorySymbolCorpus>>>>,
     symbol_corpus_builds: Arc<Mutex<BTreeMap<String, Arc<SymbolCorpusBuilds>>>>,
     /// Orders corpus requests against the manifest reads of corpus builds.
     symbol_corpus_clock: Arc<AtomicU64>,
@@ -1428,7 +1442,7 @@ impl FriggMcpServer {
                 Some(json!({ "repository_id": repository_id })),
             ));
         };
-        self.invalidate_repository_symbol_corpus_cache(&workspace.repository_id);
+        self.drop_cached_symbol_corpus(&workspace.repository_id);
         self.invalidate_repository_response_freshness_cache(&workspace.repository_id);
         self.invalidate_repository_precise_generator_probe_cache(&workspace.repository_id);
         self.scip_invalidate_repository_precise_generation_cache(&workspace.repository_id);

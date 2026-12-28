@@ -33,6 +33,8 @@ pub(crate) struct RepositorySymbolCorpus {
     pub root: PathBuf,
     pub root_signature: String,
     pub source_paths: Vec<PathBuf>,
+    /// Content hash of each source path. `None` for a file that could not be read.
+    pub source_hashes: Vec<Option<blake3::Hash>>,
     pub symbols: Vec<SymbolDefinition>,
     pub container_symbol_index_by_index: Vec<Option<usize>>,
     pub symbols_by_relative_path: BTreeMap<String, Vec<usize>>,
@@ -58,6 +60,7 @@ impl RepositorySymbolCorpus {
             + path_bytes(&self.root)
             + self.root_signature.len()
             + path_vec_bytes(&self.source_paths)
+            + self.source_hashes.capacity() * size_of::<Option<blake3::Hash>>()
             + symbol_vec_bytes(&self.symbols)
             + self.container_symbol_index_by_index.capacity() * size_of::<Option<usize>>()
             + string_vec_map_bytes(&self.symbols_by_relative_path)
@@ -215,13 +218,6 @@ pub(crate) struct RepositoryDiagnosticsSummary {
     pub manifest_walk_count: usize,
     pub manifest_read_count: usize,
     pub symbol_extraction_count: usize,
-}
-
-/// Cache key for one repository symbol corpus snapshot.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct SymbolCorpusCacheKey {
-    pub repository_id: String,
-    pub manifest_token: String,
 }
 
 /// Ranked symbol candidate considered during navigation target resolution.
