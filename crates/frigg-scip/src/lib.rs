@@ -52,8 +52,11 @@
 //!
 //! Lengths of names and symbols, and the sizes of facts and documents, have limits of their own.
 //!
-//! [`check`] tests most of this for a language. `tests/toy.rs` in this crate is a small language
+//! [`check`] tests most of this for a language. `tests/toy/language.rs` is a small language
 //! that does all of it, to start from.
+//!
+//! Frigg uses a language as soon as it is in the list `RESOLVERS` of
+//! `crates/cli/src/languages/resolvers.rs`.
 
 mod budget;
 pub mod check;
@@ -72,7 +75,7 @@ pub use document::{
 };
 pub use state::{File, Summary, update, version};
 pub use stored::{In, Name, Out, Stored, Written};
-pub use symbols::{Key, SYMBOL_PREFIX, Suffix, Symbols, open_symbol};
+pub use symbols::{Key, OPEN_PREFIX, SYMBOL_PREFIX, Suffix, Symbols, open_symbol};
 pub use view::View;
 
 /// A programming language, or several whose files refer to each other.

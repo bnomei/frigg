@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::budget::MAX_DEPTH;
 use crate::stored::hash_bytes;
-use crate::{Document, File, Language, Place, SYMBOL_PREFIX, Summary, update};
+use crate::{Document, File, Language, OPEN_PREFIX, Place, Summary, update};
 
 /// The texts of a project by their paths.
 pub type Texts = BTreeMap<String, String>;
@@ -248,7 +248,6 @@ impl Names {
                 declared.entry(unique(path, symbol)).or_insert(code);
             }
         }
-        let open = format!("{SYMBOL_PREFIX}open ");
         let mut names = Self::default();
         for (path, document) in &run.documents {
             let mut last = None;
@@ -265,7 +264,7 @@ impl Names {
                     *names.mentioned.entry(name.to_owned()).or_default() += 1;
                 }
                 let symbol = document.symbols[occurrence.symbol as usize].as_str();
-                if !occurrence.is_definition && !symbol.starts_with(&open) {
+                if !occurrence.is_definition && !symbol.starts_with(OPEN_PREFIX) {
                     let target = declared.get(&unique(path, symbol));
                     let target = target.map_or(symbol, String::as_str);
                     names.links.insert((name.to_owned(), target.to_owned()));

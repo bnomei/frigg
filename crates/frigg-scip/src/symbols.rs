@@ -10,6 +10,10 @@ use crate::{In, Out, Stored, Written};
 /// What the symbols of all indexes that Frigg makes itself start with.
 pub const SYMBOL_PREFIX: &str = "frigg ";
 
+/// What the symbols of open places start with, in all these indexes. The name of the language
+/// follows.
+pub const OPEN_PREFIX: &str = "frigg open ";
+
 /// Longer names would make symbols that nobody can read, and many symbols can repeat them.
 const MAX_NAME: usize = 200;
 /// The longest symbol, more or less.
@@ -80,7 +84,7 @@ pub struct Symbols {
 /// The symbol of all places where this name could mean something in the project, but where it is
 /// not certain what. See [`Language::open_name`](crate::Language::open_name).
 pub fn open_symbol<L: crate::Language>(language: &L, name: &str) -> String {
-    let mut symbol = format!("{SYMBOL_PREFIX}open {} . ", L::NAME);
+    let mut symbol = format!("{OPEN_PREFIX}{} . ", L::NAME);
     write_name(&mut symbol, shortened(&language.open_name(name)), 0);
     symbol.push('.');
     symbol
