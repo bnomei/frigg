@@ -2734,7 +2734,8 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
         write("toys/app.toy", &format!("\n{app}"));
         assert_eq!(load().parts.len(), 2);
         let failed = runs();
-        assert_eq!(failed[0].1, RuntimeTaskStatus::Failed);
+        let has_failed = |run: &&(String, _)| run.1 == RuntimeTaskStatus::Failed;
+        assert_eq!(failed.iter().filter(has_failed).count(), 1);
         assert_eq!(load().parts.len(), 2);
         assert!(load().ingest_stats.being_written.is_empty());
         assert_eq!(runs(), failed);

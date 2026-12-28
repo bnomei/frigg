@@ -1822,7 +1822,7 @@ impl FriggMcpServer {
                         .expect("precise generation worker should own its task guard")
                 };
                 let mut succeeded = 0usize;
-                let mut failed = 0usize;
+                let mut failed = Vec::new();
                 // The other half is for the requests that come in meanwhile.
                 let processors = std::thread::available_parallelism().map_or(1, usize::from);
                 let threads = processors.div_ceil(2);
@@ -1831,7 +1831,7 @@ impl FriggMcpServer {
                         server.run_workspace_precise_generation(&workspace, &spec, threads);
                     match summary.status {
                         WorkspacePreciseGenerationStatus::Succeeded => succeeded += 1,
-                        _ => failed += 1,
+                        _ => failed.push(spec.generator_id),
                     }
                     server.scip_cache_workspace_precise_generation(
                         &workspace.repository_id,
@@ -1847,16 +1847,16 @@ impl FriggMcpServer {
                 server.maybe_spawn_workspace_runtime_prewarm(&workspace);
                 let detail = Some(format!(
                     "generators={} succeeded={} failed={}",
-                    succeeded + failed,
+                    succeeded + failed.len(),
                     succeeded,
-                    failed
+                    failed.len()
                 ));
                 tracing::info!(
                     repository_id = %workspace.repository_id,
                     root = %workspace.root.display(),
-                    generators = succeeded + failed,
+                    generators = succeeded + failed.len(),
                     succeeded,
-                    failed,
+                    failed = failed.len(),
                     "workspace precise generation finished"
                 );
                 let pending_after_finish = {
@@ -1866,7 +1866,7 @@ impl FriggMcpServer {
                         .write()
                         .expect("precise generation pending dirty paths poisoned");
                     task_guard.finish(
-                        if failed == 0 {
+                        if failed.is_empty() {
                             crate::mcp::types::RuntimeTaskStatus::Succeeded
                         } else {
                             crate::mcp::types::RuntimeTaskStatus::Failed
@@ -1880,11 +1880,23 @@ impl FriggMcpServer {
                 };
                 if let Some((pending_changed, pending_deleted)) = pending_after_finish {
                     if server.repository_has_active_precise_generation_consumer(&workspace) {
-                        server.maybe_spawn_workspace_precise_generation(
+                        let mut selected = server.selected_precise_generation_specs(
                             &workspace,
                             &pending_changed,
                             &pending_deleted,
                         );
+                        // A request that came in meanwhile is no reason to fail once more.
+                        if pending_changed.is_empty() && pending_deleted.is_empty() {
+                            selected.retain(|spec| !failed.contains(&spec.generator_id));
+                        }
+                        if !selected.is_empty() {
+                            server.spawn_workspace_precise_generation(
+                                &workspace,
+                                selected,
+                                &pending_changed,
+                                &pending_deleted,
+                            );
+                        }
                     } else {
                         tracing::info!(
                             repository_id = %workspace.repository_id,
