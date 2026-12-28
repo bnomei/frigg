@@ -58,10 +58,14 @@ const MIN_BYTES_TO_CHECK: usize = if cfg!(debug_assertions) {
 /// The most bytes that a parse may read and free. It limits the time to about 10 seconds. After some
 /// errors, each item of a list makes a new copy of the list before it, so that 12 KB need 600 MB. In
 /// other files, the lexer reads to the end of the file for each `/*`, because nothing closes it.
+///
+/// Other work counts as the bytes that take about as long.
 const MAX_WORK: usize = 3 << 29;
 /// How many versions the parser compares in the time that one byte of [`MAX_WORK`] takes. After an
 /// error it can have hundreds, and it compares each with all others.
 const COMPARISONS_PER_BYTE: usize = 2;
+/// What the comparison of two nodes counts as.
+const BYTES_PER_COMPARED_PAIR: usize = 4;
 
 /// How often all versions may go on without one that gets further in the file. For some texts of a
 /// few bytes, C goes on without end. Others need many rounds: 800 classes after an open quote in Java
@@ -319,6 +323,10 @@ impl Parse<'_> {
     #[cold]
     fn give_up(&mut self) {
         (self.max_bytes, self.next_check, self.finished) = (0, 0, None);
+    }
+
+    fn gave_up(&self) -> bool {
+        self.max_bytes == 0
     }
 
     // ---- Versions
@@ -859,9 +867,7 @@ impl Parse<'_> {
                 let mut others = next.trees;
                 self.take_trailing_extras(&mut others, true);
                 let other_totals = self.summarize(reduction.symbol, 0, &others);
-                if select_right(totals, other_totals, || {
-                    self.arena.compare(&children, &others)
-                }) {
+                if self.select_right((totals, &children), (other_totals, &others)) {
                     std::mem::swap(&mut children, &mut others);
                     std::mem::swap(&mut self.scratch.extras, &mut self.scratch.other_extras);
                     totals = self.summarize(reduction.symbol, reduction.production, &children);
@@ -898,6 +904,27 @@ impl Parse<'_> {
         drop(slices);
         self.stack.recycle_slices(popped);
         (self.stack.version_count() > initial_count).then_some(initial_count)
+    }
+
+    /// Whether the right ones of two arrays of trees for the same text are the better ones.
+    fn select_right(
+        &mut self,
+        (left, left_trees): (Totals, &[NodeId]),
+        (right, right_trees): (Totals, &[NodeId]),
+    ) -> bool {
+        let order = left
+            .error_cost
+            .cmp(&right.error_cost)
+            .then(right.dynamic_precedence.cmp(&left.dynamic_precedence));
+        if order.is_ne() {
+            return order.is_gt();
+        }
+        if left.error_cost > 0 {
+            return true;
+        }
+        let (order, pairs) = self.arena.compare(left_trees, right_trees);
+        self.count_work(pairs * BYTES_PER_COMPARED_PAIR);
+        order.is_gt()
     }
 
     /// Moves the extras at the end of `trees` to the scratch arrays.
@@ -961,11 +988,11 @@ impl Parse<'_> {
             self.stack.recycle(trees);
             self.accept_count += 1;
             let is_better = self.finished.is_none_or(|finished| {
-                select_right(self.arena.totals(finished), self.arena.totals(root), || {
-                    self.arena.compare(&[finished], &[root])
-                })
+                let (left, right) = (self.arena.totals(finished), self.arena.totals(root));
+                self.select_right((left, &[finished]), (right, &[root]))
             });
-            if is_better {
+            // The comparison can be the work that was too much.
+            if is_better && !self.gave_up() {
                 self.finished = Some(root);
             }
         }
@@ -1292,22 +1319,6 @@ fn token_flags(language: &LanguageTables, symbol: Symbol) -> u16 {
     } else {
         flags
     }
-}
-
-/// Whether the right one of two trees for the same text is the better one. `order` compares them if
-/// their totals decide nothing.
-fn select_right(left: Totals, right: Totals, order: impl FnOnce() -> Ordering) -> bool {
-    left.error_cost
-        .cmp(&right.error_cost)
-        .then(right.dynamic_precedence.cmp(&left.dynamic_precedence))
-        .then_with(|| {
-            if left.error_cost > 0 {
-                Ordering::Greater
-            } else {
-                order()
-            }
-        })
-        .is_gt()
 }
 
 fn compare(left: ErrorStatus, right: ErrorStatus) -> Comparison {

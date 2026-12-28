@@ -49,6 +49,10 @@ pub(crate) const NEW_STATE: u16 = 1 << 8;
 
 const PARENT_WORDS: usize = 6;
 
+/// A comparison of two trees that takes more steps than this looks for the pairs of nodes that
+/// earlier ones compared.
+const STEPS_BEFORE_LOOKUP: usize = 16;
+
 /// A node of the current parse.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -95,6 +99,9 @@ pub(crate) struct Arena {
     /// The hidden nodes of a walk, empty between two walks. Each comes with its count so far and
     /// the place of its parent, which comes first.
     hidden: Vec<(NodeId, u32, usize)>,
+    /// The orders of pairs of nodes that a long comparison met. Two versions that go on side by side
+    /// ask for the same pairs with each item of a list.
+    orders: HashMap<(NodeId, NodeId), Ordering>,
     pub(crate) scanner_states: ScannerStates,
 }
 
@@ -148,6 +155,7 @@ impl Arena {
             words: vec![0],
             visible_child_counts: HashMap::new(),
             hidden: Vec::new(),
+            orders: HashMap::new(),
             scanner_states: ScannerStates::new(),
         }
     }
@@ -158,6 +166,7 @@ impl Arena {
         self.words.push(0);
         self.visible_child_counts = HashMap::new();
         self.hidden = Vec::new();
+        self.orders = HashMap::new();
         self.scanner_states.clear();
     }
 
@@ -215,6 +224,7 @@ impl Arena {
         let counts = std::mem::take(&mut self.visible_child_counts).into_iter();
         let counts = counts.filter(|(node, _)| renames.nodes.is_used(node.0));
         self.visible_child_counts = counts.map(|(n, count)| (renames.node(n), count)).collect();
+        self.orders = HashMap::new();
         self.scanner_states.free_unused(&renames.scanner_states);
         renames
     }
@@ -546,28 +556,57 @@ impl Arena {
     }
 
     /// Orders two arrays of trees by the numbers of trees, and then the first trees that differ by
-    /// their symbols and numbers of children (`ts_subtree_compare`).
-    pub(crate) fn compare(&self, left: &[NodeId], right: &[NodeId]) -> Ordering {
+    /// their symbols and numbers of children (`ts_subtree_compare`). Also returns the number of pairs
+    /// of nodes that it looked at.
+    pub(crate) fn compare(&mut self, left: &[NodeId], right: &[NodeId]) -> (Ordering, usize) {
         let mut pending = Vec::new();
+        // The compared pairs, each with the number of pairs that were pending behind it.
+        let mut compared = Vec::new();
+        let mut steps = 0;
         let mut children = (left, right);
-        loop {
+        let order = loop {
             let (left, right) = children;
             let order = left.len().cmp(&right.len());
             if order.is_ne() {
-                return order;
+                break order;
             }
-            pending.extend(left.iter().zip(right).rev());
+            pending.extend(left.iter().copied().zip(right.iter().copied()).rev());
             // Trees that both parents share are equal.
-            let Some((&left, &right)) = std::iter::from_fn(|| pending.pop()).find(|(a, b)| a != b)
-            else {
-                return Ordering::Equal;
+            let Some(pair) = std::iter::from_fn(|| pending.pop()).find(|(a, b)| a != b) else {
+                break Ordering::Equal;
             };
-            let order = self.symbol(left).cmp(&self.symbol(right));
-            if order.is_ne() {
-                return order;
+            steps += 1;
+            if steps > STEPS_BEFORE_LOOKUP
+                && let Some(&order) = self.orders.get(&pair)
+            {
+                if order.is_ne() {
+                    break order;
+                }
+                children = (&[], &[]);
+                continue;
             }
-            children = (self.children(left), self.children(right));
+            let order = self.symbol(pair.0).cmp(&self.symbol(pair.1));
+            if order.is_ne() {
+                break order;
+            }
+            compared.push((pair, pending.len()));
+            children = (self.children(pair.0), self.children(pair.1));
+        };
+        if steps > STEPS_BEFORE_LOOKUP {
+            // The pairs must not take much more memory than the nodes. A pair takes up to 24 bytes.
+            if self.orders.len() > self.words.len() / 4 {
+                self.orders = HashMap::new();
+            }
+            // The nodes above the place that decided have its order, and those before it are equal.
+            let mut above = pending.len();
+            for (pair, behind) in compared.into_iter().rev() {
+                let is_above = behind <= above;
+                above = above.min(behind);
+                self.orders
+                    .insert(pair, if is_above { order } else { Ordering::Equal });
+            }
         }
+        (order, steps)
     }
 }
 
@@ -676,5 +715,85 @@ impl ScannerStates {
     #[inline]
     pub(crate) fn equal(&self, left: u32, right: u32) -> bool {
         left == right || self.get(left) == self.get(right)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn push(arena: &mut Arena, symbol: Symbol, children: &[NodeId]) -> NodeId {
+        let parent = Parent {
+            symbol,
+            flags: 0,
+            production: 0,
+            start: 0,
+            end: 0,
+            totals: Totals::default(),
+        };
+        arena.push_parent(parent, children.iter().copied())
+    }
+
+    /// The order without the pairs of earlier comparisons.
+    fn order(arena: &Arena, left: &[NodeId], right: &[NodeId]) -> Ordering {
+        let nodes = left.iter().zip(right);
+        nodes.fold(left.len().cmp(&right.len()), |found, (&left, &right)| {
+            found
+                .then_with(|| arena.symbol(left).cmp(&arena.symbol(right)))
+                .then_with(|| order(arena, arena.children(left), arena.children(right)))
+        })
+    }
+
+    /// Lists that grow side by side, as in two versions of the stack. Each comparison would go down
+    /// to the first element again.
+    #[test]
+    fn a_comparison_uses_the_ones_before_it() {
+        for (last_symbol, expected) in [(2, Ordering::Less), (1, Ordering::Equal)] {
+            let mut arena = Arena::new();
+            let mut left = push(&mut arena, 1, &[]);
+            let mut right = push(&mut arena, last_symbol, &[]);
+            for _ in 0..1_000 {
+                let elements = [push(&mut arena, 3, &[]), push(&mut arena, 3, &[])];
+                left = push(&mut arena, 4, &[left, elements[0]]);
+                right = push(&mut arena, 4, &[right, elements[1]]);
+                let (order, steps) = arena.compare(&[left], &[right]);
+                assert_eq!(order, expected);
+                assert!(steps < 3 * STEPS_BEFORE_LOOKUP, "{steps} steps");
+            }
+        }
+    }
+
+    #[test]
+    fn known_pairs_do_not_change_an_order() {
+        let mut state = 1_u32;
+        let mut random = |below: usize| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 16) as usize % below
+        };
+        let mut arena = Arena::new();
+        // Lists that mostly grow in the same way, and sometimes start again from another one.
+        let mut lists = [NodeId::NONE; 4].map(|_| push(&mut arena, 1, &[]));
+        let mut counts = [0; 3];
+        for _ in 0..3_000 {
+            let is_last = random(2) == 0;
+            for list in &mut lists {
+                let element = if random(200) == 0 { 3 } else { 2 };
+                let element = push(&mut arena, element, &[]);
+                let children = if is_last {
+                    [*list, element]
+                } else {
+                    [element, *list]
+                };
+                *list = push(&mut arena, 1, &children);
+            }
+            if random(20) == 0 {
+                lists[random(4)] = lists[random(4)];
+            }
+            let (left, right) = (lists[random(4)], lists[random(4)]);
+            let (found, _) = arena.compare(&[left], &[right]);
+            assert_eq!(found, order(&arena, &[left], &[right]));
+            counts[(found as i8 + 1) as usize] += 1;
+        }
+        assert!(counts.iter().all(|&count| count > 100), "{counts:?}");
     }
 }
