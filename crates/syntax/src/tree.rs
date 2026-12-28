@@ -30,6 +30,9 @@ pub(crate) struct Record {
     pub(crate) info: Info,
 }
 
+/// The bits of a symbol of the grammar.
+pub(crate) const SYMBOL_BITS: u32 = 10;
+
 /// The kind, the field, the supertypes and the flags of a node.
 ///
 /// The kind has 10 bits, the field 6 and the supertypes 8. [`Builder::new`] checks that a grammar
@@ -38,7 +41,7 @@ pub(crate) struct Record {
 pub(crate) struct Info(u32);
 
 impl Info {
-    const KIND_BITS: u32 = 10;
+    const KIND_BITS: u32 = SYMBOL_BITS;
     const FIELD_SHIFT: u32 = Self::KIND_BITS;
     const FIELD_BITS: u32 = 6;
     const SUPERTYPE_SHIFT: u32 = Self::FIELD_SHIFT + Self::FIELD_BITS;

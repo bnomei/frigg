@@ -6,6 +6,7 @@ use frigg_syntax_tables::{
 };
 
 use crate::arena::{NAMED, VISIBLE};
+use crate::tree::SYMBOL_BITS;
 
 /// The hidden node that holds skipped tokens while the parser recovers from an error.
 pub(crate) const BUILTIN_SYM_ERROR_REPEAT: Symbol = BUILTIN_SYM_ERROR - 1;
@@ -104,38 +105,77 @@ pub(crate) struct TableEntry {
     pub(crate) is_reusable: bool,
 }
 
-pub(crate) fn table_entry(language: &LanguageTables, state: StateId, symbol: Symbol) -> TableEntry {
-    if is_error_symbol(symbol) {
-        return TableEntry {
-            actions: Table::default(),
-            is_reusable: false,
-        };
+/// The parse table of a grammar, and the entries of it that a parser read last.
+///
+/// The table is compressed, so finding an entry takes longer than all that the parser does with it,
+/// and most of a file uses the same few hundred entries. Each entry has one place in the cache, which
+/// it shares with others.
+pub(crate) struct ParseTable {
+    language: &'static LanguageTables,
+    /// The entries in the lower half of each number, and what tells their states and symbols apart in
+    /// the upper half.
+    cache: Box<[u32; Self::PLACES]>,
+}
+
+impl ParseTable {
+    /// A state has 16 bits, and a symbol as many as [`crate::tree`] allows.
+    const KEY_BITS: u32 = 16 + SYMBOL_BITS;
+    const PLACE_BITS: u32 = 13;
+    const PLACES: usize = 1 << Self::PLACE_BITS;
+    const TAG_BITS: u32 = Self::KEY_BITS - Self::PLACE_BITS;
+
+    pub(crate) fn new(language: &'static LanguageTables) -> Self {
+        Self {
+            language,
+            // No tag has all bits.
+            cache: Box::new([u32::MAX; Self::PLACES]),
+        }
     }
-    let (is_reusable, actions) = language.action_list(usize::from(lookup(language, state, symbol)));
-    TableEntry {
-        actions,
-        is_reusable,
+
+    /// The same as [`lookup`], but errors have no entry.
+    #[inline]
+    fn lookup(&mut self, state: StateId, symbol: Symbol) -> u16 {
+        if is_error_symbol(symbol) {
+            return 0;
+        }
+        // The factor is odd, so no two keys have the same product.
+        let key = u32::from(state) << SYMBOL_BITS | u32::from(symbol);
+        let product = key.wrapping_mul(0x9e37_79b1) & ((1 << Self::KEY_BITS) - 1);
+        let tag = product & ((1 << Self::TAG_BITS) - 1);
+        let slot = &mut self.cache[(product >> Self::TAG_BITS) as usize];
+        if *slot >> 16 != tag {
+            *slot = tag << 16 | u32::from(lookup(self.language, state, symbol));
+        }
+        *slot as u16
     }
-}
 
-pub(crate) fn has_actions(language: &LanguageTables, state: StateId, symbol: Symbol) -> bool {
-    lookup(language, state, symbol) != 0
-}
+    #[inline]
+    pub(crate) fn entry(&mut self, state: StateId, symbol: Symbol) -> TableEntry {
+        let (is_reusable, actions) = self
+            .language
+            .action_list(usize::from(self.lookup(state, symbol)));
+        TableEntry {
+            actions,
+            is_reusable,
+        }
+    }
 
-pub(crate) fn has_reduce_action(language: &LanguageTables, state: StateId, symbol: Symbol) -> bool {
-    matches!(
-        table_entry(language, state, symbol).actions.first(),
-        Some(ParseAction::Reduce { .. })
-    )
-}
+    pub(crate) fn has_actions(&mut self, state: StateId, symbol: Symbol) -> bool {
+        self.lookup(state, symbol) != 0
+    }
 
-pub(crate) fn next_state(language: &LanguageTables, state: StateId, symbol: Symbol) -> StateId {
-    if is_error_symbol(symbol) {
-        0
-    } else if u32::from(symbol) < language.token_count {
-        state_after(state, table_entry(language, state, symbol).actions)
-    } else {
-        lookup(language, state, symbol)
+    pub(crate) fn has_reduce_action(&mut self, state: StateId, symbol: Symbol) -> bool {
+        let first = self.entry(state, symbol).actions.first();
+        matches!(first, Some(ParseAction::Reduce { .. }))
+    }
+
+    #[inline]
+    pub(crate) fn next_state(&mut self, state: StateId, symbol: Symbol) -> StateId {
+        if u32::from(symbol) < self.language.token_count {
+            state_after(state, self.entry(state, symbol).actions)
+        } else {
+            self.lookup(state, symbol)
+        }
     }
 }
 

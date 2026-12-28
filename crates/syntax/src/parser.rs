@@ -13,9 +13,9 @@ use crate::arena::{
 };
 use crate::language::{
     BUILTIN_SYM_ERROR_REPEAT, ERROR_COST_PER_RECOVERY, ERROR_COST_PER_SKIPPED_CHAR,
-    ERROR_COST_PER_SKIPPED_LINE, ERROR_COST_PER_SKIPPED_TREE, ERROR_STATE, Language, Productions,
-    TableEntry, alias_sequence, has_actions, has_reduce_action, is_reserved_word, lex_mode, lookup,
-    next_state, state_after, symbol_flags, table_entry, valid_tokens,
+    ERROR_COST_PER_SKIPPED_LINE, ERROR_COST_PER_SKIPPED_TREE, ERROR_STATE, Language, ParseTable,
+    Productions, TableEntry, alias_sequence, is_reserved_word, lex_mode, lookup, state_after,
+    symbol_flags, valid_tokens,
 };
 use crate::lines::Lines;
 use crate::stack::{Slice, Stack};
@@ -69,6 +69,7 @@ const MAX_ROUNDS_WITHOUT_PROGRESS: usize = 1 << 13;
 pub struct Parser {
     language: Language,
     productions: Productions,
+    table: ParseTable,
     arena: Arena,
     stack: Stack,
     builder: Builder,
@@ -126,6 +127,7 @@ enum Comparison {
 struct Parse<'a> {
     language: &'static LanguageTables,
     productions: &'a Productions,
+    table: &'a mut ParseTable,
     source: &'a [u8],
     lines: Lines<'a>,
     /// For the external scanner. The grammar's own lexer needs no state.
@@ -158,6 +160,7 @@ impl Parser {
         Self {
             language,
             productions: Productions::new(language.tables),
+            table: ParseTable::new(language.tables),
             arena: Arena::new(),
             stack: Stack::new(),
             builder: Builder::new(language.tables),
@@ -194,6 +197,7 @@ impl Parser {
         let mut parse = Parse {
             language: tables,
             productions: &self.productions,
+            table: &mut self.table,
             source,
             lines: Lines::new(source),
             lexer: Lexer::new(source),
@@ -436,7 +440,7 @@ impl Parse<'_> {
     // ---- Tokens
 
     /// The last token, if the lexer would return it here too.
-    fn cached_token(&self, version: usize, state: StateId) -> Option<(NodeId, TableEntry)> {
+    fn cached_token(&mut self, version: usize, state: StateId) -> Option<(NodeId, TableEntry)> {
         let CachedToken {
             token,
             position,
@@ -453,7 +457,7 @@ impl Parse<'_> {
             return None;
         }
         let symbol = self.arena.symbol(token);
-        let entry = table_entry(self.language, state, symbol);
+        let entry = self.table.entry(state, symbol);
         let mode = lex_mode(self.language, state);
         if mode.lex_state == NO_LOOKAHEAD {
             return None;
@@ -521,7 +525,7 @@ impl Parse<'_> {
             if keyword.is_token() {
                 flags = KEYWORD;
                 if keyword.end == end
-                    && (has_actions(self.language, state, keyword.symbol)
+                    && (self.table.has_actions(state, keyword.symbol)
                         || is_reserved_word(self.language, state, keyword.symbol))
                 {
                     symbol = keyword.symbol;
@@ -564,7 +568,7 @@ impl Parse<'_> {
             && !is_new_state
             && (is_error
                 || !self.stack.has_advanced_since_error(self.arena, version)
-                || next_state(self.language, state, symbol) == state)
+                || self.table.next_state(state, symbol) == state)
         {
             return None;
         }
@@ -696,7 +700,7 @@ impl Parse<'_> {
                     // An extra ended here. The state below it can have a lookahead.
                     (lookahead, entry) = self.read_token(version, state);
                 } else {
-                    entry = table_entry(self.language, state, self.arena.symbol(lookahead));
+                    entry = self.table.entry(state, self.arena.symbol(lookahead));
                 }
                 continue;
             }
@@ -712,7 +716,7 @@ impl Parse<'_> {
                 && symbol != word
                 && !is_reserved_word(self.language, state, symbol)
             {
-                entry = table_entry(self.language, state, word);
+                entry = self.table.entry(state, word);
                 if !entry.actions.is_empty() {
                     let kept = self.arena.flags(lookahead) & !(VISIBLE | NAMED);
                     let flags = kept | symbol_flags(self.language, word);
@@ -745,7 +749,7 @@ impl Parse<'_> {
                 parse_state: state,
             };
         }
-        (token, table_entry(self.language, state, symbol))
+        (token, self.table.entry(state, symbol))
     }
 
     #[inline]
@@ -784,7 +788,7 @@ impl Parse<'_> {
                 .count() as u32;
         }
         totals.dynamic_precedence += reduction.dynamic_precedence;
-        let state = next_state(self.language, base.state, reduction.symbol);
+        let state = self.table.next_state(base.state, reduction.symbol);
         let mut flags = symbol_flags(self.language, reduction.symbol);
         if ends_extra && state == base.state {
             flags |= EXTRA;
@@ -860,7 +864,7 @@ impl Parse<'_> {
             }
             totals.dynamic_precedence += reduction.dynamic_precedence;
             let below = self.stack.state(new_version);
-            let state = next_state(self.language, below, reduction.symbol);
+            let state = self.table.next_state(below, reduction.symbol);
             let mut flags = symbol_flags(self.language, reduction.symbol);
             if ends_extra && state == below {
                 flags |= EXTRA;
@@ -1085,7 +1089,7 @@ impl Parse<'_> {
         let did_insert = tokens.iter().any(|&(missing, entry)| {
             let actions = self.language.action_list(usize::from(entry)).1;
             let after = state_after(state, actions);
-            if after == 0 || after == state || !has_reduce_action(self.language, after, lookahead) {
+            if after == 0 || after == state || !self.table.has_reduce_action(after, lookahead) {
                 return false;
             }
             let with_missing = self.stack.copy_version(version);
@@ -1130,7 +1134,7 @@ impl Parse<'_> {
                 if self.better_version_exists(version, false, cost) {
                     break;
                 }
-                if has_actions(self.language, entry.state, symbol)
+                if self.table.has_actions(entry.state, symbol)
                     && self.recover_to_state(version, depth, entry.state)
                 {
                     did_recover = true;
@@ -1170,7 +1174,7 @@ impl Parse<'_> {
 
         // An extra costs nothing.
         let mut skipped = lookahead;
-        let actions = table_entry(self.language, START_STATE, symbol).actions;
+        let actions = self.table.entry(START_STATE, symbol).actions;
         if let Some(ParseAction::Shift { extra: true, .. }) = actions.last() {
             skipped = self.arena.copy_token(lookahead, symbol, flags | EXTRA);
         }
