@@ -24,7 +24,6 @@ axum.workspace = true
 blake3.workspace = true
 chrono.workspace = true
 clap.workspace = true
-hf-hub = { workspace = true, optional = true }
 icu_normalizer = { workspace = true, optional = true }
 ignore.workspace = true
 indicatif.workspace = true
@@ -33,6 +32,7 @@ notify.workspace = true
 rayon.workspace = true
 regex.workspace = true
 reqwest.workspace = true
+ring = { workspace = true, optional = true }
 rmcp.workspace = true
 rusqlite.workspace = true
 rustls.workspace = true
@@ -59,7 +59,7 @@ zip.workspace = true
 
 [features]
 default = ["local-embeddings"]
-local-embeddings = ["dep:hf-hub", "dep:icu_normalizer", "dep:ort"]
+local-embeddings = ["dep:icu_normalizer", "dep:ort", "dep:ring"]
 futura-bench = []
 playbook = []
 

@@ -5,7 +5,8 @@ use std::io;
 
 use frigg::embeddings::local_model::{
     FRIGG_SEMANTIC_MODEL_CACHE_ENV, LocalModelArtifact, LocalModelArtifactStatus,
-    check_local_model_artifact, prepare_local_semantic_model,
+    check_local_model_artifact, damaged_local_model_file, download_local_model,
+    prepare_local_semantic_model,
 };
 use frigg::settings::{
     FriggConfig, SemanticRuntimeCredentials, SemanticRuntimeProvider, SemanticRuntimeStartupError,
@@ -185,6 +186,38 @@ pub(crate) fn run_semantic_runtime_startup_gate_with_stderr_prepare_output(
         SemanticModelPrepareOutput::Stderr,
         ensure_local_semantic_model_prepared,
     )
+}
+
+/// Downloads damaged files of the local model again. Only `frigg index` does this; elsewhere the
+/// model fails to load with an error that names the file and this command.
+pub(crate) fn repair_local_semantic_model(
+    config: &FriggConfig,
+    output: &CliOutput,
+) -> io::Result<()> {
+    let semantic = &config.semantic_runtime;
+    if !semantic.enabled || semantic.provider != Some(SemanticRuntimeProvider::Local) {
+        return Ok(());
+    }
+    let Some((model, file)) = semantic
+        .normalized_model()
+        .and_then(|model| Some((model, damaged_local_model_file(model)?)))
+    else {
+        return Ok(());
+    };
+    output.warning_event(
+        OutputLevel::Warn,
+        "startup",
+        "semantic_model",
+        &[
+            field("status", "damaged"),
+            field("next", "downloading the damaged files again"),
+        ],
+        Some(&file.display().to_string()),
+    )?;
+    match download_local_model(model) {
+        Ok(_) => Ok(()),
+        Err(err) => fail_local_model_prepare(output, model, err.to_string()),
+    }
 }
 
 #[cfg(test)]

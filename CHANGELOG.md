@@ -76,6 +76,10 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   ONNX Runtime directly, without fastembed, tokenizers and the C library `onig`. On macOS and Windows
   it links ONNX Runtime 1.31.0, which changes the last digits of local embeddings. Linux keeps
   1.24.2 and its vectors.
+- A new cache of the local model is filled at a fixed revision, and each file is checked against its
+  SHA-256. Existing caches keep their files. When one is damaged, the error names it, and
+  `frigg index` downloads that file again. The download uses the certificates of the system, as all
+  other requests do, so a machine without any can no longer download the model. The error says so.
 - Removed sqlite-vec, the Blade grammar, aws-lc-sys, protobuf, the `scip` crate, petgraph and the
   unused top-level `vendor/` directory. ring does all TLS.
 - With the watcher off, `search_text` and `search_symbol` on large repositories answer in about a

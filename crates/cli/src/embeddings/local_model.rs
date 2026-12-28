@@ -8,14 +8,15 @@ mod enabled {
     use std::ffi::OsString;
     use std::fs;
     use std::io;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
 
-    use hf_hub::api::Progress;
-    use hf_hub::api::sync::ApiBuilder;
     use indicatif::{HumanBytes, ProgressBar, ProgressDrawTarget, ProgressStyle};
     use thiserror::Error;
 
+    use crate::embeddings::local_download::{
+        DownloadProgress, KnownContent, ModelFile, download_files,
+    };
     use crate::human_output::{HumanBlock, HumanRow};
     use crate::settings::SemanticRuntimeConfig;
 
@@ -25,14 +26,56 @@ mod enabled {
     pub const DEFAULT_LOCAL_EMBEDDING_MODEL: &str = "all-MiniLM-L6-v2";
     const HF_HOME_ENV: &str = "HF_HOME";
     const HF_ENDPOINT_ENV: &str = "HF_ENDPOINT";
+    const DEFAULT_ENDPOINT: &str = "https://huggingface.co";
     const DEFAULT_MODEL_REPOSITORY: &str = "Qdrant/all-MiniLM-L6-v2-onnx";
-    const MODEL_FILE: &str = "model.onnx";
-    const REQUIRED_FILES: [&str; 5] = [
-        "config.json",
-        MODEL_FILE,
-        "special_tokens_map.json",
-        "tokenizer.json",
-        "tokenizer_config.json",
+    /// The commit of the repository that a new cache is filled from. It has the first `contents`.
+    const MODEL_COMMIT: &str = "d13954661f83248295ba75c1ed411eef3b7b936e";
+    /// The files that Frigg reads. The weights never changed. The other two changed in September
+    /// 2026, and a cache keeps the content it has, because its stored vectors depend on it.
+    const MODEL_FILES: [ModelFile; 3] = [
+        ModelFile {
+            name: "model.onnx",
+            contents: &[KnownContent {
+                size: 90_387_630,
+                sha256: "bbd7b466f6d58e646fdc2bd5fd67b2f5e93c0b687011bd4548c420f7bd46f0c5",
+                blob: "bbd7b466f6d58e646fdc2bd5fd67b2f5e93c0b687011bd4548c420f7bd46f0c5",
+            }],
+        },
+        ModelFile {
+            name: "tokenizer.json",
+            contents: &[
+                KnownContent {
+                    size: 711_649,
+                    sha256: "851ca67100d372ca3ae031a6abd168f53489eebfd7d89523f35c5c9b4d372c3c",
+                    blob: "4eade387f6f3ade6a663a25642ed27843081a772",
+                },
+                KnownContent {
+                    size: 711_661,
+                    sha256: "59f410da6d9dad2025f0e53b6c45554a3b3a0a5c574927f201e99d0217c1a26b",
+                    blob: "20cb6e457867e03c181180a296809275d3e40a7d",
+                },
+                KnownContent {
+                    size: 711_661,
+                    sha256: "da0e79933b9ed51798a3ae27893d3c5fa4a201126cef75586296df9b4d2c62a0",
+                    blob: "c17ed520ed8438736732a54957a69306b8822215",
+                },
+            ],
+        },
+        ModelFile {
+            name: "tokenizer_config.json",
+            contents: &[
+                KnownContent {
+                    size: 1_412,
+                    sha256: "abda01c8c14c5151ae498aceb30db406d6b91242c394fd88d3b6fd5a63a101e6",
+                    blob: "954add25cc0792a2226b11d8ed5c9c39578084f0",
+                },
+                KnownContent {
+                    size: 1_433,
+                    sha256: "bd2e06a5b20fd1b13ca988bedc8763d332d242381b4fbc98f8fead4524158f79",
+                    blob: "61e23f16c75ff9995b1d2f251d720c6146d21338",
+                },
+            ],
+        },
     ];
     const DOWNLOAD_PROGRESS_LABEL_WIDTH: usize = 28;
     const DOWNLOAD_PROGRESS_WIDTH: usize = 80;
@@ -166,8 +209,8 @@ mod enabled {
             cache_root,
             cache_key: artifact_cache_key(alias.semantic_model, alias.repository),
             repository: alias.repository.to_owned(),
-            model_file: MODEL_FILE.to_owned(),
-            required_files: REQUIRED_FILES.map(str::to_owned).to_vec(),
+            model_file: MODEL_FILES[0].name.to_owned(),
+            required_files: MODEL_FILES.map(|file| file.name.to_owned()).to_vec(),
         })
     }
 
@@ -299,6 +342,24 @@ mod enabled {
         }))
     }
 
+    /// The first file of `snapshot` that is no published version of the model.
+    pub(in crate::embeddings) fn damaged_file(snapshot: &Path) -> io::Result<Option<PathBuf>> {
+        for file in &MODEL_FILES {
+            let path = snapshot.join(file.name);
+            if file.is_damaged(&path)? {
+                return Ok(Some(path));
+            }
+        }
+        Ok(None)
+    }
+
+    /// A file of the prepared model that has to be downloaded again.
+    pub fn damaged_local_model_file(semantic_model: &str) -> Option<PathBuf> {
+        let artifact = resolve_local_model_artifact(semantic_model).ok()?;
+        let snapshot = complete_snapshot(&artifact).ok()??;
+        damaged_file(&snapshot).ok()?
+    }
+
     /// Requires a ready local artifact; missing artifacts fail without attempting download.
     pub fn require_prepared_local_model(
         semantic_model: &str,
@@ -364,6 +425,12 @@ mod enabled {
         ) {
             return Ok(artifact);
         }
+        download_local_model(model)
+    }
+
+    /// Downloads the files of the local model that are missing or damaged, and loads it once.
+    pub fn download_local_model(semantic_model: &str) -> LocalModelResult<LocalModelArtifact> {
+        let artifact = resolve_local_model_artifact(semantic_model)?;
         if std::env::var_os(HF_HOME_ENV).is_some() {
             return Err(LocalModelError::PreparationFailed {
                 model: artifact.semantic_model,
@@ -394,46 +461,30 @@ mod enabled {
     }
 
     fn prefetch_local_model_files(artifact: &LocalModelArtifact) -> LocalModelResult<()> {
-        let mut builder = ApiBuilder::new()
-            .with_cache_dir(artifact.cache_root.clone())
-            .with_progress(false);
-        if let Ok(endpoint) = std::env::var(HF_ENDPOINT_ENV) {
-            builder = builder.with_endpoint(endpoint);
-        }
-        let repo = builder
-            .build()
-            .map_err(|err| LocalModelError::PreparationFailed {
-                model: artifact.semantic_model.clone(),
-                cache_root: artifact.cache_root.clone(),
-                message: err.to_string(),
-            })?
-            .model(artifact.repository.clone());
-
-        let files = local_model_download_files(artifact);
-        let progress = StableDownloadProgressGroup::new(files.len());
-        for file in files {
-            repo.download_with_progress(file, progress.next_file_progress())
-                .map_err(|err| LocalModelError::PreparationFailed {
-                    model: artifact.semantic_model.clone(),
-                    cache_root: artifact.cache_root.clone(),
-                    message: format!("failed to download {file}: {err}"),
-                })?;
-        }
-
-        Ok(())
-    }
-
-    fn local_model_download_files(artifact: &LocalModelArtifact) -> Vec<&str> {
-        let mut files = Vec::with_capacity(artifact.required_files.len());
-        files.push(artifact.model_file.as_str());
-        files.extend(
-            artifact
-                .required_files
-                .iter()
-                .map(String::as_str)
-                .filter(|file| *file != artifact.model_file),
-        );
-        files
+        let endpoint =
+            std::env::var(HF_ENDPOINT_ENV).unwrap_or_else(|_| DEFAULT_ENDPOINT.to_owned());
+        // An existing cache is completed with the files of its own commit.
+        let main = artifact.repository_cache_dir.join("refs").join("main");
+        let commit = complete_snapshot(artifact)
+            .ok()
+            .flatten()
+            .and_then(|snapshot| Some(snapshot.file_name()?.to_str()?.to_owned()))
+            .or_else(|| Some(fs::read_to_string(main).ok()?.trim().to_owned()))
+            .filter(|commit| !commit.is_empty())
+            .unwrap_or_else(|| MODEL_COMMIT.to_owned());
+        let progress = StableDownloadProgressGroup::new(MODEL_FILES.len());
+        download_files(
+            &format!("{endpoint}/{}/resolve", artifact.repository),
+            &artifact.repository_cache_dir,
+            [&commit, MODEL_COMMIT],
+            &MODEL_FILES,
+            || progress.next_file_progress(),
+        )
+        .map_err(|message| LocalModelError::PreparationFailed {
+            model: artifact.semantic_model.clone(),
+            cache_root: artifact.cache_root.clone(),
+            message,
+        })
     }
 
     #[derive(Clone)]
@@ -576,7 +627,7 @@ mod enabled {
         }
     }
 
-    impl Progress for StableDownloadProgress {
+    impl DownloadProgress for StableDownloadProgress {
         fn init(&mut self, size: usize, filename: &str) {
             self.row_index = Some(self.group.init_row(self.row_index, size, filename));
         }
@@ -922,28 +973,6 @@ mod enabled {
         }
 
         #[test]
-        fn local_model_download_files_start_with_model_file() {
-            let artifact = LocalModelArtifact {
-                semantic_model: DEFAULT_LOCAL_EMBEDDING_MODEL.to_owned(),
-                cache_root: PathBuf::from("/tmp/frigg-models"),
-                cache_key: "local--test".to_owned(),
-                repository: DEFAULT_MODEL_REPOSITORY.to_owned(),
-                repository_cache_dir: PathBuf::from("/tmp/frigg-models/repo"),
-                model_file: "model.onnx".to_owned(),
-                required_files: vec![
-                    "config.json".to_owned(),
-                    "model.onnx".to_owned(),
-                    "tokenizer.json".to_owned(),
-                ],
-            };
-
-            assert_eq!(
-                local_model_download_files(&artifact),
-                vec!["model.onnx", "config.json", "tokenizer.json"]
-            );
-        }
-
-        #[test]
         fn local_model_missing_artifact_status_is_typed() {
             let root = std::env::temp_dir().join(format!(
                 "frigg-local-model-missing-{}",
@@ -1064,6 +1093,16 @@ mod disabled {
     pub fn check_local_model_artifact(
         _semantic_model: &str,
     ) -> LocalModelResult<LocalModelArtifactStatus> {
+        Err(LocalModelError::Unavailable)
+    }
+
+    /// Stub when `local-embeddings` is disabled; there is no model that could be damaged.
+    pub fn damaged_local_model_file(_semantic_model: &str) -> Option<PathBuf> {
+        None
+    }
+
+    /// Stub when `local-embeddings` is disabled; always returns [`LocalModelError::Unavailable`].
+    pub fn download_local_model(_semantic_model: &str) -> LocalModelResult<LocalModelArtifact> {
         Err(LocalModelError::Unavailable)
     }
 

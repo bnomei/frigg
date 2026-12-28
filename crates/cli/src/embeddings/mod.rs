@@ -408,6 +408,8 @@ use transport::*;
 mod google;
 #[cfg(feature = "local-embeddings")]
 mod local;
+#[cfg(feature = "local-embeddings")]
+mod local_download;
 /// Feature-gated local model download and readiness checks.
 pub mod local_model;
 #[cfg(feature = "local-embeddings")]

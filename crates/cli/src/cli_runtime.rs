@@ -28,7 +28,7 @@ pub(crate) use output::{
     error_was_reported, field, format_output_event_line, reported_error, reported_io_error,
 };
 pub(crate) use startup_gates::{
-    run_semantic_runtime_startup_gate_with_output,
+    repair_local_semantic_model, run_semantic_runtime_startup_gate_with_output,
     run_semantic_runtime_startup_gate_with_stderr_prepare_output,
     run_strict_startup_storage_readiness_gate_with_output,
 };

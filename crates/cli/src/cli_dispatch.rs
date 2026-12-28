@@ -20,11 +20,11 @@ use crate::cli_args::{
 };
 use crate::cli_runtime::{
     CliOutput, OutputField, OutputLevel, emit_index_plan_events, emit_index_progress_event, field,
-    resolve_command_config, resolve_startup_config, resolve_watch_runtime_config,
-    run_adopt_command_with_output, run_cache_load_command, run_cache_make_command,
-    run_context_summary_command, run_hash_command, run_index_command_with_output,
-    run_pretooluse_hook_command, run_prune_storage_command_with_output,
-    run_semantic_runtime_startup_gate_with_output,
+    repair_local_semantic_model, resolve_command_config, resolve_startup_config,
+    resolve_watch_runtime_config, run_adopt_command_with_output, run_cache_load_command,
+    run_cache_make_command, run_context_summary_command, run_hash_command,
+    run_index_command_with_output, run_pretooluse_hook_command,
+    run_prune_storage_command_with_output, run_semantic_runtime_startup_gate_with_output,
     run_semantic_runtime_startup_gate_with_stderr_prepare_output, run_stats_command,
     run_status_command, run_storage_init_command_with_output,
     run_strict_startup_storage_readiness_gate_with_output,
@@ -122,6 +122,7 @@ pub(super) async fn async_main(startup_trace_enabled: bool) -> Result<(), Box<dy
                     ],
                     None,
                 )?;
+                repair_local_semantic_model(&config, &cli_output)?;
                 run_semantic_runtime_startup_gate_with_output(&config, &cli_output)?;
                 run_index_command_with_output(&config, changed, validate_embeddings, &cli_output)?
             }

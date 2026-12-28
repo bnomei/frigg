@@ -24,48 +24,6 @@ const END: u32 = 102;
 const MASK: u32 = 103;
 const CONTINUATION: &str = "##";
 
-/// Everything in `tokenizer.json` that decides the ids, besides the vocabulary. The code below
-/// implements these values.
-const SETTINGS: &str = r###"{
-  "version": "1.0",
-  "added_tokens": [
-    {"id": 0, "content": "[PAD]", "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": true},
-    {"id": 100, "content": "[UNK]", "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": true},
-    {"id": 101, "content": "[CLS]", "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": true},
-    {"id": 102, "content": "[SEP]", "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": true},
-    {"id": 103, "content": "[MASK]", "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": true}
-  ],
-  "normalizer": {
-    "type": "BertNormalizer", "clean_text": true, "handle_chinese_chars": true,
-    "strip_accents": null, "lowercase": true
-  },
-  "pre_tokenizer": {"type": "BertPreTokenizer"},
-  "post_processor": {
-    "type": "TemplateProcessing",
-    "single": [
-      {"SpecialToken": {"id": "[CLS]", "type_id": 0}},
-      {"Sequence": {"id": "A", "type_id": 0}},
-      {"SpecialToken": {"id": "[SEP]", "type_id": 0}}
-    ],
-    "pair": [
-      {"SpecialToken": {"id": "[CLS]", "type_id": 0}},
-      {"Sequence": {"id": "A", "type_id": 0}},
-      {"SpecialToken": {"id": "[SEP]", "type_id": 0}},
-      {"Sequence": {"id": "B", "type_id": 1}},
-      {"SpecialToken": {"id": "[SEP]", "type_id": 1}}
-    ],
-    "special_tokens": {
-      "[CLS]": {"id": "[CLS]", "ids": [101], "tokens": ["[CLS]"]},
-      "[SEP]": {"id": "[SEP]", "ids": [102], "tokens": ["[SEP]"]}
-    }
-  },
-  "decoder": {"type": "WordPiece", "prefix": "##", "cleanup": true},
-  "model": {
-    "type": "WordPiece", "unk_token": "[UNK]", "continuing_subword_prefix": "##",
-    "max_input_chars_per_word": 100
-  }
-}"###;
-
 /// Special tokens keep their meaning when they appear in a text, but only in this spelling.
 static SPECIAL_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\[(?:PAD|UNK|CLS|SEP|MASK)\]").expect("special tokens should compile")
@@ -99,7 +57,9 @@ pub(super) struct LocalTokenizer {
 }
 
 impl LocalTokenizer {
-    /// Reads the content of `tokenizer.json` and `tokenizer_config.json`.
+    /// Reads the vocabulary from `tokenizer.json` and the length limit from
+    /// `tokenizer_config.json`. The caller knows both files, so their other settings are the ones
+    /// that this code implements.
     ///
     /// The published versions of the model cut texts after 512 or 256 ids, and stored vectors
     /// depend on it. Only `model_max_length` counts. The truncation and padding in
@@ -113,21 +73,11 @@ impl LocalTokenizer {
             .filter(|length| *length > 2)
             .ok_or("tokenizer_config.json has no usable model_max_length")?
             .min(MAX_POSITIONS) as usize;
-        let mut settings: Value = serde_json::from_str(json).map_err(read)?;
-        if let Some(settings) = settings.as_object_mut() {
-            settings.remove("truncation");
-            settings.remove("padding");
-        }
-        let vocabulary = settings
-            .get_mut("model")
-            .and_then(Value::as_object_mut)
-            .and_then(|model| model.remove("vocab"))
+        let vocabulary = serde_json::from_str::<Value>(json)
+            .map_err(read)?
+            .pointer_mut("/model/vocab")
+            .map(Value::take)
             .ok_or("tokenizer.json has no vocabulary")?;
-        if settings != serde_json::from_str::<Value>(SETTINGS).map_err(read)? {
-            return Err(
-                "tokenizer.json has settings that this version does not support".to_owned(),
-            );
-        }
         let vocabulary: HashMap<Box<str>, u32> =
             serde_json::from_value(vocabulary).map_err(read)?;
 
@@ -298,11 +248,8 @@ mod tests {
             .chain(["[UNK]", "[CLS]", "[SEP]", "[MASK]"].map(str::to_owned))
             .zip(0_u32..)
             .collect::<HashMap<_, _>>();
-        let mut settings: Value = serde_json::from_str(SETTINGS).expect("settings should parse");
-        settings["model"]["vocab"] = serde_json::json!(vocabulary);
-        settings["truncation"] = serde_json::json!({"max_length": 128});
-        settings["padding"] = serde_json::json!({"strategy": {"Fixed": 128}});
-        settings.to_string()
+        serde_json::json!({"truncation": {"max_length": 128}, "model": {"vocab": vocabulary}})
+            .to_string()
     }
 
     fn tokenizer_with_max_length(length: usize) -> LocalTokenizer {
@@ -365,11 +312,5 @@ mod tests {
             digest.finalize().to_hex().as_str(),
             "be407fb35cdac9df849cfd0e5d4fd84434445375dd9afd1326dcac5a6c260f56"
         );
-    }
-
-    #[test]
-    fn local_tokenizer_refuses_other_settings() {
-        let cased = small_tokenizer_json().replace("\"lowercase\":true", "\"lowercase\":false");
-        assert!(LocalTokenizer::from_json(&cased, r#"{"model_max_length": 256}"#).is_err());
     }
 }

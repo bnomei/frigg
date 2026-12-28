@@ -13,7 +13,8 @@ use ort::environment::Environment;
 
 use super::local_model::{
     DEFAULT_LOCAL_EMBEDDING_MODEL, FRIGG_SEMANTIC_MODEL_CACHE_ENV, LocalModelArtifact,
-    LocalModelError, complete_snapshot, require_prepared_local_model, resolve_model_alias,
+    LocalModelError, complete_snapshot, damaged_file, require_prepared_local_model,
+    resolve_model_alias,
 };
 use super::local_session::LocalSession;
 use super::*;
@@ -64,6 +65,12 @@ pub(super) fn load_model(artifact: &LocalModelArtifact) -> Result<LocalSession, 
     let snapshot = complete_snapshot(artifact)
         .map_err(|error| error.to_string())?
         .ok_or("no complete snapshot of the model")?;
+    if let Some(file) = damaged_file(&snapshot).map_err(|error| error.to_string())? {
+        return Err(format!(
+            "{} is damaged or from an unknown version of the model; run `frigg index` to download it again",
+            file.display()
+        ));
+    }
     LocalSession::load(&onnx_runtime()?, &snapshot.join(&artifact.model_file))
 }
 
