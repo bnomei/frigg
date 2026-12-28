@@ -825,6 +825,7 @@ impl FriggMcpServer {
         {
             let mut watching = lock(&repository.watching);
             if watching.is_none() {
+                self.repeat_stopped_index_run(&workspace);
                 let holder = self.clone_for_new_session();
                 holder.adopt_workspace(&workspace, false)?;
                 *watching = Some(holder.session_state);
@@ -921,6 +922,8 @@ impl FriggMcpServer {
         if params.path.is_some() {
             self.ensure_workspace_index_for_attach(&workspace, true, Duration::from_secs(10))
                 .await;
+        } else {
+            self.repeat_stopped_index_run(&workspace);
         }
         Ok(unconfirmed.and_then(|opening| opening.confirm(&self.result_target_scope())))
     }

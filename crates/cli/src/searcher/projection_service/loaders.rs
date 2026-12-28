@@ -1,7 +1,7 @@
 //! Rows of each projection family for a snapshot.
 //!
-//! They come from the cache or from SQLite. When the snapshot has none, they are built from the
-//! files, which is not cached.
+//! They come from the cache or from SQLite. When the snapshot has none, they are built for each
+//! question. Relations that need a parse of all files are left out then.
 
 use std::sync::Arc;
 
@@ -23,7 +23,6 @@ use crate::searcher::retrieval_projection::{
     PATH_ANCHOR_SKETCH_PROJECTION_HEURISTIC_VERSION, PATH_RELATION_PROJECTION_HEURISTIC_VERSION,
     PATH_SURFACE_TERM_PROJECTION_HEURISTIC_VERSION, SUBTREE_COVERAGE_PROJECTION_HEURISTIC_VERSION,
     TEST_SUBJECT_PROJECTION_HEURISTIC_VERSION,
-    augment_path_relation_projection_records_with_ast_relation_evidence,
     augment_path_relation_projection_records_with_scip_evidence,
     build_path_anchor_sketch_projection_records, build_path_relation_projection_records,
     build_path_surface_term_projection_records, build_subtree_coverage_projection_records,
@@ -155,17 +154,6 @@ impl ProjectionStoreService {
                     &path_witness,
                     &test_subject,
                     &self.entrypoint_surface_rows(repository, snapshot_id),
-                );
-                let source_paths = repository
-                    .candidates
-                    .iter()
-                    .map(|candidate| candidate.relative_path.clone())
-                    .collect::<Vec<_>>();
-                augment_path_relation_projection_records_with_ast_relation_evidence(
-                    &repository.root,
-                    &source_paths,
-                    &path_witness,
-                    &mut rows,
                 );
                 augment_path_relation_projection_records_with_scip_evidence(
                     &repository.storage_repository_id,

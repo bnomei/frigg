@@ -51,6 +51,8 @@ pub enum ResultIncompleteReason {
     DiagnosticCoverage,
     UnreadableCandidate,
     WalkFailure,
+    /// The first index of the repository, or a large update of it, is still being written.
+    IndexIsBeingWritten,
     BackendFailure,
     BackendSemanticsUnsupported,
     NavigationPartialCoverage,

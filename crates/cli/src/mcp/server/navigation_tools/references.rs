@@ -374,17 +374,20 @@ impl FriggMcpServer {
         }
 
         let references = resolver.finish();
-        self.cache_heuristic_references_observing_epoch(
-            heuristic_cache_key,
-            CachedHeuristicReferences {
-                references: std::sync::Arc::new(references.clone()),
-                source_files_discovered,
-                source_read_diagnostics_count,
-                source_files_loaded,
-                source_bytes_loaded,
-            },
-            Some(cache_epoch),
-        );
+        // The key does not tell an incomplete corpus from the complete one that follows it.
+        if !target_corpus.is_incomplete {
+            self.cache_heuristic_references_observing_epoch(
+                heuristic_cache_key,
+                CachedHeuristicReferences {
+                    references: std::sync::Arc::new(references.clone()),
+                    source_files_discovered,
+                    source_read_diagnostics_count,
+                    source_files_loaded,
+                    source_bytes_loaded,
+                },
+                Some(cache_epoch),
+            );
+        }
         Ok(LoadedHeuristicReferences {
             references,
             source_files_discovered,

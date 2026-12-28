@@ -2,7 +2,13 @@
 
 //! Regression tests for repository freshness scopes that drive response-cache eligibility.
 
+use std::time::Instant;
+
 use super::*;
+use crate::mcp::types::{
+    ResultIncompleteReason, SearchHybridParams, SearchHybridResponse, SearchSymbolParams,
+    SearchSymbolResponse, WorkspaceGateAction, WorkspaceParams, ZeroHitReason,
+};
 
 #[test]
 fn read_only_tool_execution_context_scopes_session_repository_with_manifest_freshness() {
@@ -1319,4 +1325,279 @@ async fn failed_index_completion_invalidation_recomputes_response_freshness() {
     drop(runtime);
     tokio::time::sleep(Duration::from_millis(25)).await;
     let _ = fs::remove_dir_all(workspace_root);
+}
+
+/// A repository of 400 files in which an index run has stored the symbols of the first 100. Each
+/// file declares one function `parsed_…`, which the stored rows call `stored_…`, so an answer tells
+/// where its symbols come from.
+struct FirstIndex {
+    root: PathBuf,
+    server: FriggMcpServer,
+    repository_id: String,
+    task_id: String,
+    /// Path, key and symbols of the files whose turn is still to come.
+    coming_rows: Vec<(String, String, Vec<u8>)>,
+}
+
+impl FirstIndex {
+    fn start(test_name: &str) -> Self {
+        let root = temp_workspace_root(test_name);
+        fs::create_dir_all(root.join("src")).expect("source directory");
+        for file in 0..400 {
+            fs::write(
+                root.join(format!("src/file_{file:03}.rs")),
+                format!("pub fn parsed_{file:03}() {{}}\n"),
+            )
+            .expect("source file");
+        }
+        let server = FriggMcpServer::new(
+            FriggConfig::from_workspace_roots(vec![root.clone()]).expect("valid config"),
+        );
+        let workspace = server.known_workspaces().remove(0);
+        server
+            .adopt_workspace(&workspace, true)
+            .expect("adopt the workspace");
+        let db_path =
+            crate::storage::ensure_provenance_db_parent_dir(&root).expect("storage directory");
+        Storage::new(&db_path).initialize().expect("storage");
+        crate::indexer::index_repository_with_runtime_config(
+            &workspace.runtime_repository_id,
+            &root,
+            &db_path,
+            IndexMode::Full,
+            &SemanticRuntimeConfig::default(),
+            &SemanticRuntimeCredentials::default(),
+        )
+        .expect("index the repository");
+
+        let database = rusqlite::Connection::open(&db_path).expect("open storage");
+        let changed = database
+            .execute(
+                "UPDATE source_facts
+                 SET facts = CAST(replace(CAST(facts AS TEXT), 'parsed_', 'stored_') AS BLOB)",
+                [],
+            )
+            .expect("mark stored symbols");
+        assert_eq!(changed, 400);
+        let is_coming = "path >= 'src/file_100.rs'";
+        let coming_rows = database
+            .prepare(&format!(
+                "SELECT path, content_key, facts FROM source_facts WHERE {is_coming}"
+            ))
+            .and_then(|mut rows| {
+                rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .expect("read stored symbols");
+        database
+            .execute_batch(&format!(
+                "DELETE FROM source_facts WHERE {is_coming}; DELETE FROM retrieval_projection_head;"
+            ))
+            .expect("go back to the middle of the run");
+
+        let task_id = server
+            .runtime_state
+            .runtime_task_registry
+            .write()
+            .expect("task registry")
+            .start_task(
+                RuntimeTaskKind::WorkspaceIndex,
+                workspace.repository_id.clone(),
+                "attach_index_ensure",
+                None,
+            );
+        Self {
+            root,
+            server,
+            repository_id: workspace.repository_id,
+            task_id,
+            coming_rows,
+        }
+    }
+
+    /// Stores all rows at once, as an index run does with a batch.
+    fn store_coming_rows(&self) {
+        let mut storage =
+            rusqlite::Connection::open(self.root.join(".frigg/storage.sqlite3")).expect("storage");
+        let database = storage.transaction().expect("transaction");
+        let id = database
+            .query_row("SELECT repository_id FROM snapshot", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .expect("repository of the snapshot");
+        for (path, key, facts) in &self.coming_rows {
+            database
+                .execute(
+                    "INSERT INTO source_facts (repository_id, path, content_key, facts)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    (&id, path, key, facts),
+                )
+                .expect("store symbols");
+        }
+        database.commit().expect("commit");
+    }
+
+    fn end_run(&self, status: RuntimeTaskStatus) {
+        self.server
+            .runtime_state
+            .runtime_task_registry
+            .write()
+            .expect("task registry")
+            .finish_task(&self.task_id, status, None);
+    }
+
+    async fn search(&self, query: &str) -> SearchSymbolResponse {
+        let params = SearchSymbolParams {
+            query: query.to_owned(),
+            repository_id: Some(self.repository_id.clone()),
+            limit: Some(1),
+            ..SearchSymbolParams::default()
+        };
+        let answer = self.server.search_symbol(Parameters(params)).await;
+        answer.expect("an answer in time").0
+    }
+
+    async fn rank(&self, query: &str) -> SearchHybridResponse {
+        let params = SearchHybridParams {
+            query: query.to_owned(),
+            repository_id: Some(self.repository_id.clone()),
+            ..SearchHybridParams::default()
+        };
+        let answer = self.server.search_hybrid(Parameters(params)).await;
+        answer.expect("an answer in time").0
+    }
+
+    async fn total(&self, query: &str) -> Option<usize> {
+        self.search(query).await.completeness.total
+    }
+}
+
+impl Drop for FirstIndex {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+#[tokio::test]
+async fn answers_during_the_first_index_say_that_results_can_be_missing() {
+    let index = FirstIndex::start("first-index-gaps");
+
+    let status = index
+        .server
+        .workspace(Parameters(WorkspaceParams::default()))
+        .await
+        .expect("status")
+        .0;
+    assert!(status.index_hint.is_some());
+    assert_eq!(status.recommended_action, Some(WorkspaceGateAction::Ready));
+    let fresh = status.fresh_enough_for.expect("list of fresh tools");
+    assert!(fresh.contains(&"read_file".to_owned()));
+    assert!(!fresh.contains(&"search_symbol".to_owned()));
+    assert!(!fresh.contains(&"go_to_definition".to_owned()));
+
+    let asked = Instant::now();
+    let (stored, coming) = tokio::join!(index.search("stored_099"), index.search("parsed_100"));
+    // Each of them waits for the run, but not one after the other.
+    assert!(asked.elapsed() < Duration::from_secs(5));
+    assert_eq!(stored.matches.len(), 1);
+    assert!(coming.matches.is_empty());
+    assert_eq!(
+        coming.recovery.zero_hit_reason,
+        Some(ZeroHitReason::IndexNotReady)
+    );
+    for answer in [&stored, &coming] {
+        assert!(!answer.completeness.complete);
+        assert_eq!(answer.completeness.total, None);
+        assert_eq!(
+            answer.completeness.incomplete_reasons,
+            [ResultIncompleteReason::IndexIsBeingWritten]
+        );
+        assert!(answer.recovery.message.is_some());
+    }
+
+    // It ranks without the rows that the run stores at its end.
+    let ranked = index.rank("stored_099").await;
+    assert_eq!(
+        ranked.completeness.incomplete_reasons,
+        [
+            ResultIncompleteReason::RankedDiscovery,
+            ResultIncompleteReason::IndexIsBeingWritten
+        ]
+    );
+    assert!(ranked.recovery.announces_index());
+
+    // Nobody stores the other symbols any more, so the next question must not get the old answer.
+    index.end_run(RuntimeTaskStatus::Failed);
+    let coming = index.search("parsed_100").await;
+    assert_eq!(coming.matches.len(), 1);
+    assert!(coming.completeness.complete);
+    assert_eq!(coming.recovery.message, None);
+    assert!(!index.rank("stored_099").await.recovery.announces_index());
+    assert_eq!(index.total("parsed_").await, Some(300));
+}
+
+/// Nothing but the first call of the next server can notice that a killed run left an index without
+/// search data, when no watcher runs.
+#[tokio::test]
+async fn the_first_call_repeats_a_stopped_index_run_and_answers_say_so() {
+    let index = FirstIndex::start("stopped-index");
+    index.end_run(RuntimeTaskStatus::Failed);
+    let start_server = || {
+        FriggMcpServer::new(
+            FriggConfig::from_workspace_roots(vec![index.root.clone()]).expect("valid config"),
+        )
+    };
+    let announces_index = async |server: &FriggMcpServer| {
+        let params = SearchHybridParams {
+            query: "parsed_099".to_owned(),
+            ..SearchHybridParams::default()
+        };
+        let answer = server.search_hybrid(Parameters(params)).await;
+        answer
+            .expect("an answer in time")
+            .0
+            .recovery
+            .announces_index()
+    };
+    let is_writing = async |server: &FriggMcpServer| {
+        let status = server.workspace(Parameters(WorkspaceParams::default()));
+        status.await.expect("status").0.index_hint.is_some()
+    };
+
+    // The new runs cannot store anything while this transaction is open.
+    let database =
+        rusqlite::Connection::open(index.root.join(".frigg/storage.sqlite3")).expect("storage");
+    database.execute_batch("BEGIN IMMEDIATE").expect("lock");
+    let asked = start_server();
+    assert!(announces_index(&asked).await);
+    let asked_without_session = start_server().without_session();
+    assert!(announces_index(&asked_without_session).await);
+    let opened = start_server();
+    assert!(is_writing(&opened).await);
+    assert!(announces_index(&opened).await);
+    database.execute_batch("COMMIT").expect("unlock");
+
+    for server in [&asked, &asked_without_session, &opened] {
+        while is_writing(server).await {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!announces_index(server).await);
+    }
+    let workspace = index.server.known_workspaces().remove(0);
+    assert!(FriggMcpServer::newest_searchable_snapshot(&workspace).is_some());
+}
+
+#[tokio::test]
+async fn a_waiting_symbol_search_takes_what_the_index_run_stores_instead_of_parsing() {
+    let index = FirstIndex::start("first-index-arrives");
+
+    let (total, ()) = tokio::join!(index.total("stored_"), async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        index.store_coming_rows();
+    });
+    assert_eq!(total, Some(400));
+    assert_eq!(index.total("parsed_").await, Some(0));
+
+    index.end_run(RuntimeTaskStatus::Succeeded);
+    assert_eq!(index.total("stored_").await, Some(400));
 }

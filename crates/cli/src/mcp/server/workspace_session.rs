@@ -487,13 +487,18 @@ impl FriggMcpServer {
         )
     }
 
+    /// Embeddings can take minutes, and the index is usable without them.
     async fn wait_for_repository_index_work(&self, repository_id: &str, timeout: Duration) -> bool {
         let now = tokio::time::Instant::now();
         let deadline = now
             .checked_add(timeout)
             .unwrap_or_else(|| now + Duration::from_secs(60 * 60));
         loop {
-            if self.active_repository_index_tasks(repository_id).is_empty() {
+            if self
+                .active_repository_index_tasks(repository_id)
+                .iter()
+                .all(|task| task.kind == RuntimeTaskKind::SemanticRefresh)
+            {
                 return true;
             }
             if tokio::time::Instant::now() >= deadline {
@@ -521,7 +526,7 @@ impl FriggMcpServer {
         // Semantic readiness is intentionally not part of the attach gate.  Determining it
         // requires another repository-wide freshness walk and would make every connection pay
         // for long-running semantic work.  New or stale lexical substrates enter the durable
-        // pipeline, whose final stage refreshes semantic state in the background.
+        // pipeline, which refreshes semantic state in the background afterwards.
         (lexical_ready, true, None)
     }
 
@@ -584,54 +589,91 @@ impl FriggMcpServer {
         }
     }
 
+    /// Starts an index run when the last one was stopped before it stored the search data of its
+    /// files, for example with its server. Without a watcher nothing else would repeat it.
+    pub(super) fn repeat_stopped_index_run(&self, workspace: &AttachedWorkspace) {
+        if !workspace.db_path.exists() {
+            return;
+        }
+        let latest = Storage::new(&workspace.db_path)
+            .load_latest_manifest_snapshot_id(&workspace.runtime_repository_id)
+            .ok()
+            .flatten();
+        if latest.is_none() || latest != Self::newest_searchable_snapshot(workspace) {
+            // It does not start while another run is active, and that one does the same work.
+            let _ = self.spawn_workspace_attach_index_refresh(workspace);
+        }
+    }
+
     fn spawn_workspace_attach_index_refresh(
         &self,
         workspace: &AttachedWorkspace,
     ) -> Result<
-        tokio::task::JoinHandle<Result<crate::indexer::IndexSummary, String>>,
+        tokio::sync::oneshot::Receiver<Result<crate::indexer::IndexSummary, String>>,
         Vec<RuntimeTaskSummary>,
     > {
-        let task_guard = self.try_start_repository_runtime_task(
-            workspace,
+        let mut task_guard = RuntimeTaskGuard::try_start_if_no_active_for_any_repository(
+            Arc::clone(&self.runtime_state.runtime_task_registry),
+            // Without `SemanticRefresh`: files can change while their embeddings are created.
+            &[
+                RuntimeTaskKind::ChangedIndex,
+                RuntimeTaskKind::WorkspacePrepare,
+                RuntimeTaskKind::WorkspaceIndex,
+                RuntimeTaskKind::PreciseGenerate,
+                RuntimeTaskKind::PrecisePrewarm,
+            ],
+            &[workspace.repository_id.as_str()],
             RuntimeTaskKind::WorkspaceIndex,
+            workspace.repository_id.clone(),
             "attach_index_ensure",
             Some(format!("attach index ensure {}", workspace.root.display())),
         )?;
         let server = self.clone();
         let workspace = workspace.clone();
-        let semantic_runtime = self.config.semantic_runtime.clone();
-        Ok(tokio::task::spawn_blocking(move || {
-            let result = server.run_workspace_attach_pipeline(&workspace, &semantic_runtime);
+        let (indexed, index_result) = tokio::sync::oneshot::channel();
+        tokio::task::spawn_blocking(move || {
+            let result = server.run_workspace_attach_pipeline(&workspace);
             server.invalidate_workspace_index_runtime_caches(&workspace, true);
-            let (status, detail) = match &result {
-                Ok(_) => (RuntimeTaskStatus::Succeeded, None),
-                Err(err) => (RuntimeTaskStatus::Failed, Some(err.clone())),
+            let snapshot_id = match &result {
+                Ok(summary) => summary.snapshot_id.clone(),
+                Err(err) => {
+                    task_guard.finish(RuntimeTaskStatus::Failed, Some(err.clone()));
+                    let _ = indexed.send(result);
+                    return;
+                }
             };
-            let mut task_guard = task_guard;
-            task_guard.finish(status, detail);
-            result
-        }))
+            // The next task is active before `workspace` answers, so the answer can announce it.
+            let embeddings = if server.config.semantic_runtime.enabled {
+                task_guard
+                    .succeed_and_continue_as(RuntimeTaskKind::SemanticRefresh, "attach_embeddings")
+            } else {
+                task_guard.finish(RuntimeTaskStatus::Succeeded, None);
+                None
+            };
+            let _ = indexed.send(result);
+            if let Some(task_guard) = embeddings {
+                server.create_embeddings_after_attach(&workspace, &snapshot_id, task_guard);
+            }
+        });
+        Ok(index_result)
     }
 
-    /// Runs the durable attach preparation pipeline.  The request that started this work may
-    /// time out, but this worker continues through the lexical stage, the start of precise
-    /// generation and the semantic refresh without requiring another attach.
+    /// Runs what `workspace` waits for: the index and the start of precise generation. The request
+    /// may time out, but this worker goes on.
     fn run_workspace_attach_pipeline(
         &self,
         workspace: &AttachedWorkspace,
-        semantic_runtime: &crate::settings::SemanticRuntimeConfig,
     ) -> Result<crate::indexer::IndexSummary, String> {
         let db_path =
             ensure_provenance_db_parent_dir(&workspace.root).map_err(|err| err.to_string())?;
         Storage::new(&db_path)
             .initialize()
             .map_err(|err| err.to_string())?;
-        let credentials = SemanticRuntimeCredentials::from_process_env();
 
         // Commit the fast manifest/retrieval substrate before starting any long-running work.
         // This intentionally leaves semantic disabled for the first pass: agents can use lexical
         // search immediately, while the durable worker moves on to precise generation.
-        let mut lexical_runtime = semantic_runtime.clone();
+        let mut lexical_runtime = self.config.semantic_runtime.clone();
         lexical_runtime.enabled = false;
         let summary = index_repository_with_runtime_config(
             &workspace.runtime_repository_id,
@@ -639,7 +681,7 @@ impl FriggMcpServer {
             &db_path,
             IndexMode::ChangedOnly,
             &lexical_runtime,
-            &credentials,
+            &self.semantic_credentials(),
         )
         .map_err(|err| err.to_string())?;
 
@@ -654,30 +696,44 @@ impl FriggMcpServer {
             "attach preparation completed lexical stage"
         );
 
-        // Semantic is deliberately last.  A real provider failure is reported on the internal
-        // task and leaves the prior semantic head/fallback intact; this worker makes no hidden
-        // retry and does not re-run the lexical stage.
-        if semantic_runtime.enabled {
-            self.wait_for_repository_precise_generation_blocking(&workspace.repository_id);
-            index_repository_with_runtime_config(
-                &workspace.runtime_repository_id,
-                &workspace.root,
-                &db_path,
-                IndexMode::ChangedOnly,
-                semantic_runtime,
-                &credentials,
-            )
-            .map_err(|err| err.to_string())?;
-        } else {
-            // Nothing here needs the precise data, so the generator goes on by itself and
-            // `workspace` says that it runs. When its tool is missing, it ends right after looking
-            // for it, and `workspace` must not promise data that never comes.
-            while self.precise_generation_looks_for_its_tool(&workspace.repository_id) {
-                std::thread::sleep(Duration::from_millis(10));
-            }
+        // The generator goes on by itself and `workspace` says that it runs. When its tool is
+        // missing, it ends right after looking for it, and `workspace` must not promise data that
+        // never comes.
+        while self.precise_generation_looks_for_its_tool(&workspace.repository_id) {
+            std::thread::sleep(Duration::from_millis(10));
         }
 
         Ok(summary)
+    }
+
+    /// Creates the embeddings last, because they take the longest and only `search_hybrid` uses
+    /// them. When the provider fails, the task says why, earlier embeddings stay, and only the next
+    /// attach tries again.
+    fn create_embeddings_after_attach(
+        &self,
+        workspace: &AttachedWorkspace,
+        indexed_snapshot_id: &str,
+        mut task_guard: RuntimeTaskGuard,
+    ) {
+        self.wait_for_repository_precise_generation_blocking(&workspace.repository_id);
+        let result = index_repository_with_runtime_config(
+            &workspace.runtime_repository_id,
+            &workspace.root,
+            &workspace.db_path,
+            IndexMode::ChangedOnly,
+            &self.config.semantic_runtime,
+            &self.semantic_credentials(),
+        );
+        if matches!(&result, Ok(summary) if summary.snapshot_id == indexed_snapshot_id) {
+            // The files are the same, so the matches that clients hold stay valid.
+            self.invalidate_repository_response_freshness_cache(&workspace.repository_id);
+        } else {
+            self.invalidate_workspace_index_runtime_caches(workspace, false);
+        }
+        match result {
+            Ok(_) => task_guard.finish(RuntimeTaskStatus::Succeeded, None),
+            Err(err) => task_guard.finish(RuntimeTaskStatus::Failed, Some(err.to_string())),
+        }
     }
 
     fn precise_generation_looks_for_its_tool(&self, repository_id: &str) -> bool {
@@ -819,9 +875,9 @@ impl FriggMcpServer {
             }
         }
 
-        let handle = loop {
+        let index_result = loop {
             match self.spawn_workspace_attach_index_refresh(workspace) {
-                Ok(handle) => break handle,
+                Ok(index_result) => break index_result,
                 Err(_) if !wait_for_index => {
                     return (
                         self.workspace_index_lifecycle_summary(
@@ -924,7 +980,7 @@ impl FriggMcpServer {
             );
         }
 
-        match tokio::time::timeout(remaining_timeout, handle).await {
+        match tokio::time::timeout(remaining_timeout, index_result).await {
             Ok(Ok(Ok(summary))) => {
                 let (lexical_ready, semantic_ready, readiness_error) =
                     self.workspace_index_readiness(workspace);
@@ -972,7 +1028,9 @@ impl FriggMcpServer {
                     true,
                     false,
                     WorkspaceIndexAction::Failed,
-                    Some(format!("attach index refresh task join failure: {err}")),
+                    Some(format!(
+                        "attach index refresh ended without a result: {err}"
+                    )),
                 ),
                 None,
             ),

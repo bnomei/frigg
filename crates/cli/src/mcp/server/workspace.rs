@@ -832,6 +832,7 @@ impl FriggMcpServer {
             let auto_adoptable_workspaces = self.auto_adoptable_workspaces();
             if let [workspace] = auto_adoptable_workspaces.as_slice() {
                 self.adopt_workspace(workspace, true)?;
+                self.repeat_stopped_index_run(workspace);
                 return Ok(vec![workspace.clone()]);
             }
             if !self.has_closed_repository()
@@ -844,6 +845,7 @@ impl FriggMcpServer {
                     WorkspaceResolveMode::GitRoot,
                 ) {
                     self.adopt_workspace(&workspace, true)?;
+                    self.repeat_stopped_index_run(&workspace);
                     return Ok(vec![workspace]);
                 }
             }

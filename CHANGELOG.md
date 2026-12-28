@@ -170,9 +170,24 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   seconds.
 - `workspace` no longer keeps a processor busy for up to 10 seconds, and other requests waiting, when
   a file is not indexed yet and a precise generator runs.
-- `workspace` no longer waits up to 10 seconds for a precise generator when semantic search is off.
-  It answers once the lexical index is ready. While a generator runs, the answer has a
-  `precise_hint`, because navigation can be heuristic until it ends.
+- `workspace` no longer waits up to 10 seconds for a precise generator or for embeddings. It answers
+  once the lexical index is ready. While a generator runs, the answer has a `precise_hint`, because
+  navigation can be heuristic until it ends. While the first embeddings are created, it has a
+  `semantic_hint`, because `search_hybrid` ranks without them. The next search after they are done
+  uses them, without another `workspace` call.
+- `workspace` no longer calls every tool fresh while the index of a large repository is still being
+  written. The answer has an `index_hint` until the index is done, and `fresh_enough_for` leaves out
+  the tools that need it.
+- `search_symbol` and `search_hybrid` no longer run into their 30-second limit during that time. They
+  do not parse the files again beside the index run. `search_symbol` and navigation wait up to 15
+  seconds for the index and then answer from the symbols that are there. `search_hybrid` does not
+  wait and ranks without the links between files that need a parse. The answers say that results can
+  be missing, also when they are empty, and `incomplete_reasons` has `index_is_being_written`.
+  Navigation answers, `impact_bundle` and `symbol not found` errors say it too.
+- An index run that was stopped before its end, for example with its server, starts again with the
+  next `workspace` call or the first call of the next server. Without a watcher, as over stdio, it
+  used to stay unfinished until someone ran `frigg index` or opened the repository by its path, and
+  `search_hybrid` ranked worse without a word about it.
 - An edit is indexed while the embeddings of its repository are still being computed. It had to wait
   until they were done, which can take minutes. Its own embeddings follow shortly after them.
 - `frigg index` prints `ok index: lexical status=ready` for each repository before the precise

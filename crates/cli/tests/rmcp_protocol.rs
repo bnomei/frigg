@@ -12,7 +12,9 @@ use frigg::mcp::{
         PUBLIC_WRITE_TOOL_NAMES, ResponseMode,
     },
 };
-use frigg::settings::FriggConfig;
+use frigg::settings::{
+    FriggConfig, SemanticRuntimeConfig, SemanticRuntimeCredentials, SemanticRuntimeProvider,
+};
 use rmcp::{
     ClientHandler, ClientLifecycleMode, ClientServiceExt, ServiceError, ServiceExt,
     model::{
@@ -824,6 +826,107 @@ async fn workspace_answers_while_precise_data_is_generated_and_says_so() {
     assert!(root.join(".frigg/scip/python.scip").exists());
 
     client.cancel().await.expect("client should cancel");
+    std::fs::remove_dir_all(root).expect("remove fixture");
+}
+
+/// The fake provider holds back the vectors of the source file until the test opens the gate.
+#[tokio::test]
+async fn workspace_answers_before_the_embeddings_and_search_uses_them_once_they_exist() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let provider = {
+        let gate = Arc::clone(&gate);
+        axum::routing::post(async move |axum::Json(request): axum::Json<Value>| {
+            let texts = request["input"].as_array().map_or(1, Vec::len);
+            if request.to_string().contains("return 1") {
+                let _opened = gate.acquire().await;
+            }
+            let vectors = (0..texts).map(|index| json!({ "index": index, "embedding": [0.5] }));
+            axum::Json(json!({ "data": vectors.collect::<Vec<_>>() }))
+        })
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback port");
+    let address = listener.local_addr().expect("address");
+    let serving = tokio::spawn(async move {
+        let router = axum::Router::new().route("/v1/embeddings", provider);
+        axum::serve(listener, router).await.expect("serve vectors");
+    });
+
+    let root = std::env::temp_dir().join(format!("frigg-embedding-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(root.join(".git")).expect("fixture repository marker");
+    std::fs::write(
+        root.join("app.rs"),
+        "fn alpha() -> u8 {\n    return 1;\n}\n",
+    )
+    .expect("fixture source");
+    let mut config =
+        FriggConfig::from_workspace_roots(vec![root.clone()]).expect("fixture configuration");
+    config.semantic_runtime = SemanticRuntimeConfig {
+        enabled: true,
+        provider: Some(SemanticRuntimeProvider::OpenAiCompat),
+        model: Some("test-model".to_owned()),
+        openai_compat_endpoint: Some(format!("http://{address}/v1/embeddings")),
+        ..SemanticRuntimeConfig::default()
+    };
+    let credentials = SemanticRuntimeCredentials {
+        openai_compat_api_key: Some("test-key".to_owned()),
+        ..SemanticRuntimeCredentials::default()
+    };
+    let server = FriggMcpServer::new_with_semantic_runtime_credentials(config, credentials);
+    let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
+    tokio::spawn(async move {
+        let service = server.serve(server_transport).await.expect("server starts");
+        service.waiting().await
+    });
+    let client = ().serve(client_transport).await.expect("client starts");
+    let call = async |tool: &'static str, arguments: Value| {
+        let arguments = arguments.as_object().expect("an object").clone();
+        let request = CallToolRequestParams::new(tool).with_arguments(arguments);
+        let result = client.call_tool(request).await.expect("the call succeeds");
+        result.structured_content.expect("an answer")
+    };
+    let search = async || {
+        let arguments = json!({ "query": "alpha", "response_mode": "full" });
+        call("search_hybrid", arguments).await
+    };
+
+    let started = Instant::now();
+    for attempt in ["first", "second"] {
+        let answer = call("workspace", json!({ "path": root })).await;
+        assert_eq!(answer["recommended_action"], "ready", "{attempt}: {answer}");
+        assert_eq!(answer.get("index_hint"), None, "{attempt}: {answer}");
+        let hint = answer["semantic_hint"].as_str().unwrap_or_default();
+        assert!(hint.contains("still being created"), "{attempt}: {answer}");
+    }
+    let answer = search().await;
+    assert_eq!(answer["matches"][0]["path"], "app.rs", "{answer}");
+    assert_eq!(
+        answer["metadata"]["semantic_status"], "unavailable",
+        "{answer}"
+    );
+    let waited = started.elapsed();
+    assert!(
+        waited < Duration::from_secs(8),
+        "waited {waited:?} for the embeddings"
+    );
+
+    gate.add_permits(tokio::sync::Semaphore::MAX_PERMITS);
+    while search().await["metadata"]["semantic_status"] != "ok" {
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the embeddings are not used"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let answer = call("workspace", json!({})).await;
+    assert_eq!(answer.get("semantic_hint"), None, "{answer}");
+
+    client.cancel().await.expect("client should cancel");
+    serving.abort();
     std::fs::remove_dir_all(root).expect("remove fixture");
 }
 

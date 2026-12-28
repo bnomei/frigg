@@ -50,8 +50,14 @@ Important `workspace` outputs:
   dirty scope, changed paths, and per-tool/path capabilities
 - legacy `recommended_action`, `gate_hint`, and `fresh_enough_for` — derived compatibility fields
   retained for at least two minor releases; do not treat them as authoritative
+- `index_hint` — present only while the index of the repository is being written. Keep working.
+  `search_text` already searches all files. Symbol search, navigation and `search_hybrid` answer from
+  what is done: when their `message` says that the index is being written, repeat the same call in a
+  moment before you conclude anything from what is missing
 - `precise_hint` — present only while precise navigation data is being generated. Keep working, but
   treat definitions, references, implementations and calls as heuristic or incomplete until it is gone
+- `semantic_hint` — present only while the first embeddings are being created. Keep working.
+  `search_hybrid` ranks without them until then, and uses them as soon as they are done
 - `lexical_ready` / `semantic_ready` — optional substrate flags only; not full health scorecards; do not install generators mid-task from these alone
 
 **Freshness rule:** a clean `snapshot=ready` is usable on HTTP and stdio regardless of watch state.

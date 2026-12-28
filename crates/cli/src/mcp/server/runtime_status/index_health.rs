@@ -769,7 +769,7 @@ impl FriggMcpServer {
                 .unwrap_or(""),
             "workspace semantic refresh started"
         );
-        let credentials = SemanticRuntimeCredentials::from_process_env();
+        let credentials = self.semantic_credentials();
         self.config
             .semantic_runtime
             .validate_startup(&credentials)

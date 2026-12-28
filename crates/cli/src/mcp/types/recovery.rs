@@ -393,6 +393,10 @@ const PRECISE_DATA_MESSAGE: &str = "Frigg is still writing the precise navigatio
 /// Goes with every answer and error that lacks precise data that is still being written.
 pub(crate) const PRECISE_DATA_HINT: &str =
     "Repeat the same call in a moment. It will be precise then and can find more.";
+const INDEX_MESSAGE: &str = "Frigg is still writing the index of this repository. This answer can lack results, also when \
+     it is empty.";
+/// Goes with every answer and error that lacks symbols that an index run is still to store.
+pub(crate) const INDEX_HINT: &str = "Repeat the same call in a moment. It can find more then. `search_text` already searches all files.";
 
 /// Embeddable recovery grammar for empty/failed search, nav, and read paths. Flatten onto responses; all fields optional.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default)]
@@ -454,6 +458,21 @@ impl RecoveryFields {
 
     pub fn announces_precise_data(&self) -> bool {
         self.message.as_deref() == Some(PRECISE_DATA_MESSAGE)
+    }
+
+    /// Says that the index is being written, and that the same call can find more shortly. For
+    /// answers from an incomplete symbol corpus.
+    pub fn announce_index(&mut self, is_empty: bool) {
+        if is_empty {
+            self.error_code = Some("INDEX_NOT_READY".to_owned());
+            self.zero_hit_reason = Some(ZeroHitReason::IndexNotReady);
+        }
+        self.message = Some(INDEX_MESSAGE.to_owned());
+        self.correction_hint = Some(INDEX_HINT.to_owned());
+    }
+
+    pub fn announces_index(&self) -> bool {
+        self.message.as_deref() == Some(INDEX_MESSAGE)
     }
 
     /// Normalizes canonical actions and regenerates the deprecated compatibility projection.

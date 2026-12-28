@@ -92,6 +92,20 @@ pub(crate) fn derive_workspace_freshness(
     }
 }
 
+/// For the time in which the first index is written: tools that need it can answer, but lack results.
+pub(crate) fn expect_gaps_until_index_is_written(freshness: &mut WorkspaceFreshnessSummary) {
+    for capability in &mut freshness.tool_capabilities {
+        if matches!(
+            classify_tool(&capability.tool_name),
+            Some(ToolFreshnessClass::SnapshotIndex | ToolFreshnessClass::Mixed)
+        ) {
+            capability.availability = WorkspaceToolFreshnessAvailability::StalePossible;
+            capability.path_scope = WorkspaceToolFreshnessPathScope::RepositoryWide;
+            capability.required_recovery = None;
+        }
+    }
+}
+
 /// Classifies the source consulted by each public tool. Keep this registry keyed by tool name:
 /// response rows are intentionally driven by the live router, never by this table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

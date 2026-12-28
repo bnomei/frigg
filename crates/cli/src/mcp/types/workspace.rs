@@ -570,9 +570,16 @@ pub struct WorkspaceResponse {
     /// Short explanation of recommended_action when non-obvious. For reindex: use CLI `frigg index`, not an MCP tool.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gate_hint: Option<String>,
+    /// Present while the index is being written: symbol search and navigation can lack results, and
+    /// `search_hybrid` can rank worse.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index_hint: Option<String>,
     /// Present while precise navigation data is being generated: navigation answers can be heuristic.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub precise_hint: Option<String>,
+    /// Present while the first embeddings are being created: `search_hybrid` ranks without them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub semantic_hint: Option<String>,
     /// Working tree may have paths that differ from the last snapshot.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub working_tree_dirty: Option<bool>,
@@ -1103,7 +1110,9 @@ mod tests {
             freshness: fixture_freshness(WorkspacePostEditStrategy::RunCliIndex),
             recommended_action: Some(WorkspaceGateAction::Reindex),
             gate_hint: workspace_gate_hint(WorkspaceGateAction::Reindex),
+            index_hint: None,
             precise_hint: None,
+            semantic_hint: None,
             working_tree_dirty: None,
             changed_paths_since_snapshot: Vec::new(),
             watch_active: None,
@@ -1131,7 +1140,9 @@ mod tests {
             freshness: fixture_freshness(WorkspacePostEditStrategy::AdoptRepo),
             recommended_action: Some(WorkspaceGateAction::AdoptRepo),
             gate_hint: None,
+            index_hint: None,
             precise_hint: None,
+            semantic_hint: None,
             working_tree_dirty: Some(false),
             changed_paths_since_snapshot: Vec::new(),
             watch_active: Some(false),

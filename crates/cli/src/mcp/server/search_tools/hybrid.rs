@@ -123,6 +123,10 @@ impl FriggMcpServer {
                     scoped_repository_ids = scoped_execution_context.scoped_repository_ids.clone();
                     let (scoped_config, scoped_search_repository_ids) =
                         server.scoped_search_config(&scoped_workspaces);
+                    // Asked before the search, because the index can be done before the search is.
+                    let ranks_without_index = scoped_workspaces
+                        .iter()
+                        .any(|workspace| server.first_index_is_being_written(workspace));
 
                     let weights = {
                         let mut weights = HybridChannelWeights::default();
@@ -161,19 +165,13 @@ impl FriggMcpServer {
                         language: params_for_blocking.language.clone(),
                         include_hidden: true,
                     };
-                    let search_output = match server
-                        .runtime_state
-                        .semantic_runtime_credentials
-                        .as_ref()
-                    {
-                        Some(credentials) => searcher.search_hybrid_with_filters_with_credentials(
+                    let search_output = searcher
+                        .search_hybrid_with_filters_with_credentials(
                             search_query,
                             search_filters,
-                            credentials,
-                        ),
-                        None => searcher.search_hybrid_with_filters(search_query, search_filters),
-                    }
-                    .map_err(Self::map_frigg_error)?;
+                            &server.semantic_credentials(),
+                        )
+                        .map_err(Self::map_frigg_error)?;
 
                     diagnostics_count = search_output.diagnostics.total_count();
                     walk_diagnostics_count = search_output
@@ -340,6 +338,10 @@ impl FriggMcpServer {
                     };
                     let returned = matches.len();
                     let ranked_truncated = ranked_candidate_count > returned;
+                    let mut incomplete_reasons = vec![ResultIncompleteReason::RankedDiscovery];
+                    if ranks_without_index {
+                        incomplete_reasons.push(ResultIncompleteReason::IndexIsBeingWritten);
+                    }
                     let response = SearchHybridResponse {
                         matches,
                         completeness: ResultCompleteness::try_new(
@@ -352,7 +354,7 @@ impl FriggMcpServer {
                                 .then_some(ResultTruncationReason::TopKLimit)
                                 .into_iter()
                                 .collect(),
-                            vec![ResultIncompleteReason::RankedDiscovery],
+                            incomplete_reasons,
                             None,
                         )
                         .expect("ranked discovery completeness is internally consistent"),
@@ -392,12 +394,17 @@ impl FriggMcpServer {
                         );
                     response_source_refs = response_source_refs_value;
 
-                    Ok(Json(server.present_search_hybrid_response(
+                    let mut response = server.present_search_hybrid_response(
                         response,
                         params_for_blocking.response_mode,
                         Some(params_for_blocking.query.as_str()),
                         Some(&params_for_blocking),
-                    )))
+                    );
+                    if ranks_without_index {
+                        let is_empty = response.matches.is_empty();
+                        response.recovery.announce_index(is_empty);
+                    }
+                    Ok(Json(response))
                 })();
                 let fallback_reason =
                     if matches!(semantic_status, Some(ChannelHealthStatus::Unavailable)) {

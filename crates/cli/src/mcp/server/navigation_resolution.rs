@@ -11,7 +11,7 @@ use crate::languages::{
 };
 use crate::mcp::server::presentation::SessionResultHandleLookup;
 use crate::mcp::server_cache::ResultHandleMatchAnchor;
-use crate::mcp::types::TargetRef;
+use crate::mcp::types::{INDEX_HINT, TargetRef};
 use crate::storage::StorageSession;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -790,12 +790,13 @@ impl FriggMcpServer {
             .collect::<Vec<_>>();
         let candidate_count = candidates.len();
         let candidate = candidates.first().cloned().ok_or_else(|| {
-            Self::resource_not_found(
+            Self::symbol_not_found(
+                corpora,
                 "symbol not found",
-                Some(json!({
+                json!({
                     "symbol": symbol_query,
                     "repository_id": repository_id_hint,
-                })),
+                }),
             )
         })?;
         let corpus = corpora
@@ -1217,16 +1218,34 @@ impl FriggMcpServer {
             .first()
             .map(|candidate| candidate.6.clone())
             .ok_or_else(|| {
-                Self::resource_not_found(
+                Self::symbol_not_found(
+                    corpora,
                     "symbol not found at location",
-                    Some(json!({
+                    json!({
                         "path": raw_path,
                         "line": line,
                         "column": column,
                         "repository_id": repository_id_hint,
-                    })),
+                    }),
                 )
             })
+    }
+
+    /// While the index is being written, the same symbol can still turn up.
+    fn symbol_not_found(
+        corpora: &[Arc<RepositorySymbolCorpus>],
+        message: &str,
+        mut data: Value,
+    ) -> ErrorData {
+        if !corpora.iter().any(|corpus| corpus.is_incomplete) {
+            return Self::resource_not_found(message, Some(data));
+        }
+        data["retryable"] = json!(true);
+        data["correction_hint"] = json!(INDEX_HINT);
+        Self::resource_not_found(
+            format!("{message}, but Frigg is still writing the index of this repository"),
+            Some(data),
+        )
     }
 
     pub(in crate::mcp::server) fn navigation_symbol_query_token_from_location(

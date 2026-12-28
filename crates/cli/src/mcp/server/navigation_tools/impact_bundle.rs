@@ -749,9 +749,10 @@ impl FriggMcpServer {
             })
             .unwrap_or_default();
         let mut recovery = RecoveryFields::default();
-        if references_response.recovery.announces_precise_data()
-            || incoming_response.recovery.announces_precise_data()
-        {
+        let used = [&references_response.recovery, &incoming_response.recovery];
+        if used.iter().any(|used| used.announces_index()) {
+            recovery.announce_index(false);
+        } else if used.iter().any(|used| used.announces_precise_data()) {
             recovery.announce_precise_data(false);
         }
         recovery.set_next_actions(actions);

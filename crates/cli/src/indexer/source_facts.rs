@@ -453,8 +453,8 @@ impl StoredSourceFacts {
         })
     }
 
-    /// Facts of a file with this source, whose hash is `hash`. A stored result is used only when
-    /// it came from the same bytes. Returns `None` when the file cannot be parsed.
+    /// Facts of a file with this source, whose hash is `hash`. Returns `None` when the file cannot
+    /// be parsed.
     pub(crate) fn current(
         &self,
         path: &Path,
@@ -462,13 +462,38 @@ impl StoredSourceFacts {
         source: &str,
         hash: &blake3::Hash,
     ) -> Option<SourceFacts> {
-        let language = SymbolLanguage::from_path(path)?;
-        let identity_path = Some(Path::new(relative_path));
+        self.stored(path, relative_path, hash).or_else(|| {
+            let language = SymbolLanguage::from_path(path)?;
+            SourceFacts::extract(language, path, Some(Path::new(relative_path)), source).ok()
+        })
+    }
+
+    pub(crate) fn add(&mut self, other: Self) {
+        self.0.extend(other.0);
+    }
+
+    /// Whether the facts of a file are stored that came from the bytes with this hash.
+    pub(crate) fn is_current(&self, relative_path: &str, hash: &blake3::Hash) -> bool {
         self.0
             .get(relative_path)
-            .filter(|record| record.content_key == source_facts_key(&hash.to_hex()))
-            .and_then(|record| SourceFacts::decode(&record.facts, language, path, identity_path))
-            .or_else(|| SourceFacts::extract(language, path, identity_path, source).ok())
+            .is_some_and(|record| record.content_key == source_facts_key(&hash.to_hex()))
+    }
+
+    /// The stored facts of a file, if they came from the bytes with this hash.
+    pub(crate) fn stored(
+        &self,
+        path: &Path,
+        relative_path: &str,
+        hash: &blake3::Hash,
+    ) -> Option<SourceFacts> {
+        let language = SymbolLanguage::from_path(path)?;
+        self.is_current(relative_path, hash).then_some(())?;
+        SourceFacts::decode(
+            &self.0.get(relative_path)?.facts,
+            language,
+            path,
+            Some(Path::new(relative_path)),
+        )
     }
 }
 

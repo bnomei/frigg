@@ -34,6 +34,8 @@ pub(crate) struct CorpusSourceFile {
     /// Hash of the content. `None` for a file that could not be read.
     pub hash: Option<blake3::Hash>,
     pub parsed: bool,
+    /// The symbols are missing, because an index run was still to store them.
+    pub left_to_index: bool,
     /// Position of its first symbol. The symbols of a file follow each other.
     pub first_symbol: usize,
     pub symbol_count: usize,
@@ -49,6 +51,9 @@ pub(crate) struct RepositorySymbolCorpus {
     pub root_signature: String,
     pub source_paths: Vec<PathBuf>,
     pub source_files: Vec<CorpusSourceFile>,
+    /// Whether files are `left_to_index`. Such a corpus only serves the request that built it, and
+    /// the answer has to say that results can be missing.
+    pub is_incomplete: bool,
     pub symbols: Vec<SymbolDefinition>,
     pub container_symbol_index_by_index: Vec<Option<usize>>,
     pub symbols_by_relative_path: BTreeMap<String, Vec<usize>>,
@@ -582,6 +587,33 @@ impl RuntimeTaskGuard {
         self.task_id
             .as_deref()
             .expect("runtime task guard should hold an active task id")
+    }
+
+    /// Ends the task successfully and starts one of another kind for the same repository, unless one
+    /// of that kind is active. No request can see a moment in which neither task is active.
+    pub fn succeed_and_continue_as(
+        mut self,
+        kind: RuntimeTaskKind,
+        phase: impl Into<String>,
+    ) -> Option<Self> {
+        let task_id = self.task_id.take()?;
+        let mut registry = self
+            .registry
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let repository_id = registry.active.get(&task_id)?.repository_id.clone();
+        registry.finish_task(&task_id, RuntimeTaskStatus::Succeeded, None);
+        let next = registry.start_task_if_no_active_for_any_repository(
+            &[kind],
+            &[repository_id.as_str()],
+            kind,
+            repository_id.as_str(),
+            phase,
+            None,
+        );
+        drop(registry);
+        self.task_id = Some(next.ok()?);
+        Some(self)
     }
 
     /// Completes the guarded task exactly once and removes the drop-time failure fallback.

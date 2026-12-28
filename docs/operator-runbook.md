@@ -42,7 +42,7 @@ Model new composition modules on small callers of existing impls (`impact_bundle
 
 `workspace_current` is the safest starting point because it reports what this MCP session has adopted. Adoption is separate from global repository discovery: a repository can be known globally but unavailable to repo-aware tools in a session until it is attached.
 
-`workspace_attach` defaults to `index_mode=ensure`. In that mode, Frigg refreshes missing or stale lexical and semantic state when possible, waits up to the configured `index_timeout_ms`, and returns `index_lifecycle` so callers can decide whether to search immediately or wait.
+`workspace_attach` defaults to `index_mode=ensure`. In that mode, Frigg refreshes missing or stale lexical state when possible, waits up to the configured `index_timeout_ms`, and returns `index_lifecycle` so callers can decide whether to search immediately or wait. It creates embeddings afterwards, as the background task `semantic_refresh`.
 
 | State | Meaning | Operator action |
 | --- | --- | --- |

@@ -665,6 +665,14 @@ impl FriggMcpServer {
         server
     }
 
+    /// The keys of embedding providers, from the environment unless the constructor got them.
+    fn semantic_credentials(&self) -> SemanticRuntimeCredentials {
+        self.runtime_state
+            .semantic_runtime_credentials
+            .clone()
+            .unwrap_or_else(SemanticRuntimeCredentials::from_process_env)
+    }
+
     /// Tool names currently registered on this process's MCP tool router (profile-filtered).
     pub fn runtime_registered_tool_names(&self) -> Vec<String> {
         self.tool_router()
@@ -741,16 +749,21 @@ impl FriggMcpServer {
         let (open_repositories, open_repository_total) = open.unzip();
         let runtime = self.runtime_status_summary();
         let watch_active = runtime.watch_active;
-        let freshness = self.workspace_freshness_summary(current_workspace.as_ref(), &runtime);
+        let writing_index = current_workspace
+            .as_ref()
+            .is_some_and(|workspace| self.index_is_being_written(workspace));
+        let freshness =
+            self.workspace_freshness_summary(current_workspace.as_ref(), &runtime, writing_index);
         let compatibility = freshness.compatibility_projection();
         let routing_stats = crate::mcp::routing_stats::routing_stats_enabled()
             .then(crate::mcp::routing_stats::snapshot);
         let generating_precise = current_workspace.as_ref().is_some_and(|workspace| {
-            runtime.active_tasks.iter().any(|task| {
-                task.kind == RuntimeTaskKind::PreciseGenerate
-                    && task.repository_id == workspace.repository_id
-            })
+            let id = &workspace.repository_id;
+            Self::has_active_task_of_kind(&runtime, id, RuntimeTaskKind::PreciseGenerate)
         });
+        let creating_embeddings = current_workspace
+            .as_ref()
+            .is_some_and(|workspace| self.first_embeddings_are_being_created(workspace, &runtime));
         // Without a session, only the one open repository is the default of the next call.
         let is_default_of_next_call = open_repository_total.is_none_or(|total| total == 1);
         WorkspaceResponse {
@@ -763,9 +776,21 @@ impl FriggMcpServer {
             freshness: freshness.clone(),
             recommended_action: Some(compatibility.recommended_action),
             gate_hint: compatibility.gate_hint,
+            index_hint: writing_index.then(|| {
+                "The index of this repository is still being written. Until this hint is gone, \
+                 symbol search, definitions, references, implementations and calls can lack \
+                 results, and `search_hybrid` can rank worse. `search_text` already searches all \
+                 files."
+                    .to_owned()
+            }),
             precise_hint: generating_precise.then(|| {
                 "Precise navigation data is still being generated. Until this hint is gone, \
                  definitions, references, implementations and calls can be heuristic or incomplete."
+                    .to_owned()
+            }),
+            semantic_hint: creating_embeddings.then(|| {
+                "The embeddings of this repository are still being created. Until this hint is \
+                 gone, `search_hybrid` ranks without them."
                     .to_owned()
             }),
             working_tree_dirty: Some(freshness.dirty_scope != WorkspaceDirtyScope::Clean),
@@ -780,12 +805,106 @@ impl FriggMcpServer {
         }
     }
 
+    /// Whether an index run is active and the search data of the current files is not complete yet.
+    /// While the watcher indexes an edit, its list of changed files says what can be outdated.
+    fn index_is_being_written(&self, workspace: &AttachedWorkspace) -> bool {
+        let is_opening = self.has_active_task(workspace, RuntimeTaskKind::WorkspaceIndex);
+        if !is_opening && !self.has_active_task(workspace, RuntimeTaskKind::ChangedIndex) {
+            return false;
+        }
+        let Some(searchable) = Self::newest_searchable_snapshot(workspace) else {
+            return true;
+        };
+        let mut lexical_runtime = self.config.semantic_runtime.clone();
+        lexical_runtime.enabled = false;
+        is_opening
+            && !matches!(
+                self.workspace_repository_freshness_status(workspace, &lexical_runtime),
+                Ok(status) if status.manifest == RepositoryManifestFreshness::Ready
+                    && status.snapshot_id == Some(searchable)
+            )
+    }
+
+    /// Whether an index run is active and no earlier one left an index that `search_hybrid` can use
+    /// meanwhile.
+    fn first_index_is_being_written(&self, workspace: &AttachedWorkspace) -> bool {
+        [
+            RuntimeTaskKind::WorkspaceIndex,
+            RuntimeTaskKind::ChangedIndex,
+        ]
+        .into_iter()
+        .any(|kind| self.has_active_task(workspace, kind))
+            && Self::newest_searchable_snapshot(workspace).is_none()
+    }
+
+    fn has_active_task(&self, workspace: &AttachedWorkspace, kind: RuntimeTaskKind) -> bool {
+        self.runtime_state
+            .runtime_task_registry
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .has_active_task_for_repository(kind, &workspace.repository_id)
+    }
+
+    fn newest_searchable_snapshot(workspace: &AttachedWorkspace) -> Option<String> {
+        Storage::new(&workspace.db_path)
+            .load_newest_searchable_snapshot_id(
+                &workspace.runtime_repository_id,
+                &crate::searcher::required_retrieval_projection_versions(),
+            )
+            .ok()?
+    }
+
+    /// Whether embeddings are on their way and `search_hybrid` has none to use meanwhile.
+    fn first_embeddings_are_being_created(
+        &self,
+        workspace: &AttachedWorkspace,
+        runtime: &RuntimeStatusSummary,
+    ) -> bool {
+        let semantic = &self.config.semantic_runtime;
+        let (true, Some(provider), Some(model)) = (
+            semantic.enabled,
+            semantic.provider,
+            semantic.normalized_model(),
+        ) else {
+            return false;
+        };
+        let Ok(model) =
+            crate::embeddings::provider_factory::canonical_provider_model(provider, model)
+        else {
+            return false;
+        };
+        let is_active =
+            |kind| Self::has_active_task_of_kind(runtime, &workspace.repository_id, kind);
+        // Opening a repository creates them after the index.
+        (is_active(RuntimeTaskKind::SemanticRefresh) || is_active(RuntimeTaskKind::WorkspaceIndex))
+            && !matches!(
+                Storage::new(&workspace.db_path).load_semantic_head_for_repository_model(
+                    &workspace.runtime_repository_id,
+                    provider.as_str(),
+                    &model,
+                ),
+                Ok(Some(_))
+            )
+    }
+
+    fn has_active_task_of_kind(
+        runtime: &RuntimeStatusSummary,
+        repository_id: &str,
+        kind: RuntimeTaskKind,
+    ) -> bool {
+        runtime
+            .active_tasks
+            .iter()
+            .any(|task| task.kind == kind && task.repository_id == repository_id)
+    }
+
     /// Captures handler facts once, then delegates all public freshness and compatibility state
     /// to the side-effect-free transition table.
     fn workspace_freshness_summary(
         &self,
         current_workspace: Option<&AttachedWorkspace>,
         runtime: &RuntimeStatusSummary,
+        writing_index: bool,
     ) -> WorkspaceFreshnessSummary {
         let (snapshot_state, storage_available, dirty_scope, changed_paths_since_snapshot) =
             match current_workspace {
@@ -854,12 +973,10 @@ impl FriggMcpServer {
             },
         );
         let preparation_active = current_workspace.is_some_and(|workspace| {
-            runtime.active_tasks.iter().any(|task| {
-                task.kind == RuntimeTaskKind::WorkspaceIndex
-                    && task.repository_id == workspace.repository_id
-            })
+            let id = &workspace.repository_id;
+            Self::has_active_task_of_kind(runtime, id, RuntimeTaskKind::WorkspaceIndex)
         });
-        if preparation_active {
+        if preparation_active || writing_index {
             // The attach coordinator owns recovery. Do not teach the next agent turn that it
             // must run a redundant CLI index while that coordinator is still making progress.
             freshness.snapshot.state = WorkspaceSnapshotFreshnessState::Ready;
@@ -867,6 +984,9 @@ impl FriggMcpServer {
             freshness.post_edit.strategy = WorkspacePostEditStrategy::UseSnapshot;
             freshness.dirty_scope = WorkspaceDirtyScope::Clean;
             freshness.changed_paths_since_snapshot.clear();
+        }
+        if writing_index {
+            workspace_freshness::expect_gaps_until_index_is_written(&mut freshness);
         }
         freshness
     }
@@ -898,7 +1018,8 @@ impl FriggMcpServer {
         // Capture this once and reuse the workspace transition table rather than attempting to
         // re-derive stale/readiness semantics for zero-hit diagnostics.
         let runtime = self.runtime_status_summary();
-        let freshness = self.workspace_freshness_summary(Some(&primary), &runtime);
+        let writing_index = self.index_is_being_written(&primary);
+        let freshness = self.workspace_freshness_summary(Some(&primary), &runtime, writing_index);
 
         let storage = Self::workspace_storage_summary(&primary);
         let index_state =
@@ -1088,6 +1209,7 @@ impl FriggMcpServer {
         if self.current_repository_id().is_some() || !adopted_workspaces.is_empty() {
             for workspace in &adopted_workspaces {
                 self.watch_replaced_directory(workspace);
+                self.repeat_stopped_index_run(workspace);
             }
             return Ok(None);
         }
@@ -1095,6 +1217,7 @@ impl FriggMcpServer {
         let auto_adoptable_workspaces = self.auto_adoptable_workspaces();
         if let [workspace] = auto_adoptable_workspaces.as_slice() {
             self.adopt_workspace(workspace, true)?;
+            self.repeat_stopped_index_run(workspace);
             return Ok(None);
         }
 
@@ -1823,12 +1946,12 @@ impl FriggMcpServer {
         Self::notify_progress(&meta, &client, 0.0, 4.0, "resolve target").await;
         Self::notify_progress(&meta, &client, 1.0, 4.0, "index refresh").await;
         let semantic_runtime = self.config.semantic_runtime.clone();
+        let credentials = self.semantic_credentials();
         let index_result = match Self::run_blocking_task("workspace_index", {
             let workspace = workspace.clone();
             move || -> Result<crate::indexer::IndexSummary, String> {
                 let db_path = ensure_provenance_db_parent_dir(&workspace.root)
                     .map_err(|err| err.to_string())?;
-                let credentials = SemanticRuntimeCredentials::from_process_env();
                 index_repository_with_runtime_config(
                     &workspace.runtime_repository_id,
                     &workspace.root,

@@ -9,8 +9,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
 use std::sync::mpsc;
 
-use rayon::prelude::*;
-
 use crate::graph::RelationKind;
 use crate::indexer::{
     SourceEvidence, SourceFacts, SymbolDefinition, SymbolKind, SymbolsByFullName, SymbolsByName,
@@ -325,25 +323,6 @@ pub(super) fn push_symbol_relations(
             ));
         }
     }
-}
-
-/// Parses the PHP and Blade files among `paths` and adds the relations between them.
-pub(crate) fn augment_path_relation_projection_records_with_ast_relation_evidence(
-    workspace_root: &Path,
-    paths: &[String],
-    path_witness: &[StoredPathWitnessProjection],
-    path_relations: &mut Vec<PathRelationProjection>,
-) {
-    let linked = paths
-        .par_iter()
-        .with_max_len(8)
-        .filter(|path| has_symbol_relations(path))
-        .filter_map(|path| {
-            let source = fs::read_to_string(workspace_root.join(path)).ok()?;
-            linked_source(path, parse_facts(workspace_root, path, &source))
-        })
-        .collect::<Vec<_>>();
-    push_symbol_relations(linked, path_witness, path_relations);
 }
 
 /// Adds one file's symbol terms to its surface row and returns its strongest symbol anchors.

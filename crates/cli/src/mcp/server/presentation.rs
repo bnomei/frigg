@@ -232,11 +232,12 @@ impl FriggMcpServer {
                 RepositoryResponseCacheFreshnessMode::ManifestOnly,
             )?
             .cache_freshness;
-        let repository_ids = self
-            .collect_repository_symbol_corpora(repository_hint.as_deref())?
-            .iter()
-            .map(|corpus| corpus.repository_id.clone())
+        let mut repository_ids = self
+            .attached_workspaces_for_repository(repository_hint.as_deref())?
+            .into_iter()
+            .map(|workspace| workspace.repository_id)
             .collect::<Vec<_>>();
+        repository_ids.sort();
         let snapshot_fingerprints = freshness
             .scopes
             .as_ref()
@@ -1691,6 +1692,11 @@ impl FriggMcpServer {
                 Self::attach_recovery_index_if_missing(&mut response.recovery, index);
             }
         }
+        if held_corpora.iter().any(|corpus| corpus.is_incomplete) {
+            response
+                .recovery
+                .announce_index(response.matches.is_empty());
+        }
         if !Self::should_return_full_response(response_mode) {
             response.note = None;
         }
@@ -1727,13 +1733,17 @@ impl FriggMcpServer {
         })
     }
 
-    /// Says that the same call finds more shortly, if precise data for it is just being written.
-    fn announce_precise_data(
+    /// Says that the same call finds more shortly, if the index or precise data for it is just being
+    /// written.
+    fn announce_missing_data(
         recovery: &mut RecoveryFields,
         metadata: Option<&crate::mcp::types::MetadataObject>,
+        held_corpora: &[Arc<RepositorySymbolCorpus>],
         is_empty: bool,
     ) {
-        if Self::awaits_precise_data(metadata) {
+        if held_corpora.iter().any(|corpus| corpus.is_incomplete) {
+            recovery.announce_index(is_empty);
+        } else if Self::awaits_precise_data(metadata) {
             recovery.announce_precise_data(is_empty);
         }
     }
@@ -1771,9 +1781,10 @@ impl FriggMcpServer {
                 Self::attach_recovery_index_if_missing(&mut response.recovery, index);
             }
         }
-        Self::announce_precise_data(
+        Self::announce_missing_data(
             &mut response.recovery,
             response.metadata.as_ref(),
+            held_corpora,
             response.matches.is_empty(),
         );
         if !Self::should_return_full_response(response_mode) {
@@ -1819,9 +1830,10 @@ impl FriggMcpServer {
                 Self::attach_recovery_index_if_missing(&mut response.recovery, index);
             }
         }
-        Self::announce_precise_data(
+        Self::announce_missing_data(
             &mut response.recovery,
             response.metadata.as_ref(),
+            held_corpora,
             response.matches.is_empty(),
         );
         if !Self::should_return_full_response(response_mode) {
@@ -1863,9 +1875,10 @@ impl FriggMcpServer {
                 Self::attach_recovery_index_if_missing(&mut response.recovery, index);
             }
         }
-        Self::announce_precise_data(
+        Self::announce_missing_data(
             &mut response.recovery,
             response.metadata.as_ref(),
+            held_corpora,
             response.matches.is_empty(),
         );
         if !Self::should_return_full_response(response_mode) {
@@ -1907,9 +1920,10 @@ impl FriggMcpServer {
                 Self::attach_recovery_index_if_missing(&mut response.recovery, index);
             }
         }
-        Self::announce_precise_data(
+        Self::announce_missing_data(
             &mut response.recovery,
             response.metadata.as_ref(),
+            held_corpora,
             response.matches.is_empty(),
         );
         if !Self::should_return_full_response(response_mode) {
@@ -1951,9 +1965,10 @@ impl FriggMcpServer {
                 Self::attach_recovery_index_if_missing(&mut response.recovery, index);
             }
         }
-        Self::announce_precise_data(
+        Self::announce_missing_data(
             &mut response.recovery,
             response.metadata.as_ref(),
+            held_corpora,
             response.matches.is_empty(),
         );
         if !Self::should_return_full_response(response_mode) {
@@ -1996,9 +2011,10 @@ impl FriggMcpServer {
                 Self::attach_recovery_index_if_missing(&mut response.recovery, index);
             }
         }
-        Self::announce_precise_data(
+        Self::announce_missing_data(
             &mut response.recovery,
             response.metadata.as_ref(),
+            held_corpora,
             response.matches.is_empty(),
         );
         if !Self::should_return_full_response(response_mode) {

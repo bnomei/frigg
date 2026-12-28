@@ -8,6 +8,7 @@ use crate::mcp::types::{
     WorkspaceIndexAction, WorkspaceIndexLifecyclePhase, WorkspaceParams,
 };
 use crate::settings::{SemanticRuntimeConfig, SemanticRuntimeCredentials};
+use std::time::Instant;
 
 #[tokio::test]
 async fn list_files_auto_adopts_single_known_repository_without_repository_id() {
@@ -1400,6 +1401,17 @@ printf '%s' "local-python-scip" > "${{6}}"
         .expect("workspace_attach should succeed")
         .0;
 
+    // The provider cannot be reached, so the task for the embeddings ends right after it starts.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !server
+        .runtime_status_summary()
+        .recent_tasks
+        .iter()
+        .any(|task| task.kind == RuntimeTaskKind::SemanticRefresh)
+    {
+        assert!(Instant::now() < deadline, "the embeddings were never tried");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     let expected_artifact = workspace_root.join(".frigg/scip/python.scip");
     assert_eq!(
         fs::read(&expected_artifact).expect("background pipeline should publish precise output"),

@@ -147,7 +147,8 @@ impl FriggMcpServer {
                         .map(Self::symbol_match)
                         .collect::<Vec<_>>();
                     let rows_omitted = resume_offset.saturating_add(matches.len()) < total_symbols;
-                    let coverage_is_exact = diagnostics_count == 0;
+                    let is_incomplete = corpora.iter().any(|corpus| corpus.is_incomplete);
+                    let coverage_is_exact = diagnostics_count == 0 && !is_incomplete;
                     let continuation = (rows_omitted
                         && !matches.is_empty()
                         && coverage_is_exact
@@ -172,10 +173,16 @@ impl FriggMcpServer {
                             .then_some(ResultTruncationReason::PageLimit)
                             .into_iter()
                             .collect(),
-                        (!coverage_is_exact)
-                            .then_some(ResultIncompleteReason::DiagnosticCoverage)
-                            .into_iter()
-                            .collect(),
+                        [
+                            (
+                                diagnostics_count > 0,
+                                ResultIncompleteReason::DiagnosticCoverage,
+                            ),
+                            (is_incomplete, ResultIncompleteReason::IndexIsBeingWritten),
+                        ]
+                        .into_iter()
+                        .filter_map(|(applies, reason)| applies.then_some(reason))
+                        .collect(),
                         continuation,
                     )
                     .map_err(|error| {
