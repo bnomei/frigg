@@ -6211,5 +6211,215 @@
     "answer": "semantic:search_batch/nim:same-text",
     "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
     "differences": "8c3c465e740a769c"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "edited:impact_bundle/python:symbol:get_mask",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "c4c39b925426dbad"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "edited:impact_bundle/python:symbol:set_attr",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "9dd5f7339cdab4a9"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "impact_bundle/python:symbol:Hailuo03RegenerationRequest",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "526fbecab8e2e629"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "impact_bundle/python:symbol:get_mask",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "c4c39b925426dbad"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "impact_bundle/python:symbol:set_attr",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "9dd5f7339cdab4a9"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "restored:impact_bundle/python:symbol:get_mask",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "c4c39b925426dbad"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "restored:impact_bundle/python:symbol:set_attr",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "9dd5f7339cdab4a9"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "edited:impact_bundle/kotlin:symbol:List",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "1622bf78f66d191b"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "impact_bundle/kotlin:symbol:List",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "1622bf78f66d191b"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "restored:impact_bundle/kotlin:symbol:List",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "1622bf78f66d191b"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "edited:impact_bundle/nim:symbol:fcSignNonFin",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "31d469b6e711b104"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "edited:impact_bundle/nim:symbol:srcPath",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "0e17dedbaa5580bc"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "impact_bundle/nim:symbol:argHelp",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "195c60b8768b3b83"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "impact_bundle/nim:symbol:fcSignNonFin",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "31d469b6e711b104"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "impact_bundle/nim:symbol:requireSep",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "c022e0c441dff153"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "impact_bundle/nim:symbol:srcPath",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "7e40db092b8492cf"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:impact_bundle/nim:symbol:fcSignNonFin",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "31d469b6e711b104"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:impact_bundle/nim:symbol:srcPath",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "7e40db092b8492cf"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:impact_bundle/go:symbol:startCommonTCPListenersHandler",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "b33d6fd34a6b880f"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:impact_bundle/typescript:symbol:GlobalComponents",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "8961263f37a15680"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "impact_bundle/go:symbol:Close",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "22d5c406125c0ab5"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "impact_bundle/go:symbol:V2ProxyTransportSpec",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "58df5a64dca04777"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "impact_bundle/go:symbol:startCommonTCPListenersHandler",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "b33d6fd34a6b880f"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "impact_bundle/go:symbol:visitorStoreEntries",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "bc5e97450607b29b"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "impact_bundle/typescript:symbol:GlobalComponents",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "8961263f37a15680"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:impact_bundle/go:symbol:Close",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "22d5c406125c0ab5"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:impact_bundle/go:symbol:V2ProxyTransportSpec",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "1bec65a280afb2d5"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:impact_bundle/go:symbol:startCommonTCPListenersHandler",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "24261ee25c9d7618"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:impact_bundle/go:symbol:visitorStoreEntries",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "4f011a2e0bab9466"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:impact_bundle/typescript:symbol:GlobalComponents",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "8961263f37a15680"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:impact_bundle/go:symbol:startCommonTCPListenersHandler",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "b33d6fd34a6b880f"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:impact_bundle/typescript:symbol:GlobalComponents",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "8961263f37a15680"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "edited:impact_bundle/java:symbol:Rectangle",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "fbb5c8395a90b835"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "impact_bundle/java:symbol:Rectangle",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "fbb5c8395a90b835"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "restored:impact_bundle/java:symbol:Rectangle",
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
+    "differences": "fbb5c8395a90b835"
   }
 ]
