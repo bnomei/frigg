@@ -52,6 +52,10 @@ Per language, two `search_hybrid` questions name a symbol inside a sentence, suc
 possible. Frigg ranks such a question by a rule of its own, which the other questions hardly reach. A
 language without a name in snake_case or camelCase gets fewer of these questions.
 
+Each navigation tool is asked by symbol, by a target from another answer, and by path, line and column.
+`impact_bundle` takes no place. Per language, one place is the use of a local variable and one the use
+of a field, because no question about a symbol reaches those.
+
 | Phase | Question it answers |
 | --- | --- |
 | fresh | Do answers match after a full index? |

@@ -95,6 +95,34 @@ LANGUAGE_PATH_REGEX = {
 }
 LANGUAGE_PATH_REGEX["blade"] = r"\.blade\.php$"
 
+# A local variable that gets a value. Its next use within a few lines is asked about.
+VARIABLES = {
+    "rust": r"\blet\s+(?:mut\s+)?([a-z]\w{2,})",
+    "php": r"\$([a-z]\w{2,})\s*=[^=>]",
+    "typescript": r"^\s+(?:const|let|var)\s+([A-Za-z]\w{2,})",
+    "python": r"^[ \t]+([a-z]\w{2,})\s*=[^=]",
+    "go": r"^\s+([a-z]\w{2,})\s*:=",
+    "java": r"^\s+(?:final\s+)?[A-Za-z][\w<>\[\], ]*\s([a-z]\w{2,})\s*=[^=]",
+    "kotlin": r"^\s+va[lr]\s+([a-z]\w{2,})",
+    "lua": r"^\s+local\s+([A-Za-z]\w{2,})\s*=",
+    "nim": r"^\s+(?:let|var)\s+([a-z]\w{2,})",
+    "roc": r"^\s+([a-z]\w{2,})\s*=[^=]",
+    "blood": r"^\s+let\s+(?:mut\s+)?([a-z]\w{2,})",
+    "goose": r"^\s+let\s+(?:mut\s+)?([a-z]\w{2,})",
+}
+# A field that is read or written, on the object itself where the language has a word for that.
+FIELDS = {
+    "rust": r"\bself\.([a-z]\w{2,})\b(?!\s*[(:])",
+    "php": r"\$this->([a-z]\w{2,})\b(?!\s*\()",
+    "typescript": r"\bthis\.([a-z]\w{2,})\b(?!\s*[(<])",
+    "python": r"\bself\.([a-z]\w{2,})\b(?!\s*\()",
+    "java": r"\bthis\.([a-z]\w{2,})\b(?!\s*\()",
+    "kotlin": r"\bthis\.([a-z]\w{2,})\b(?!\s*[({])",
+    "lua": r"\bself\.([A-Za-z]\w{2,})\b(?!\s*[(\"'{])",
+}
+ANY_FIELD = r"(?<![\w.])[a-z]\w*\.([a-z]\w{2,})\b(?!\s*[(\[.!])"
+COMMENT_LINE = re.compile(r"\s*(//|/\*|\*|#|--)")
+
 NAVIGATION_TOOLS = [
     "go_to_definition",
     "find_declarations",
@@ -209,6 +237,7 @@ def build(root: pathlib.Path, corpus: dict, showcase: dict | None) -> list[dict]
         _named(add, language, definitions, places, mentions)
         _outlines(add, language, files)
         _navigation(add, language, definitions, frequency)
+        _values(add, language, files)
     _batches(add, languages, queries, showcase)
     for question in corpus.get("questions", []):
         add(f"pinned:{question['args']['query']}", question["tool"], question["args"])
@@ -501,27 +530,58 @@ def _navigation(add, language, definitions, frequency) -> None:
             "impact_bundle",
             {"symbol": name, "include_implementations": True, "include_test_mentions": True},
         )
-    for name in used[:2]:
+    for number, name in enumerate(used[:2]):
         path, text, match = definitions[name][0]
-        start = match.start(match.lastindex)
-        line = text.count("\n", 0, start) + 1
-        column = len(text[text.rfind("\n", 0, start) + 1 : start].encode()) + 1
-        for tool in ["go_to_definition", "find_references", "incoming_calls", "outgoing_calls"]:
-            add(
-                f"{language}:location:{name}",
-                tool,
-                {
-                    "path": path,
-                    "line": line,
-                    "column": column,
-                    "limit": 50,
-                    "response_mode": "full",
-                },
-            )
+        place = _place(path, text, match.start(match.lastindex))
+        for tool in NAVIGATION_TOOLS:
+            if number == 0 or tool != "find_implementations":
+                add(
+                    f"{language}:location:{name}",
+                    tool,
+                    {**place, "limit": 50, "response_mode": "full"},
+                )
         producer = {"tool": "search_symbol", "args": {"query": name, "limit": 5}}
-        for tool in ["find_references", "find_implementations"]:
-            add(f"{language}:target:{name}", tool, {"limit": 50}, target_from=producer)
+        for tool in NAVIGATION_TOOLS:
+            if number == 0 or tool in ("find_references", "find_implementations"):
+                add(f"{language}:target:{name}", tool, {"limit": 50}, target_from=producer)
+        if number == 0:
+            add(f"{language}:target:{name}", "impact_bundle", {}, target_from=producer)
         add(f"{language}:proof:{name}", "read_match", {"before": 2, "after": 4}, match_from=producer)
+
+
+def _place(path: str, text: str, start: int) -> dict:
+    begin = text.rfind("\n", 0, start) + 1
+    return {
+        "path": path,
+        "line": text.count("\n", 0, start) + 1,
+        "column": len(text[begin:start].encode()) + 1,
+    }
+
+
+def _values(add, language, files) -> None:
+    """Ask where a local variable and a field are used. No question about a symbol reaches them."""
+    if language == "blade":
+        return
+    spots = {"variable": [], "field": []}
+    for path in _pick(files, 60):
+        text = files[path]
+        for match in re.finditer(VARIABLES[language], text, re.MULTILINE):
+            use = re.compile(rf"(?<![\w.]){match[1]}\b").search(text, match.end(), match.end() + 400)
+            if use:
+                spots["variable"].append((path, text, use.start()))
+        for match in re.finditer(FIELDS.get(language, ANY_FIELD), text):
+            spots["field"].append((path, text, match.start(1)))
+
+    def in_code(spot) -> bool:
+        _, text, start = spot
+        before = text[text.rfind("\n", 0, start) + 1 : start]
+        return before.count('"') % 2 == 0 and not COMMENT_LINE.match(before)
+
+    for kind, found in spots.items():
+        for spot in sorted(filter(in_code, found), key=lambda s: _order(f"{s[0]}:{s[2]}"))[:1]:
+            for tool in ("go_to_definition", "find_declarations", "find_references"):
+                args = {**_place(*spot), "limit": 50, "response_mode": "full"}
+                add(f"{language}:{kind}", tool, args)
 
 
 def _batches(add, languages, queries, showcase) -> None:
