@@ -11,6 +11,7 @@ pub mod routing_stats;
 mod server;
 mod server_cache;
 mod server_state;
+mod skill;
 /// Stable MCP tool names, schemas, and handler wiring shared by stdio and HTTP transports.
 pub mod tool_surface;
 /// Wire contracts for Frigg's public MCP tool surface.

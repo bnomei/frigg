@@ -110,6 +110,7 @@ use crate::mcp::server_state::{
     ScipArtifactDiscovery, ScipArtifactFormat, ScipFileSet, SearchHybridExecution,
     SearchSymbolExecution, SearchTextExecution, SymbolCandidate,
 };
+use crate::mcp::skill::{read_skill_file, skill};
 use crate::mcp::tool_surface::{
     TOOL_SURFACE_PROFILE_ENV, ToolSurfaceParityDiff, ToolSurfaceProfile,
     active_runtime_tool_surface_profile, diff_runtime_against_profile_manifest,
@@ -2521,6 +2522,7 @@ impl ServerHandler for FriggMcpServer {
             ServerCapabilities::builder()
                 .enable_prompts()
                 .enable_resources()
+                .enable_skills()
                 .enable_tools()
                 .build(),
         )
@@ -2639,6 +2641,7 @@ impl ServerHandler for FriggMcpServer {
             _ => LIST_TTL_MS,
         };
         read_policy_resource(&request.uri, self.tool_surface_profile)
+            .or_else(|| read_skill_file(&request.uri))
             .map(|resource| {
                 resource
                     .with_ttl_ms(ttl_ms)
@@ -2651,6 +2654,35 @@ impl ServerHandler for FriggMcpServer {
                     Some(json!({ "uri": request.uri })),
                 )
             })
+    }
+
+    async fn list_skills(
+        &self,
+        request: Option<rmcp::model::PaginatedRequestParams>,
+        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ListSkillsResult, ErrorData> {
+        reject_cursor(request.as_ref())?;
+        Ok(
+            rmcp::model::ListSkillsResult::with_all_items(vec![skill().clone()])
+                .with_ttl_ms(LIST_TTL_MS)
+                .with_cache_scope(CacheScope::Public),
+        )
+    }
+
+    async fn get_skill(
+        &self,
+        request: rmcp::model::GetSkillRequestParams,
+        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::GetSkillResult, ErrorData> {
+        if request.uri != skill().uri {
+            return Err(Self::invalid_params(
+                format!("unknown skill `{}`", request.uri),
+                Some(json!({ "uri": request.uri })),
+            ));
+        }
+        Ok(rmcp::model::GetSkillResult::new(skill().clone())
+            .with_ttl_ms(LIST_TTL_MS)
+            .with_cache_scope(CacheScope::Public))
     }
 
     async fn list_prompts(

@@ -1,7 +1,7 @@
 ---
-name: frigg-first-code-search
+name: "frigg-first-code-search"
 description: "Default to Frigg MCP instead of shell rg/grep/find/fd/cat/sed for source-code discovery, search, navigation, and proof reads in attached repos. Scenario-first routing: pick the flow, then the tool. Shell remains correct for git, build/test output, generated/unindexed paths, explicit live-disk checks, and when Frigg is unavailable."
-version: 2026-07-08
+version: "2026-07-08"
 ---
 
 # Frigg First Code Search
@@ -41,7 +41,7 @@ proof. A known path still warrants direct `read_file`; do not add navigation mer
    - Do NOT invent workspace_reindex / bridge_health / fake tools to "fix" registration
    - (Invented names / extended-only tools missing while other Frigg tools work → surface honesty,
      not inheritance — see tool-surface rules)
-3. If the initial Frigg workspace is the wrong repository, attach the task repository with
+3. If the initial Frigg workspace is the wrong repository, open the task repository with
    workspace(path=...) before falling back to local tools.
 4. Parent session success does NOT imply child Task success — re-probe every delegation.
 5. Prefer loopback HTTP + frigg serve when multiple clients/subagents should share one Frigg
@@ -210,9 +210,9 @@ Before concluding that a short or empty response proves absence, read its `compl
   `incomplete_reasons` signals diagnostics, ranked discovery, or navigation coverage that cannot
   establish exhaustiveness.
 - Continue only when `completeness.continuation` is present, replaying the same normalized
-  request with that opaque v2 token in `continuation`. It is bound to tool, request, session,
-  repository scope, and snapshot. Do not combine it with legacy `resume_from`; old cursors are a
-  compatibility input, while v2 is canonical output.
+  request with that opaque v2 token in `continuation`. It is bound to tool, request, repository
+  scope, snapshot, and the session if your client has one. Do not combine it with legacy
+  `resume_from`; old cursors are a compatibility input, while v2 is canonical output.
 
 Search-specific reading rules:
 
@@ -470,15 +470,17 @@ Prefer anchored path filters (`^ontology/`) over bare substrings (`ontology`).
 | **Product support** | Revision-bound scoped handles; `STALE_HANDLE`, `MIXED_HANDLE`, and `STALE_PROOF_ANCHOR` failures |
 
 ```text
-match_id is valid ONLY with its own result_handle from the SAME call.
-match_id is scoped: search:m1, symbols:m1, hybrid:m1, nav:m1 (never reuse across tools).
-handle_scope + handle_expires="session" mark the pairing lifetime.
+match_id is valid ONLY with its own result_handle from the SAME call. Copy both unchanged; an id
+is short (search:m1, nav:m1) or a long opaque string, and never works with another handle.
 
-Handle lifetime (session-scoped, not a durable citation id):
-- Explicit reindex / detach / whole-repo cache wipe → handles for that repo drop (StaleHandle).
+Handle lifetime (not a durable citation id). handle_expires says which case applies:
+- "session": the pair ends with the session, after 5 minutes, or after 64 newer results.
+- "source_change" (client without a session): the pair works in every later request until the file
+  changes, the repository closes, or the server restarts.
+- Explicit reindex / detach / whole-repo cache wipe → session handles for that repo drop (StaleHandle).
 - Watch refresh with a known dirty set → only anchors on **dirty paths** drop; untouched-path
   bookmarks may still work. Known-empty success (noop refresh) does not wipe handles.
-- Unknown dirty set (notify drop, failed refresh) → whole-repo handle wipe (conservative).
+- Unknown dirty set (notify drop, failed refresh) → whole-repo wipe of session handles (conservative).
 - After post-edit / use_live_disk / wait_for_refresh→ready for paths you care about:
     **re-run search** before trusting an old result_handle for proof or citations.
   Do not chain pre-edit handles across a freshness transition for those paths.
@@ -532,6 +534,11 @@ Call workspace(path=...) IF:
 Skip workspace IF:
   - first search hits expected paths and index is ready
 
+Open and close:
+  - workspace(path=...) opens a repository. Call it ONCE per repository, then use its repository_id.
+  - The answer has a close_key when the repository can be closed again. Keep it, and call
+    workspace(close_key=...) when your task is done. Other clients that opened it keep it open.
+
 Freshness decision tree (authoritative; branch here before legacy fields):
   1. snapshot=ready + dirty_scope=clean → use snapshot on HTTP or stdio; do not wait
   2. ready + known dirty paths + leased continuous=debouncing|refreshing → wait_for_refresh;
@@ -577,17 +584,19 @@ Verify live `tools/list` / `runtime.tools_exposed` before calling schema-only or
 
 | Field | Content |
 | --- | --- |
-| **Trigger** | One Frigg (often HTTP) serves several repos; session default may differ |
+| **Trigger** | One Frigg (often HTTP) serves several repos; the default may differ, or there is none |
 | **Habit** | Assume cwd; grep harder after zero |
-| **Frigg path** | `workspace(path=<repo root>)` then search/nav with `repository_id` when needed |
-| **Fallback** | Wrong-repo zero → adopt or explicit id, not shell grep |
+| **Frigg path** | `workspace(path=<repo root>)` once, then search/nav with its `repository_id` |
+| **Fallback** | Wrong-repo zero → open it or pass its id, not shell grep |
 | **Proof** | Continue with exact/symbol/nav after correct repo |
 | **Done** | Wrong-default searches are recoverable via workspace diagnostics |
 | **Product support** | Zero-hit names repository; multi-repo disambiguation on same-rank symbols; recovery suggests `workspace` / `repository_id` |
 
 ```text
-Multi-attach (common on HTTP):
-  - Prefer repository_id on impact_bundle / nav when the symbol name is common across repos
+Several open repositories (common on HTTP):
+  - Pass repository_id on every call. A client without a session has no default repository, so a
+    call that names none fails with the list of open ones: retry with the id you mean
+  - Another client may open a second repository while you work, so the same call can fail later
   - DISAMBIGUATION_REQUIRED + target_selection.candidates → pick repo via repository_id or path+line
   - Do not invent federated cross-repo call graphs; one repo graph at a time
   - Wrong-repo zero → workspace(path=...) recovery, not shell grep
@@ -797,7 +806,7 @@ For cross-repo search, use search_text / search_symbol / search_hybrid.
 
 ## Default loop (compact)
 
-1. Omit `repository_id` in single-repo work unless multi-repo or wrong default.
+1. Omit `repository_id` while one repository is open; pass it on every call when several are.
 2. Pick scenario from the table — do not default to grep.
 3. Search tier: **symbol** (known name) → **text** (known string) → **hybrid** (vague only) → **batch/parallel** (several guesses).
 4. Compact responses first; `response_mode=full` only for ranking diagnostics. Compact and full responses carry identical executable `next_actions` data; `suggested_next` is only a deprecated lossy compatibility projection.

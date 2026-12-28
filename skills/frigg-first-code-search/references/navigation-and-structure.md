@@ -21,7 +21,7 @@ exact-or-absent `total`, `complete`, `truncated`, typed reasons, and optional v2
 `unavailable_no_precise` to precise semantic coverage. Read both fields before making a claim.
 
 Use `completeness.continuation` only by replaying the same tool and normalized request with
-`continuation=<opaque token>`. It is request/session/repository-snapshot bound, so changed inputs
+`continuation=<opaque token>`. It is bound to the request and the repository snapshot, so changed inputs
 or source state fail as scope mismatch or stale. Navigation tools use v2 continuation as output;
 do not combine it with any legacy cursor form.
 

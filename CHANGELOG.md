@@ -18,6 +18,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
     repository closes, or the server restarts, and not after five minutes or 64 results.
   - A repository without calls for 15 minutes loses its watcher and its caches until the next call.
   - A search stops when its client closes the connection.
+- The server provides the `frigg-first-code-search` skill over MCP, with the extension
+  `io.modelcontextprotocol/skills`. Clients that load skills from servers get the version that fits
+  the running server, without a copy. A client that also has an installed copy lists both.
 - A repository gives its caches back when the last session that uses it ends. They used to stay until
   the server stopped.
 - Added Blood: symbols, dotted names, navigation, structural search, and ranking of entry points

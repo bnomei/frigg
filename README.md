@@ -205,7 +205,9 @@ Managed markdown defaults to a lightweight Frigg-first pointer to the `frigg-fir
 frigg adopt --target agents-md --policy expanded
 ```
 
-Frigg can also copy the skill into an existing Amp, Claude, Codex, Cursor, or Copilot skill directory. Run this from the Frigg checkout, where `skills/frigg-first-code-search` is available, or set `FRIGG_SKILL_SOURCE` to that skill directory first:
+The server itself provides the `frigg-first-code-search` skill, in the version that fits it, to clients that load [skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview). opencode loads it, Copilot CLI does with `--experimental`, and Claude Code does in interactive sessions, but not with `claude -p` or the Agent SDK. These clients put the name of the server before the skill, such as `frigg:frigg-first-code-search`, and list an installed copy beside it.
+
+For other clients, Frigg can copy the skill into an existing Amp, Claude, Codex, Cursor, or Copilot skill directory. Run this from the Frigg checkout, where `skills/frigg-first-code-search` is available, or set `FRIGG_SKILL_SOURCE` to that skill directory first:
 
 ```bash
 frigg adopt --target agents-md --skill-provider amp

@@ -250,7 +250,26 @@ async fn discovery_and_lists_name_the_version_and_how_long_they_last() {
         .send("resources/read", json!({ "uri": uri }))
         .await
         .expect("resource");
-    for result in [&discovered, &tools, &resources, &prompts, &resource] {
+    let skills = server.send("skills/list", json!({})).await.expect("skills");
+    let skill_uri = json!({"uri": skills["skills"][0]["uri"]});
+    let skill = server
+        .send("skills/get", skill_uri.clone())
+        .await
+        .expect("skill");
+    let skill_md = server
+        .send("resources/read", skill_uri)
+        .await
+        .expect("SKILL.md");
+    for result in [
+        &discovered,
+        &tools,
+        &resources,
+        &prompts,
+        &resource,
+        &skills,
+        &skill,
+        &skill_md,
+    ] {
         assert!(result["ttlMs"].as_u64() > Some(0), "{result}");
         assert_eq!(result["cacheScope"], "public", "{result}");
         assert_eq!(result["resultType"], "complete", "{result}");
@@ -258,12 +277,20 @@ async fn discovery_and_lists_name_the_version_and_how_long_they_last() {
     let again = server.send("tools/list", json!({})).await.expect("tools");
     assert_eq!(tools["tools"], again["tools"]);
 
-    let missing = json!({"uri": "frigg://policy/missing.json"});
-    let error = server
-        .send("resources/read", missing)
-        .await
-        .expect_err("resource does not exist");
-    assert_eq!(error["code"], -32602, "{error}");
+    let extensions = &discovered["capabilities"]["extensions"];
+    assert_eq!(extensions["io.modelcontextprotocol/skills"], json!({}));
+
+    for (method, uri) in [
+        ("resources/read", "frigg://policy/missing.json"),
+        ("resources/read", "skill://frigg-first-code-search/mcp.json"),
+        ("skills/get", "skill://missing/SKILL.md"),
+    ] {
+        let error = server
+            .send(method, json!({ "uri": uri }))
+            .await
+            .expect_err("does not exist");
+        assert_eq!(error["code"], -32602, "{uri}: {error}");
+    }
 }
 
 #[tokio::test]

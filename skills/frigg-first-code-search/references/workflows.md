@@ -56,10 +56,11 @@ Do not use shell `rg` as a "throwaway check" on indexed source while Frigg is at
 
 ## Multi-Repository Investigation
 
-1. `workspace(path=...)` when session default may not match the task repo
-2. Re-anchor with explicit `repository_id` once the target repo is clear
-3. Search and navigate with the adopted default or explicit id; wrong-repo zeros → workspace recovery, not shell grep
+1. `workspace(path=...)` once for each repository of the task; keep its `repository_id` and `close_key`
+2. Pass the `repository_id` on every search and navigation call
+3. Wrong-repo zeros, or an error that lists open repositories → use the right id, not shell grep
 4. Use `read_file` or navigation on the resolved repo-specific paths
+5. `workspace(close_key=...)` for each repository when the task is done
 
 ## Structural Query Recovery
 

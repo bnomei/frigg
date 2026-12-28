@@ -2,32 +2,49 @@
 
 ## Setup And Scope
 
-- `workspace` shows the current session default and the globally known repository catalog. Each row includes:
+- `workspace` describes the repository it uses in `repository`, with:
   - `repository_id`
   - `display_name`
   - `root_path`
-  - session adoption state
+  - adoption state
   - watcher state
   - optional storage state
-- `workspace.repositories` is global known runtime state. Each row includes session adoption state.
-- Omitted `repository_id` on repo-aware tools resolves to the session default first, then the remaining adopted repositories.
-- If no repository is adopted, repo-aware tools may auto-adopt a sensible default such as the only known startup repository or the server's current repository.
+- It also lists the other repositories you can name. The table shows where.
+
+What an omitted `repository_id` means depends on whether your client has a session:
+
+| | With a session | Without a session |
+| --- | --- | --- |
+| Which clients | Stdio, and HTTP with MCP `2025-11-25` or older | HTTP with MCP `2026-07-28` |
+| Omitted `repository_id` | Session default, then the other adopted repositories. With none adopted, a sensible one such as the only startup repository | The only open repository. An error with the list of open ones when there are several |
+| Absolute `path` | Resolved in the session's repositories | Names the open repository that contains it |
+| Known repositories | `repositories`, each with the fields above | `open_repositories`: the id and root of up to ten open ones, and `open_repository_total`. For one that is missing, call `workspace` with its path |
+| Who sees an opened repository | This session | Every client without a session |
+| `handle_expires` | `session` | `source_change` |
+
+The host chooses the MCP version. `handle_expires` in any search answer shows which column applies.
+Passing `repository_id` works in both.
 
 ## Workspace Tool
 
-Use `workspace` when the session is detached, when the default repo is wrong, or when you want later calls without `repository_id` to stay local to one repo.
+Use `workspace` when no repository or the wrong one is used, or when an answer says that a repository is not open.
 
 Important `workspace` inputs:
-- `path` or `repository_id`
-- `set_default`
+- `path`: opens the repository that contains it. Open each repository once
+- `repository_id`: shows an open repository
+- `close_key`: closes the repository that the key belongs to
+- `set_default`: in a session, makes the repository the default of later calls
 - `resolve_mode`
   - `git_root`: prefer the enclosing Git root
   - `direct`: use the direct directory
 
 Important `workspace` outputs:
 - `repository`
-- `session_default`
-- `repositories`
+- `close_key`: present when this call opened a repository that can be closed. Repositories that the
+  server was started with stay open and have none
+- `closing`: what a `close_key` did. `open_for_other_clients` is success: another client still uses it
+- `session_default`: the repository this call uses
+- `repositories`, or without a session `open_repositories` and `open_repository_total`
 - `runtime` — includes `tool_surface_profile` (`core`|`extended`), **`tools_exposed`**, and **`watch_status`** (`reason`, `lease_count`, optional `repository_id` / `detail`, dual-class **`refresh_queue_depth`**, **`pending_dirty_path_count`**, **`oldest_pending_age_ms`**)
 - `freshness` — **primary agent decision**: independent `snapshot`, `continuous`, `post_edit`,
   dirty scope, changed paths, and per-tool/path capabilities
@@ -58,6 +75,7 @@ Compare three distinct surfaces before attributing missing tools to the model or
 1. The host's callable tool definitions for this session.
 2. The **installed** skill's `mcp.json` `includeTools` (not just the latest repository copy).
    Amp inline `mcpServers` takes precedence over a sibling `mcp.json`; inspect it if present.
+   A skill that the host loaded from the Frigg server itself has no `mcp.json` and filters nothing.
 3. The connected server's `workspace.runtime.tools_exposed` or MCP `tools/list`.
 
 A nine-tool install containing text/read/outline tools but no symbol, batch, or navigation tools
@@ -79,7 +97,7 @@ safeguard and restore its connection settings after updating the skill and befor
 After an approved config refresh, reload skills and reconnect/reload MCP in the host, then compare
 the callable tools again. If the filter allows a tool but the server omits it, check the running
 binary/version and endpoint. If both allow it but the host omits it, investigate host registration.
-`Session not found` prevents server comparison: reconnect the expired session through the host;
+`Session not found` (MCP `2025-11-25` or older) prevents server comparison: reconnect the expired session through the host;
 it does not prove that the server has fewer tools. Do not restart shared services as a diagnostic.
 
 **`post_edit=run_cli_index` is not an MCP tool.** Public Frigg MCP has no reindex/write tool. It
@@ -87,7 +105,23 @@ means the snapshot is missing, uninitialized, or erroneous: run CLI `frigg index
 lifecycle / attach-side ensure). Do not invent `workspace_reindex` or shell-grep the repo as a
 trust patch.
 
-Repo-aware tools auto-adopt when they can resolve a sensible default or a supplied `repository_id`. Use CLI `frigg init` and `frigg index` for explicit maintenance refreshes.
+### Closing repositories
+
+A repository stays open until every client that opened it has closed it:
+
+1. `workspace(path=<repo root>)` → keep `repository.repository_id` and `close_key`
+2. Work with that `repository_id`
+3. `workspace(close_key=...)` when the task is done
+
+A key works once; using it again changes nothing. In a session, closing affects only that session,
+and the end of the session closes everything it opened. Without a session, each
+`workspace(path=...)` call is one more opening with its own key, and nothing else closes the
+repository. A forgotten one makes calls of other clients fail when they name no repository.
+
+A repository that no call has used for 15 minutes stays open but loses its watcher and caches. The
+next call restores both and takes longer; you need to do nothing.
+
+Use CLI `frigg init` and `frigg index` for explicit maintenance refreshes.
 
 ## Precise Generation
 
@@ -122,15 +156,15 @@ For explicit semantic troubleshooting only, inspect `workspace.runtime`.
 
 - `workspace` is a **gate, not a preamble**: call it when adoption is uncertain, paths look wrong, zeros are surprising, multi-repo default may be wrong, or post-edit freshness matters. Skip it when the first search already hits expected paths and the index is ready.
 - If a tool says it cannot resolve a repository, call `workspace` with `path=<repo root or any file inside it>`.
-- Use `workspace` to see the session default and runtime tasks when debugging wrong-repo or freshness issues.
+- Use `workspace` to see the default repository and runtime tasks when debugging wrong-repo or freshness issues.
 - After edits: inspect authoritative `freshness`. Use `wait_for_refresh` only for leased
   debouncing/refreshing work; otherwise use **path-scoped** live reads for touched files only —
   never treat live-disk as a license for repo-wide shell grep.
-- A v2 `completeness.continuation` is bound to the issuing tool, normalized request, session,
-  repository scope, and repository snapshot. Replay it only as `continuation` on the same request;
+- A v2 `completeness.continuation` is bound to the issuing tool, normalized request, repository
+  scope, repository snapshot, and the session if there is one. Replay it only as `continuation` on the same request;
   never combine it with legacy `resume_from`. If freshness changes, expect structured
   `STALE_CONTINUATION` recovery and rerun the original request rather than mixing pages.
-- Do not reuse a pre-edit `result_handle` / `read_match` pair for touched paths after a freshness transition; re-run the originating search/navigation tool for a new pair. `read_match` also fail-closes with `STALE_PROOF_ANCHOR` (and no bytes) if its revision-bound source changed, was deleted, or cannot be verified. Watch may drop only dirty-path anchors; reindex and unknown dirty sets wipe the repo's handles.
+- Do not reuse a pre-edit `result_handle` / `read_match` pair for touched paths after a freshness transition; re-run the originating search/navigation tool for a new pair. `read_match` also fail-closes with `STALE_PROOF_ANCHOR` (and no bytes) if its revision-bound source changed, was deleted, or cannot be verified. Watch may drop only dirty-path anchors; reindex and unknown dirty sets wipe the repo's session handles.
 - `read_file` is the explicit current-live-content path. It is appropriate when historical proof is not needed, but it does not refresh a stale proof pair.
 - Branch on `freshness.post_edit`: `use_snapshot` → Frigg; `use_live_disk_for_touched_files` →
   touched paths only; `wait_for_refresh` → brief wait then recheck; `run_cli_index` → CLI
@@ -138,7 +172,7 @@ For explicit semantic troubleshooting only, inspect `workspace.runtime`.
 - Health vocab: prefer `recommended_action` + recovery zeros; use `lexical_ready`/`semantic_ready` only as secondary substrate signals (never full generator scorecards mid-task).
 - Progressive disclosure: skill scenarios are agent SSOT; `frigg://policy/*` resources are machine/host secondary surfaces — keep aligned but not a second full skill.
 - **Transport dual mode (hosts choose):**
-  - **HTTP** (`frigg serve`, adopt-managed `type: http` → `http://127.0.0.1:37444/mcp`): full freshness contract — watch leases, shared caches, multi-client attach.
+  - **HTTP** (`frigg serve`, adopt-managed `type: http` → `http://127.0.0.1:37444/mcp`): full freshness contract — watch leases, shared caches, several clients on one repository.
   - **Stdio** (client spawns `frigg`): valid single-client/ephemeral contract; transport default is **`WatchMode::Off`** (often `watch_status.reason=mode_off`). Explicit Auto/On can enable watch on stdio. Not broken product — do not claim HTTP-style post-edit freshness or blame ranking for stdio-without-watch staleness. Use `runtime.profile` + `watch_status` together.
   - Prefer HTTP as soon as a second client or subagent shares the repo. Managed adopt **writes** HTTP MCP server entries (`type: http`); hand-written stdio `command` entries stay diverged unless `--force`.
 - Harness-specific MCP registration/schema flukes and tool-order preferences are outside Frigg's product contract (**FUT-003**); trust `runtime.tools_exposed` / live `tools/list` over stale host schema caches.

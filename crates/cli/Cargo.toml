@@ -48,7 +48,7 @@ rayon.workspace = true
 regex.workspace = true
 regex-syntax.workspace = true
 reqwest.workspace = true
-ring = { workspace = true, optional = true }
+ring.workspace = true
 rmcp.workspace = true
 rusqlite.workspace = true
 rustls.workspace = true
@@ -66,7 +66,7 @@ zip.workspace = true
 
 [features]
 default = ["local-embeddings"]
-local-embeddings = ["dep:frigg-embed", "dep:icu_normalizer", "dep:ring"]
+local-embeddings = ["dep:frigg-embed", "dep:icu_normalizer"]
 futura-bench = []
 playbook = []
 

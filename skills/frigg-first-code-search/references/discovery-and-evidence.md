@@ -53,8 +53,8 @@ new calls omit it and legacy normalization is visible as `compatibility_note`.
 ## Target-first navigation
 
 When a search row has `target_ref`, copy that opaque value unchanged into a navigation tool's
-`target` field. Do not rebuild a target from a name or coordinates. Result-match targets are
-session/source scoped:
+`target` field. Do not rebuild a target from a name or coordinates. Result-match targets belong to
+their source revision and to the session, or without one to the running server:
 
 ```json
 {
@@ -248,8 +248,8 @@ Default behavior:
 - 10 lines of context after the hit
 - text-first output by default: selected source bytes only, with no `structuredContent`
 - use `presentation_mode=json` for repository, path, line window, byte, metadata, or machine-readable `content` fields
-- every `result_handle` + `match_id` pair is session-local and bound to the source revision
-  observed when it was issued
+- every `result_handle` + `match_id` pair is bound to the source revision observed when it was
+  issued
 - typed `resource_not_found` with `STALE_HANDLE` if the pair has expired or been invalidated
 - typed `resource_not_found` with `MIXED_HANDLE` if a `match_id` is paired with a different
   result handle
@@ -257,10 +257,16 @@ Default behavior:
   or cannot be verified; this returns no source bytes rather than current content
 
 Handle lifetime:
-- Session-scoped bookmarks (`handle_expires="session"`), not durable citation ids
+- Bookmarks, not durable citation ids
+- `handle_expires="session"`: the pair ends with the session, after 5 minutes, or after 64 newer results
+- `handle_expires="source_change"` (client without a session): the pair works in every later request until its file changes, the repository closes, or the server restarts
+
+The remaining rules are for session handles:
 - Dropped on explicit reindex / detach / whole-repo cache wipe for that repository
 - Watch refresh with known dirty paths: anchors on those paths only are dropped; clean-path anchors may remain
 - Known-empty success (noop refresh) does not wipe handles; unknown dirty set (notify drop, failed refresh) → whole-repo wipe
+
+For every client:
 - After post-edit, `use_live_disk_for_touched_files`, or `wait_for_refresh`→ready for paths you care about: **re-run search** before trusting an old `result_handle`. Only leased `debouncing` / `refreshing` work can use `wait_for_refresh`; `mode_off`, `no_lease`, and degraded watch states require a touched-path live read instead.
 
 Recovery:
@@ -305,8 +311,8 @@ Bounded discovery responses carry `completeness` as the authoritative collection
 `truncation_reasons`; `incomplete_reasons` describe coverage Frigg cannot prove.
 
 When `completeness.continuation` is present, replay the same request with that opaque value in
-`continuation`. The v2 token binds the tool, normalized request, session, repository scope, and
-snapshot; changed input or source state is rejected as scope mismatch or stale. Do not also send
+`continuation`. The v2 token binds the tool, normalized request, repository scope, snapshot, and
+the session if there is one; changed input or source state is rejected as scope mismatch or stale. Do not also send
 legacy `resume_from`. Legacy cursors remain accepted only for the compatibility window, while
 new output uses v2 continuation.
 

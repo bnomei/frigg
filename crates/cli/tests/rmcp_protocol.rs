@@ -2,7 +2,7 @@
 
 //! Integration smoke tests for RMCP's service/protocol layer around Frigg's server handler.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use frigg::mcp::{
     FriggMcpServer,
@@ -17,7 +17,8 @@ use rmcp::{
     ClientHandler, ClientLifecycleMode, ClientServiceExt, ServiceError, ServiceExt,
     model::{
         CallToolRequestParams, ClientConfig, ContentBlock, ErrorCode, ErrorData,
-        GetPromptRequestParams, ProtocolVersion, ReadResourceRequestParams, ResourceContents, Tool,
+        GetPromptRequestParams, GetSkillRequestParams, ProtocolVersion, ReadResourceRequestParams,
+        ResourceContents, SkillResource, SkillResources, Tool,
     },
 };
 use serde_json::{Value, json};
@@ -839,6 +840,100 @@ async fn rmcp_resource_not_found_keeps_its_error_code_for_every_client() {
             Some("resource_not_found"),
             "{requested}"
         );
+    }
+}
+
+/// Files of the skill in the repository that agents read, without those for plugins and hosts.
+fn skill_files_in_repository() -> BTreeMap<String, Vec<u8>> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../skills/frigg-first-code-search");
+    std::fs::read_dir(root.join("references"))
+        .expect("skill has references")
+        .map(|entry| entry.expect("read references").path())
+        .chain([root.join("SKILL.md")])
+        .map(|path| {
+            let name = path.strip_prefix(&root).expect("file of the skill");
+            let name = name.to_str().expect("name is text").replace('\\', "/");
+            (name, std::fs::read(path).expect("read skill file"))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn rmcp_clients_get_the_skill_of_the_repository() {
+    const SKILL_ROOT: &str = "skill://frigg-first-code-search/";
+    let expected = skill_files_in_repository();
+    for mode in [
+        ClientLifecycleMode::Initialize,
+        ClientLifecycleMode::Discover {
+            preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+        },
+    ] {
+        let config = FriggConfig::from_optional_workspace_roots(Vec::new()).expect("valid config");
+        let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
+        let server_handle = tokio::spawn(FriggMcpServer::new(config).serve(server_transport));
+        let client = ClientConfig::default()
+            .serve_with_lifecycle(client_transport, mode)
+            .await
+            .expect("client should connect");
+
+        let skills = client.list_all_skills().await.expect("skills should list");
+        let [skill] = skills.as_slice() else {
+            panic!("expected one skill, got {skills:?}");
+        };
+        let uri = format!("{SKILL_ROOT}SKILL.md");
+        assert_eq!(skill.uri, uri);
+        let found = client.get_skill(GetSkillRequestParams::new(uri)).await;
+        assert_eq!(found.expect("skill should be found").skill, *skill);
+
+        let SkillResources::Files(manifest) = &skill.resources else {
+            panic!("the files of the skill never change while Frigg runs");
+        };
+        let mut served = BTreeMap::new();
+        for file in manifest {
+            let read = client
+                .read_resource(ReadResourceRequestParams::new(&file.uri))
+                .await
+                .expect("skill file should be read");
+            let ResourceContents::TextResourceContents { text, .. } = &read.contents[0] else {
+                panic!("{} should be text", file.uri);
+            };
+            let digest = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
+            let digest = digest.as_ref().iter().map(|byte| format!("{byte:02x}"));
+            let digest = format!("sha256:{}", digest.collect::<String>());
+            assert_eq!(
+                *file,
+                SkillResource::new(&file.uri, digest, text.len() as u64)
+            );
+            let name = file
+                .uri
+                .strip_prefix(SKILL_ROOT)
+                .expect("file of the skill");
+            served.insert(name.to_owned(), text.clone().into_bytes());
+        }
+        assert!(
+            served == expected,
+            "crates/cli/assets/skill differs from skills/frigg-first-code-search. Copy SKILL.md \
+             and references/ there, and list a new file in crates/cli/src/mcp/skill.rs"
+        );
+
+        let skill_md = String::from_utf8(served["SKILL.md"].clone()).expect("skill is text");
+        let frontmatter = skill_md
+            .split("---\n")
+            .nth(1)
+            .expect("skill has frontmatter");
+        let fields = serde_json::to_value(&skill.frontmatter).expect("frontmatter is JSON");
+        let fields = fields.as_object().expect("frontmatter has fields");
+        assert_eq!(frontmatter.lines().count(), fields.len());
+        for (key, value) in fields {
+            assert!(frontmatter.contains(&format!("{key}: {value}\n")), "{key}");
+        }
+
+        client.cancel().await.expect("client should cancel");
+        server_handle
+            .await
+            .expect("server task should join")
+            .expect("server should start");
     }
 }
 
