@@ -637,7 +637,7 @@ fn edit_keeping_size_and_time(file: &Path, text: &str) {
 }
 
 #[test]
-fn files_that_changed_without_a_watcher_are_read_after_an_index_run() {
+fn files_whose_changes_nobody_reported_are_read_after_an_index_run() {
     let root = temp_workspace_root("index-run-after-unreported-edit");
     fs::create_dir_all(&root).expect("workspace root should be creatable");
     let file = root.join("a.rs");
@@ -651,24 +651,32 @@ fn files_that_changed_without_a_watcher_are_read_after_an_index_run() {
             .expect("the stored files should be readable")
     };
 
+    let watcher_was_off = |root: &Path| {
+        cache().set_watched(root, false);
+        cache().set_watched(root, true);
+    };
+    let events_were_dropped = |root: &Path| cache().mark_changes_lost(root);
     cache().set_watched(&root, true);
-    let first = index_changed_files(&root, &db_path, &[]);
-    cache().end_index_run(&root, &first, false);
-    assert!(question().is_some());
+    let check = |lose_changes: &dyn Fn(&Path), text: &str| {
+        let before = index_changed_files(&root, &db_path, std::slice::from_ref(&file));
+        cache().end_index_run(&root, &before, false);
+        assert!(question().is_some());
 
-    cache().set_watched(&root, false);
-    edit_keeping_size_and_time(&file, "fn two() {}\n");
-    cache().set_watched(&root, true);
-    let second = index_changed_files(&root, &db_path, &[]);
-    assert_eq!(
-        first.snapshot_id, second.snapshot_id,
-        "the run cannot see it either"
-    );
-    cache().end_index_run(&root, &second, false);
-    assert!(
-        question().is_none(),
-        "so the next question must read the file"
-    );
+        edit_keeping_size_and_time(&file, text);
+        lose_changes(&root);
+        let after = index_changed_files(&root, &db_path, &[]);
+        assert_eq!(
+            before.snapshot_id, after.snapshot_id,
+            "the run cannot see it either"
+        );
+        cache().end_index_run(&root, &after, false);
+        assert!(
+            question().is_none(),
+            "so the next question must read the file"
+        );
+    };
+    check(&watcher_was_off, "fn two() {}\n");
+    check(&events_were_dropped, "fn six() {}\n");
 
     fs::remove_dir_all(&root).expect("workspace root should be removable");
 }

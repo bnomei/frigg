@@ -547,6 +547,14 @@ impl ValidatedManifestCandidateCache {
         self.set_state(root, ValidatedManifestCandidateCacheState::Dirty);
     }
 
+    /// Some changes were not reported. A file that the next index run takes for unchanged can be
+    /// among them.
+    pub(crate) fn mark_changes_lost(&mut self, root: &Path) {
+        self.mark_dirty_root(root);
+        let entry = self.entries.entry(Self::cache_key(root)).or_default();
+        entry.changes_reported = false;
+    }
+
     fn set_state(&mut self, root: &Path, state: ValidatedManifestCandidateCacheState) {
         self.entries.entry(Self::cache_key(root)).or_default().state = state;
     }

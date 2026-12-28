@@ -1217,7 +1217,7 @@ fn handle_notify_dropped(
         validated_manifest_candidate_cache
             .write()
             .expect("validated manifest candidate cache poisoned")
-            .mark_dirty_root(&repository.root);
+            .mark_changes_lost(&repository.root);
         if let Some(callback) = repository_cache_invalidation_callback {
             callback(
                 &repository.repository_id,
