@@ -4,6 +4,7 @@
 //! multiple candidates compete.
 
 use super::*;
+use crate::indexer::StoredSourceFacts;
 use crate::languages::{
     BloodNameMatch, blood_namespace_at, blood_path_at, blood_path_prefix, blood_receiver_type,
     blood_symbols_named,
@@ -11,6 +12,7 @@ use crate::languages::{
 use crate::mcp::server::presentation::SessionResultHandleLookup;
 use crate::mcp::server_cache::ResultHandleMatchAnchor;
 use crate::mcp::types::TargetRef;
+use crate::storage::StorageSession;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Component;
@@ -312,21 +314,73 @@ impl FriggMcpServer {
         }
     }
 
-    /// Whether a target of this session names one symbol. [`Self::resolve_target_ref`] also reads
-    /// the file, to check that it is still the one the result came from.
+    /// Whether [`Self::resolve_target_ref`] will find the symbol of a result that this session just
+    /// got. `corpora` are the ones the request already has, and `databases` the ones it opened for
+    /// repositories without a corpus.
     pub(super) fn target_names_symbol(
         &self,
         corpora: &[Arc<RepositorySymbolCorpus>],
+        databases: &mut BTreeMap<String, Option<StorageSession>>,
         target: &TargetRef,
     ) -> bool {
+        let TargetRef::ResultMatch {
+            result_handle,
+            match_id,
+            ..
+        } = target
+        else {
+            return false;
+        };
         let SessionResultHandleLookup::Found(anchor) = self.session_result_target_lookup(target)
         else {
-            return matches!(target, TargetRef::StableSymbol { .. });
+            return false;
         };
-        corpora
+        match corpora
             .iter()
             .find(|corpus| corpus.repository_id == anchor.repository_id)
-            .is_some_and(|corpus| Self::anchor_symbol_index(corpus, &anchor).is_some())
+        {
+            Some(corpus) => {
+                Self::anchor_symbol_index(corpus, &anchor).is_some()
+                    && self
+                        .verify_result_target_anchor_freshness(result_handle, match_id, &anchor)
+                        .is_ok()
+            }
+            None => self.anchor_file_has_symbol(databases, &anchor),
+        }
+    }
+
+    /// Like [`Self::anchor_symbol_index`], with the symbols that a corpus would have for the file.
+    fn anchor_file_has_symbol(
+        &self,
+        databases: &mut BTreeMap<String, Option<StorageSession>>,
+        anchor: &ResultHandleMatchAnchor,
+    ) -> bool {
+        self.attached_workspaces_for_repository(Some(&anchor.repository_id))
+            .is_ok_and(|workspaces| {
+                workspaces.iter().any(|workspace| {
+                    let path = workspace.root.join(&anchor.path);
+                    let database = databases
+                        .entry(workspace.repository_id.clone())
+                        .or_insert_with(|| StoredSourceFacts::open(&workspace.root));
+                    let symbols = Self::current_file_symbols(
+                        database.as_ref(),
+                        &workspace.root,
+                        &workspace.runtime_repository_id,
+                        &path,
+                        &anchor.revision.blake3,
+                    );
+                    let named = match (&anchor.stable_symbol_id, anchor.column) {
+                        (Some(id), _) => symbols.iter().any(|symbol| symbol.stable_id == *id),
+                        (None, Some(column)) => {
+                            let symbols = symbols.iter().enumerate();
+                            Self::unique_symbol_at(symbols, anchor.line, column).is_some()
+                        }
+                        (None, None) => false,
+                    };
+                    // Search also finds some configuration files that Git ignores.
+                    named && ManifestBuilder::default().lists_file(&workspace.root, &path)
+                })
+            })
     }
 
     fn anchor_symbol_index(
@@ -350,48 +404,43 @@ impl FriggMcpServer {
         line: usize,
         column: Option<usize>,
     ) -> Option<usize> {
-        let column = column?;
         let key = Self::normalize_relative_input_path(path);
         let indexes = corpus.symbols_by_relative_path.get(&key)?;
-        let exact = indexes
-            .iter()
-            .copied()
-            .filter(|i| {
-                let symbol = &corpus.symbols[*i];
-                symbol.span.start_line == line && symbol.span.start_column == column
-            })
-            .collect::<Vec<_>>();
-        if exact.len() == 1 {
-            return exact.first().copied();
+        let symbols = indexes.iter().map(|i| (*i, &corpus.symbols[*i]));
+        Self::unique_symbol_at(symbols, line, column?)
+    }
+
+    /// Of the symbols of one file, the only one that starts at this position. If none does, the
+    /// only smallest one that contains it.
+    fn unique_symbol_at<'a>(
+        symbols: impl Iterator<Item = (usize, &'a SymbolDefinition)> + Clone,
+        line: usize,
+        column: usize,
+    ) -> Option<usize> {
+        let mut exact = symbols.clone().filter(|(_, symbol)| {
+            symbol.span.start_line == line && symbol.span.start_column == column
+        });
+        if let Some((index, _)) = exact.next() {
+            return exact.next().is_none().then_some(index);
         }
-        if !exact.is_empty() {
-            return None;
-        }
-        let mut containing: Vec<usize> = indexes
-            .iter()
-            .copied()
-            .filter(|i| {
-                let s = &corpus.symbols[*i];
+        let mut containing = symbols
+            .filter(|(_, s)| {
                 let start_ok = (s.span.start_line < line)
                     || (s.span.start_line == line && s.span.start_column <= column);
                 let end_ok = s.span.end_line > line
                     || (s.span.end_line == line && column < s.span.end_column);
                 start_ok && end_ok
             })
-            .collect();
-        containing.sort_by_key(|i| {
-            let s = &corpus.symbols[*i];
-            s.span.end_byte.saturating_sub(s.span.start_byte)
-        });
-        let first = *containing.first()?;
-        let first_span = &corpus.symbols[first].span;
-        let first_size = first_span.end_byte.saturating_sub(first_span.start_byte);
-        let tied = containing.get(1).is_some_and(|second| {
-            let span = &corpus.symbols[*second].span;
-            span.end_byte.saturating_sub(span.start_byte) == first_size
-        });
+            .map(|(index, s)| (s.span.end_byte.saturating_sub(s.span.start_byte), index))
+            .collect::<Vec<_>>();
+        containing.sort_unstable();
+        let (first_size, first) = *containing.first()?;
+        let tied = containing
+            .get(1)
+            .is_some_and(|(size, _)| *size == first_size);
         (!tied).then_some(first)
     }
+
     fn php_helper_prefixes() -> &'static [(&'static str, NavigationPhpHelperKind)] {
         &[
             ("__(", NavigationPhpHelperKind::Translation),
@@ -1826,6 +1875,13 @@ mod tests {
             FriggMcpServer::unique_coordinate_symbol_index(&tied, "src/lib.rs", 5, Some(8),),
             None,
             "equal-smallest enclosing candidates must not select the first row"
+        );
+
+        let same_start = coordinate_corpus(&[(5, 2, 5, 12), (5, 2, 5, 14)]);
+        assert_eq!(
+            FriggMcpServer::unique_coordinate_symbol_index(&same_start, "src/lib.rs", 5, Some(2),),
+            None,
+            "two symbols with the same start must not select the smaller one"
         );
     }
 

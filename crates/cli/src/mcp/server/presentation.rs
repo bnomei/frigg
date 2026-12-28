@@ -120,41 +120,18 @@ impl FriggMcpServer {
         ]
     }
 
-    /// First target that resolves to exactly one symbol. A corpus lookup reloads manifest metadata
-    /// and may rebuild the corpus, so each repository is fetched at most once for the whole result
-    /// page, and not at all when the caller already holds its corpus.
+    /// First target that resolves to exactly one symbol. Without a held corpus, only the files of
+    /// the targets are looked at: the corpus of a repository is too expensive for a suggestion.
     pub(super) fn first_resolvable_target<'a>(
         &self,
         targets: impl IntoIterator<Item = &'a crate::mcp::types::TargetRef>,
         held_corpora: &[Arc<RepositorySymbolCorpus>],
     ) -> Option<&'a crate::mcp::types::TargetRef> {
-        let mut corpora_by_repository = held_corpora
-            .iter()
-            .map(|corpus| {
-                let repository_id = Some(corpus.repository_id.clone());
-                (repository_id, Some(vec![Arc::clone(corpus)]))
-            })
-            .collect::<BTreeMap<_, _>>();
-        let mut targets = targets
+        let mut databases = BTreeMap::new();
+        targets
             .into_iter()
-            .take_while(|_| !crate::mcp::search_work_should_stop());
-        targets.find(|target| {
-            let Ok(repository_id) = self.navigation_target_repository_hint(Some(target), None)
-            else {
-                return false;
-            };
-            corpora_by_repository
-                .entry(repository_id)
-                .or_insert_with_key(|repository_id| {
-                    self.collect_repository_symbol_corpora(repository_id.as_deref())
-                        .ok()
-                })
-                .as_ref()
-                .is_some_and(|corpora| {
-                    self.target_names_symbol(corpora, target)
-                        && self.resolve_target_ref(corpora, target).is_ok()
-                })
-        })
+            .take_while(|_| !crate::mcp::search_work_should_stop())
+            .find(|target| self.target_names_symbol(held_corpora, &mut databases, target))
     }
 
     fn append_target_follow_up_actions<'a>(
@@ -2714,6 +2691,123 @@ mod tests {
                 )),
             "unresolvable anchors must not advertise target navigation"
         );
+    }
+
+    #[test]
+    fn targets_name_the_same_symbols_with_and_without_a_corpus() {
+        let server = presentation_test_server();
+        let workspace = server.known_workspaces().remove(0);
+        let write = |path: &str, source: &str| {
+            let path = workspace.root.join(path);
+            fs::create_dir_all(path.parent().expect("fixture parent"))
+                .expect("fixture directory should be creatable");
+            fs::write(path, source).expect("fixture should be writable");
+        };
+        let python = "class Tool:\n    def run(self): return 1\n";
+        write(
+            "src/lib.rs",
+            "// Comment\npub struct Job;\nimpl Job { fn run(&self) {\n    let a = 1;\n} }\n",
+        );
+        write("src/Edited.php", "<?php\nclass Before {}\n");
+        write(
+            "src/pair.ts",
+            "export const first = 1, second = 2;\nlet x;\n",
+        );
+        write(
+            "views/page.blade.php",
+            "@section('body')\n<x-card />\n@endsection\n",
+        );
+        write(
+            "cart/line.blood",
+            "module cart.line\nstruct Line { amount: Int }\nfn total(line: Line) -> Int { line.amount }\n",
+        );
+        write("tool.py", python);
+        write(
+            ".gitignore",
+            "/setup.py\n/generated/*\n!/generated/kept.py\n",
+        );
+        write("setup.py", python);
+        write("generated/kept.py", python);
+        write("generated/ignored.py", python);
+        crate::indexer::index_repository_with_runtime_config(
+            &workspace.runtime_repository_id,
+            &workspace.root,
+            &crate::storage::ensure_provenance_db_parent_dir(&workspace.root)
+                .expect("storage path should resolve"),
+            IndexMode::Full,
+            &SemanticRuntimeConfig::default(),
+            &SemanticRuntimeCredentials::default(),
+        )
+        .expect("index should succeed");
+        // Same length, so only the content tells the stored symbols apart from the file.
+        write("src/Edited.php", "<?php\n\nclass After {}\n");
+        write("src/New.php", "<?php\nclass Added { function go() {} }\n");
+
+        let paths = [
+            "src/lib.rs",
+            "src/Edited.php",
+            "src/New.php",
+            "src/pair.ts",
+            "views/page.blade.php",
+            "cart/line.blood",
+            "tool.py",
+            "setup.py",
+            "generated/kept.py",
+            "generated/ignored.py",
+            ".gitignore",
+        ];
+        let mut matches = Vec::new();
+        for path in paths {
+            for (line, column) in (1..=5).flat_map(|line| (1..=40).map(move |at| (line, at))) {
+                let mut found = sample_text_match(&workspace.repository_id, path);
+                (found.line, found.column) = (line, column);
+                matches.push(found);
+            }
+        }
+        server
+            .assign_result_handle_for_text_matches("search_text", &mut matches)
+            .expect("readable rows should create a handle");
+        let named = |corpora: &[Arc<RepositorySymbolCorpus>]| {
+            let mut databases = BTreeMap::new();
+            matches
+                .iter()
+                .filter(|found| {
+                    let target = found.target_ref.as_ref().expect("bound target");
+                    server.target_names_symbol(corpora, &mut databases, target)
+                })
+                .map(|found| (found.path.as_str(), found.line, found.column))
+                .collect::<Vec<_>>()
+        };
+
+        let from_files = named(&[]);
+        assert!(
+            server
+                .take_cached_symbol_corpus(&workspace.repository_id)
+                .is_none(),
+            "a suggestion must not build a corpus"
+        );
+        let corpora = server
+            .collect_repository_symbol_corpora(Some(&workspace.repository_id))
+            .expect("symbol corpus should build");
+        assert_eq!(from_files, named(&corpora));
+        let named_paths = from_files
+            .iter()
+            .map(|found| found.0)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            named_paths,
+            BTreeSet::from([
+                "cart/line.blood",
+                "generated/kept.py",
+                "src/Edited.php",
+                "src/New.php",
+                "src/lib.rs",
+                "src/pair.ts",
+                "tool.py",
+                "views/page.blade.php",
+            ])
+        );
+        let _ = fs::remove_dir_all(&workspace.root);
     }
 
     #[test]

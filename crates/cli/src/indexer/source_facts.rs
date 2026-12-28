@@ -22,7 +22,7 @@ use crate::languages::{
     PhpTargetEvidenceKind, PhpTypeEvidence, PhpTypeEvidenceKind, SymbolLanguage,
     extract_php_source_evidence_from_tree,
 };
-use crate::storage::{SourceFactsRecord, Storage, resolve_provenance_db_path};
+use crate::storage::{SourceFactsRecord, Storage, StorageSession, resolve_provenance_db_path};
 
 /// Raise this when symbol or evidence extraction, a grammar, or the encoding changes what a file
 /// yields. The crate version is part of the key too, so a release never reads older facts.
@@ -409,18 +409,33 @@ pub(crate) struct StoredSourceFacts(HashMap<String, SourceFactsRecord>);
 impl StoredSourceFacts {
     /// Loads the stored facts of the files whose path satisfies `wanted`.
     pub(crate) fn load(root: &Path, repository_id: &str, wanted: impl Fn(&str) -> bool) -> Self {
-        let records = resolve_provenance_db_path(root)
-            .ok()
-            .filter(|db_path| db_path.exists())
-            .and_then(|db_path| Storage::new(db_path).open_session().ok())
+        Self::open(root)
             .and_then(|session| session.load_source_facts(repository_id, wanted).ok())
-            .unwrap_or_default();
-        Self(
-            records
-                .into_iter()
-                .map(|record| (record.path.clone(), record))
-                .collect(),
-        )
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    /// Loads the stored facts of one file from the database that [`Self::open`] returned.
+    pub(crate) fn load_file(
+        session: Option<&StorageSession>,
+        repository_id: &str,
+        relative_path: &str,
+    ) -> Self {
+        session
+            .and_then(|session| {
+                let record = session.load_file_source_facts(repository_id, relative_path);
+                record.ok().flatten()
+            })
+            .into_iter()
+            .collect()
+    }
+
+    pub(crate) fn open(root: &Path) -> Option<StorageSession> {
+        let db_path = resolve_provenance_db_path(root).ok()?;
+        db_path
+            .exists()
+            .then(|| Storage::new(db_path).open_session().ok())?
     }
 
     /// Facts of a file with this source, whose hash is `hash`. A stored result is used only when
@@ -439,6 +454,17 @@ impl StoredSourceFacts {
             .filter(|record| record.content_key == source_facts_key(&hash.to_hex()))
             .and_then(|record| SourceFacts::decode(&record.facts, language, path, identity_path))
             .or_else(|| SourceFacts::extract(language, path, identity_path, source).ok())
+    }
+}
+
+impl FromIterator<SourceFactsRecord> for StoredSourceFacts {
+    fn from_iter<T: IntoIterator<Item = SourceFactsRecord>>(records: T) -> Self {
+        let records = records.into_iter();
+        Self(
+            records
+                .map(|record| (record.path.clone(), record))
+                .collect(),
+        )
     }
 }
 

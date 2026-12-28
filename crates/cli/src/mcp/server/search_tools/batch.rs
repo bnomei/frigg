@@ -180,7 +180,7 @@ impl FriggMcpServer {
             recovery: RecoveryFields::default(),
         };
 
-        // Binding handles reads the matched files and may build a symbol corpus.
+        // Binding handles reads the matched files, and the suggestion looks up their symbols.
         let server = self.clone();
         Self::run_blocking_task("search_batch", move || {
             response.result_handle = server

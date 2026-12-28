@@ -64,6 +64,20 @@ impl ManifestBuilder {
         })
     }
 
+    /// Whether a manifest of `root` has this file, by walking only the directories above it.
+    pub(crate) fn lists_file(&self, root: &Path, path: &Path) -> bool {
+        let file = path.to_path_buf();
+        frigg_walk_builder(root, self.follow_symlinks)
+            .filter_entry(move |entry| file.starts_with(entry.path()))
+            .build()
+            .flatten()
+            .any(|entry| {
+                entry.path() == path
+                    && entry.file_type().is_some_and(|kind| kind.is_file())
+                    && !hard_excluded_runtime_path(root, path)
+            })
+    }
+
     /// Collects size and mtime metadata without content hashing, plus walk diagnostics.
     pub fn build_metadata_with_diagnostics(
         &self,

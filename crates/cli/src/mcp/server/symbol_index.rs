@@ -17,6 +17,7 @@ use crate::manifest_validation::{
     ValidatedManifestSnapshot, latest_validated_manifest_snapshot, recheck_latest_manifest_snapshot,
 };
 use crate::mcp::server_state::CorpusSourceFile;
+use crate::storage::StorageSession;
 
 /// Manifest state that identifies one symbol corpus and lists the files it covers.
 struct SymbolCorpusManifest {
@@ -522,6 +523,32 @@ impl FriggMcpServer {
             .symbol_corpus_clock
             .fetch_add(1, Ordering::Relaxed)
             + 1
+    }
+
+    /// The symbols that a corpus has for one file with this content. `stored` is the database of
+    /// the repository, if it has one.
+    pub(super) fn current_file_symbols(
+        stored: Option<&StorageSession>,
+        root: &Path,
+        runtime_repository_id: &str,
+        path: &Path,
+        expected_hash: &blake3::Hash,
+    ) -> Vec<SymbolDefinition> {
+        if supported_language_for_path(path, LanguageCapability::SymbolCorpus).is_none() {
+            return Vec::new();
+        }
+        let relative_path = Self::relative_display_path(root, path);
+        read_source(path)
+            .filter(|(_, hash)| hash == expected_hash)
+            .and_then(|(source, hash)| {
+                StoredSourceFacts::load_file(stored, runtime_repository_id, &relative_path).current(
+                    path,
+                    &relative_path,
+                    &source,
+                    &hash,
+                )
+            })
+            .map_or_else(Vec::new, |facts| facts.symbols)
     }
 
     /// Returns the current symbol corpus, building it at most once for all waiting requests.

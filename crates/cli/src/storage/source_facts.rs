@@ -3,6 +3,8 @@
 //! A row belongs to a path and carries the key of the content and extractor that produced it, so
 //! readers compare that key with the current file and never depend on which snapshot wrote the row.
 
+use rusqlite::OptionalExtension;
+
 use super::*;
 
 impl StorageSession {
@@ -55,6 +57,32 @@ impl StorageSession {
                     .collect::<Result<_, _>>()
             })
             .map_err(failed)
+    }
+
+    /// Loads the stored facts, current or not, of one file.
+    pub(crate) fn load_file_source_facts(
+        &self,
+        repository_id: &str,
+        path: &str,
+    ) -> FriggResult<Option<SourceFactsRecord>> {
+        self.conn
+            .query_row(
+                "SELECT content_key, facts FROM source_facts WHERE repository_id = ?1 AND path = ?2",
+                (repository_id, path),
+                |row| {
+                    Ok(SourceFactsRecord {
+                        path: path.to_owned(),
+                        content_key: row.get(0)?,
+                        facts: row.get(1)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|err| {
+                FriggError::Internal(format!(
+                    "failed to load source facts of '{path}' in repository '{repository_id}': {err}"
+                ))
+            })
     }
 
     /// Removes the facts of `outdated_paths`, then stores `records`, in one transaction.

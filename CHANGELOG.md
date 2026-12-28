@@ -63,6 +63,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - Symbol search and navigation answer much sooner after an edit. In repositories of 5,000 to 14,000
   files the first call took 0.6 to 1.6 seconds, and so did the first one after the index run that
   follows. Now only the changed files are read again, and the index run costs nothing.
+- `search_text` no longer reads all symbols of a repository to suggest a next step. It looks up only
+  the files of its rows, so the first call answers sooner and a server that only searches text needs
+  a fraction of the memory.
 - `search_hybrid` in PHP repositories answers much faster while files differ from the last index
   run, and so do `find_implementations` and the first `find_references`. They parsed every PHP file
   again; now they read the stored parse results.
