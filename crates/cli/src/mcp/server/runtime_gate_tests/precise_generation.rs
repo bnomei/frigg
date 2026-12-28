@@ -2348,3 +2348,41 @@ printf '\172\002%02d' "$(($(wc -c < "$0.runs")))"
     let _ = fs::remove_dir_all(workspace_root);
     let _ = fs::remove_dir_all(bin_dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn precise_config_is_read_only_from_a_regular_file_of_limited_size() {
+    let workspace_root = temp_workspace_root("precise-config-file");
+    let config = workspace_root.join(".frigg/precise.json");
+    let target = workspace_root.join("target.json");
+    fs::create_dir_all(workspace_root.join(".frigg")).expect("failed to create state directory");
+    std::os::unix::fs::symlink(&target, &config).expect("failed to link the config");
+    let disables_rust = || {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let root = workspace_root.clone();
+        std::thread::spawn(move || {
+            let config = FriggMcpServer::load_workspace_precise_config(&root);
+            sender.send(FriggMcpServer::workspace_precise_generator_disabled(
+                &config, "rust",
+            ))
+        });
+        receiver
+            .recv_timeout(Duration::from_secs(20))
+            .expect("reading the config should end")
+    };
+
+    let mut text = r#"{"precise": {"disabled_generators": ["rust"]}}"#.to_owned();
+    fs::write(&target, &text).expect("failed to write config");
+    assert!(disables_rust(), "a link to a config file is followed");
+
+    text.push_str(&" ".repeat(1 << 20));
+    fs::write(&target, &text).expect("failed to write config");
+    assert!(!disables_rust(), "a file above the limit is not used");
+
+    fs::remove_file(&target).expect("failed to remove config");
+    let made = std::process::Command::new("mkfifo").arg(&target).status();
+    assert!(made.is_ok_and(|status| status.success()));
+    assert!(!disables_rust(), "a named pipe is not read");
+
+    let _ = fs::remove_dir_all(workspace_root);
+}

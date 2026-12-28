@@ -90,6 +90,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   classes. It nests at most 50 levels and lists deeper symbols on the last one.
 - `include_follow_up_structural` parses each file once, and no longer again for every row of the
   answer. `document_symbols` with it on a file with 298 symbols takes 0.07 seconds instead of 2.1.
+- Frigg ignores a `.frigg/precise.json` above 1 MiB, and a device or a named pipe in its place, and
+  logs a warning. A link to `/dev/zero` in a cloned repository used up the memory.
 - SCIP relations now count in `search_hybrid`, which changes the order of some answers. Frigg reads
   SCIP files of up to 8 MB in total for this, and one file may use all of it, where 2 MB was the
   limit for one file. Only the strongest SCIP relation of a file counts, so a file with many

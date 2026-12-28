@@ -3,7 +3,11 @@
 //! Reads workspace `.frigg/precise.json` and probes configured external SCIP generators before
 //! generation or ingest.
 
+use std::io::{self, Read};
+
 use super::*;
+
+const MAX_PRECISE_WORKSPACE_CONFIG_BYTES: u64 = 1 << 20;
 
 #[cfg(test)]
 static TEST_PRECISE_GENERATOR_BIN_OVERRIDE: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
@@ -13,21 +17,33 @@ impl FriggMcpServer {
         root: &Path,
     ) -> WorkspacePreciseConfig {
         let config_path = root.join(PRECISE_WORKSPACE_CONFIG_FILE);
-        let Ok(raw) = fs::read_to_string(&config_path) else {
-            return WorkspacePreciseConfig::default();
-        };
-
-        match serde_json::from_str::<WorkspacePreciseConfigFile>(&raw) {
+        match Self::read_workspace_precise_config(&config_path) {
             Ok(config) => config.precise,
             Err(error) => {
-                warn!(
-                    path = %config_path.display(),
-                    error = %error,
-                    "failed to parse workspace precise config; falling back to defaults"
-                );
+                if error.kind() != io::ErrorKind::NotFound {
+                    warn!(
+                        path = %config_path.display(),
+                        error = %error,
+                        "failed to read workspace precise config; falling back to defaults"
+                    );
+                }
                 WorkspacePreciseConfig::default()
             }
         }
+    }
+
+    /// A cloned repository can have a link to a device or a named pipe in place of the file, and
+    /// reading one of those may never end.
+    fn read_workspace_precise_config(path: &Path) -> io::Result<WorkspacePreciseConfigFile> {
+        if !fs::metadata(path)?.is_file() {
+            return Err(io::Error::other("it is not a regular file"));
+        }
+        let mut raw = Vec::new();
+        let mut file = fs::File::open(path)?.take(MAX_PRECISE_WORKSPACE_CONFIG_BYTES + 1);
+        if file.read_to_end(&mut raw)? as u64 > MAX_PRECISE_WORKSPACE_CONFIG_BYTES {
+            return Err(io::Error::other("it is larger than 1 MiB"));
+        }
+        Ok(serde_json::from_slice(&raw)?)
     }
 
     pub(in crate::mcp::server) fn workspace_precise_generator_disabled(
