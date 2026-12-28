@@ -154,11 +154,11 @@ struct EarlierIndex {
 }
 
 impl EarlierIndex {
-    fn document(&mut self, path: &str) -> io::Result<Vec<u8>> {
+    fn document(&mut self, path: &str) -> io::Result<(&Part, Vec<u8>)> {
         let found = self.documents.get(path);
         let (offset, part) = found.ok_or_else(|| io::Error::other("a document is missing"))?;
         self.index.seek(SeekFrom::Start(*offset))?;
-        part.read(&mut self.index)
+        Ok((part, part.read(&mut self.index)?))
     }
 }
 
@@ -529,12 +529,12 @@ impl<'a> OwnIndex<'a> {
             &|path| fs::read_to_string(self.root.join(path)).ok(),
             state.as_deref(),
             &mut |path, document| {
-                let document = match (document, &mut earlier) {
-                    (Some(document), _) => document,
+                let (part, document) = match (document, &mut earlier) {
+                    (Some(document), _) => (&Part::new(path, &document), document),
                     (None, Some(earlier)) => earlier.document(path)?,
                     (None, None) => return Err(io::Error::other("there is no earlier index")),
                 };
-                parts.push_str(&Part::new(path, &document).line());
+                parts.push_str(&part.line());
                 index.write_all(&document)
             },
         )?;
@@ -553,15 +553,21 @@ impl<'a> OwnIndex<'a> {
         }
         self.create_unfinished(STATE)?.write_all(&state)?;
 
-        // Without its sources an index counts as outdated, so stopping in between is safe.
-        match fs::remove_file(directory.join(SOURCES)) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            removed => removed?,
+        // Without its sources an index counts as outdated, so stopping in between is safe. To rename
+        // a file over another one takes longer, because ext4 then writes it to the disk at once.
+        let replaced = match summary.is_unchanged {
+            true => &[STATE][..],
+            false => &[STATE, INDEX],
+        };
+        for name in [SOURCES].iter().chain(replaced) {
+            match fs::remove_file(directory.join(name)) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                removed => removed?,
+            }
         }
-        if !summary.is_unchanged {
-            fs::rename(self.unfinished(INDEX), directory.join(INDEX))?;
+        for name in replaced {
+            fs::rename(self.unfinished(name), directory.join(name))?;
         }
-        fs::rename(self.unfinished(STATE), directory.join(STATE))?;
         let mut sources = format!("{}\n{parts}", self.stamp(&signature)?);
         let hash = blake3::hash(sources.as_bytes()).to_hex();
         sources.push_str(&format!("{hash}\n"));
