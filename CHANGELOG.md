@@ -47,6 +47,10 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   - A byte order mark is not part of the first line, so `^` matches there and columns do not count it.
   - Every pattern searches files that are not valid UTF-8. Some regexes skipped them and marked the
     answer as incomplete.
+  - `\A` and `\z` match at the start and end of every line, as they did in small repositories. In
+    large ones they matched only in some places.
+  - Patterns such as `[[:upper:]]{4,}$` find every match. They missed some at line ends.
+  - `\b` alone no longer uses up all memory. On BookStack it took 14 GB and ended the server.
 - `search_structural` compiles its query once per request and searches files in parallel. Questions
   about all PHP files of Symfony take about 3 seconds instead of 54 to 105. It now stops after 30
   seconds with the same retryable `timeout` error as the other search tools.
