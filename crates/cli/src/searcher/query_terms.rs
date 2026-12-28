@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use super::lexical_recall::normalize_hybrid_recall_token;
+use super::lexical_recall::{is_hybrid_recall_token, normalize_hybrid_recall_token};
 
 pub(super) fn hybrid_query_exact_terms(query_text: &str) -> Vec<String> {
     let mut seen = BTreeSet::new();
@@ -245,30 +245,27 @@ pub(super) fn hybrid_query_overlap_terms(query_text: &str) -> Vec<String> {
 pub(super) fn hybrid_overlap_count(candidate_terms: &[String], query_terms: &[String]) -> usize {
     candidate_terms
         .iter()
-        .filter(|candidate_term| {
-            query_terms
-                .iter()
-                .any(|query_term| hybrid_terms_overlap(candidate_term, query_term))
-        })
+        .filter(|candidate_term| hybrid_term_overlaps_any(candidate_term, query_terms))
         .count()
 }
 
-pub(super) fn hybrid_path_overlap_count(path: &str, query_text: &str) -> usize {
-    let query_terms = hybrid_query_overlap_terms(query_text);
-    hybrid_path_overlap_count_with_terms(path, &query_terms)
+pub(super) fn hybrid_term_overlaps_any(term: &str, query_terms: &[String]) -> bool {
+    query_terms
+        .iter()
+        .any(|query_term| hybrid_terms_overlap(term, query_term))
 }
 
-pub(super) fn hybrid_path_overlap_count_with_terms(path: &str, query_terms: &[String]) -> usize {
-    let path_tokens = hybrid_path_overlap_tokens(path);
-    if path_tokens.is_empty() {
-        return 0;
-    }
+/// The tokens that `hybrid_identifier_tokens` finds in a line that is already in lower case.
+pub(super) fn hybrid_lowercase_identifier_tokens(line: &str) -> impl Iterator<Item = &str> {
+    line.split(|ch: char| !ch.is_ascii_alphanumeric())
+        .filter(|token| matches!(*token, "cmd" | "pkg") || is_hybrid_recall_token(token))
+}
 
-    if query_terms.is_empty() {
-        return 0;
-    }
-
-    hybrid_overlap_count(&path_tokens, query_terms)
+pub(super) fn hybrid_path_overlap_count(path: &str, query_text: &str) -> usize {
+    hybrid_overlap_count(
+        &hybrid_path_overlap_tokens(path),
+        &hybrid_query_overlap_terms(query_text),
+    )
 }
 
 pub(super) fn hybrid_identifier_tokens(raw: &str) -> Vec<String> {
@@ -461,27 +458,62 @@ fn hybrid_terms_overlap(left: &str, right: &str) -> bool {
         return true;
     }
 
-    let normalize_plural = |term: &str| -> Option<String> {
-        let normalized = term.trim().to_ascii_lowercase();
-        if normalized.len() > 4 && normalized.ends_with("ies") {
-            return Some(format!("{}y", &normalized[..normalized.len() - 3]));
-        }
-        if normalized.len() > 3 && normalized.ends_with('s') && !normalized.ends_with("ss") {
-            return Some(normalized[..normalized.len() - 1].to_owned());
-        }
-        None
-    };
+    is_plural_of(left, right) || is_plural_of(right, left)
+}
 
-    normalize_plural(left).as_deref() == Some(right)
-        || normalize_plural(right).as_deref() == Some(left)
+/// Whether `term` without its plural ending, in lower case, is `singular`.
+fn is_plural_of(term: &str, singular: &str) -> bool {
+    let term = term.trim().as_bytes();
+    let singular = singular.as_bytes();
+    let is_lowercase_of = |lower: &[u8], raw: &[u8]| {
+        lower.len() == raw.len()
+            && lower
+                .iter()
+                .zip(raw)
+                .all(|(lower, raw)| *lower == raw.to_ascii_lowercase())
+    };
+    match term {
+        [stem @ .., b'i' | b'I', b'e' | b'E', b's' | b'S'] if term.len() > 4 => singular
+            .strip_suffix(b"y")
+            .is_some_and(|singular| is_lowercase_of(singular, stem)),
+        [.., b's' | b'S', b's' | b'S'] => false,
+        [stem @ .., b's' | b'S'] if term.len() > 3 => is_lowercase_of(singular, stem),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        hybrid_path_overlap_count, hybrid_query_mentions_cli_command, hybrid_query_overlap_terms,
-        hybrid_specific_witness_query_terms,
+        hybrid_identifier_tokens, hybrid_lowercase_identifier_tokens, hybrid_path_overlap_count,
+        hybrid_query_mentions_cli_command, hybrid_query_overlap_terms,
+        hybrid_specific_witness_query_terms, hybrid_terms_overlap,
     };
+
+    #[test]
+    fn hybrid_terms_overlap_across_plural_endings() {
+        for (plural, singular) in [("queries", "query"), ("configs", "config"), ("ties", "tie")] {
+            assert!(hybrid_terms_overlap(plural, singular), "{plural}");
+            assert!(hybrid_terms_overlap(singular, plural), "{singular}");
+        }
+        for (left, right) in [("class", "clas"), ("bus", "bu"), ("queries", "querie")] {
+            assert!(!hybrid_terms_overlap(left, right), "{left} {right}");
+        }
+    }
+
+    #[test]
+    fn lowercase_lines_have_the_same_tokens_as_mixed_case_text() {
+        for line in [
+            "fn build_http_client(cmd: &str) -> pkg::client2 {",
+            "// this class turns queries\u{e9}into rows, with 3 ids",
+            "--",
+        ] {
+            assert_eq!(
+                hybrid_lowercase_identifier_tokens(line).collect::<Vec<_>>(),
+                hybrid_identifier_tokens(line)
+            );
+        }
+    }
 
     #[test]
     fn hybrid_path_overlap_counts_cmd_as_command_abbreviation() {

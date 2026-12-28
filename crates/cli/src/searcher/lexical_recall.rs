@@ -75,6 +75,11 @@ pub(super) fn normalize_hybrid_recall_token(token: &str) -> Option<String> {
     Some(token)
 }
 
+/// Whether `normalize_hybrid_recall_token` keeps a token that is already trimmed and in lower case.
+pub(super) fn is_hybrid_recall_token(token: &str) -> bool {
+    token.len() >= HYBRID_LEXICAL_RECALL_MIN_TOKEN_LEN && !is_low_signal_hybrid_recall_token(token)
+}
+
 fn is_low_signal_hybrid_recall_token(token: &str) -> bool {
     matches!(
         token,

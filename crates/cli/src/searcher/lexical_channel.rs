@@ -22,6 +22,7 @@ use super::{
         hybrid_path_quality_multiplier_with_intent as policy_path_quality_multiplier_with_intent,
         hybrid_path_witness_recall_score_from_context,
     },
+    query_terms::{hybrid_lowercase_identifier_tokens, hybrid_term_overlaps_any},
     sort_matches_deterministically, sort_search_diagnostics_deterministically,
 };
 
@@ -246,11 +247,20 @@ fn score_path_witness_anchor_line(
     line: &str,
     path_terms: &[String],
     query_context: &HybridPathWitnessQueryContext,
+    normalized_line: &mut String,
 ) -> usize {
-    let normalized_line = line.to_ascii_lowercase();
-    let line_terms = hybrid_identifier_tokens(&normalized_line);
-    let mut score = hybrid_overlap_count(&line_terms, &query_context.query_overlap_terms) * 4;
-    score += hybrid_overlap_count(&line_terms, path_terms) * 2;
+    normalized_line.clear();
+    normalized_line.push_str(line);
+    normalized_line.make_ascii_lowercase();
+    let mut score = 0;
+    for term in hybrid_lowercase_identifier_tokens(normalized_line) {
+        if hybrid_term_overlaps_any(term, &query_context.query_overlap_terms) {
+            score += 4;
+        }
+        if hybrid_term_overlaps_any(term, path_terms) {
+            score += 2;
+        }
+    }
     if query_context
         .exact_terms
         .iter()
@@ -303,6 +313,7 @@ fn best_path_witness_anchor_in_bytes(
     let mut first_non_empty: Option<(usize, String)> = None;
     let mut best_excerpt: Option<(usize, String)> = None;
     let mut best_score = 0usize;
+    let mut normalized_line = String::new();
     let _ = for_each_trimmed_utf8_line(bytes, |line_number, line| {
         if line.is_empty() {
             return true;
@@ -311,7 +322,8 @@ fn best_path_witness_anchor_in_bytes(
             first_non_empty = Some((line_number, line.to_owned()));
         }
 
-        let score = score_path_witness_anchor_line(line, &path_terms, query_context);
+        let score =
+            score_path_witness_anchor_line(line, &path_terms, query_context, &mut normalized_line);
         if score > best_score {
             best_score = score;
             best_excerpt = Some((line_number, line.to_owned()));
