@@ -3,7 +3,7 @@
 //! Walks repository trees (or manifest digests) to build the candidate universe that downstream
 //! lexical scans, path-witness recall, and retrieval projections consume.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -20,19 +20,27 @@ use super::{
     SearchExecutionDiagnostics, SearchTextQuery,
 };
 
-pub(super) fn merge_candidate_files(
-    base: &mut Vec<(String, PathBuf)>,
+/// The files of `supplement` that `candidates` does not list yet, each once.
+///
+/// A repository has many candidates and a supplement only a few files, so only candidates with the
+/// path of such a file are kept for the comparison.
+pub(super) fn unlisted_candidate_files<'a>(
+    candidates: impl Iterator<Item = (&'a String, &'a PathBuf)>,
     supplement: Vec<(String, PathBuf)>,
-) {
-    let mut seen = base
+) -> Vec<(String, PathBuf)> {
+    let paths = supplement
         .iter()
+        .map(|(rel_path, _)| rel_path.as_str())
+        .collect::<HashSet<_>>();
+    let mut seen = candidates
+        .filter(|(rel_path, _)| paths.contains(rel_path.as_str()))
         .map(|(rel_path, path)| (rel_path.clone(), path.clone()))
-        .collect::<BTreeSet<_>>();
-    for candidate in supplement {
-        if seen.insert((candidate.0.clone(), candidate.1.clone())) {
-            base.push(candidate);
-        }
-    }
+        .collect::<HashSet<_>>();
+    supplement
+        .iter()
+        .filter(|file| seen.insert((*file).clone()))
+        .cloned()
+        .collect()
 }
 
 pub(super) fn walk_candidate_files_for_repository(

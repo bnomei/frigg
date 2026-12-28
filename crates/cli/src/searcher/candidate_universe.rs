@@ -18,10 +18,9 @@ use crate::workspace_ignores::{build_root_ignore_matcher, should_ignore_runtime_
 
 use super::attribution::elapsed_us;
 use super::candidates::{
-    hidden_workflow_candidates_for_repository, merge_candidate_files,
-    normalize_repository_relative_path, repository_path_is_hidden,
-    root_scoped_runtime_config_candidates_for_repository,
-    search_root_scoped_runtime_config_candidates_for_repository,
+    hidden_workflow_candidates_for_repository, normalize_repository_relative_path,
+    repository_path_is_hidden, root_scoped_runtime_config_candidates_for_repository,
+    search_root_scoped_runtime_config_candidates_for_repository, unlisted_candidate_files,
     walk_candidate_files_for_repository,
 };
 use super::ordering::sort_search_diagnostics_deterministically;
@@ -162,16 +161,16 @@ impl TextSearcher {
                     });
                 if !path_scope_excludes_root {
                     let root_config_started_at = Instant::now();
-                    merge_candidate_files(
-                        &mut candidates,
-                        search_root_scoped_runtime_config_candidates_for_repository(
-                            &repository_id,
-                            &root,
-                            query,
-                            filters,
-                            &mut diagnostics,
-                        ),
+                    let root_config = search_root_scoped_runtime_config_candidates_for_repository(
+                        &repository_id,
+                        &root,
+                        query,
+                        filters,
+                        &mut diagnostics,
                     );
+                    let listed = candidates.iter().map(|(rel_path, path)| (rel_path, path));
+                    let added = unlisted_candidate_files(listed, root_config);
+                    candidates.extend(added);
                     candidate_intake_elapsed_us = candidate_intake_elapsed_us
                         .saturating_add(elapsed_us(root_config_started_at));
                 }
@@ -220,42 +219,31 @@ impl TextSearcher {
     ) -> SearchCandidateUniverse {
         let mut candidate_universe = candidate_universe.clone();
         for repository in &mut candidate_universe.repositories {
-            let mut candidates = repository
-                .candidates
-                .iter()
-                .map(|candidate| {
-                    (
-                        candidate.relative_path.clone(),
-                        candidate.absolute_path.clone(),
-                    )
-                })
-                .collect::<Vec<_>>();
-            merge_candidate_files(
-                &mut candidates,
-                hidden_workflow_candidates_for_repository(
-                    &repository.repository_id,
-                    &repository.root,
-                    filters,
-                    intent,
-                    &mut candidate_universe.diagnostics,
-                ),
-            );
-            merge_candidate_files(
-                &mut candidates,
-                root_scoped_runtime_config_candidates_for_repository(
-                    &repository.repository_id,
-                    &repository.root,
-                    filters,
-                    intent,
-                    &mut candidate_universe.diagnostics,
-                ),
-            );
-            repository.candidates = contained_search_candidate_files(
+            let mut added = hidden_workflow_candidates_for_repository(
                 &repository.repository_id,
                 &repository.root,
-                candidates,
+                filters,
+                intent,
                 &mut candidate_universe.diagnostics,
             );
+            added.extend(root_scoped_runtime_config_candidates_for_repository(
+                &repository.repository_id,
+                &repository.root,
+                filters,
+                intent,
+                &mut candidate_universe.diagnostics,
+            ));
+            let listed = repository.candidates.iter();
+            let listed = listed.map(|file| (&file.relative_path, &file.absolute_path));
+            let added = unlisted_candidate_files(listed, added);
+            repository
+                .candidates
+                .extend(contained_search_candidate_files(
+                    &repository.repository_id,
+                    &repository.root,
+                    added,
+                    &mut candidate_universe.diagnostics,
+                ));
         }
 
         sort_search_diagnostics_deterministically(&mut candidate_universe.diagnostics.entries);
