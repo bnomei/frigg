@@ -466,6 +466,19 @@ impl FriggMcpServer {
         token
     }
 
+    /// Where the page of a token starts, before anything about the token is checked.
+    pub(crate) fn session_continuation_position(&self, token: &str) -> Option<usize> {
+        self.session_state
+            .inner
+            .result_handles
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .continuations
+            .entries
+            .get(token)
+            .map(|entry| entry.binding.next_position)
+    }
+
     /// Resolve a continuation only when all behavior-affecting request and snapshot bindings
     /// match. The returned entry carries just a next position, never retained result rows.
     #[allow(clippy::too_many_arguments)]

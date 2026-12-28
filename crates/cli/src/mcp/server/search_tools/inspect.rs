@@ -18,13 +18,41 @@ use crate::mcp::types::{StructuralAnchorSelection, StructuralCaptureItem, Struct
 use rayon::prelude::*;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::PoisonError;
 use std::sync::atomic::AtomicUsize;
 
-/// What one file adds to a `search_structural` answer.
-struct StructuralFileRows {
+/// What one file adds to the totals of a `search_structural` answer.
+struct StructuralFileTotals {
     fingerprint: String,
-    matches: Vec<crate::mcp::types::StructuralMatch>,
+    rows: usize,
+    capture_rows: usize,
+    rows_with_several_captures: usize,
     blade_evidence: Option<BladeSourceEvidence>,
+}
+
+/// The first rows of an answer, from files that arrive in any order. A broad query matches millions
+/// of nodes, and an answer shows one page of them.
+struct StructuralPageRows<'a> {
+    wanted: usize,
+    kept: usize,
+    /// Rows by repository, path and position in the file list.
+    by_file: BTreeMap<(&'a str, &'a str, usize), Vec<crate::mcp::types::StructuralMatch>>,
+}
+
+impl<'a> StructuralPageRows<'a> {
+    fn add(
+        &mut self,
+        file: (&'a str, &'a str, usize),
+        rows: Vec<crate::mcp::types::StructuralMatch>,
+    ) {
+        self.kept += rows.len();
+        self.by_file.insert(file, rows);
+        while let Some(last) = self.by_file.last_entry()
+            && self.kept - last.get().len() >= self.wanted
+        {
+            self.kept -= last.remove().len();
+        }
+    }
 }
 
 impl FriggMcpServer {
@@ -540,14 +568,21 @@ impl FriggMcpServer {
                     }
                 }
 
+                let page_end = params_for_blocking
+                    .continuation
+                    .as_deref()
+                    .and_then(|token| server.session_continuation_position(token))
+                    .unwrap_or(0)
+                    .saturating_add(limit);
+                let page_rows = Mutex::new(StructuralPageRows {
+                    wanted: page_end,
+                    kept: 0,
+                    by_file: BTreeMap::new(),
+                });
+
                 // Returns nothing for a file that has to be skipped.
-                let search_file = |(corpus, source_path, display_path, language): &(
-                    &Arc<RepositorySymbolCorpus>,
-                    &PathBuf,
-                    String,
-                    SymbolLanguage,
-                )|
-                 -> Result<Option<StructuralFileRows>, ErrorData> {
+                let search_file = |index: usize| -> Result<Option<StructuralFileTotals>, ErrorData> {
+                    let (corpus, source_path, display_path, language) = &files[index];
                     let language = *language;
                     if !Self::navigation_path_within_root(&corpus.root, source_path) {
                         warn!(
@@ -578,7 +613,7 @@ impl FriggMcpServer {
                         blake3::hash(source.as_bytes()).to_hex()
                     );
 
-                    let structural_matches = match if include_follow_up_structural {
+                    let mut structural_matches = match if include_follow_up_structural {
                         match result_mode {
                             StructuralResultMode::Matches =>
                                 search_structural_grouped_with_follow_up_in_source(
@@ -631,6 +666,30 @@ impl FriggMcpServer {
                             }
                             Err(err) => return Err(Self::map_frigg_error(err)),
                         };
+                    let totals = StructuralFileTotals {
+                        fingerprint,
+                        rows: structural_matches.len(),
+                        capture_rows: structural_matches
+                            .iter()
+                            .map(|matched| matched.captures.len().max(1))
+                            .sum(),
+                        rows_with_several_captures: structural_matches
+                            .iter()
+                            .filter(|matched| matched.captures.len() > 1)
+                            .count(),
+                        blade_evidence: (language == SymbolLanguage::Blade)
+                            .then(|| extract_blade_source_evidence_from_source(&source, &[])),
+                    };
+                    structural_matches.sort_by(|left, right| {
+                        left.span
+                            .start_line
+                            .cmp(&right.span.start_line)
+                            .then(left.span.start_column.cmp(&right.span.start_column))
+                            .then(left.span.end_line.cmp(&right.span.end_line))
+                            .then(left.span.end_column.cmp(&right.span.end_column))
+                            .then(left.excerpt.cmp(&right.excerpt))
+                    });
+                    structural_matches.truncate(page_end);
                     let matches = structural_matches
                         .into_iter()
                         .map(|structural_match| crate::mcp::types::StructuralMatch {
@@ -657,79 +716,52 @@ impl FriggMcpServer {
                             follow_up_structural: structural_match.follow_up_structural,
                         })
                         .collect();
-                    Ok(Some(StructuralFileRows {
-                        fingerprint,
-                        matches,
-                        blade_evidence: (language == SymbolLanguage::Blade)
-                            .then(|| extract_blade_source_evidence_from_source(&source, &[])),
-                    }))
+                    page_rows
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .add((&corpus.repository_id, display_path, index), matches);
+                    Ok(Some(totals))
                 };
                 // The first failing file decides the answer, so files behind one are left out.
                 let first_failure = AtomicUsize::new(usize::MAX);
-                let rows_by_file = files
-                    .par_iter()
-                    .enumerate()
-                    .map(|(index, file)| {
+                let totals_by_file = (0..files.len())
+                    .into_par_iter()
+                    .map(|index| {
                         if index > first_failure.load(Ordering::Relaxed) {
                             return Ok(None);
                         }
-                        search_file(file).inspect_err(|_| {
+                        search_file(index).inspect_err(|_| {
                             first_failure.fetch_min(index, Ordering::Relaxed);
                         })
                     })
                     .collect::<Vec<_>>();
 
-                let mut matches = Vec::new();
-                for file_rows in rows_by_file {
+                let mut total_rows = 0usize;
+                for totals in totals_by_file {
                     files_scanned = files_scanned.saturating_add(1);
-                    let Some(file_rows) = file_rows? else {
+                    let Some(totals) = totals? else {
                         diagnostics_count = diagnostics_count.saturating_add(1);
                         continue;
                     };
-                    snapshot_fingerprints.push(file_rows.fingerprint);
-                    if let Some(blade_evidence) = file_rows.blade_evidence {
+                    snapshot_fingerprints.push(totals.fingerprint);
+                    if let Some(blade_evidence) = totals.blade_evidence {
                         blade_relations_detected = blade_relations_detected
                             .saturating_add(blade_evidence.relations.len());
                         blade_livewire_components.extend(blade_evidence.livewire_components);
                         blade_wire_directives.extend(blade_evidence.wire_directives);
                         blade_flux_components.extend(blade_evidence.flux_components);
                     }
-                    files_matched =
-                        files_matched.saturating_add(usize::from(!file_rows.matches.is_empty()));
-                    capture_rows_total = capture_rows_total.saturating_add(
-                        file_rows
-                            .matches
-                            .iter()
-                            .map(|matched| matched.captures.len().max(1))
-                            .sum::<usize>(),
-                    );
+                    files_matched = files_matched.saturating_add(usize::from(totals.rows > 0));
+                    total_rows = total_rows.saturating_add(totals.rows);
+                    capture_rows_total = capture_rows_total.saturating_add(totals.capture_rows);
                     if result_mode == StructuralResultMode::Matches {
-                        grouped_rows_total =
-                            grouped_rows_total.saturating_add(file_rows.matches.len());
+                        grouped_rows_total = grouped_rows_total.saturating_add(totals.rows);
                         grouped_rows_with_multiple_captures = grouped_rows_with_multiple_captures
-                            .saturating_add(
-                                file_rows
-                                    .matches
-                                    .iter()
-                                    .filter(|matched| matched.captures.len() > 1)
-                                    .count(),
-                            );
+                            .saturating_add(totals.rows_with_several_captures);
                     }
-                    matches.extend(file_rows.matches);
                 }
 
-                matches.sort_by(|left, right| {
-                    left.repository_id
-                        .cmp(&right.repository_id)
-                        .then(left.path.cmp(&right.path))
-                        .then(left.line.cmp(&right.line))
-                        .then(left.column.cmp(&right.column))
-                        .then(left.end_line.cmp(&right.end_line))
-                        .then(left.end_column.cmp(&right.end_column))
-                        .then(left.excerpt.cmp(&right.excerpt))
-                });
                 snapshot_fingerprints.sort();
-                let total_rows = matches.len();
                 let request_digest = Self::search_structural_continuation_digest(
                     &query,
                     &params_for_blocking,
@@ -750,8 +782,12 @@ impl FriggMcpServer {
                         .map_err(|error| Self::invalid_params(error.message.clone(), Some(json!({ "continuation": error }))))?,
                     None => 0,
                 };
-                let matches = matches
-                    .into_iter()
+                let matches = page_rows
+                    .into_inner()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .by_file
+                    .into_values()
+                    .flatten()
                     .skip(resume_offset)
                     .take(limit)
                     .collect::<Vec<_>>();

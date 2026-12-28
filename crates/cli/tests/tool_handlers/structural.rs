@@ -652,52 +652,61 @@ async fn search_structural_capture_mode_remains_available_for_debugging() {
 }
 
 #[tokio::test]
-async fn search_structural_v2_continuation_preserves_exact_total() {
+async fn search_structural_v2_continuation_walks_all_files_in_path_order() {
     let workspace_root = temp_workspace_root("search-structural-v2-continuation");
     let src_root = workspace_root.join("src");
-    fs::create_dir_all(&src_root).expect("failed to create structural fixture");
-    fs::write(
-        src_root.join("lib.rs"),
-        "fn first() {}\nfn second() {}\nfn third() {}\n",
-    )
-    .expect("failed to seed structural fixture");
+    fs::create_dir_all(src_root.join("a")).expect("failed to create structural fixture");
+    for (path, source) in [
+        ("b.rs", "fn fifth() {}\nfn sixth() {}\n"),
+        ("a/z.rs", "fn second() {}\nfn third() {}\nfn fourth() {}\n"),
+        ("a.rs", "\nfn first() {}\n"),
+    ] {
+        fs::write(src_root.join(path), source).expect("failed to seed structural fixture");
+    }
     let server = server_for_workspace_root(&workspace_root).await;
-    let first = server
-        .search_structural(Parameters(SearchStructuralParams {
-            query: "(function_item) @fn".to_owned(),
-            language: Some("rust".to_owned()),
-            repository_id: Some("repo-001".to_owned()),
-            path_regex: Some(r"src/lib\.rs$".to_owned()),
-            limit: Some(1),
-            result_mode: Some(StructuralResultMode::Matches),
-            primary_capture: None,
-            include_follow_up_structural: None,
-            continuation: None,
-        }))
-        .await
-        .expect("first structural page should succeed")
-        .0;
-    assert_eq!(first.completeness.total, Some(3));
-    assert!(first.completeness.truncated);
-
-    let second = server
-        .search_structural(Parameters(SearchStructuralParams {
-            query: "(function_item) @fn".to_owned(),
-            language: Some("rust".to_owned()),
-            repository_id: Some("repo-001".to_owned()),
-            path_regex: Some(r"src/lib\.rs$".to_owned()),
-            limit: Some(1),
-            result_mode: Some(StructuralResultMode::Matches),
-            primary_capture: None,
-            include_follow_up_structural: None,
-            continuation: first.completeness.continuation,
-        }))
-        .await
-        .expect("v2 structural continuation should succeed")
-        .0;
-    assert_eq!(second.completeness.total, Some(3));
-    assert_eq!(second.matches.len(), 1);
-    assert_eq!(second.matches[0].line, 2);
+    let mut continuation = None;
+    let mut pages = Vec::new();
+    loop {
+        let page = server
+            .search_structural(Parameters(SearchStructuralParams {
+                query: "(function_item name: (identifier) @name)".to_owned(),
+                language: Some("rust".to_owned()),
+                repository_id: Some("repo-001".to_owned()),
+                path_regex: Some(r"^src/".to_owned()),
+                limit: Some(2),
+                result_mode: Some(StructuralResultMode::Matches),
+                primary_capture: None,
+                include_follow_up_structural: None,
+                continuation,
+            }))
+            .await
+            .expect("structural page should succeed")
+            .0;
+        assert_eq!(page.completeness.total, Some(6));
+        pages.push(
+            page.matches
+                .iter()
+                .map(|matched| (matched.path.clone(), matched.line, matched.excerpt.clone()))
+                .collect::<Vec<_>>(),
+        );
+        continuation = page.completeness.continuation;
+        assert_eq!(page.completeness.truncated, continuation.is_some());
+        if continuation.is_none() {
+            break;
+        }
+    }
+    let row = |path: &str, line, name: &str| (path.to_owned(), line, name.to_owned());
+    assert_eq!(
+        pages,
+        [
+            [row("src/a.rs", 2, "first"), row("src/a/z.rs", 1, "second")],
+            [
+                row("src/a/z.rs", 2, "third"),
+                row("src/a/z.rs", 3, "fourth")
+            ],
+            [row("src/b.rs", 1, "fifth"), row("src/b.rs", 2, "sixth")],
+        ]
+    );
 
     cleanup_workspace_root(&workspace_root);
 }
