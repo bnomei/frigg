@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::mem::{size_of, size_of_val};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::domain::ChannelHealthStatus;
@@ -65,6 +65,8 @@ pub(crate) struct RepositorySymbolCorpus {
     pub php_evidence_by_relative_path: BTreeMap<String, PhpSourceEvidence>,
     pub blade_evidence_by_relative_path: BTreeMap<String, BladeSourceEvidence>,
     pub goose_imports: GooseImports,
+    /// Relations that PHP and Blade files state between symbols, built on first use.
+    pub relations: OnceLock<SymbolGraph>,
     pub diagnostics: RepositoryDiagnosticsSummary,
 }
 

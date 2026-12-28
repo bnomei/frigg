@@ -544,10 +544,6 @@ impl FriggMcpServer {
         }
 
         let mut graph = SymbolGraph::default();
-        register_symbol_definitions(&mut graph, &corpus.repository_id, &corpus.symbols);
-        Self::register_php_declaration_relations(&mut graph, corpus);
-        Self::register_php_target_evidence_relations(&mut graph, corpus);
-        Self::register_blade_relation_evidence(&mut graph, corpus);
         let ingest_stats = Self::ingest_precise_artifacts_for_repository(
             &mut graph,
             &corpus.root,

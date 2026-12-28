@@ -157,7 +157,6 @@ impl FriggMcpServer {
         &self,
         target_corpus: &RepositorySymbolCorpus,
         target_symbol: &SymbolDefinition,
-        graph: &SymbolGraph,
         heuristic_scip_signature: String,
         resource_budgets: FindReferencesResourceBudgets,
     ) -> Result<LoadedHeuristicReferences, ErrorData> {
@@ -165,7 +164,7 @@ impl FriggMcpServer {
             &target_corpus.repository_id,
             &target_symbol.stable_id,
             &target_corpus.symbols,
-            graph,
+            target_corpus.relations(),
         )
         .ok_or_else(|| {
             Self::internal(
@@ -900,7 +899,6 @@ impl FriggMcpServer {
                         match server.load_heuristic_references(
                             target_corpus.as_ref(),
                             &target.symbol,
-                            graph.as_ref(),
                             heuristic_scip_signature.clone(),
                             resource_budgets,
                         ) {
@@ -1088,7 +1086,6 @@ impl FriggMcpServer {
                 let loaded = server.load_heuristic_references(
                     target_corpus.as_ref(),
                     &target.symbol,
-                    graph.as_ref(),
                     heuristic_scip_signature,
                     resource_budgets,
                 )?;
@@ -1454,7 +1451,6 @@ mod tests {
             .load_heuristic_references(
                 &corpus,
                 &target_symbol,
-                &SymbolGraph::default(),
                 "test-scip-signature".to_owned(),
                 server.find_references_resource_budgets(),
             )

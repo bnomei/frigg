@@ -786,7 +786,7 @@ fn updated_symbol_corpus_equals_one_of_a_new_server_after_every_edit() {
         state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         (state >> 16) as usize % below
     };
-    let (mut rust_facts, mut php_names, mut types_in_other_files) = (0, 0, 0);
+    let (mut rust_facts, mut php_names, mut types_in_other_files, mut relations) = (0, 0, 0, 0);
     let mut held = Vec::new();
     for step in 0..300 {
         let mut edits = Vec::new();
@@ -824,6 +824,8 @@ fn updated_symbol_corpus_equals_one_of_a_new_server_after_every_edit() {
 
         let updated = corpus_of(&server);
         let built = corpus_of(&new_server());
+        relations += built.relations().relation_count();
+        updated.relations();
         assert!(
             *updated == *built,
             "step {step}, edits {edits:?}: updated {updated:#?}, built {built:#?}"
@@ -843,7 +845,7 @@ fn updated_symbol_corpus_equals_one_of_a_new_server_after_every_edit() {
             held.push((Arc::clone(&updated), (*updated).clone()));
         }
     }
-    assert!(rust_facts > 0 && php_names > 0 && types_in_other_files > 0);
+    assert!(rust_facts > 0 && php_names > 0 && types_in_other_files > 0 && relations > 0);
     assert!(held.iter().all(|(shared, copy)| **shared == *copy));
 
     let _ = fs::remove_dir_all(workspace_root);

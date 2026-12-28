@@ -49,12 +49,12 @@ pub(crate) use spans::{
 pub use syntax::StructuralQuery;
 
 /// Registers extracted symbol definitions into the repository symbol graph.
-pub fn register_symbol_definitions(
+pub fn register_symbol_definitions<'a>(
     graph: &mut SymbolGraph,
     repository_id: &str,
-    symbols: &[SymbolDefinition],
+    symbols: impl IntoIterator<Item = &'a SymbolDefinition>,
 ) {
-    graph.register_symbols(symbols.iter().map(|symbol| {
+    graph.register_symbols(symbols.into_iter().map(|symbol| {
         SymbolNode::new(
             symbol.stable_id.clone(),
             repository_id.to_owned(),

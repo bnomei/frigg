@@ -617,62 +617,6 @@ impl FriggMcpServer {
                     }));
                 }
 
-                let (target_container, target_signature) = Self::symbol_context_for_stable_id(
-                    target_corpus.as_ref(),
-                    &target.symbol.stable_id,
-                );
-                let mut matches = graph
-                    .incoming_adjacency(&target.symbol.stable_id)
-                    .into_iter()
-                    .filter(|adjacent| Self::is_heuristic_call_relation(adjacent.relation))
-                    .map(|adjacent| {
-                        let source_stable_symbol_id = adjacent.symbol.symbol_id.clone();
-                        let column = target_corpus
-                            .symbol_index_by_stable_id
-                            .get(&source_stable_symbol_id)
-                            .map(|index| target_corpus.symbols[*index].span.start_column)
-                            .unwrap_or(1);
-                        CallHierarchyMatch {
-                            match_id: None,
-                            target_ref: None,
-                            source_stable_symbol_id: Some(source_stable_symbol_id),
-                            target_stable_symbol_id: Some(target.symbol.stable_id.clone()),
-                            source_symbol: adjacent.symbol.display_name,
-                            target_symbol: target.symbol.name.clone(),
-                            repository_id: target_corpus.repository_id.clone(),
-                            path: Self::canonicalize_navigation_path(
-                                &target.root,
-                                &adjacent.symbol.path,
-                            ),
-                            line: adjacent.symbol.line,
-                            column,
-                            relation: adjacent.relation.as_str().to_owned(),
-                            source_container: None,
-                            target_container: target_container.clone(),
-                            source_signature: None,
-                            target_signature: target_signature.clone(),
-                            precision: Some("heuristic".to_owned()),
-                            call_path: None,
-                            call_line: None,
-                            call_column: None,
-                            call_end_line: None,
-                            call_end_column: None,
-                            follow_up_structural: Vec::new(),
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                Self::sort_call_hierarchy_matches(&mut matches);
-                let total_incoming_calls = matches.len();
-                if matches.len() > limit {
-                    matches.truncate(limit);
-                }
-                if include_follow_up_structural {
-                    Self::populate_call_hierarchy_match_follow_up_structural(
-                        &target.root,
-                        &mut matches,
-                    );
-                }
-
                 resolution_precision = Some("heuristic".to_owned());
                 let fallback_reason = "precise_absent";
                 let availability = NavigationAvailability {
@@ -719,13 +663,13 @@ impl FriggMcpServer {
                 Ok(Json(IncomingCallsResponse {
                     completeness: FriggMcpServer::navigation_completeness(
                         ResultUnit::IncomingCall,
-                        matches.len(),
-                        Some(total_incoming_calls),
+                        0,
+                        Some(0),
                         Self::navigation_mode_from_precision_label(resolution_precision.as_deref()),
-                        matches.len() < total_incoming_calls,
+                        false,
                         None,
                     ),
-                    matches,
+                    matches: Vec::new(),
                     result_handle: None,
                     mode: Self::navigation_mode_from_precision_label(
                         resolution_precision.as_deref(),
@@ -1059,78 +1003,6 @@ impl FriggMcpServer {
                     }));
                 }
 
-                let (source_container, source_signature) = Self::symbol_context_for_stable_id(
-                    target_corpus.as_ref(),
-                    &target.symbol.stable_id,
-                );
-                let mut source_cache: std::collections::BTreeMap<String, Option<String>> =
-                    std::collections::BTreeMap::new();
-                let mut call_target_cache: std::collections::BTreeMap<
-                    String,
-                    Option<std::collections::BTreeSet<String>>,
-                > = std::collections::BTreeMap::new();
-                let mut matches = graph
-                    .outgoing_adjacency(&target.symbol.stable_id)
-                    .into_iter()
-                    .filter(|adjacent| {
-                        Self::is_heuristic_call_relation(adjacent.relation)
-                            && Self::is_heuristic_callable_kind(&adjacent.symbol.kind)
-                            && Self::heuristic_symbol_body_has_call_like_reference(
-                                &target.root,
-                                &target.symbol,
-                                adjacent.symbol.display_name.as_str(),
-                                &mut source_cache,
-                                &mut call_target_cache,
-                            )
-                    })
-                    .map(|adjacent| {
-                        let target_stable_symbol_id = adjacent.symbol.symbol_id.clone();
-                        let column = target_corpus
-                            .symbol_index_by_stable_id
-                            .get(&target_stable_symbol_id)
-                            .map(|index| target_corpus.symbols[*index].span.start_column)
-                            .unwrap_or(1);
-                        CallHierarchyMatch {
-                            match_id: None,
-                            target_ref: None,
-                            source_stable_symbol_id: Some(target.symbol.stable_id.clone()),
-                            target_stable_symbol_id: Some(target_stable_symbol_id),
-                            source_symbol: target.symbol.name.clone(),
-                            target_symbol: adjacent.symbol.display_name,
-                            repository_id: target_corpus.repository_id.clone(),
-                            path: Self::canonicalize_navigation_path(
-                                &target.root,
-                                &adjacent.symbol.path,
-                            ),
-                            line: adjacent.symbol.line,
-                            column,
-                            relation: adjacent.relation.as_str().to_owned(),
-                            source_container: source_container.clone(),
-                            target_container: None,
-                            source_signature: source_signature.clone(),
-                            target_signature: None,
-                            precision: Some("heuristic".to_owned()),
-                            call_path: None,
-                            call_line: None,
-                            call_column: None,
-                            call_end_line: None,
-                            call_end_column: None,
-                            follow_up_structural: Vec::new(),
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                Self::sort_call_hierarchy_matches(&mut matches);
-                let total_outgoing_calls = matches.len();
-                if matches.len() > limit {
-                    matches.truncate(limit);
-                }
-                if include_follow_up_structural {
-                    Self::populate_call_hierarchy_match_follow_up_structural(
-                        &target.root,
-                        &mut matches,
-                    );
-                }
-
                 resolution_precision = Some("heuristic".to_owned());
                 let fallback_reason = "precise_absent";
                 let availability = NavigationAvailability {
@@ -1178,13 +1050,13 @@ impl FriggMcpServer {
                 Ok(Json(OutgoingCallsResponse {
                     completeness: FriggMcpServer::navigation_completeness(
                         ResultUnit::OutgoingCall,
-                        matches.len(),
-                        Some(total_outgoing_calls),
+                        0,
+                        Some(0),
                         Self::navigation_mode_from_precision_label(resolution_precision.as_deref()),
-                        matches.len() < total_outgoing_calls,
+                        false,
                         None,
                     ),
-                    matches,
+                    matches: Vec::new(),
                     result_handle: None,
                     mode: Self::navigation_mode_from_precision_label(
                         resolution_precision.as_deref(),
@@ -1216,80 +1088,5 @@ impl FriggMcpServer {
             })
         });
         execution.await?
-    }
-
-    fn heuristic_symbol_body_has_call_like_reference(
-        root: &Path,
-        source_symbol: &SymbolDefinition,
-        target_name: &str,
-        source_cache: &mut std::collections::BTreeMap<String, Option<String>>,
-        call_target_cache: &mut std::collections::BTreeMap<
-            String,
-            Option<std::collections::BTreeSet<String>>,
-        >,
-    ) -> bool {
-        if target_name.trim().is_empty() {
-            return false;
-        }
-        let call_targets = call_target_cache
-            .entry(source_symbol.stable_id.clone())
-            .or_insert_with(|| {
-                Self::heuristic_symbol_body_call_targets(root, source_symbol, source_cache)
-            });
-        call_targets
-            .as_ref()
-            .is_some_and(|targets| targets.contains(target_name))
-    }
-
-    fn heuristic_symbol_body_call_targets(
-        root: &Path,
-        source_symbol: &SymbolDefinition,
-        source_cache: &mut std::collections::BTreeMap<String, Option<String>>,
-    ) -> Option<std::collections::BTreeSet<String>> {
-        let relative_path = Self::relative_display_path(root, &source_symbol.path);
-        let source = source_cache
-            .entry(relative_path)
-            .or_insert_with(|| {
-                if !Self::navigation_path_within_root(root, &source_symbol.path) {
-                    return None;
-                }
-                fs::read_to_string(&source_symbol.path).ok()
-            })
-            .as_deref()?;
-        let start = source_symbol.span.start_byte.min(source.len());
-        let end = source_symbol.span.end_byte.min(source.len());
-        let body = source.get(start..end)?;
-        let bytes = body.as_bytes();
-        let mut targets = std::collections::BTreeSet::new();
-        let mut index = 0usize;
-        while index < bytes.len() {
-            let byte = bytes[index];
-            if !(byte.is_ascii_alphabetic() || byte == b'_') {
-                index = index.saturating_add(1);
-                continue;
-            }
-
-            let start_index = index;
-            index = index.saturating_add(1);
-            while index < bytes.len()
-                && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_')
-            {
-                index = index.saturating_add(1);
-            }
-
-            let Some(name) = body.get(start_index..index) else {
-                continue;
-            };
-            let suffix = body.get(index..).unwrap_or_default();
-            let is_call = match source_symbol.language {
-                SymbolLanguage::Rust => rust_source_suffix_looks_like_call(suffix),
-                _ => suffix.trim_start().starts_with('('),
-            };
-            if is_call {
-                targets.insert(name.to_owned());
-            }
-        }
-
-        Some(targets)
     }
 }

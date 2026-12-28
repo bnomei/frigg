@@ -114,12 +114,71 @@ impl RepositorySymbolCorpus {
         }
     }
 
+    /// Relations between symbols that PHP and Blade files state, such as parent types and handlers.
+    pub(super) fn relations(&self) -> &SymbolGraph {
+        self.relations.get_or_init(|| {
+            let php = &self.php_evidence_by_relative_path;
+            let declarations = php.iter().flat_map(|(relative_path, evidence)| {
+                php_declaration_relation_edges_for_relations(
+                    relative_path,
+                    &self.symbols,
+                    &self.symbols_by_relative_path,
+                    &self.symbol_indices_by_name,
+                    &self.symbol_indices_by_lower_name,
+                    &evidence.declaration_relations,
+                )
+            });
+            let php_targets = php.values().flat_map(|evidence| {
+                resolve_php_target_evidence_edges(
+                    &self.symbols,
+                    &self.symbol_index_by_stable_id,
+                    &self.symbol_indices_by_canonical_name,
+                    &self.symbol_indices_by_lower_canonical_name,
+                    evidence,
+                )
+            });
+            let blade = self.blade_evidence_by_relative_path.values();
+            let blade_targets = blade.flat_map(|evidence| {
+                resolve_blade_relation_evidence_edges(
+                    &self.symbols,
+                    &self.symbol_index_by_stable_id,
+                    &self.symbol_indices_by_name,
+                    &self.symbol_indices_by_lower_name,
+                    evidence,
+                )
+            });
+            let id = |position: usize| self.symbols[position].stable_id.as_str();
+            let edges = declarations
+                .chain(php_targets)
+                .chain(blade_targets)
+                .filter(|(source, target, _)| id(*source) != id(*target))
+                .collect::<Vec<_>>();
+            let mut positions = edges
+                .iter()
+                .flat_map(|(source, target, _)| [*source, *target])
+                .collect::<Vec<_>>();
+            positions.sort_unstable();
+            positions.dedup();
+            let mut graph = SymbolGraph::default();
+            // Of symbols that share an id, the index holds the last.
+            let symbols = positions
+                .into_iter()
+                .map(|position| &self.symbols[self.symbol_index_by_stable_id[id(position)]]);
+            register_symbol_definitions(&mut graph, &self.repository_id, symbols);
+            for (source, target, relation) in edges {
+                let _ = graph.add_relation(id(source), id(target), relation);
+            }
+            graph
+        })
+    }
+
     /// Brings the corpus to the state of `files`, which are sorted by path. Only changed files are
     /// read, and the result equals a corpus built from nothing.
     ///
     /// The indexes refer to symbols by position. So the symbols of unchanged files move to their
     /// new places first, then the indexes follow them, and the changed files are added last.
     fn update(&mut self, files: &[&FileMetadataDigest], reported: &ReportedFiles) {
+        self.relations = OnceLock::new();
         let root = self.root.clone();
         let old_paths = std::mem::take(&mut self.source_paths);
         let old_files = std::mem::take(&mut self.source_files);
@@ -879,91 +938,6 @@ impl FriggMcpServer {
             .collect()
     }
 
-    pub(super) fn register_php_declaration_relations(
-        graph: &mut SymbolGraph,
-        corpus: &RepositorySymbolCorpus,
-    ) {
-        for (relative_path, evidence) in &corpus.php_evidence_by_relative_path {
-            let edges = php_declaration_relation_edges_for_relations(
-                relative_path,
-                &corpus.symbols,
-                &corpus.symbols_by_relative_path,
-                &corpus.symbol_indices_by_name,
-                &corpus.symbol_indices_by_lower_name,
-                &evidence.declaration_relations,
-            );
-            for (source_symbol_index, target_symbol_index, relation) in edges {
-                let source_symbol = &corpus.symbols[source_symbol_index];
-                let target_symbol = &corpus.symbols[target_symbol_index];
-                if source_symbol.stable_id == target_symbol.stable_id {
-                    continue;
-                }
-
-                let _ = graph.add_relation(
-                    &source_symbol.stable_id,
-                    &target_symbol.stable_id,
-                    relation,
-                );
-            }
-        }
-    }
-
-    pub(super) fn register_php_target_evidence_relations(
-        graph: &mut SymbolGraph,
-        corpus: &RepositorySymbolCorpus,
-    ) {
-        for evidence in corpus.php_evidence_by_relative_path.values() {
-            for (source_symbol_index, target_symbol_index, relation) in
-                resolve_php_target_evidence_edges(
-                    &corpus.symbols,
-                    &corpus.symbol_index_by_stable_id,
-                    &corpus.symbol_indices_by_canonical_name,
-                    &corpus.symbol_indices_by_lower_canonical_name,
-                    evidence,
-                )
-            {
-                let source_symbol = &corpus.symbols[source_symbol_index];
-                let target_symbol = &corpus.symbols[target_symbol_index];
-                if source_symbol.stable_id == target_symbol.stable_id {
-                    continue;
-                }
-                let _ = graph.add_relation(
-                    &source_symbol.stable_id,
-                    &target_symbol.stable_id,
-                    relation,
-                );
-            }
-        }
-    }
-
-    pub(super) fn register_blade_relation_evidence(
-        graph: &mut SymbolGraph,
-        corpus: &RepositorySymbolCorpus,
-    ) {
-        for evidence in corpus.blade_evidence_by_relative_path.values() {
-            for (source_symbol_index, target_symbol_index, relation) in
-                resolve_blade_relation_evidence_edges(
-                    &corpus.symbols,
-                    &corpus.symbol_index_by_stable_id,
-                    &corpus.symbol_indices_by_name,
-                    &corpus.symbol_indices_by_lower_name,
-                    evidence,
-                )
-            {
-                let source_symbol = &corpus.symbols[source_symbol_index];
-                let target_symbol = &corpus.symbols[target_symbol_index];
-                if source_symbol.stable_id == target_symbol.stable_id {
-                    continue;
-                }
-                let _ = graph.add_relation(
-                    &source_symbol.stable_id,
-                    &target_symbol.stable_id,
-                    relation,
-                );
-            }
-        }
-    }
-
     pub(super) fn collect_repository_symbol_corpora(
         &self,
         repository_id: Option<&str>,
@@ -992,6 +966,13 @@ mod tests {
     use super::*;
     use crate::indexer::{SourceSpan, SymbolKind};
     use crate::languages::SymbolLanguage;
+
+    /// Lets tests compare whole corpora.
+    impl PartialEq for SymbolGraph {
+        fn eq(&self, other: &Self) -> bool {
+            format!("{self:?}") == format!("{other:?}")
+        }
+    }
 
     #[test]
     fn container_lookup_is_scoped_by_file_and_selects_nearest_parent() {

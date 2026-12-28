@@ -157,13 +157,6 @@ impl FriggMcpServer {
         )
     }
 
-    pub(in crate::mcp::server) fn is_heuristic_callable_kind(kind: &str) -> bool {
-        matches!(
-            kind.trim().to_ascii_lowercase().as_str(),
-            "function" | "method"
-        )
-    }
-
     pub(in crate::mcp::server) fn navigation_target_selection_note(
         symbol_query: &str,
         target: &SymbolCandidate,
@@ -680,9 +673,5 @@ impl FriggMcpServer {
                 .then(left.call_end_line.cmp(&right.call_end_line))
                 .then(left.call_end_column.cmp(&right.call_end_column))
         });
-    }
-
-    pub(in crate::mcp::server) fn is_heuristic_call_relation(relation: RelationKind) -> bool {
-        matches!(relation, RelationKind::Calls)
     }
 }

@@ -172,6 +172,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - Large SCIP files load in about half the time and with less peak memory. Frigg reads them in pieces
   and decodes them on all threads. With an index of 379 MB, the first navigation answer takes 2.6
   seconds instead of 4.2.
+- `find_references` in PHP projects with SCIP files again lists the rows that come from PHP and Blade
+  relations, such as implementing classes and including views.
 - Navigation tools and `search_batch` no longer block other requests while a symbol corpus builds,
   and HTTP answers no longer wait for the client's delayed acknowledgement.
 - Attaching a workspace no longer waits for a precise generation that never started.

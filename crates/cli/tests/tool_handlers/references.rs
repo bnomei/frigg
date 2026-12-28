@@ -725,6 +725,85 @@ async fn find_references_falls_back_to_direct_precise_config_symbol_when_corpus_
 }
 
 #[tokio::test]
+async fn find_references_lists_php_and_blade_relations_with_and_without_scip_data() {
+    let workspace_root = temp_workspace_root("find-references-relations");
+    // The first row of each answer comes from a relation and is the line where its source starts.
+    // The second row is the line that has the name.
+    let cases = [
+        (
+            "Contract",
+            "app/Contract.php",
+            "<?php\nnamespace App;\ninterface Contract {}\n",
+            "app/Report.php",
+            "<?php\nnamespace App;\nclass Report\n    implements Contract {}\n",
+            [3, 4],
+        ),
+        (
+            "Mail",
+            "app/Mail.php",
+            "<?php\nnamespace App;\nclass Mail {}\n",
+            "app/Sender.php",
+            "<?php\nnamespace App;\nclass Sender {\n    public function send() {\n        new Mail();\n    }\n}\n",
+            [4, 5],
+        ),
+        (
+            "layout",
+            "resources/views/layout.blade.php",
+            "<main></main>\n",
+            "resources/views/page.blade.php",
+            "<p></p>\n@include('layout')\n",
+            [1, 2],
+        ),
+    ];
+    for (_, target, target_source, user, user_source, _) in cases {
+        for (path, source) in [(target, target_source), (user, user_source)] {
+            let path = workspace_root.join(path);
+            fs::create_dir_all(path.parent().expect("fixture should have a parent"))
+                .expect("failed to create temporary fixture");
+            fs::write(path, source).expect("failed to seed temporary fixture");
+        }
+    }
+
+    for with_scip_data in [false, true] {
+        if with_scip_data {
+            write_scip_protobuf_fixture(&workspace_root, "unrelated.scip");
+        }
+        let server = server_for_workspace_root(&workspace_root).await;
+        for (symbol, _, _, user, _, lines) in cases {
+            let response = server
+                .find_references(Parameters(FindReferencesParams {
+                    target: None,
+                    symbol: Some(symbol.to_owned()),
+                    repository_id: Some("repo-001".to_owned()),
+                    path: None,
+                    line: None,
+                    column: None,
+                    include_definition: Some(false),
+                    include_follow_up_structural: None,
+                    limit: Some(20),
+                    continuation: None,
+                    response_mode: Some(ResponseMode::Full),
+                }))
+                .await
+                .expect("find_references should return heuristic references")
+                .0;
+            let rows = response
+                .matches
+                .iter()
+                .map(|found| (found.path.as_str(), found.line))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                rows,
+                lines.map(|line| (user, line)),
+                "{symbol}, with SCIP data: {with_scip_data}"
+            );
+        }
+    }
+
+    cleanup_workspace_root(&workspace_root);
+}
+
+#[tokio::test]
 async fn find_references_supplements_precise_php_method_results_with_blade_hits() {
     let workspace_root = temp_workspace_root("find-references-php-method-supplement");
     let models_root = workspace_root.join("app/Models");
