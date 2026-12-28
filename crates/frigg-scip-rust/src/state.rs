@@ -22,7 +22,7 @@ use crate::types::View;
 use crate::work::Work;
 
 /// Raise this when the same sources give other results or another state than before.
-const VERSION: u64 = 4;
+const VERSION: u64 = 5;
 
 /// How many steps can be done for everything that the files share, and how many every byte of their
 /// declarations adds. The projects that this was tried with need two fifths of it at most.

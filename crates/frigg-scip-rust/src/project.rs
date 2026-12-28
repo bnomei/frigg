@@ -948,6 +948,17 @@ impl Project {
         same.map(|(number, variant)| (number, variant.removal))
     }
 
+    /// How many variants were looked at to find this meaning.
+    pub(crate) fn variants_read(&self, meaning: Meaning) -> usize {
+        match meaning.get(Space::Types) {
+            Some(Res::Variant(def, _)) => match &self.item(def).data {
+                ItemData::Enum { variants, .. } => variants.len(),
+                _ => 0,
+            },
+            _ => 0,
+        }
+    }
+
     /// Position of the variant that a name means to code that `cfg` keeps or removes.
     pub(crate) fn variant_number(&self, def: DefId, name: Name, code: Removal) -> Option<u16> {
         let number = u16::try_from(only_possible(self.variants(def, name), code)?).ok();
@@ -1210,6 +1221,10 @@ impl Project {
             .map(|last| self.names.text(last.name));
         let holds = |condition: &str| self.holds(module, condition);
         let snippet = foreign_item_macro(name.unwrap_or(""), arguments, holds)?;
+        // `bitflags!` writes much more than it reads.
+        if !work.spend(snippet.text.len() * 4) {
+            return None;
+        }
         // Arguments of an unknown macro are items only if they read like items.
         let has_error = parse(&snippet.text)?.root_node().has_error();
         (!has_error).then_some(snippet)
@@ -1858,6 +1873,7 @@ impl Builder<'_> {
             if understood < segments {
                 meaning = Meaning::default();
             }
+            self.work.spend(self.project.variants_read(meaning));
             if is_glob {
                 has_changed |= match meaning.get(Space::Types) {
                     Some(Res::Module(source)) => {

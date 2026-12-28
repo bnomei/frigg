@@ -775,14 +775,7 @@ impl<'p> View<'p> {
         let (meaning, understood) =
             self.project
                 .resolve_path(from, ast, path, first, |index, meaning| {
-                    if let Some(Res::Variant(def, _)) = meaning.get(Space::Types)
-                        && let ItemData::Enum { variants, .. } = &self.project.item(def).data
-                    {
-                        self.spend(variants.len());
-                    }
-                    let meaning = self.seen(meaning);
-                    self.ask_meaning(meaning);
-                    visit(index, meaning);
+                    visit(index, self.found(meaning));
                 });
         (self.seen(meaning), understood)
     }
@@ -801,13 +794,17 @@ impl<'p> View<'p> {
             ast,
             import,
             &self.code_at(place),
-            |index, meaning| {
-                let meaning = self.seen(meaning);
-                self.ask_meaning(meaning);
-                visit(index, meaning);
-            },
+            |index, meaning| visit(index, self.found(meaning)),
         );
         (self.seen(meaning), understood)
+    }
+
+    /// What a segment of a path means for the code that is read now.
+    fn found(&self, meaning: Meaning) -> Meaning {
+        self.spend(self.project.variants_read(meaning));
+        let meaning = self.seen(meaning);
+        self.ask_meaning(meaning);
+        meaning
     }
 
     /// The code that is read now, at an offset in the text around a definition.
@@ -1509,7 +1506,7 @@ impl Reader<'_, '_> {
 
     /// The type that a struct, enum or alias stands for.
     pub(crate) fn def_type(&mut self, def: DefId, segment: &Segment) -> Ty {
-        match self.view.item(def).data {
+        let ty = match self.view.item(def).data {
             ItemData::Struct { .. } | ItemData::Enum { .. } => {
                 Ty::Adt(def, self.arguments(def, segment))
             }
@@ -1528,6 +1525,11 @@ impl Reader<'_, '_> {
                 .into(),
             ),
             _ => Ty::Unknown,
+        };
+        // Some of the arguments can be missing, and `Matrix` would fit every impl for a `Matrix<A>`.
+        match self.view.is_spent() {
+            true => Ty::Unknown,
+            false => ty,
         }
     }
 
@@ -1639,6 +1641,7 @@ impl Reader<'_, '_> {
             }
         }
         let traits = self.traits_of(&own, 0);
+        self.view.spend(traits.len() * 4);
         let mut found = Vec::new();
         for through in &traits {
             for def in self.view.with_supers(*through) {
@@ -1688,11 +1691,17 @@ impl Reader<'_, '_> {
                 if let Some(parameter) =
                     own.and_then(|own| item.generics.parameters.get(own as usize))
                 {
+                    if !self.view.spend(4 * parameter.bounds.range().len()) {
+                        return Vec::new();
+                    }
                     let paths = ast.bounds[parameter.bounds.range()].iter();
                     traits.extend(paths.filter_map(|path| self.view.trait_at(def, *path)));
                 }
             }
             for (left, bounds) in &item.generics.predicates {
+                if !self.view.spend(4) {
+                    return Vec::new();
+                }
                 let paths = ast.bounds[bounds.range()].iter();
                 let mut paths = paths
                     .filter_map(|path| self.view.trait_at(def, *path))

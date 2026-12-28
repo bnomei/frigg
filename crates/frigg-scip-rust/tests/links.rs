@@ -505,6 +505,24 @@ fn small_projects_that_ask_for_too_much_leave_all_names_open() {
 }
 
 #[test]
+fn a_type_at_the_end_of_a_very_long_header_is_not_guessed() {
+    let variants = (0..5000).map(|number| format!("V{number}(Of<A>), "));
+    let source = format!(
+        "struct A; struct B; struct Of<T>(T);
+        impl Of<A> {{ fn go(&self) {{}} }}
+        trait Go {{ fn go(&self); }}
+        impl Go for Of<B> {{ fn go(&self) {{}} }}
+        enum Long {{ {}Last(Of<B>) }}
+        fn run(long: Long) {{
+            match long {{ Long::V0(x) => x.<<go>>(), Long::Last(x) => x.<<go>>(), _ => {{}} }}
+        }}\n",
+        variants.collect::<String>()
+    );
+    let found = links(&[("src/lib.rs", &source)]);
+    assert_eq!(found, ["lib/impl#[`Of<A>`]go().", "open"]);
+}
+
+#[test]
 fn code_that_is_nested_too_deeply_hides_only_its_own_names() {
     let (open, close) = ("(".repeat(1000), ")".repeat(1000));
     let source = format!(

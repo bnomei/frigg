@@ -272,30 +272,36 @@ impl<'v, 'p> Infer<'v, 'p> {
     pub(crate) fn resolve(&self, ty: &Ty) -> Ty {
         // Variables can stand for types with variables, so a small type can be a very large one.
         let mut left = MAX_SIZE;
-        let resolved = self.resolve_within(ty, &mut left);
-        self.view.spend(1 + MAX_SIZE - left);
+        let mut parts = 0;
+        let resolved = self.resolve_within(ty, &mut left, &mut parts);
+        // Every part is looked at, also in a type without variables.
+        self.view.spend(1 + MAX_SIZE - left + parts);
         if left == 0 { Ty::Unknown } else { resolved }
     }
 
-    fn resolve_within(&self, ty: &Ty, left: &mut usize) -> Ty {
-        let change = &mut |ty: &Ty| match ty {
-            Ty::Var(_) => match self.shallow(ty) {
-                Ty::Var(_) => None,
-                _ if *left == 0 => Some(Ty::Unknown),
-                known => {
-                    *left -= 1;
-                    Some(self.resolve_within(&known, left))
-                }
-            },
-            _ => None,
+    fn resolve_within(&self, ty: &Ty, left: &mut usize, parts: &mut usize) -> Ty {
+        let change = &mut |ty: &Ty| {
+            *parts += 1;
+            match ty {
+                Ty::Var(_) => match self.shallow(ty) {
+                    Ty::Var(_) => None,
+                    _ if *left == 0 => Some(Ty::Unknown),
+                    known => {
+                        *left -= 1;
+                        Some(self.resolve_within(&known, left, parts))
+                    }
+                },
+                _ => None,
+            }
         };
         ty.change(change).unwrap_or_else(|| ty.clone())
     }
 
     fn has_variables(&self, ty: &Ty) -> bool {
         let mut left = MAX_SIZE;
-        let found = self.has_variables_within(ty, &mut left);
-        self.view.spend(1 + MAX_SIZE - left);
+        let mut parts = 0;
+        let found = self.has_variables_within(ty, &mut left, &mut parts);
+        self.view.spend(1 + MAX_SIZE - left + parts);
         found
     }
 
@@ -307,17 +313,20 @@ impl<'v, 'p> Infer<'v, 'p> {
         })
     }
 
-    fn has_variables_within(&self, ty: &Ty, left: &mut usize) -> bool {
-        ty.any(&mut |ty| match ty {
-            Ty::Var(_) => match self.shallow(ty) {
-                Ty::Var(_) => true,
-                _ if *left == 0 => true,
-                known => {
-                    *left -= 1;
-                    self.has_variables_within(&known, left)
-                }
-            },
-            _ => false,
+    fn has_variables_within(&self, ty: &Ty, left: &mut usize, parts: &mut usize) -> bool {
+        ty.any(&mut |ty| {
+            *parts += 1;
+            match ty {
+                Ty::Var(_) => match self.shallow(ty) {
+                    Ty::Var(_) => true,
+                    _ if *left == 0 => true,
+                    known => {
+                        *left -= 1;
+                        self.has_variables_within(&known, left, parts)
+                    }
+                },
+                _ => false,
+            }
         })
     }
 
@@ -704,6 +713,8 @@ impl<'v, 'p> Infer<'v, 'p> {
         let mut count = 0;
         for head in heads {
             for id in self.view.trait_impls(wanted, *head) {
+                // Also for the many that `cfg` can remove.
+                self.view.spend(1);
                 if !self.view.keeps(self.view.def(*id).removal) {
                     continue;
                 }

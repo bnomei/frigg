@@ -520,8 +520,9 @@ impl<'a> Writer<'a> {
                 if fields.get(usize::from(number))?.span.is_none() {
                     return None;
                 }
-                let fields = fields.iter().map(|field| (field.name, field.removal));
-                self.write_member(&mut symbol, number, fields)?;
+                self.write_member(&mut symbol, number, fields, |field| {
+                    (field.name, field.removal)
+                })?;
                 symbol.push('.');
                 symbol
             }
@@ -542,24 +543,24 @@ impl<'a> Writer<'a> {
         let ItemData::Enum { variants, .. } = &self.view.item(def).data else {
             return None;
         };
-        let variants = variants
-            .iter()
-            .map(|variant| (variant.name, variant.removal));
-        self.write_member(out, number, variants)?;
+        self.write_member(out, number, variants, |variant| {
+            (variant.name, variant.removal)
+        })?;
         out.push('#');
         Some(())
     }
 
     /// Writes the name of a field or variant. Of several with one name, `cfg` keeps only one, which
     /// has the plain name.
-    fn write_member(
+    fn write_member<T>(
         &self,
         out: &mut String,
         number: u16,
-        mut all: impl ExactSizeIterator<Item = (Name, Removal)> + Clone,
+        all: &[T],
+        read: impl Fn(&T) -> (Name, Removal),
     ) -> Option<()> {
         let number = usize::from(number);
-        let (name, removal) = all.clone().nth(number)?;
+        let (name, removal) = read(all.get(number)?);
         let text = self.view.names.text(name);
         if text.len() > MAX_TYPE_TEXT {
             return None;
@@ -569,10 +570,13 @@ impl<'a> Writer<'a> {
             if !self.view.spend(all.len() / 16) {
                 return None;
             }
-            let is_kept = |(other, removal): (Name, Removal)| other == name && removal.is_kept();
-            let removed = all.clone().take(number);
-            let removed = removed.filter(|(other, removal)| *other == name && !removal.is_kept());
-            position = removed.count() + usize::from(all.any(is_kept));
+            let is_same = |member: &&T, is_kept: bool| {
+                let (other, removal) = read(member);
+                other == name && removal.is_kept() == is_kept
+            };
+            let removed = all[..number].iter().filter(|member| is_same(member, false));
+            position =
+                removed.count() + usize::from(all.iter().any(|member| is_same(&member, true)));
         }
         write_name(out, text, position as u32);
         Some(())

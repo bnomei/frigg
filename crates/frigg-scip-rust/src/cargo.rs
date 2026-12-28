@@ -167,6 +167,15 @@ pub(crate) fn read_workspace(
             let field = |name| table.and_then(|table| table.get(name));
             let package_name = field("package").and_then(Value::as_text);
             let path = field("path").and_then(Value::as_text);
+            // Every member can inherit the same long entry.
+            let listed = [table, own_table]
+                .into_iter()
+                .flatten()
+                .filter_map(|table| table.get("features"))
+                .map(|list| list.as_array().len());
+            if !work.spend(16 * listed.sum::<usize>() + path.map_or(0, str::len)) {
+                break;
+            }
             let directory = path.map(|path| join(base, path)).or_else(|| {
                 let (at, (_, patches)) = root?;
                 Some(join(at, patches.get(package_name.unwrap_or(key))?))
