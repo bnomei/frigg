@@ -43,7 +43,7 @@ jobs:
           save-if: ${{ github.event_name != 'pull_request' }}
           cache-on-failure: true
       - name: Run clippy
-        run: cargo clippy -p frigg --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
   test:
     name: Test Suite
@@ -60,7 +60,7 @@ jobs:
           save-if: ${{ github.event_name != 'pull_request' }}
           cache-on-failure: true
       - name: Run tests
-        run: cargo test -p frigg --all-targets
+        run: cargo test --workspace --all-targets
 
   futura-bench:
     name: frigg-futura-bench
@@ -114,6 +114,6 @@ jobs:
       - name: Run locked all-target tests
         run: cargo test --locked -p frigg --all-targets
       - name: Run documentation tests
-        run: cargo test --locked -p frigg --doc
+        run: cargo test --locked --workspace --doc
       - name: Compile benchmarks
         run: cargo bench --locked -p frigg --no-run
