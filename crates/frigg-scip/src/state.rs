@@ -472,7 +472,13 @@ where
         collect.unwrap_or_else(PoisonError::into_inner).result?;
         drop(resolver);
 
-        let state = self.state(&library, &files, &resolved, ground.asked);
+        // The project is large, and nothing needs it any more.
+        let asked = ground.asked;
+        let mut state = Vec::new();
+        rayon::in_place_scope(|scope| {
+            scope.spawn(|_| state = self.state(&library, &files, &resolved, asked));
+            drop(project);
+        });
         Ok((state, summary))
     }
 
