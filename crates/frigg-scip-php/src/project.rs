@@ -42,6 +42,8 @@ stored! {
         IsA { of: Key, class: Name },
         /// What the type parameters of a parent stand for in it.
         Parent { of: Key, class: Name },
+        /// Whether a class that is made from it has a member of its own with this name.
+        ReplacedBelow { of: Key, space: Space, name: Name },
         /// Whether any class has a member with this name.
         Declared((Space, Name)),
         /// The classes that use the trait with a key. Traits are among them if they use it
@@ -184,8 +186,8 @@ pub struct Project {
     /// Second names of classes.
     aliases: FxHashMap<Name, SmallVec<[Name; 1]>>,
     declared: FxHashSet<(Space, Name)>,
-    /// The numbers of the classes that use a trait, by its name.
-    users: FxHashMap<Name, Vec<u32>>,
+    /// The numbers of the classes that name a class as their parent, interface or trait.
+    below: FxHashMap<Name, Vec<u32>>,
     autoload: Autoload,
     templates: Templates,
     /// The names of the files of which nobody knows what they declare, without the ending. A class
@@ -376,9 +378,10 @@ impl Project {
             let aliases = header.rules.iter().filter_map(|rule| rule.alias);
             let aliases = aliases.map(|alias| (Space::Method, alias));
             self.declared.extend(aliases);
-            for used in &header.traits {
-                if let Ty::Class((used, _)) = used {
-                    self.users.entry(*used).or_default().push(number as u32);
+            let above = [&header.parents, &header.interfaces, &header.traits];
+            for above in above.into_iter().flatten() {
+                if let Ty::Class((above, _)) = above {
+                    self.below.entry(*above).or_default().push(number as u32);
                 }
             }
             let has_one = |names: [&str; 2]| {
@@ -582,6 +585,12 @@ impl Project {
         None
     }
 
+    /// The classes that name one like a class as their parent, interface or trait.
+    pub(crate) fn below(&self, class: u32) -> &[u32] {
+        let name = self.class(class).entry.header.name;
+        self.below.get(&name).map_or(&[], Vec::as_slice)
+    }
+
     /// What the class with a number itself says about a member.
     pub(crate) fn member(
         &self,
@@ -632,10 +641,15 @@ impl Project {
                 Some(Answer::Bindings(Rc::new(found)))
             }
             Question::Users(of) => {
-                let named = self
-                    .users
-                    .get(&self.class(self.number(of)?).entry.header.name)?;
-                Some(Answer::Classes(Rc::new(self.users(of, named, budget)?)))
+                let named = self.below(self.number(of)?);
+                let users = self.users(of, named, budget)?;
+                (!named.is_empty()).then(|| Answer::Classes(Rc::new(users)))
+            }
+            Question::ReplacedBelow { of, space, name } => {
+                match self.is_replaced_below(of, space, name, budget)? {
+                    true => Some(Answer::Yes),
+                    false => Some(Answer::No),
+                }
             }
             Question::Template { name, from } => {
                 let (number, _) = self.files.get(&from)?;

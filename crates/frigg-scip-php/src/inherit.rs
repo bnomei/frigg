@@ -20,6 +20,9 @@ const MAX_ANCESTORS: usize = 500;
 /// How many classes that use a trait are looked at.
 pub(crate) const MAX_USERS: usize = 50;
 
+/// How many classes below another one are looked at.
+const MAX_BELOW: usize = 1000;
+
 /// How many interfaces with the same method are compared.
 const MAX_INTERFACES: usize = 16;
 
@@ -680,6 +683,49 @@ impl Project {
             }
         });
         (!all.is_empty()).then_some(all)
+    }
+
+    /// Whether a class below this one, or one of its traits, has a member of its own with a name.
+    /// Too many classes count as one that has it.
+    pub(crate) fn is_replaced_below(
+        &self,
+        class: Key,
+        space: Space,
+        name: Name,
+        budget: &Budget,
+    ) -> Option<bool> {
+        let wanted = Wanted {
+            space,
+            name,
+            is_doc: false,
+        };
+        let mut visited = FxHashSet::default();
+        let mut waiting = vec![self.number(class)?];
+        while let Some(above) = waiting.pop() {
+            for class in self.below(above) {
+                if visited.len() == MAX_BELOW {
+                    return Some(true);
+                }
+                if !budget.spend(CLASS) {
+                    return None;
+                }
+                if !visited.insert(*class) {
+                    continue;
+                }
+                let has_traits = !self.header(*class).traits.is_empty();
+                let mut result = Inherited::default();
+                if self.member(*class, space, name, false).is_some()
+                    || has_traits
+                        && self
+                            .search_traits(&self.start(*class), wanted, &mut result, budget)
+                            .is_some()
+                {
+                    return Some(true);
+                }
+                waiting.push(*class);
+            }
+        }
+        Some(false)
     }
 
     /// The classes and interfaces of the project that a class is made from.

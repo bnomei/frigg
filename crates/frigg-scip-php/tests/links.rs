@@ -107,6 +107,48 @@ class Last extends Child {           //= Child#
     ]);
 }
 
+/// A class can have another value than the one above it, unless that one declares a type.
+#[test]
+fn values_of_a_class_can_differ_in_the_classes_below() {
+    expect(&[
+        (
+            "classes.php",
+            r"class One { function run() {} }
+class Two { function run() {} }
+abstract class Page {
+    const MODEL = One::class;                //= One#
+    const FIXED = One::class;                //= One#
+    protected $model = One::class;           //= One#
+    static function make() { return new One; } //= One#
+    static function made(): One { return new One; } //= One# One#
+    function f(Page $other) {                //= Page#
+        (new (static::MODEL))->run();        //= Page#MODEL. run?
+        (new (self::MODEL))->run();          //= Page#MODEL. One#run().
+        (new (static::FIXED))->run();        //= Page#FIXED. One#run().
+        (new $this->model)->run();           //= Page#$model. run?
+        $other->make()->run();               //= Page#make(). run?
+        Page::make()->run();                 //= Page# Page#make(). One#run().
+        $other->made()->run();               //= Page#made(). One#run().
+    }
+}
+",
+        ),
+        (
+            "below.php",
+            r"class Middle extends Page {}         //= Page#
+class Last extends Middle {                  //= Middle#
+    use Other;                               //= Other#
+    const MODEL = Two::class;                //= Two#
+    protected $model = Two::class;           //= Two#
+    static function made(): Two { return new Two; } //= Two# Two#
+}
+trait Other { static function make() { return new Two; } } //= Two#
+function g(Last $last) { $last->make()->run(); (new ($last::MODEL))->run(); } //= Last# Other#make(). Two#run(). Last#MODEL. Two#run().
+",
+        ),
+    ]);
+}
+
 /// A class that is not in the repository can have any member.
 #[test]
 fn names_are_open_when_the_repository_does_not_settle_them() {

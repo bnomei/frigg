@@ -37,6 +37,7 @@ const CLASSES: Parts<'_> = &[
                 "use Sees;\n",
                 "use Sees, Hears { Sees::look insteadof Hears; Hears::look as protected listen; }\n",
                 "use \\Lib\\Sees { look as watch; }\n",
+                "use \\Lib\\Sees { look as private; look as make; }\n",
             ],
             &[
                 "public ?Query $query;\n",
@@ -54,6 +55,13 @@ const CLASSES: Parts<'_> = &[
                 "const Query LIMIT = new Query;\n",
             ],
             &[
+                "const KIND = Query::class; public static function make() { return new Query; }\n",
+                "const string KIND = self::class; private static function make() { return new self; }\n",
+            ],
+            &[
+                "function above(Below $below) { (new (static::KIND))->first(); static::make()->first(); $below->make()->run(); (new ($below::KIND))->run(); }\n",
+            ],
+            &[
                 "public function __call($name, $values) { return $this; }\n",
                 "public function __get($name) {}\n",
             ],
@@ -62,6 +70,25 @@ const CLASSES: Parts<'_> = &[
                 "}\nclass Query {}\n",
                 "}\nclass Model { public Base $query; }\n",
                 "}\nif (X) { class Query { function first(): Model {} } } else { class Query {} }\n",
+            ],
+        ],
+    ),
+    (
+        "app/Below.php",
+        &[
+            &["<?php\nnamespace App;\n"],
+            &[
+                "class Below extends Middle {\n",
+                "class Below extends Model { use Makes;\n",
+                "class Below extends Model { public function b( \n",
+            ],
+            &["const KIND = Model::class;\n"],
+            &[
+                "static function make() { return new Model; }\n",
+                "protected static function make(): Model {}\n",
+            ],
+            &[
+                "}\nclass Middle extends Model {}\ntrait Makes { static function make() { return new self; } }\n",
             ],
         ],
     ),
@@ -265,6 +292,8 @@ const FUNCTIONS: Parts<'_> = &[
         &[&[
             "<?php\nclass_alias('App\\Two', 'App\\One');\n",
             "<?php\nif (!class_exists('App\\One')) { class_alias('App\\Two', 'App\\One'); }\nnamespace App; if (X) { class One {} }\n",
+            "<?php\n$name = 'App\\One'; class_alias('App\\Two', $name);\n",
+            "<?php\nfunction alias() { class_alias('App\\Two', 'App\\One'); }\n",
             "<?php\nnamespace App;\nif (X) { const LIMIT = 1; function make() {} } else { const LIMIT = 2; function make() {} }\n",
         ]],
     ),

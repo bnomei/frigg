@@ -26,6 +26,8 @@ pub(crate) struct Targets<'v> {
     pub found: Vec<(Found<'v>, Ty)>,
     /// Whether there can be others.
     pub is_open: bool,
+    /// Whether the code names the class, so that it cannot be one below it.
+    pub is_exact: bool,
     /// Whether the search ended early, so that nothing is certain.
     is_cut: bool,
 }
@@ -293,15 +295,37 @@ impl<'v, 'c> Infer<'v, 'c> {
     /// The type of a property or constant, or what a method returns. Type parameters of the
     /// method stay as they are, and so does `static`.
     pub(crate) fn member_type(&self, found: &Found<'v>) -> Option<Ty> {
+        self.declared_type(found).or_else(|| {
+            let inferred = found.member.facts.signature.inferred.as_ref();
+            let inferred = inferred.filter(|_| !found.is_unsure)?;
+            Some(self.view.fill(inferred, &found.of))
+        })
+    }
+
+    /// The type of a member of an object. If nothing declares it, its value tells, but an object
+    /// of a class below can have another value.
+    pub(crate) fn type_through(
+        &self,
+        found: &Found<'v>,
+        object: &Ty,
+        is_exact: bool,
+    ) -> Option<Ty> {
+        let of = match object {
+            Ty::Class((name, _)) => *name,
+            _ => found.class_name,
+        };
+        self.declared_type(found).or_else(|| {
+            found.member.facts.signature.inferred.as_ref()?;
+            let is_replaced = !is_exact && self.view.is_replaced_below(of, found.member);
+            self.member_type(found).filter(|_| !is_replaced)
+        })
+    }
+
+    fn declared_type(&self, found: &Found<'v>) -> Option<Ty> {
         if found.is_unsure {
             return None;
         }
-        let Signature {
-            native,
-            doc,
-            inferred,
-            ..
-        } = &found.member.facts.signature;
+        let Signature { native, doc, .. } = &found.member.facts.signature;
         let is_settled = native.as_ref().is_some_and(Ty::is_plain);
         let doc = match doc {
             Some(doc) => Some(self.view.fill(doc, &found.of)),
@@ -314,8 +338,7 @@ impl<'v, 'c> Infer<'v, 'c> {
         let native = native
             .as_ref()
             .map(|native| self.view.fill(native, &found.of));
-        let declared = self.declared(native.as_ref(), doc.as_ref());
-        declared.or_else(|| Some(self.view.fill(inferred.as_ref()?, &found.of)))
+        self.declared(native.as_ref(), doc.as_ref())
     }
 
     /// The types of the parameters of a method, seen from the class that it was found through.
@@ -684,7 +707,7 @@ impl<'v, 'c> Infer<'v, 'c> {
             if let Lookup::Found(found) =
                 self.view
                     .member(&instance, Space::Method, class_name(method), None)
-                && let Some(ty) = self.member_type(&found)
+                && let Some(ty) = self.type_through(&found, &Ty::class(name), false)
             {
                 if method == "current" {
                     return Some((Ty::Unknown, ty));
@@ -739,7 +762,7 @@ impl<'v, 'c> Infer<'v, 'c> {
                     .member(&instance, Space::Method, class_name("offsetget"), None)
                 {
                     Lookup::Found(found) => {
-                        let ty = self.member_type(&found).unwrap_or(Ty::Unknown);
+                        let ty = self.type_through(&found, ty, false).unwrap_or(Ty::Unknown);
                         self.settle(&ty, &Ty::Unknown, &Vec::new(), &Vec::new(), &|_| {
                             Passed::Unknown
                         })

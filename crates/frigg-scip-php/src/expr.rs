@@ -1231,7 +1231,7 @@ impl<'v> Body<'v, '_, '_> {
     }
 
     /// The members that a name behind `::` can mean. `self` in a trait is the class that uses it,
-    /// and that class can have something else than the trait.
+    /// and that class can have something else than the trait. Only constants have to be the same.
     fn scoped_members(
         &self,
         node: Option<Node<'_>>,
@@ -1239,9 +1239,13 @@ impl<'v> Body<'v, '_, '_> {
         space: Space,
         name: &str,
     ) -> Targets<'v> {
-        let targets = self.members(scope, space, name);
+        let mut targets = self.members(scope, space, name);
+        let is_named = |node: Node<'_>| is_name(node.k()) || node.k() == Kind::RelativeScope;
+        let is_static = |node: Node<'_>| node.text(self.source).eq_ignore_ascii_case("static");
+        targets.is_exact = node.is_some_and(|node| is_named(node) && !is_static(node));
         let is_self = node.is_some_and(|node| node.text(self.source).eq_ignore_ascii_case("self"));
-        let around = self.inside.as_ref().filter(|_| is_self);
+        let can_change = is_self && space != Space::Constant;
+        let around = self.inside.as_ref().filter(|_| can_change);
         let Some(inside) = around.filter(|inside| inside.info.around.is_trait) else {
             return targets;
         };
@@ -1278,7 +1282,8 @@ impl<'v> Body<'v, '_, '_> {
             return Ty::Unknown;
         }
         let types = targets.found.iter().map(|(found, receiver)| {
-            let ty = self.infer.member_type(found).unwrap_or(Ty::Unknown);
+            let ty = self.infer.type_through(found, receiver, targets.is_exact);
+            let ty = ty.unwrap_or(Ty::Unknown);
             let no_bounds = Vec::new();
             let solution = self.own_solution();
             self.infer
@@ -1333,10 +1338,10 @@ impl<'v> Body<'v, '_, '_> {
 
     fn class_constant(&mut self, node: Node<'_>) -> Ty {
         let parts = node.parts();
-        let Some((scope, rest)) = parts.split_first() else {
+        let Some((scope_node, rest)) = parts.split_first() else {
             return Ty::Unknown;
         };
-        let scope = self.scope(Some(*scope));
+        let scope = self.scope(Some(*scope_node));
         let Some(name) = rest.first() else {
             return Ty::Unknown;
         };
@@ -1353,7 +1358,7 @@ impl<'v> Body<'v, '_, '_> {
         if text.eq_ignore_ascii_case("class") {
             return Ty::ClassName(Box::new(scope)).limited();
         }
-        let targets = self.members(&scope, Space::Constant, text);
+        let targets = self.scoped_members(Some(*scope_node), &scope, Space::Constant, text);
         self.link_members(name.place(), &targets, Space::Constant, text);
         self.member_types(&targets)
     }
@@ -1386,7 +1391,7 @@ impl<'v> Body<'v, '_, '_> {
         }
     }
 
-    fn method_callee(&self, found: &Found<'v>, receiver: &Ty) -> Callee<'v> {
+    fn method_callee(&self, found: &Found<'v>, receiver: &Ty, is_exact: bool) -> Callee<'v> {
         let signature = &found.member.facts.signature;
         let templates = signature.templates.iter();
         let bounds = templates.map(|template| {
@@ -1397,7 +1402,10 @@ impl<'v> Body<'v, '_, '_> {
         Callee {
             parameters: &signature.parameters,
             types: self.infer.method_parameters(found),
-            result: self.infer.member_type(found).unwrap_or(Ty::Unknown),
+            result: self
+                .infer
+                .type_through(found, receiver, is_exact)
+                .unwrap_or(Ty::Unknown),
             receiver: receiver.clone(),
             bounds: bounds.collect(),
             is_php: found.is_php,
@@ -1411,7 +1419,8 @@ impl<'v> Body<'v, '_, '_> {
     /// Walks through the arguments of a call to one of several methods.
     fn call_members(&mut self, targets: &Targets<'v>, arguments: Option<Node<'_>>) -> Ty {
         let callees = targets.found.iter();
-        let callees = callees.map(|(found, receiver)| self.method_callee(found, receiver));
+        let callees =
+            callees.map(|(found, receiver)| self.method_callee(found, receiver, targets.is_exact));
         let callees = callees.collect::<Vec<_>>();
         let is_placeholder = is_placeholder(arguments);
         let arguments = self.arguments(arguments, &callees);
@@ -1606,7 +1615,7 @@ impl<'v> Body<'v, '_, '_> {
             self.link_member(place, found);
         }
         let callee = match &targets.found[..] {
-            [(found, receiver)] => Some(self.method_callee(found, receiver)),
+            [(found, receiver)] => Some(self.method_callee(found, receiver, true)),
             _ => None,
         };
         let arguments = self.arguments(arguments, callee.as_slice());

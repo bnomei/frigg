@@ -481,6 +481,19 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         })
     }
 
+    /// Whether an object of a class can be of one below it that has another member with the name.
+    pub(crate) fn is_replaced_below(&self, class: Name, member: &MemberEntry) -> bool {
+        let Choice::One(class) = self.class(class) else {
+            return true;
+        };
+        let question = Question::ReplacedBelow {
+            of: class.key,
+            space: member.facts.space,
+            name: member.name,
+        };
+        !member.facts.is_private() && !matches!(self.ask(question), Some(Answer::No))
+    }
+
     /// Finds a member that a trait expects from the classes that use it. All of them have to get it
     /// from the same place. `None` if there are no such classes.
     fn member_of_users(&self, of: &Instance<'v>, space: Space, name: Name) -> Option<Lookup<'v>> {
