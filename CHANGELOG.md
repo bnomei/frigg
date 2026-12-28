@@ -190,6 +190,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   in JSX could miss symbols before. Without an error it also read some code wrong: `a < b!.c` as
   `(a < b)!.c`, `a as B.C.D` as a member of `a as B.C`, `await f<T>(x)` as a call of `await f`, and
   `using a = b()` as an assignment.
+- Frigg reads `new` with a value, as in `new(1)` of Go 1.26, and methods with type parameters of Go
+  1.27. A file with one could miss symbols before.
 - PHP files with thousands of nested brackets, joined strings or `if` blocks no longer end
   `frigg index` or a running server with a stack overflow.
 - `document_symbols` no longer ends the server on a file with thousands of nested functions or

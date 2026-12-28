@@ -458,3 +458,47 @@ fn typescript_expressions_bind_as_in_typescript() {
         }
     }
 }
+
+/// Go 1.27 parses each of these.
+#[test]
+fn go_that_go_accepts_parses_without_errors() {
+    // The argument of `new` can be a type or a value. A name is read as a type.
+    let sources = [
+        ("new(a)", "type_identifier"),
+        ("new(a.b)", "qualified_type"),
+        ("new(*a)", "pointer_type"),
+        ("new(a[b])", "generic_type"),
+        ("new([]a)", "slice_type"),
+        ("new(func() a)", "function_type"),
+        ("new(1)", "int_literal"),
+        ("new(true)", "true"),
+        ("new(a + 1)", "binary_expression"),
+        ("new(a.b())", "call_expression"),
+        ("new([]a{b})", "composite_literal"),
+        ("new(a.b{c: 1})", "composite_literal"),
+        ("new(func() a { return b })", "func_literal"),
+        ("new(new(1))", "call_expression"),
+    ];
+    let mut parser = Parser::new(frigg_grammar_go::LANGUAGE.into());
+    for (call, kind) in sources {
+        let source = format!("package a\nvar b = {call}\n");
+        let tree = parser.parse(&source).unwrap();
+        let root = tree.root_node();
+        assert!(!root.has_error(), "{source}");
+        let mut nodes = root.descendants();
+        let arguments = nodes.find(|node| node.kind() == "argument_list").unwrap();
+        assert_eq!(
+            arguments.named_children().next().unwrap().kind(),
+            kind,
+            "{source}"
+        );
+    }
+    let source = "package a\nfunc (a *B[C]) d[E any, F ~int | G](e E) (F, error) { return }\n";
+    let tree = parser.parse(source).unwrap();
+    assert!(!tree.root_node().has_error());
+    let mut nodes = tree.root_node().descendants();
+    let method = nodes.find(|node| node.kind() == "method_declaration");
+    let parameters = method.unwrap().child_by_field_name("type_parameters");
+    let range = parameters.unwrap().byte_range();
+    assert_eq!(&source[range], "[E any, F ~int | G]");
+}
