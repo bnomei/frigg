@@ -232,9 +232,18 @@ impl<'q, 't> Search<'q, 't> {
                 return false;
             };
             if distance > 0 {
-                self.node += distance as u32;
-                let parent = |&node: &u32| (node != 0).then(|| self.record(node).parent);
-                self.depth = std::iter::successors(Some(self.node), parent).count() as u32 - 1;
+                // Go up from both nodes to the one that contains both. From the root it would take
+                // long in deeply nested code.
+                let (mut before, mut above) = (self.node, self.node + distance as u32);
+                self.node = above;
+                while above > before {
+                    above = self.record(above).parent;
+                    self.depth += 1;
+                }
+                while before > above {
+                    before = self.record(before).parent;
+                    self.depth -= 1;
+                }
             }
         }
         let node = self.tree.node(self.node);
