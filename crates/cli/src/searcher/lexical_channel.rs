@@ -133,6 +133,9 @@ fn build_hybrid_hits_from_matches_with_intent(
     }
     // A file can have hundreds of matches, and the rating of its path is the same for all of them.
     let mut path_quality = HashMap::<&str, f32>::new();
+    // The rows of one line share its excerpt, and a minified line can be megabytes long with thousands
+    // of matches.
+    let mut excerpt_alignment = HashMap::<*const str, f32>::new();
 
     matches
         .iter()
@@ -148,13 +151,16 @@ fn build_hybrid_hits_from_matches_with_intent(
                     let quality = *path_quality.entry(&found.path).or_insert_with(|| {
                         hybrid_path_quality_multiplier_with_intent(&found.path, intent)
                     });
-                    frequency.sqrt()
-                        * quality
-                        * hybrid_excerpt_alignment_multiplier(
-                            &found.excerpt,
-                            intent,
-                            query_features,
-                        )
+                    let alignment = *excerpt_alignment
+                        .entry(Arc::as_ptr(&found.excerpt))
+                        .or_insert_with(|| {
+                            hybrid_excerpt_alignment_multiplier(
+                                &found.excerpt,
+                                intent,
+                                query_features,
+                            )
+                        });
+                    frequency.sqrt() * quality * alignment
                 }
             };
             let anchor = EvidenceAnchor::new(

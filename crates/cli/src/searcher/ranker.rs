@@ -3,7 +3,7 @@
 //! Accumulates lexical, path-witness, graph, and semantic scores per document anchor, applies
 //! channel weights, and produces the ranked pool consumed by fusion and diversification.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use crate::domain::{EvidenceAnchor, EvidenceChannel, FriggResult};
@@ -182,6 +182,15 @@ pub(super) fn group_all_hybrid_ranked_evidence(
         corroborating_anchor_count: usize,
     }
 
+    // Counted once per excerpt, because a minified line can be megabytes long with thousands of anchors.
+    let mut excerpt_tokens = HashMap::<*const str, usize>::new();
+    let mut anchor_priority = |entry: &HybridRankedEvidence| {
+        let token_count = *excerpt_tokens
+            .entry(Arc::as_ptr(&entry.excerpt))
+            .or_insert_with(|| representative_excerpt_token_count(&entry.excerpt));
+        representative_anchor_priority(entry, token_count)
+    };
+
     let mut grouped_by_document = BTreeMap::<(String, String), GroupedEvidence>::new();
     for anchor in ranked_anchors.iter().cloned() {
         let key = (
@@ -199,7 +208,7 @@ pub(super) fn group_all_hybrid_ranked_evidence(
                 let grouped = entry.get_mut();
                 let corroborating_anchor_count = grouped.corroborating_anchor_count;
                 let winner = &mut grouped.winner;
-                let replace_representative = should_replace_group_representative(winner, &anchor);
+                let replace_representative = anchor_priority(&anchor) > anchor_priority(winner);
                 let representative_document = anchor.document.clone();
                 let representative_anchor = anchor.anchor.clone();
                 let representative_excerpt = anchor.excerpt.clone();
@@ -270,16 +279,10 @@ pub(super) fn group_all_hybrid_ranked_evidence(
     grouped
 }
 
-fn should_replace_group_representative(
-    current: &HybridRankedEvidence,
-    candidate: &HybridRankedEvidence,
-) -> bool {
-    let current_anchor_priority = representative_anchor_priority(current);
-    let candidate_anchor_priority = representative_anchor_priority(candidate);
-    candidate_anchor_priority > current_anchor_priority
-}
-
-fn representative_anchor_priority(entry: &HybridRankedEvidence) -> (usize, usize, i32, i32, i32) {
+fn representative_anchor_priority(
+    entry: &HybridRankedEvidence,
+    excerpt_token_count: usize,
+) -> (usize, usize, i32, i32, i32) {
     let has_witness = entry.witness_score > 0.0;
     let has_lexical = entry.lexical_score > 0.0;
     let has_graph = entry.graph_score > 0.0;
@@ -297,7 +300,6 @@ fn representative_anchor_priority(entry: &HybridRankedEvidence) -> (usize, usize
         0
     };
     let corroboration_tier = usize::from(has_witness || has_lexical || has_graph);
-    let excerpt_token_tier = representative_excerpt_token_count(&entry.excerpt) as i32;
     let excerpt_len_tier = entry.excerpt.len() as i32;
     let lexical_family_tier =
         ((entry.lexical_score.max(entry.witness_score)).clamp(0.0, 1.0) * 1000.0).round() as i32;
@@ -305,7 +307,7 @@ fn representative_anchor_priority(entry: &HybridRankedEvidence) -> (usize, usize
 
     (
         corroboration_tier,
-        excerpt_token_tier.max(0) as usize,
+        excerpt_token_count,
         excerpt_len_tier,
         channel_tier,
         lexical_family_tier.max(graph_tier),
@@ -380,6 +382,7 @@ fn apply_hybrid_channel_hits(
         if state.excerpt.is_empty()
             || hit_excerpt_priority > state.excerpt_channel_priority
             || (hit_excerpt_priority == state.excerpt_channel_priority
+                && hit.excerpt != state.excerpt
                 && representative_excerpt_token_count(&hit.excerpt)
                     > representative_excerpt_token_count(&state.excerpt))
         {
