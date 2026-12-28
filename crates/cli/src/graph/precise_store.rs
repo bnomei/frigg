@@ -248,7 +248,11 @@ impl PreciseRepository {
         if let Some(own) = own.next() {
             let own = self.occurrences_by_path.owner(*own);
             users[own as usize] = true;
-            for place in defined_in(own).flat_map(places_of) {
+            // A symbol can have many definitions in one file, and all of them have the same places.
+            let mut defined = defined_in(own).collect::<Vec<_>>();
+            defined.sort_unstable();
+            defined.dedup();
+            for place in defined.into_iter().flat_map(places_of) {
                 users[self.occurrences_by_path.owner(place) as usize] = true;
             }
         }
