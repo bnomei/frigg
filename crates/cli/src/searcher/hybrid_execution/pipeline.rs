@@ -127,17 +127,13 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
             context,
         )
     });
-    let path_witness_lexical_universe = path_witness_query_context
-        .as_ref()
-        .zip(path_witness_inputs.as_ref())
-        .and_then(|(context, inputs)| {
-            searcher.build_overlay_aware_path_witness_seed_universe(
-                inputs,
-                &ranking_intent,
-                context,
-                path_witness_working_limit,
-            )
-        });
+    let path_witness_lexical_universe = path_witness_inputs.as_ref().and_then(|inputs| {
+        searcher.build_overlay_aware_path_witness_seed_universe(
+            inputs,
+            &ranking_intent,
+            path_witness_working_limit,
+        )
+    });
     let lexical_candidate_universe = path_witness_lexical_universe
         .as_ref()
         .unwrap_or(&candidate_universe);

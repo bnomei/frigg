@@ -10,10 +10,7 @@ use std::path::PathBuf;
 use crate::domain::{FriggResult, model::TextMatch};
 
 use super::intent::HybridRankingIntent;
-use super::lexical_channel::{
-    HybridPathWitnessQueryContext, best_path_witness_anchor_in_file,
-    hybrid_path_witness_recall_score,
-};
+use super::lexical_channel::{HybridPathWitnessQueryContext, best_path_witness_anchor_in_file};
 use super::overlay_projection::PathOverlayBoost;
 use super::policy;
 use super::query_terms::{hybrid_excerpt_has_build_flow_anchor, hybrid_query_overlap_terms};
@@ -53,13 +50,19 @@ struct BoundedOverlaySeedFrontier<'a> {
     candidates: Vec<OverlaySeedCandidateRef<'a>>,
 }
 
-/// What the seed selection and the recall of one query both start from. Building the overlay boosts
-/// walks every stored path relation of a repository, so a query builds them once.
+/// What the seed selection and the recall of one query both start from. Scoring classifies every
+/// path and walks every stored path relation of a repository, so a query does it once.
 pub(super) struct PathWitnessInputs {
     /// Candidate universe plus the hidden workflows and root config files that the intent asks for.
     universe: SearchCandidateUniverse,
-    /// Overlay boosts by path, one map per repository of `universe`.
-    overlay_boosts: Vec<BTreeMap<String, PathOverlayBoost>>,
+    /// One entry per repository of `universe`.
+    scores: Vec<PathWitnessScores>,
+}
+
+pub(super) struct PathWitnessScores {
+    /// Recall score of each candidate before boosts, in candidate order.
+    pub(super) base: Vec<Option<f32>>,
+    pub(super) overlay_boosts: BTreeMap<String, PathOverlayBoost>,
 }
 
 impl TextSearcher {
@@ -72,23 +75,20 @@ impl TextSearcher {
     ) -> PathWitnessInputs {
         let universe =
             self.candidate_universe_with_hidden_workflows(candidate_universe, filters, intent);
-        let overlay_boosts = candidate_universe
+        let scores = candidate_universe
             .repositories
             .iter()
             .zip(&universe.repositories)
             .map(|(base_repository, repository)| {
-                self.projection_store_service.overlay_boosts_for_repository(
+                self.projection_store_service.path_witness_scores(
                     repository,
-                    Some(base_repository),
+                    base_repository,
                     intent,
                     query_context,
                 )
             })
             .collect();
-        PathWitnessInputs {
-            universe,
-            overlay_boosts,
-        }
+        PathWitnessInputs { universe, scores }
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -146,32 +146,28 @@ impl TextSearcher {
             .iter()
             .map(|repository| (repository.repository_id.clone(), repository))
             .collect::<BTreeMap<_, _>>();
-        for ((base_repository, repository), overlay_boosts_by_path) in candidate_universe
+        for ((base_repository, repository), scores) in candidate_universe
             .repositories
             .iter()
             .zip(&inputs.universe.repositories)
-            .zip(inputs.overlay_boosts)
+            .zip(inputs.scores)
         {
             let repository_candidates = self
                 .projected_path_witness_candidates_for_repository(
                     repository,
                     base_repository,
-                    overlay_boosts_by_path,
-                    intent,
+                    &scores.base,
+                    scores.overlay_boosts,
                     &query_context,
                 )
                 .unwrap_or_else(|| {
                     repository
                         .candidates
                         .iter()
-                        .filter_map(|candidate| {
-                            let score = hybrid_path_witness_recall_score(
-                                &candidate.relative_path,
-                                intent,
-                                &query_context,
-                            )?;
+                        .zip(&scores.base)
+                        .filter_map(|(candidate, score)| {
                             Some(PathWitnessCandidate {
-                                score,
+                                score: (*score)?,
                                 repository_id: repository.repository_id.clone(),
                                 rel_path: candidate.relative_path.clone(),
                                 path: candidate.absolute_path.clone(),
@@ -258,16 +254,16 @@ impl TextSearcher {
         &self,
         repository: &RepositoryCandidateUniverse,
         base_repository: &RepositoryCandidateUniverse,
-        overlay_boosts_by_path: BTreeMap<String, PathOverlayBoost>,
-        intent: &HybridRankingIntent,
+        base_scores: &[Option<f32>],
+        overlay_boosts: BTreeMap<String, PathOverlayBoost>,
         query_context: &HybridPathWitnessQueryContext,
     ) -> Option<Vec<PathWitnessCandidate>> {
         self.projection_store_service
             .projected_path_witness_candidates_for_repository(
                 repository,
                 base_repository,
-                overlay_boosts_by_path,
-                intent,
+                base_scores,
+                overlay_boosts,
                 query_context,
             )
     }
@@ -276,29 +272,19 @@ impl TextSearcher {
         &self,
         inputs: &PathWitnessInputs,
         intent: &HybridRankingIntent,
-        query_context: &HybridPathWitnessQueryContext,
         lexical_limit: usize,
     ) -> Option<SearchCandidateUniverse> {
         let per_repository_limit = lexical_limit.saturating_div(2).saturating_add(4).max(10);
         let overlay_reserve = overlay_seed_reserve_slots(intent, per_repository_limit);
         let mut repositories = Vec::new();
-        for (repository, overlay_boosts_by_path) in inputs
-            .universe
-            .repositories
-            .iter()
-            .zip(&inputs.overlay_boosts)
-        {
+        for (repository, scores) in inputs.universe.repositories.iter().zip(&inputs.scores) {
             let mut scored = BoundedOverlaySeedFrontier::new(per_repository_limit);
             let mut overlay_scored = BoundedOverlaySeedFrontier::new(per_repository_limit);
-            for candidate in &repository.candidates {
-                let base_score = hybrid_path_witness_recall_score(
-                    &candidate.relative_path,
-                    intent,
-                    query_context,
-                );
+            for (candidate, base_score) in repository.candidates.iter().zip(&scores.base) {
                 // SCIP relations score files, but they do not choose which files are searched. A seed
                 // file without a query term in its path is not searched, so they could hide a file.
-                let boost_millis = overlay_boosts_by_path
+                let boost_millis = scores
+                    .overlay_boosts
                     .get(&candidate.relative_path)
                     .map_or(0, PathOverlayBoost::bonus_millis_without_scip);
                 let boost_score = boost_millis as f32 / 1000.0;

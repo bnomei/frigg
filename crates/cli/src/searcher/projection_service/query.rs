@@ -3,8 +3,10 @@
 //! Scores path-witness candidates from cached projections, applies overlay boosts, and assembles
 //! the read-only graph adjacency view used by the graph channel.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
+
+use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
 use crate::domain::EvidenceDocumentRef;
 use crate::storage::{PathRelationProjection, PathSurfaceTermProjection};
@@ -23,7 +25,7 @@ use super::super::path_witness_projection::{
     GenericWitnessSurfaceFamily, StoredPathWitnessProjection, generic_surface_families_from_bits,
     generic_surface_family_from_name,
 };
-use super::super::path_witness_search::PathWitnessCandidate;
+use super::super::path_witness_search::{PathWitnessCandidate, PathWitnessScores};
 use super::super::retrieval_projection::PATH_RELATION_PROJECTION_HEURISTIC_VERSION;
 use super::super::surfaces::coverage_subtree_root;
 use super::super::types::{HybridPathWitnessProjectionCacheKey, RepositoryCandidateUniverse};
@@ -92,101 +94,97 @@ impl ProjectionStoreService {
         Some(graph)
     }
 
+    /// Scores every candidate of `repository`. `base_repository` holds the same files without the
+    /// hidden ones that the intent adds.
+    pub(in crate::searcher) fn path_witness_scores(
+        &self,
+        repository: &RepositoryCandidateUniverse,
+        base_repository: &RepositoryCandidateUniverse,
+        intent: &HybridRankingIntent,
+        query_context: &HybridPathWitnessQueryContext,
+    ) -> PathWitnessScores {
+        let projections = base_repository
+            .snapshot_id
+            .as_deref()
+            .and_then(|snapshot_id| {
+                self.load_read_only_path_witness_projections_for_repository(
+                    base_repository,
+                    snapshot_id,
+                )
+            });
+        let projections_by_path = projections
+            .iter()
+            .flat_map(|projections| projections.iter())
+            .map(|projection| (projection.path.as_str(), projection))
+            .collect::<HashMap<_, _>>();
+        let base = repository
+            .candidates
+            .par_iter()
+            .map(|candidate| {
+                let path = candidate.relative_path.as_str();
+                match projections_by_path.get(path) {
+                    Some(projection) => hybrid_path_witness_recall_score_for_projection(
+                        path,
+                        projection,
+                        intent,
+                        query_context,
+                    ),
+                    None => hybrid_path_witness_recall_score(path, intent, query_context),
+                }
+            })
+            .collect();
+        PathWitnessScores {
+            base,
+            overlay_boosts: self.overlay_boosts_for_repository(
+                repository,
+                base_repository,
+                intent,
+                query_context,
+            ),
+        }
+    }
+
     pub(in crate::searcher) fn projected_path_witness_candidates_for_repository(
         &self,
         repository: &RepositoryCandidateUniverse,
         base_repository: &RepositoryCandidateUniverse,
-        mut overlay_boosts_by_path: BTreeMap<String, PathOverlayBoost>,
-        intent: &HybridRankingIntent,
+        base_scores: &[Option<f32>],
+        mut overlay_boosts: BTreeMap<String, PathOverlayBoost>,
         query_context: &HybridPathWitnessQueryContext,
     ) -> Option<Vec<PathWitnessCandidate>> {
-        let projections = if let Some(snapshot_id) = base_repository.snapshot_id.as_deref() {
-            self.load_read_only_path_witness_projections_for_repository(
+        let mut surface_terms_by_path = None;
+        if let Some(snapshot_id) = base_repository.snapshot_id.as_deref() {
+            let projections = self.load_read_only_path_witness_projections_for_repository(
                 base_repository,
                 snapshot_id,
-            )?
-        } else {
-            live_path_witness_projections_for_repository(base_repository)
-        };
-        let base_candidates_by_path = base_repository
-            .candidates
-            .iter()
-            .map(|candidate| {
-                (
-                    candidate.relative_path.clone(),
-                    candidate.absolute_path.clone(),
-                )
-            })
-            .collect::<BTreeMap<_, _>>();
-        let projections_by_path = projections
-            .iter()
-            .map(|projection| (projection.path.clone(), projection))
-            .collect::<BTreeMap<_, _>>();
-        if base_candidates_by_path
-            .keys()
-            .any(|path| !projections_by_path.contains_key(path))
-        {
-            return None;
+            )?;
+            let projected_paths = projections
+                .iter()
+                .map(|projection| projection.path.as_str())
+                .collect::<HashSet<_>>();
+            if base_repository
+                .candidates
+                .iter()
+                .any(|candidate| !projected_paths.contains(candidate.relative_path.as_str()))
+            {
+                return None;
+            }
+            surface_terms_by_path = self
+                .load_read_only_path_surface_term_projections_for_repository(
+                    base_repository,
+                    snapshot_id,
+                );
         }
-        let surface_terms_by_path =
-            base_repository
-                .snapshot_id
-                .as_deref()
-                .and_then(|snapshot_id| {
-                    self.load_read_only_path_surface_term_projections_for_repository(
-                        base_repository,
-                        snapshot_id,
-                    )
-                });
 
         let mut scored = Vec::new();
-        for (rel_path, path) in &base_candidates_by_path {
-            let projection = projections_by_path.get(rel_path)?;
-            let base_score = hybrid_path_witness_recall_score_for_projection(
-                rel_path,
-                projection,
-                intent,
-                query_context,
-            );
-            let (surface_term_bonus, mut surface_term_provenance_ids) = path_surface_term_bonus(
-                surface_terms_by_path
-                    .as_ref()
-                    .and_then(|surface_terms| surface_terms.get(rel_path)),
-                query_context,
-            );
-            let overlay_boost = overlay_boosts_by_path.remove(rel_path).unwrap_or_default();
-            let Some(score) = base_score
-                .map(|score| score + surface_term_bonus + overlay_boost.bonus_score())
-                .or_else(|| {
-                    (overlay_boost.bonus_millis > 0 || surface_term_bonus > 0.0)
-                        .then_some(surface_term_bonus + overlay_boost.bonus_score())
-                })
-            else {
-                continue;
-            };
-            surface_term_provenance_ids.extend(overlay_boost.provenance_ids);
-            scored.push(PathWitnessCandidate {
-                score,
-                repository_id: repository.repository_id.clone(),
-                rel_path: rel_path.clone(),
-                path: path.clone(),
-                witness_provenance_ids: surface_term_provenance_ids,
-            });
-        }
-
-        for candidate in &repository.candidates {
-            if base_candidates_by_path.contains_key(&candidate.relative_path) {
-                continue;
-            }
-            let base_score =
-                hybrid_path_witness_recall_score(&candidate.relative_path, intent, query_context);
+        for (candidate, base_score) in repository.candidates.iter().zip(base_scores) {
             let (surface_term_bonus, mut surface_term_provenance_ids) = path_surface_term_bonus(
                 surface_terms_by_path
                     .as_ref()
                     .and_then(|surface_terms| surface_terms.get(&candidate.relative_path)),
                 query_context,
             );
-            let overlay_boost = overlay_boosts_by_path
+            let overlay_boost = overlay_boosts
                 .remove(&candidate.relative_path)
                 .unwrap_or_default();
             let Some(score) = base_score
@@ -211,15 +209,14 @@ impl ProjectionStoreService {
         Some(scored)
     }
 
-    pub(in crate::searcher) fn overlay_boosts_for_repository(
+    fn overlay_boosts_for_repository(
         &self,
         repository: &RepositoryCandidateUniverse,
-        base_repository: Option<&RepositoryCandidateUniverse>,
+        base_repository: &RepositoryCandidateUniverse,
         intent: &HybridRankingIntent,
         query_context: &HybridPathWitnessQueryContext,
     ) -> BTreeMap<String, PathOverlayBoost> {
         let mut overlay_boosts_by_path = BTreeMap::<String, PathOverlayBoost>::new();
-        let base_repository = base_repository.unwrap_or(repository);
 
         if (intent.wants_tests || intent.wants_test_witness_recall)
             && let Some(snapshot_id) = base_repository.snapshot_id.as_deref()
