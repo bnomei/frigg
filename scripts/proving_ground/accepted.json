@@ -132,6 +132,51 @@
     "differences": "8a76ae72c251233c"
   },
   {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "edited:search_text/typescript:files:return",
+    "reason": "d1b1533 searches text in this process: a NUL byte no longer counts as a line end, so the match is on line 30, as in the file.",
+    "differences": [
+      {"kind": "missing", "where": "[0].matches", "detail": "rank 60  integrations/vite/virtual-modules.test.ts:31:7"},
+      {"kind": "added", "where": "[0].matches", "detail": "rank 60  integrations/vite/virtual-modules.test.ts:30:7"}
+    ]
+  },
+  {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "native:search_text/rust:files:path",
+    "reason": "d1b1533 searches text in this process: the three bytes of a byte order mark no longer count, so the column is 13.",
+    "differences": [
+      {"kind": "missing", "where": "[0].matches", "detail": "rank 16  crates/ignore/tests/gitignore_skip_bom.gitignore:1:16"},
+      {"kind": "added", "where": "[0].matches", "detail": "rank 16  crates/ignore/tests/gitignore_skip_bom.gitignore:1:13"}
+    ]
+  },
+  {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "restored:search_text/typescript:files:return",
+    "reason": "d1b1533 searches text in this process: a NUL byte no longer counts as a line end, so the match is on line 30, as in the file.",
+    "differences": [
+      {"kind": "missing", "where": "[0].matches", "detail": "rank 60  integrations/vite/virtual-modules.test.ts:31:7"},
+      {"kind": "added", "where": "[0].matches", "detail": "rank 60  integrations/vite/virtual-modules.test.ts:30:7"}
+    ]
+  },
+  {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "search_text/typescript:collapse:return",
+    "reason": "d1b1533 searches text in this process: a NUL byte no longer counts as a line end, so the match is on line 30, as in the file.",
+    "differences": [
+      {"kind": "missing", "where": "[0].matches", "detail": "rank 60  integrations/vite/virtual-modules.test.ts:31:7"},
+      {"kind": "added", "where": "[0].matches", "detail": "rank 60  integrations/vite/virtual-modules.test.ts:30:7"}
+    ]
+  },
+  {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "search_text/typescript:files:return",
+    "reason": "d1b1533 searches text in this process: a NUL byte no longer counts as a line end, so the match is on line 30, as in the file.",
+    "differences": [
+      {"kind": "missing", "where": "[0].matches", "detail": "rank 60  integrations/vite/virtual-modules.test.ts:31:7"},
+      {"kind": "added", "where": "[0].matches", "detail": "rank 60  integrations/vite/virtual-modules.test.ts:30:7"}
+    ]
+  },
+  {
     "corpus": "wagoodman/dive",
     "answer": "precise:search_hybrid/entrypoint:go",
     "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
