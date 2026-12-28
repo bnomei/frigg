@@ -1449,6 +1449,7 @@ mod tests {
                 field("diagnostics", 0),
                 field("diagnostics_walk", 0),
                 field("diagnostics_read", 0),
+                field("diagnostics_parse", 0),
                 field("precise_generators", 1),
                 field("precise_succeeded", 1),
                 field("precise_failed", 0),
@@ -1464,7 +1465,7 @@ mod tests {
         assert!(output.contains("files"));
         assert!(output.contains("10 scanned · 2 changed · 1 deleted"));
         assert!(output.contains("diagnostics"));
-        assert!(output.contains("0 total · 0 walk · 0 read"));
+        assert!(output.contains("0 total · 0 walk · 0 read · 0 parse"));
         assert!(output.contains("precise"));
         assert!(output.contains("1 generators · 1 ok"));
         assert!(!output.contains("diagnostics walk"));

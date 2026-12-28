@@ -74,8 +74,9 @@ fn a_parse_without_an_end_gives_one_error() {
             shape(tree.root_node()),
             format!("(ERROR 0-{})", source.len())
         );
-        assert!(tree.root_node().has_error());
-        assert!(!parser.parse("").unwrap().root_node().has_error());
+        assert!(tree.root_node().has_error() && tree.parser_gave_up());
+        let empty = parser.parse("").unwrap();
+        assert!(!empty.root_node().has_error() && !empty.parser_gave_up());
     }
 }
 

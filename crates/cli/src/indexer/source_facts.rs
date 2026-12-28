@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
+use frigg_syntax::Tree;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -55,6 +56,8 @@ pub(crate) struct SourceFacts {
     pub(crate) symbols: Vec<SymbolDefinition>,
     /// Absent for files without symbols: evidence only ever links symbols.
     pub(crate) evidence: Option<SourceEvidence>,
+    /// The parser gave up on the file, so it has no symbols. Stored as facts of zero bytes.
+    pub(crate) parser_gave_up: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +119,7 @@ impl SourceFacts {
         source: &str,
     ) -> FriggResult<Self> {
         let (symbols, tree) = extract_symbols_and_tree(language, path, identity_path, source)?;
+        let parser_gave_up = tree.as_ref().is_some_and(Tree::parser_gave_up);
         let evidence = match (language, tree) {
             _ if symbols.is_empty() => None,
             (SymbolLanguage::Php, Some(tree)) => Some(SourceEvidence::Php(
@@ -126,10 +130,17 @@ impl SourceFacts {
             )),
             _ => None,
         };
-        Ok(Self { symbols, evidence })
+        Ok(Self {
+            symbols,
+            evidence,
+            parser_gave_up,
+        })
     }
 
     pub(crate) fn encode(&self) -> FriggResult<Vec<u8>> {
+        if self.parser_gave_up {
+            return Ok(Vec::new());
+        }
         let mut index_by_id = HashMap::new();
         for (index, symbol) in self.symbols.iter().enumerate() {
             index_by_id
@@ -247,6 +258,13 @@ impl SourceFacts {
         path: &Path,
         identity_path: &Path,
     ) -> Option<Self> {
+        if bytes.is_empty() {
+            return Some(Self {
+                symbols: Vec::new(),
+                evidence: None,
+                parser_gave_up: true,
+            });
+        }
         let encoded = serde_json::from_slice::<EncodedFacts<String>>(bytes).ok()?;
         let mut symbols = encoded
             .symbols
@@ -375,7 +393,11 @@ impl SourceFacts {
                 flux_hints,
             })),
         };
-        Some(Self { symbols, evidence })
+        Some(Self {
+            symbols,
+            evidence,
+            parser_gave_up: false,
+        })
     }
 }
 

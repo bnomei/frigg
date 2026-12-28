@@ -447,7 +447,10 @@ pub(crate) fn human_diagnostics(fields: &[OutputField]) -> Option<String> {
     let diagnostics = fields.value("diagnostics")?;
     let walk = fields.value("diagnostics_walk").unwrap_or("0");
     let read = fields.value("diagnostics_read").unwrap_or("0");
-    Some(format!("{diagnostics} total · {walk} walk · {read} read"))
+    let parse = fields.value("diagnostics_parse").unwrap_or("0");
+    Some(format!(
+        "{diagnostics} total · {walk} walk · {read} read · {parse} parse"
+    ))
 }
 
 pub(crate) fn human_precise_counts(fields: &[OutputField]) -> Option<String> {

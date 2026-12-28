@@ -416,7 +416,7 @@ fn index_repository_with_semantic_executor_and_dirty_paths(
 
     on_plan(&plan)?;
 
-    let skipped = execute_index_plan(
+    let found_during_run = execute_index_plan(
         &mut storage_session,
         repository_id,
         workspace_root,
@@ -429,7 +429,7 @@ fn index_repository_with_semantic_executor_and_dirty_paths(
         &mut on_progress,
     )?;
     let mut diagnostics = plan.diagnostics;
-    diagnostics.entries.extend(skipped);
+    diagnostics.entries.extend(found_during_run);
 
     Ok(IndexSummary {
         repository_id: repository_id.to_owned(),

@@ -97,6 +97,7 @@ pub struct Tree {
     language: Language,
     pub(crate) nodes: Box<[Record]>,
     lines: LineStarts,
+    pub(crate) parser_gave_up: bool,
 }
 
 impl fmt::Debug for Tree {
@@ -109,6 +110,12 @@ impl Tree {
     #[must_use]
     pub fn root_node(&self) -> Node<'_> {
         self.node(0)
+    }
+
+    /// Whether the file took too much memory or time. The tree is then one `ERROR` node.
+    #[must_use]
+    pub fn parser_gave_up(&self) -> bool {
+        self.parser_gave_up
     }
 
     #[inline]
@@ -568,6 +575,7 @@ impl Builder {
             language,
             nodes: nodes.into_boxed_slice(),
             lines,
+            parser_gave_up: false,
         }
     }
 

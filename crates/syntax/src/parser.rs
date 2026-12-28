@@ -214,10 +214,13 @@ impl Parser {
             work: 0,
         };
         let root = parse.run();
+        let gave_up = root.is_none();
+        let root = root.unwrap_or_else(|| parse.push_error_for_file());
         let lines = parse.lines.finish();
-        let tree = self
-            .builder
-            .build(self.language, &self.productions, &self.arena, root, lines);
+        let mut tree =
+            self.builder
+                .build(self.language, &self.productions, &self.arena, root, lines);
+        tree.parser_gave_up = gave_up;
         self.clear();
         Some(tree)
     }
@@ -230,7 +233,8 @@ impl Parser {
 }
 
 impl Parse<'_> {
-    fn run(&mut self) -> NodeId {
+    /// Returns the root, or `None` for a file that takes too much memory or time.
+    fn run(&mut self) -> Option<NodeId> {
         let mut last_position = 0;
         let mut rounds = 0;
         while rounds < MAX_ROUNDS_WITHOUT_PROGRESS {
@@ -239,7 +243,7 @@ impl Parse<'_> {
             while version < self.stack.version_count() {
                 while self.stack.is_active(version) {
                     if self.bytes() >= self.next_check && !self.free_unused() {
-                        return self.push_error_for_file();
+                        return None;
                     }
                     self.advance(version);
                     let position = self.stack.position(version);
@@ -258,15 +262,14 @@ impl Parse<'_> {
                 && self.arena.error_cost(finished) < min_error_cost
             {
                 self.stack.remove_all_versions();
-                return finished;
+                return Some(finished);
             }
             if version == 0 {
                 // Each version ended in a tree, or the parser gave up in the last one.
-                let finished = self.finished;
-                return finished.unwrap_or_else(|| self.push_error_for_file());
+                return self.finished;
             }
         }
-        self.push_error_for_file()
+        None
     }
 
     /// The memory that the arena and the stack take.

@@ -679,6 +679,8 @@ impl FriggMcpServer {
                     match manifest_diagnostic.kind {
                         ManifestDiagnosticKind::Walk => diagnostics.manifest_walk_count += 1,
                         ManifestDiagnosticKind::Read => diagnostics.manifest_read_count += 1,
+                        // Only index runs report it.
+                        ManifestDiagnosticKind::Parse => {}
                     }
                 }
                 Arc::new(live_output.entries)

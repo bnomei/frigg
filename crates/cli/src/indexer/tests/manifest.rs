@@ -714,6 +714,42 @@ fn changed_only_index_stores_the_same_projections_as_a_fresh_full_index() -> Fri
 }
 
 #[test]
+fn every_index_run_names_the_files_on_which_the_parser_gives_up() -> FriggResult<()> {
+    let db_path = temp_db_path("index-parser-gives-up");
+    let workspace_root = temp_workspace_root("index-parser-gives-up");
+    prepare_workspace(
+        &workspace_root,
+        &[
+            ("src/Endless.java", "($($(|$(|$(|n;"),
+            ("src/Broken.java", "class Broken { void run( }"),
+            ("src/Main.java", "class Main {}"),
+        ],
+    )?;
+    let files_without_tree = |mode| -> FriggResult<Vec<(ManifestDiagnosticKind, PathBuf)>> {
+        let summary =
+            index_repository_without_semantic("repo-001", &workspace_root, &db_path, mode)?;
+        let entries = summary.diagnostics.entries.into_iter();
+        Ok(entries
+            .filter_map(|entry| Some((entry.kind, entry.path?)))
+            .collect())
+    };
+    let endless = workspace_root.join("src/Endless.java");
+    let expected = [(ManifestDiagnosticKind::Parse, endless.clone())];
+
+    assert_eq!(files_without_tree(IndexMode::Full)?, expected);
+    assert_eq!(files_without_tree(IndexMode::Full)?, expected);
+    assert_eq!(files_without_tree(IndexMode::ChangedOnly)?, expected);
+    fs::write(workspace_root.join("src/Main.java"), "class Start {}").map_err(FriggError::Io)?;
+    assert_eq!(files_without_tree(IndexMode::ChangedOnly)?, expected);
+    fs::write(&endless, "class Endless {}").map_err(FriggError::Io)?;
+    assert_eq!(files_without_tree(IndexMode::ChangedOnly)?, []);
+
+    cleanup_workspace(&workspace_root);
+    cleanup_db(&db_path);
+    Ok(())
+}
+
+#[test]
 fn stored_projections_follow_scip_files_that_change_after_an_index() -> FriggResult<()> {
     let db_path = temp_db_path("index-scip-follows-files");
     let workspace_root = temp_workspace_root("index-scip-follows-files");

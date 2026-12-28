@@ -38,6 +38,25 @@ impl StorageSession {
         .map_err(failed)
     }
 
+    /// Lists the files on which the parser gave up. Their facts have no bytes.
+    pub(crate) fn load_paths_without_tree(&self, repository_id: &str) -> FriggResult<Vec<String>> {
+        let failed = |err: rusqlite::Error| {
+            FriggError::Internal(format!(
+                "failed to load files without a syntax tree for repository '{repository_id}': {err}"
+            ))
+        };
+        self.conn
+            .prepare(
+                "SELECT path FROM source_facts
+                 WHERE repository_id = ?1 AND length(facts) = 0 ORDER BY path",
+            )
+            .and_then(|mut stmt| {
+                stmt.query_map([repository_id], |row| row.get(0))?
+                    .collect::<Result<_, _>>()
+            })
+            .map_err(failed)
+    }
+
     /// Removes the facts of `outdated_paths`, then stores `records`, in one transaction.
     pub(crate) fn update_source_facts(
         &mut self,

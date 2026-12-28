@@ -183,14 +183,16 @@ fn summarize_semantic_chunk_candidates(
 pub enum ManifestDiagnosticKind {
     Walk,
     Read,
+    Parse,
 }
 
 impl ManifestDiagnosticKind {
-    /// Stable diagnostic kind label (`walk` / `read`) for reports and serialization.
+    /// Stable diagnostic kind label (`walk` / `read` / `parse`) for reports and serialization.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Walk => "walk",
             Self::Read => "read",
+            Self::Parse => "parse",
         }
     }
 }

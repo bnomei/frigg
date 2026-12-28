@@ -56,6 +56,7 @@ pub(crate) fn run_index_command_with_output(
     let mut total_diagnostics = 0usize;
     let mut total_walk_diagnostics = 0usize;
     let mut total_read_diagnostics = 0usize;
+    let mut total_parse_diagnostics = 0usize;
     let mut total_duration_ms = 0u128;
     let precise_server = FriggMcpServer::new(config.clone());
     let mut total_precise = CliPreciseGenerationCounters::default();
@@ -200,9 +201,13 @@ pub(crate) fn run_index_command_with_output(
         let diagnostics_read = summary
             .diagnostics
             .count_by_kind(ManifestDiagnosticKind::Read);
+        let diagnostics_parse = summary
+            .diagnostics
+            .count_by_kind(ManifestDiagnosticKind::Parse);
         total_diagnostics += diagnostics_total;
         total_walk_diagnostics += diagnostics_walk;
         total_read_diagnostics += diagnostics_read;
+        total_parse_diagnostics += diagnostics_parse;
         total_duration_ms += summary.duration_ms;
 
         if summary.semantic_refresh_mode.as_str() != "disabled"
@@ -273,6 +278,7 @@ pub(crate) fn run_index_command_with_output(
             field("diagnostics", diagnostics_total),
             field("diagnostics_walk", diagnostics_walk),
             field("diagnostics_read", diagnostics_read),
+            field("diagnostics_parse", diagnostics_parse),
             field("duration_ms", summary.duration_ms),
             field("db", db_path.display()),
         ];
@@ -296,6 +302,7 @@ pub(crate) fn run_index_command_with_output(
         field("diagnostics", total_diagnostics),
         field("diagnostics_walk", total_walk_diagnostics),
         field("diagnostics_read", total_read_diagnostics),
+        field("diagnostics_parse", total_parse_diagnostics),
         field("duration_ms", total_duration_ms),
     ];
     summary_fields.extend(precise_counter_fields(total_precise));

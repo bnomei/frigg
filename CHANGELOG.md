@@ -144,7 +144,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   further, when the parse needs more than 16 MiB of memory, 1,024 bytes for each of the first 256 KiB
   of the file and 256 for each byte after them, or when it has read and freed 1.5 GiB, which takes up
   to about 10 seconds. Such a file has no symbols and structural search finds nothing in it, but text
-  search does. This also affects files that the parser did read before:
+  search does. `frigg index` counts it in `diagnostics_parse` and names it with `--verbose`. This also
+  affects files that the parser did read before:
   - Code that nests very deep where the grammar can read it in two ways, from about 5,000 `return` or
     `break` inside each other in Blood.
   - Long lists after a bracket that nothing closes, from about 1,400 constants in Nim, 1,100 unclosed

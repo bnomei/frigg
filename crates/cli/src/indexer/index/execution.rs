@@ -20,7 +20,7 @@ use super::super::manifest::{
     file_digest_to_manifest_entry, manifest_entry_to_file_digest, manifest_files_unchanged,
     normalize_repository_relative_path,
 };
-use super::super::{FileDigest, ManifestBuildDiagnostic, source_facts_key};
+use super::super::{FileDigest, ManifestBuildDiagnostic, ManifestDiagnosticKind, source_facts_key};
 use super::plan::{
     IndexMode, IndexPlan, IndexProgressEvent, IndexProgressPhase, IndexProgressStatus,
     ManifestSnapshotPlan, SemanticRefreshMode,
@@ -61,7 +61,8 @@ pub(super) fn index_lock(db_path: &Path) -> Arc<Mutex<()>> {
     Arc::clone(locks.entry(key).or_default())
 }
 
-/// Returns the files that semantic indexing left out because they are not valid UTF-8.
+/// Returns the files that semantic indexing left out because they are not valid UTF-8, and all
+/// indexed files on which the parser gave up.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn execute_index_plan(
     storage_session: &mut StorageSession,
@@ -141,7 +142,7 @@ pub(super) fn execute_index_plan(
             IndexProgressStatus::Starting,
         );
     }
-    let skipped = execute_semantic_refresh_phase(
+    let mut diagnostics = execute_semantic_refresh_phase(
         storage_session,
         repository_id,
         workspace_root,
@@ -227,7 +228,13 @@ pub(super) fn execute_index_plan(
             }
         }
     }
-    Ok(skipped)
+    let without_tree = storage_session.load_paths_without_tree(repository_id)?;
+    diagnostics.extend(without_tree.iter().map(|path| ManifestBuildDiagnostic {
+        path: Some(workspace_root.join(path)),
+        kind: ManifestDiagnosticKind::Parse,
+        message: "the parser gave up, left out of symbol and structural search".to_owned(),
+    }));
+    Ok(diagnostics)
 }
 
 fn emit_index_execution_progress(
