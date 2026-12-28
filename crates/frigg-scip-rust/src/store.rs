@@ -1,105 +1,34 @@
 //! Declarations as bytes, so that a later run does not have to parse files that stayed the same.
 //!
-//! What a file declares and where it does so are kept apart. Most edits only move declarations, and
-//! then nothing can change outside of the file.
-//!
 //! The bytes come back from a file that anybody could have written. Reading them returns `None` for
 //! numbers that lead nowhere, and for types that contain themselves or share too many parts.
 
+use frigg_scip::{In, Out, Stored, Written};
+
 use crate::ast::{
-    Argument, Ast, Field, FileItems, GenericParameter, Generics, Import, Intern, Item, ItemData,
-    List, Name, Names, ParameterKind, Part, Path, PathId, Segment, SelfKind, Shape, Span, Type,
-    TypeId, Variant, Visibility,
+    Argument, Ast, Field, FileItems, GenericParameter, Generics, Import, Item, ItemData, List,
+    Name, Names, ParameterKind, Part, Path, PathId, Segment, SelfKind, Shape, Span, Type, TypeId,
+    Variant, Visibility,
 };
 use crate::cfg::Removal;
 use crate::tokens::{Origin, Snippet};
 
-/// The declarations of a file.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Declarations {
-    pub facts: Vec<u8>,
-    pub places: Vec<u8>,
-}
-
 /// The deepest type that is read. Parsing stops far earlier.
 const MAX_DEPTH: u32 = 1_000;
 
-pub(crate) fn put_number(out: &mut Vec<u8>, mut value: u64) {
-    while value >= 0x80 {
-        out.push(value as u8 | 0x80);
-        value >>= 7;
-    }
-    out.push(value as u8);
-}
-
-pub(crate) fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
-    put_number(out, bytes.len() as u64);
-    out.extend_from_slice(bytes);
-}
-
-/// Takes values from the front of a slice.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Bytes<'a>(pub &'a [u8]);
-
-impl<'a> Bytes<'a> {
-    pub(crate) fn number(&mut self) -> Option<u64> {
-        let mut value = 0;
-        for shift in (0..64).step_by(7) {
-            let (first, rest) = self.0.split_first()?;
-            self.0 = rest;
-            value |= u64::from(first & 0x7f) << shift;
-            if first & 0x80 == 0 {
-                return Some(value);
-            }
-        }
-        None
-    }
-
-    pub(crate) fn take(&mut self, count: usize) -> Option<&'a [u8]> {
-        let (taken, rest) = self.0.split_at_checked(count)?;
-        self.0 = rest;
-        Some(taken)
-    }
-
-    pub(crate) fn bytes(&mut self) -> Option<&'a [u8]> {
-        let count = usize::try_from(self.number()?).ok()?;
-        self.take(count)
-    }
-
-    pub(crate) fn text(&mut self) -> Option<&'a str> {
-        std::str::from_utf8(self.bytes()?).ok()
-    }
-}
-
-#[derive(Default)]
-struct Writer {
-    out: Declarations,
-    last_place: u32,
-}
-
-struct Reader<'a> {
-    facts: Bytes<'a>,
-    places: Bytes<'a>,
-    last_place: u32,
-    /// Names of the project by their number in the file.
-    names: Vec<Name>,
-}
-
-trait Stored: Sized {
-    fn write(&self, out: &mut Writer);
-    fn read(from: &mut Reader<'_>) -> Option<Self>;
-}
-
-/// Implements [`Stored`] by listing all parts of a type. The compiler complains if one is missing.
+/// What `frigg_scip::stored!` does, for types that are defined elsewhere and have variants with
+/// several values. The compiler complains if a part is missing.
 macro_rules! stored {
     (struct $name:ident { $($field:ident),+ }) => {
-        impl Stored for $name {
-            fn write(&self, out: &mut Writer) {
+        impl Written for $name {
+            fn write(&self, out: &mut Out) {
                 let Self { $($field),+ } = self;
                 $($field.write(out);)+
             }
+        }
 
-            fn read(from: &mut Reader<'_>) -> Option<Self> {
+        impl Stored for $name {
+            fn read(from: &mut In<'_>) -> Option<Self> {
                 $(let $field = Stored::read(from)?;)+
                 Some(Self { $($field),+ })
             }
@@ -108,19 +37,21 @@ macro_rules! stored {
     (enum $name:ident {
         $($number:literal $variant:ident $(($($part:ident),+))? $({ $($field:ident),+ })?),+
     }) => {
-        impl Stored for $name {
-            fn write(&self, out: &mut Writer) {
+        impl Written for $name {
+            fn write(&self, out: &mut Out) {
                 match self {
                     $(Self::$variant $(($($part),+))? $({ $($field),+ })? => {
-                        out.out.facts.push($number);
+                        out.number($number);
                         $($($part.write(out);)+)?
                         $($($field.write(out);)+)?
                     })+
                 }
             }
+        }
 
-            fn read(from: &mut Reader<'_>) -> Option<Self> {
-                Some(match from.facts.take(1)?[0] {
+        impl Stored for $name {
+            fn read(from: &mut In<'_>) -> Option<Self> {
+                Some(match from.number()? {
                     $($number => {
                         $($(let $part = Stored::read(from)?;)+)?
                         $($(let $field = Stored::read(from)?;)+)?
@@ -133,169 +64,57 @@ macro_rules! stored {
     };
 }
 
-impl Stored for u32 {
-    fn write(&self, out: &mut Writer) {
-        put_number(&mut out.out.facts, u64::from(*self));
-    }
-
-    fn read(from: &mut Reader<'_>) -> Option<Self> {
-        from.facts.number()?.try_into().ok()
-    }
-}
-
-impl Stored for bool {
-    fn write(&self, out: &mut Writer) {
-        out.out.facts.push(u8::from(*self));
-    }
-
-    fn read(from: &mut Reader<'_>) -> Option<Self> {
-        Some(from.facts.take(1)?[0] != 0)
-    }
-}
-
-impl Stored for Box<str> {
-    fn write(&self, out: &mut Writer) {
-        put_bytes(&mut out.out.facts, self.as_bytes());
-    }
-
-    fn read(from: &mut Reader<'_>) -> Option<Self> {
-        from.facts.text().map(Self::from)
-    }
-}
-
-impl<T: Stored> Stored for Option<T> {
-    fn write(&self, out: &mut Writer) {
-        self.is_some().write(out);
-        if let Some(value) = self {
-            value.write(out);
-        }
-    }
-
-    fn read(from: &mut Reader<'_>) -> Option<Self> {
-        Some(match bool::read(from)? {
-            true => Some(T::read(from)?),
-            false => None,
-        })
-    }
-}
-
-impl<T: Stored> Stored for Vec<T> {
-    fn write(&self, out: &mut Writer) {
-        put_number(&mut out.out.facts, self.len() as u64);
-        self.iter().for_each(|value| value.write(out));
-    }
-
-    fn read(from: &mut Reader<'_>) -> Option<Self> {
-        let count = from.facts.number()?;
-        // Every value takes at least a byte.
-        let left = from.facts.0.len() + from.places.0.len();
-        let mut values = Self::with_capacity(count.min(left as u64) as usize);
-        for _ in 0..count {
-            values.push(T::read(from)?);
-        }
-        Some(values)
-    }
-}
-
-impl<T: Stored> Stored for Box<[T]> {
-    fn write(&self, out: &mut Writer) {
-        put_number(&mut out.out.facts, self.len() as u64);
-        self.iter().for_each(|value| value.write(out));
-    }
-
-    fn read(from: &mut Reader<'_>) -> Option<Self> {
-        Vec::read(from).map(Self::from)
-    }
-}
-
-impl<A: Stored, B: Stored> Stored for (A, B) {
-    fn write(&self, out: &mut Writer) {
+impl Written for Name {
+    fn write(&self, out: &mut Out) {
         self.0.write(out);
-        self.1.write(out);
-    }
-
-    fn read(from: &mut Reader<'_>) -> Option<Self> {
-        Some((A::read(from)?, B::read(from)?))
     }
 }
 
 impl Stored for Name {
-    fn write(&self, out: &mut Writer) {
-        self.0.write(out);
-    }
-
-    fn read(from: &mut Reader<'_>) -> Option<Self> {
-        let number = u32::read(from)?;
-        from.names.get(number as usize).copied()
+    fn read(from: &mut In<'_>) -> Option<Self> {
+        u32::read(from).map(Self)
     }
 }
 
-/// Distances in both directions as small numbers.
-fn put_distance(out: &mut Vec<u8>, distance: i64) {
-    put_number(out, ((distance << 1) ^ (distance >> 63)) as u64);
+impl Written for Names {
+    fn write(&self, out: &mut Out) {
+        self.texts().write(out);
+    }
 }
 
-fn read_distance(from: &mut Bytes<'_>) -> Option<i64> {
-    let value = from.number()?;
-    Some((value >> 1) as i64 ^ -((value & 1) as i64))
+impl Stored for Names {
+    fn read(from: &mut In<'_>) -> Option<Self> {
+        Stored::read(from).map(Self::only_texts)
+    }
+}
+
+impl Written for Span {
+    fn write(&self, out: &mut Out) {
+        self.start.write(out);
+        (self.end - self.start).write(out);
+    }
 }
 
 impl Stored for Span {
-    fn write(&self, out: &mut Writer) {
-        let places = &mut out.out.places;
-        put_distance(places, i64::from(self.start) - i64::from(out.last_place));
-        put_distance(places, i64::from(self.end) - i64::from(self.start));
-        // Places that are not in the file would only make the next distance larger.
-        if !self.is_none() {
-            out.last_place = self.start;
-        }
-    }
-
-    fn read(from: &mut Reader<'_>) -> Option<Self> {
-        let start = i64::from(from.last_place).checked_add(read_distance(&mut from.places)?)?;
-        let end = start.checked_add(read_distance(&mut from.places)?)?;
-        let span = Self {
-            start: start.try_into().ok()?,
-            end: end.try_into().ok()?,
-        };
-        if !span.is_none() {
-            from.last_place = span.start;
-        }
-        (span.start <= span.end).then_some(span)
-    }
-}
-
-impl Stored for Origin {
-    fn write(&self, out: &mut Writer) {
-        match self {
-            Self::Offset(offset) => {
-                false.write(out);
-                put_distance(&mut out.out.places, *offset);
-            }
-            Self::Tokens(tokens) => {
-                true.write(out);
-                tokens.write(out);
-            }
-        }
-    }
-
-    fn read(from: &mut Reader<'_>) -> Option<Self> {
-        Some(match bool::read(from)? {
-            false => Self::Offset(read_distance(&mut from.places)?),
-            true => Self::Tokens(Stored::read(from)?),
-        })
+    fn read(from: &mut In<'_>) -> Option<Self> {
+        let start = u32::read(from)?;
+        let end = start.checked_add(u32::read(from)?)?;
+        Some(Self { start, end })
     }
 }
 
 /// The conditions are stored. What they mean depends on the manifests.
-impl Stored for Removal {
-    fn write(&self, _: &mut Writer) {}
+impl Written for Removal {
+    fn write(&self, _: &mut Out) {}
+}
 
-    fn read(_: &mut Reader<'_>) -> Option<Self> {
+impl Stored for Removal {
+    fn read(_: &mut In<'_>) -> Option<Self> {
         Some(Self::KEPT)
     }
 }
 
+stored!(enum Origin { 0 Offset(offset), 1 Tokens(tokens) });
 stored!(struct List { start, length });
 stored!(struct Snippet { text, origin });
 stored!(struct Path { is_global, own, through, segments });
@@ -342,53 +161,34 @@ stored!(enum ItemData {
     13 MacroCall { path, arguments }
 });
 
-impl Declarations {
-    pub(crate) fn of(items: &FileItems) -> Self {
-        let mut out = Writer::default();
-        let FileItems {
+impl Written for FileItems {
+    fn write(&self, out: &mut Out) {
+        let Self {
             names,
             ast,
             items,
             cfg,
             mentioned,
-        } = items;
-        put_number(&mut out.out.facts, names.texts().len() as u64);
-        for text in names.texts() {
-            text.write(&mut out);
-        }
-        ast.write(&mut out);
-        items.write(&mut out);
-        cfg.write(&mut out);
-        mentioned.write(&mut out);
-        out.out
+        } = self;
+        names.write(out);
+        ast.write(out);
+        items.write(out);
+        cfg.write(out);
+        mentioned.write(out);
     }
 }
 
-/// Reads declarations and adds their names to those of the project.
-pub(crate) fn read_declarations(
-    facts: &[u8],
-    places: &[u8],
-    names: &mut Names,
-) -> Option<FileItems> {
-    let mut from = Reader {
-        facts: Bytes(facts),
-        places: Bytes(places),
-        last_place: 0,
-        names: Vec::new(),
-    };
-    for _ in 0..from.facts.number()? {
-        let text = from.facts.text()?;
-        from.names.push(names.intern(text));
+impl Stored for FileItems {
+    fn read(from: &mut In<'_>) -> Option<Self> {
+        let items = Self {
+            names: Stored::read(from)?,
+            ast: Stored::read(from)?,
+            items: Stored::read(from)?,
+            cfg: Stored::read(from)?,
+            mentioned: Stored::read(from)?,
+        };
+        is_sound(&items).then_some(items)
     }
-    let items = FileItems {
-        names: Names::empty(),
-        ast: Stored::read(&mut from)?,
-        items: Stored::read(&mut from)?,
-        cfg: Stored::read(&mut from)?,
-        mentioned: Stored::read(&mut from)?,
-    };
-    let is_complete = from.facts.0.is_empty() && from.places.0.is_empty();
-    (is_complete && is_sound(&items)).then_some(items)
 }
 
 /// How deep a type or path is, and how many parts it has.
@@ -622,10 +422,10 @@ mod tests {
     use crate::syntax::parse;
 
     #[test]
-    fn types_that_share_too_many_parts_are_not_read() {
+    fn types_that_share_too_many_parts_are_not_sound() {
         let text = "const ONE: u8 = 1;";
         let tree = parse(text).expect("this is Rust");
-        let is_read = |shares: u32| {
+        let is_sound = |shares: u32| {
             let mut file = read_items(tree.root_node(), text, &Origin::Offset(0));
             let first = file.ast.types.len() as u32;
             file.ast.types.push(Type::Never);
@@ -634,11 +434,10 @@ mod tests {
                 file.ast.types.push(Type::Tuple(parts));
             }
             file.items[0].data = ItemData::Const(first + shares);
-            let Declarations { facts, places } = Declarations::of(&file);
-            read_declarations(&facts, &places, &mut Names::default()).is_some()
+            is_sound(&file)
         };
-        assert!(is_read(2));
+        assert!(is_sound(2));
         // As a tree, this has 2^40 parts.
-        assert!(!is_read(40));
+        assert!(!is_sound(40));
     }
 }

@@ -1,6 +1,7 @@
 //! What names lead to, for the rules that decide between a link and an open name.
 
-use frigg_scip_rust::{Document, File, update};
+use frigg_scip::check::{Texts, run};
+use frigg_scip_rust::Rust;
 
 const MANIFEST: (&str, &str) = (
     "Cargo.toml",
@@ -10,7 +11,7 @@ const MANIFEST: (&str, &str) = (
 /// What the names between `<<` and `>>` lead to, in the order of the files.
 fn links(files: &[(&str, &str)]) -> Vec<String> {
     let mut wanted = Vec::new();
-    let mut texts = vec![(MANIFEST.0.to_owned(), MANIFEST.1.to_owned())];
+    let mut texts = Texts::from([(MANIFEST.0.to_owned(), MANIFEST.1.to_owned())]);
     for (path, marked) in files {
         let mut text = String::new();
         for (index, part) in marked.split("<<").enumerate() {
@@ -27,35 +28,11 @@ fn links(files: &[(&str, &str)]) -> Vec<String> {
             text.push_str(name);
             text.push_str(rest);
         }
-        texts.push(((*path).to_owned(), text));
+        texts.insert((*path).to_owned(), text);
     }
-    texts.sort();
-    let files = texts.iter().map(|(path, _)| File {
-        path: path.clone(),
-        signature: 1,
-    });
-    let mut documents = Vec::new();
-    update(
-        &files.collect::<Vec<_>>(),
-        |path| {
-            texts
-                .iter()
-                .find(|(other, _)| other == path)
-                .map(|(_, text)| text.clone())
-        },
-        None,
-        |document: Document| document,
-        |_, document| {
-            documents.extend(document);
-            Ok(())
-        },
-    )
-    .expect("nothing here can fail");
+    let documents = run(&Rust, &texts, None).documents;
     let target = |(path, line, column): &(String, u32, u32)| {
-        let document = documents
-            .iter()
-            .find(|document| document.path == *path)
-            .expect("every file has a document");
+        let document = &documents[path];
         let mut found = document.occurrences.iter().filter(|occurrence| {
             let place = occurrence.place;
             (place.start_line, place.start_column) == (*line, *column) && !occurrence.is_definition
@@ -107,7 +84,7 @@ fn names_follow_imports_types_and_signatures() {
         "lib/shapes/Circle#",
         "lib/shapes/Circle#",
         "lib/shapes/impl#[Circle]grow().",
-        "lib/shapes/impl#[Circle][Area]area().",
+        "lib/shapes/impl#[`Area for Circle`]area().",
         "lib/shapes/Circle#size.",
         "lib/shapes/traits/Area#",
         "lib/shapes/traits/Area#area().",
@@ -201,11 +178,11 @@ fn a_trait_from_outside_can_have_more_impls_than_the_project_shows() {
          }\n",
     )]);
     let own = [
-        "lib/impl#[Numbers][Stream]size_hint().",
-        "lib/impl#[Numbers][Stream]poll().",
+        "lib/impl#[`Stream for Numbers`]size_hint().",
+        "lib/impl#[`Stream for Numbers`]poll().",
     ];
     // `&mut S` and `Box<S>` can be streams too, and their `size_hint` comes first.
-    let lent = ["lib/impl#[Numbers][Stream]poll().", "open", "open"];
+    let lent = ["lib/impl#[`Stream for Numbers`]poll().", "open", "open"];
     assert_eq!(found, [&own[..], &lent].concat());
 }
 
@@ -366,13 +343,13 @@ fn a_type_that_is_not_known_proves_nothing() {
     let unknown = ["open", "open"];
     let known = [
         "lib/impl#[`W<A>`]q().",
-        "lib/`impl[1]`#[B]q().",
+        "lib/impl#[`B[1]`]q().",
         "lib/impl#[`W<T>`]any().",
     ];
     let lists = [
-        "lib/impl#[`Vec<A>`][P]p().",
+        "lib/impl#[`P for Vec<A>`]p().",
         // The slice behind the vector.
-        "lib/impl#[`[B]`][P]p().",
+        "lib/impl#[`P for [B]`]p().",
     ];
     assert_eq!(found, [&unknown[..], &known, &lists].concat());
 }
@@ -389,9 +366,9 @@ fn arrays_of_different_lengths_are_different_types() {
              two.<<t>>(); [1u8, 2].<<t>>(); [0u8; 3].<<t>>(); [A, A].<<t>>(); [0u8; N].<<t>>();\n\
          }\n",
     );
-    let two = "lib/impl#[`[u8; 2]`][T]t().";
-    let any = "lib/impl#[`[A; _]`][T]t().";
-    let expected = [two, two, "lib/impl#[`[u8]`][T]t().", any, "open"];
+    let two = "lib/impl#[`T for [u8; 2]`]t().";
+    let any = "lib/impl#[`T for [A; _]`]t().";
+    let expected = [two, two, "lib/impl#[`T for [u8]`]t().", any, "open"];
     assert_eq!(found, expected);
 }
 
@@ -404,7 +381,7 @@ fn a_method_that_every_type_has_hides_those_behind_a_deref() {
          impl std::ops::Deref for Outer { type Target = B; fn deref(&self) -> &B { &self.0 } }\n\
          fn run(outer: Outer) { outer.<<type_id>>(); outer.<<m>>(); B.<<type_id>>(); }\n",
     );
-    assert_eq!(found, ["nothing", B_M, "lib/`impl[1]`#[B]type_id()."]);
+    assert_eq!(found, ["nothing", B_M, "lib/impl#[`B[1]`]type_id()."]);
 }
 
 #[test]
@@ -432,7 +409,7 @@ fn cfg_chooses_between_members_with_one_name() {
     let kept = [
         "lib/Pair#part.",
         A_M,
-        "lib/`impl[1]`#[Pair]get().",
+        "lib/impl#[`Pair[1]`]get().",
         A_M,
         "lib/Kind#One#",
         A_M,
@@ -517,7 +494,7 @@ fn a_pattern_binds_by_reference_where_rust_does() {
         );
         links(&[("src/lib.rs", &source)])
     };
-    let (own, other) = ("lib/impl#[Of]go().", "lib/impl#[Of][Go]go().");
+    let (own, other) = ("lib/impl#[Of]go().", "lib/impl#[`Go for Of`]go().");
     for (body, expected) in [
         ("let In(a) = value; a.<<go>>();", own),
         ("let In(a) = reference; a.<<go>>();", other),
@@ -572,8 +549,8 @@ fn an_impl_for_something_unknown_is_not_the_only_one() {
     let expected = [
         "open",
         "open",
-        "lib/impl#[u64][`From<Small>`]from().",
-        "lib/impl#[Any][`From<Text>`]from().",
+        "lib/impl#[`From<Small> for u64`]from().",
+        "lib/impl#[`From<Text> for Any`]from().",
         "open",
     ];
     assert_eq!(found, expected);
@@ -598,11 +575,11 @@ fn a_type_at_the_end_of_a_very_long_header_is_not_guessed() {
 }
 
 #[test]
-fn code_that_is_nested_too_deeply_hides_only_its_own_names() {
+fn code_that_is_nested_too_deeply_opens_only_its_own_names() {
     let (open, close) = ("(".repeat(1000), ")".repeat(1000));
     let source = format!(
         "fn seen() {{}}\nfn run() {{ <<seen>>(); {open}<<seen>>(){close}; <<seen>>(); }}\n"
     );
     let found = links(&[("src/lib.rs", &source)]);
-    assert_eq!(found, ["lib/seen().", "nothing", "lib/seen()."]);
+    assert_eq!(found, ["lib/seen().", "open", "lib/seen()."]);
 }

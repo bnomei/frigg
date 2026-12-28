@@ -1,12 +1,13 @@
 //! Finds what the names in the Rust files of a repository refer to.
 //!
-//! [`update`] reads the declarations of all files, builds the modules of all crates from them, and
-//! then resolves the bodies of each file on its own. It works from the source text and the
-//! manifests alone: nothing is built, no macro or build script runs, and nothing outside of the
-//! repository is read. What the standard library declares comes with this crate.
+//! [`Rust`] is one of the languages of [`frigg_scip`]. It reads the declarations of all files, builds
+//! the modules of all crates from them, and then resolves the bodies of each file on its own. It
+//! works from the source text and the manifests alone: nothing is built, no macro or build script
+//! runs, and nothing outside of the repository is read. What the standard library declares comes
+//! with this crate.
 //!
 //! A name that the code does not settle, for example because it comes from a macro of another
-//! crate, is marked with [`open_symbol`] instead of being guessed.
+//! crate, is left open instead of being guessed.
 //!
 //! Some links can still be wrong:
 //!
@@ -25,20 +26,17 @@
 //! The work for what all files share has a limit, and the work for each file too, so that no
 //! repository can occupy the machine. Real projects stay far below. After the first limit all names
 //! are open, and after the second those in the rest of the file.
-//!
-//! The returned state lets the next run continue. It then parses only the files that changed, and
-//! resolves only those whose text or whose view of the project is another one.
 
 mod ast;
 mod body;
 mod cargo;
 mod cfg;
 mod infer;
+mod language;
 mod lower;
 mod project;
 mod resolve;
 mod stable;
-mod state;
 mod store;
 mod symbols;
 mod syntax;
@@ -47,7 +45,4 @@ mod toml;
 mod types;
 mod work;
 
-pub use state::{File, Summary, update, version};
-pub use symbols::{
-    Declaration, Document, OPEN_PREFIX, Occurrence, Place, SYMBOL_PREFIX, SymbolKind, open_symbol,
-};
+pub use language::Rust;

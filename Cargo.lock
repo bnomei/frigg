@@ -887,8 +887,8 @@ name = "frigg-scip-rust"
 version = "0.11.0"
 dependencies = [
  "frigg-grammar-rust",
+ "frigg-scip",
  "frigg-syntax",
- "rayon",
  "rustc-hash",
  "smallvec",
 ]

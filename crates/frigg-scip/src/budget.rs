@@ -79,7 +79,8 @@ impl Budget {
         self.is_spent.set(true);
     }
 
-    pub(crate) fn left(&self) -> u64 {
+    /// How many steps are left.
+    pub fn left(&self) -> u64 {
         self.left.get()
     }
 

@@ -1,11 +1,8 @@
-//! Continuing after an edit has to say the same as starting again.
-//!
-//! Projects are put together from parts that talk about the same names, and every edit exchanges or
-//! removes one. `EDITS_PROJECTS` sets how many projects are tried.
+//! What every language has to keep to, and that continuing after an edit says the same as starting
+//! again.
 
-use std::collections::BTreeMap;
-
-use frigg_scip_rust::{Document, File, Summary, update};
+use frigg_scip::check::{self, Texts, run};
+use frigg_scip_rust::Rust;
 
 /// Paths with the parts of the file. Of every part the file has one of the variants, or none.
 const FILES: &[(&str, &[&[&str]])] = &[
@@ -330,49 +327,13 @@ const FILES: &[(&str, &[&[&str]])] = &[
     ),
 ];
 
-struct Random(u64);
-
-impl Random {
-    fn below(&mut self, limit: usize) -> usize {
-        self.0 = self
-            .0
-            .wrapping_mul(0x5851_f42d_4c95_7f2d)
-            .wrapping_add(0x1405_7b7e_f767_814f);
-        ((self.0 >> 33) % limit as u64) as usize
-    }
-}
-
-/// The state of a run and everything that it said, by file.
-#[derive(Default)]
-struct Run {
-    state: Vec<u8>,
-    documents: BTreeMap<String, String>,
-    summary: Summary,
-}
-
-fn run(texts: &BTreeMap<&str, (String, u64)>, earlier: &Run) -> Run {
-    let files = texts.iter().map(|(path, (_, signature))| File {
-        path: (*path).to_owned(),
-        signature: *signature,
+/// The project with the first variant of every part.
+fn first_variants() -> Texts {
+    let texts = FILES.iter().map(|(path, parts)| {
+        let text = parts.iter().map(|variants| variants[0]);
+        ((*path).to_owned(), text.collect())
     });
-    let mut documents = BTreeMap::new();
-    let (state, summary) = update(
-        &files.collect::<Vec<_>>(),
-        |path| Some(texts.get(path)?.0.clone()),
-        Some(&earlier.state),
-        |document: Document| format!("{document:#?}"),
-        |path, document| {
-            let document = document.unwrap_or_else(|| earlier.documents[path].clone());
-            documents.insert(path.to_owned(), document);
-            Ok(())
-        },
-    )
-    .expect("nothing here can fail");
-    Run {
-        state,
-        documents,
-        summary,
-    }
+    texts.collect()
 }
 
 #[test]
@@ -393,17 +354,17 @@ fn a_condition_counts_although_all_symbols_stay_the_same() {
             "impl Area for One { #[cfg(not(test))] type Unit = One; #[cfg(test)] type Unit = Two; }",
         ),
     ] {
-        let texts = |signature: u64, last: &str| {
+        let texts = |last: &str| {
             let shapes = format!("{shapes}{last}\nmod user;\n");
-            BTreeMap::from([
-                ("Cargo.toml", (manifest.to_owned(), 0)),
-                ("src/lib.rs", (shapes, signature)),
-                ("src/user.rs", (user.to_owned(), 0)),
+            Texts::from([
+                ("Cargo.toml".to_owned(), manifest.to_owned()),
+                ("src/lib.rs".to_owned(), shapes),
+                ("src/user.rs".to_owned(), user.to_owned()),
             ])
         };
-        let first = run(&texts(1, before), &Run::default());
-        let next = run(&texts(2, after), &first);
-        let fresh = run(&texts(2, after), &Run::default());
+        let first = run(&Rust, &texts(before), None);
+        let next = run(&Rust, &texts(after), Some(&first));
+        let fresh = run(&Rust, &texts(after), None);
         assert_ne!(
             first.documents["src/user.rs"],
             fresh.documents["src/user.rs"]
@@ -414,75 +375,65 @@ fn a_condition_counts_although_all_symbols_stay_the_same() {
 
 #[test]
 fn an_edit_leads_to_the_same_as_a_fresh_run() {
-    let projects = std::env::var("EDITS_PROJECTS")
-        .ok()
-        .and_then(|count| count.parse().ok());
-    // Holds nothing but the standard library, which takes long to read.
-    let empty = run(&BTreeMap::new(), &Run::default());
-    let mut kept = 0;
-    for seed in 0..projects.unwrap_or(12) {
-        let mut random = Random(seed);
-        // Every part has one more choice, which is to be left out.
-        let mut parts = Vec::new();
-        for (path, variants) in FILES
-            .iter()
-            .flat_map(|(path, parts)| parts.iter().map(move |part| (*path, *part)))
-        {
-            let chosen = if random.below(8) > 0 {
-                random.below(variants.len())
-            } else {
-                variants.len()
-            };
-            parts.push((path, variants, chosen));
-        }
-        let mut last = Run::default();
-        let mut signature = 0;
-        let mut texts = BTreeMap::<&str, (String, u64)>::new();
-        for step in 0..13 {
-            let mut edited = "";
-            if step > 0 {
-                let number = random.below(parts.len());
-                let (path, variants, chosen) = &mut parts[number];
-                *chosen = (*chosen + 1 + random.below(variants.len())) % (variants.len() + 1);
-                edited = variants.get(*chosen).copied().unwrap_or(path);
-                if random.below(3) == 0
-                    && let Some((_, old)) = texts.get_mut(*path)
-                {
-                    // The same text with another time.
-                    *old += 1_000_000;
-                }
-            }
-            let mut new = BTreeMap::<&str, String>::new();
-            for (path, variants, chosen) in &parts {
-                if let Some(variant) = variants.get(*chosen) {
-                    new.entry(path).or_default().push_str(variant);
-                }
-            }
-            texts.retain(|path, _| new.contains_key(path));
-            for (path, text) in new {
-                let old = texts.entry(path).or_default();
-                if old.0 != text {
-                    signature += 1;
-                    *old = (text, signature);
-                }
-            }
-            let next = run(&texts, if step == 0 { &empty } else { &last });
-            let fresh = run(&texts, &empty);
-            for (path, document) in &fresh.documents {
-                assert_eq!(
-                    next.documents.get(path),
-                    Some(document),
-                    "{path} in step {step} of project {seed}, after an edit of {edited}"
-                );
-            }
-            assert_eq!(next.documents.len(), fresh.documents.len());
-            assert!(
-                next.state == fresh.state,
-                "step {step} of project {seed}: {edited}"
-            );
-            kept += next.summary.files - next.summary.resolved;
-            last = next;
-        }
-    }
-    assert!(kept > 0, "every edit resolved every file again");
+    check::edits(&Rust, FILES, 12);
+}
+
+#[test]
+fn moved_code_leads_to_no_work_in_other_files() {
+    check::moves(&Rust, &first_variants());
+}
+
+#[test]
+fn broken_code_ends_no_run() {
+    check::broken_code(&Rust, &first_variants(), 40);
+}
+
+#[test]
+fn a_broken_state_ends_no_run() {
+    check::broken_states(&Rust, &first_variants(), 40);
+}
+
+#[test]
+fn code_that_is_nested_too_deep_is_open() {
+    let project = |body: &dyn Fn(usize) -> String| {
+        let body = |depth: usize| {
+            let shapes = "pub struct One { pub size: Two, pub one: Inner }\n\
+                          pub struct Inner;\npub struct Two;\n\
+                          impl One {\n    pub fn grow(self) -> One { self }\n}\n";
+            let text = format!("{shapes}{}", body(depth));
+            Texts::from([
+                (
+                    "Cargo.toml".to_owned(),
+                    "[package]\nname = \"demo\"\nedition = \"2021\"\n".to_owned(),
+                ),
+                ("src/lib.rs".to_owned(), text),
+            ])
+        };
+        check::nesting(&Rust, body);
+    };
+    let around = |before: &str, inner: &str, after: &str, depth: usize| {
+        format!("{}{inner}{}", before.repeat(depth), after.repeat(depth))
+    };
+    // Lines end after a declaration, so that its line does not depend on the depth.
+    project(&|depth| {
+        let calls = around("(", "one", ".grow())", depth);
+        format!("fn run(one: One) {{\n{calls}.size; }}\n")
+    });
+    project(&|depth| {
+        let types = around("Vec<", "One", ">", depth);
+        format!("fn run(one:\n{types}, other: One) {{ other.grow().size; }}\n")
+    });
+    project(&|depth| {
+        let blocks = around("{ let one = one.grow();\n", "one.size;", " }", depth);
+        format!("fn run(one: One) {{ {blocks} }}\n")
+    });
+    project(&|depth| {
+        let modules = around(
+            "mod inner {\n",
+            "fn run(one: One) { one.grow(); }\n",
+            " }",
+            depth,
+        );
+        format!("{modules}\n")
+    });
 }

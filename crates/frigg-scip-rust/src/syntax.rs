@@ -294,26 +294,52 @@ impl<'t> NodeExt<'t> for Node<'t> {
 /// deep they are.
 pub(crate) const MAX_DEPTH: usize = 400;
 
-/// Parses a file, or text that a macro produced. What is nested too deeply is left out, so its
-/// names stay open.
+/// Parses text that a macro produced. What is nested too deeply is left out.
 pub(crate) fn parse(text: &str) -> Option<Tree> {
+    parse_file(text).map(|(tree, _)| tree)
+}
+
+/// Parses a file. What is nested too deeply is left out of the tree, and its names come with it.
+pub(crate) fn parse_file(text: &str) -> Option<(Tree, Vec<Span>)> {
     let tree = parse_all(text)?;
     let deep = find_deep(&tree);
     if deep.is_empty() {
-        return Some(tree);
+        return Some((tree, Vec::new()));
     }
     let mut left = text.as_bytes().to_vec();
-    for place in deep {
-        // `()` is an expression, a type and a pattern. It keeps the places of everything else.
+    let mut names = Vec::new();
+    for node in deep {
+        // `()` is an expression, a type and a pattern, and `{}` a block and the body of an item. They
+        // keep the places of everything else.
+        let place = node.byte_range();
+        let nothing = if left[place.start] == b'{' {
+            b"{}"
+        } else {
+            b"()"
+        };
         left[place.clone()].fill(b' ');
-        left[place.start..place.start + 2].copy_from_slice(b"()");
+        left[place.start..place.start + 2].copy_from_slice(nothing);
+        let inside = node.descendants().filter(|node| node.k().is_name());
+        names.extend(inside.map(NodeExt::place));
     }
     let tree = parse_all(std::str::from_utf8(&left).ok()?)?;
-    find_deep(&tree).is_empty().then_some(tree)
+    find_deep(&tree).is_empty().then_some((tree, names))
+}
+
+impl Kind {
+    pub(crate) fn is_name(self) -> bool {
+        matches!(
+            self,
+            Self::Identifier
+                | Self::TypeIdentifier
+                | Self::FieldIdentifier
+                | Self::ShorthandFieldIdentifier
+        )
+    }
 }
 
 /// Finds the nodes at the greatest depth that is allowed and that have parts of their own.
-fn find_deep(tree: &Tree) -> Vec<std::ops::Range<usize>> {
+fn find_deep(tree: &Tree) -> Vec<Node<'_>> {
     let mut deep = Vec::new();
     let mut around = vec![tree.root_node().children()];
     while let Some(children) = around.last_mut() {
@@ -322,9 +348,9 @@ fn find_deep(tree: &Tree) -> Vec<std::ops::Range<usize>> {
                 around.pop();
             }
             Some(node) if around.len() < MAX_DEPTH => around.push(node.children()),
-            // `()` has parts, but nothing is inside of it.
+            // `()` and `{}` have parts, but nothing is inside of them.
             Some(node) if node.children().next().is_some() && node.byte_range().len() > 2 => {
-                deep.push(node.byte_range());
+                deep.push(node);
             }
             Some(_) => {}
         }

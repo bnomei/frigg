@@ -4,71 +4,33 @@
 //! [`answers`] says for every [`Question`] about the project what the answer looks like. A file has
 //! to be resolved again only when an answer that it used is another one now.
 
+use frigg_scip::{Key, Mixer, Symbols};
 use rustc_hash::FxHashMap;
 
 use crate::ast::{Item, ItemData, Name, Visibility};
 use crate::cfg::Removal;
 use crate::project::{CrateId, DefId, Head, ModuleId, Project, Reach, Res, Space, TextPlace};
-use crate::types::{Bound, DefTypes, Signature, Ty};
+use crate::types::{Bound, DefTypes, Signature, Target, Ty};
+use crate::work::min_work;
 
-/// Mixes values into 64 bits. The results are kept on disk, so they must not depend on the version
-/// of a library.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Mixer(u64);
-
-impl Mixer {
-    pub(crate) fn new(start: u64) -> Self {
-        let mut mixer = Self(0x243f_6a88_85a3_08d3);
-        mixer.number(start);
-        mixer
-    }
-
-    pub(crate) fn number(&mut self, value: u64) {
-        let mixed = u128::from(self.0 ^ value ^ 0xa076_1d64_78bd_642f) * 0xe703_7ed1_a0b4_28db;
-        self.0 = (mixed as u64) ^ (mixed >> 64) as u64;
-    }
-
-    pub(crate) fn flag(&mut self, value: bool) {
-        self.number(u64::from(value));
-    }
-
-    pub(crate) fn text(&mut self, text: &str) {
-        self.bytes(text.as_bytes());
-    }
-
-    fn removal(&mut self, removal: Removal) {
-        for bits in removal.bits() {
-            self.number(bits);
-        }
-    }
-
-    pub(crate) fn bytes(&mut self, bytes: &[u8]) {
-        self.number(bytes.len() as u64);
-        let (words, rest) = bytes.as_chunks::<8>();
-        for word in words {
-            self.number(u64::from_le_bytes(*word));
-        }
-        if !rest.is_empty() {
-            let mut word = [0; 8];
-            word[..rest.len()].copy_from_slice(rest);
-            self.number(u64::from_le_bytes(word));
-        }
-    }
-
-    pub(crate) fn finish(mut self) -> u64 {
-        self.number(0);
-        self.0
-    }
+fn mix_flag(mixer: &mut Mixer, value: bool) {
+    mixer.number(u64::from(value));
 }
 
-pub(crate) fn hash_bytes(bytes: &[u8]) -> u64 {
-    let mut mixer = Mixer::new(0);
-    mixer.bytes(bytes);
-    mixer.finish()
+fn mix_text(mixer: &mut Mixer, text: &str) {
+    mixer.bytes(text.as_bytes());
+}
+
+fn mix_removal(mixer: &mut Mixer, removal: Removal) {
+    for bits in removal.bits() {
+        mixer.number(bits);
+    }
 }
 
 fn hash_text(text: &str) -> u64 {
-    hash_bytes(text.as_bytes())
+    let mut mixer = Mixer::new(0);
+    mixer.bytes(text.as_bytes());
+    mixer.finish()
 }
 
 /// What a file can want to know about the rest of the project.
@@ -90,44 +52,37 @@ pub(crate) enum Question {
     Impls(DefId, Option<Head>),
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct Id {
-    hash: u64,
-    /// How many definitions with the same symbol come before this one.
-    position: u32,
-    is_known: bool,
-}
-
-/// Names of definitions and modules that do not depend on numbers.
+/// The symbols of everything in a project.
 #[derive(Debug, Default)]
 pub(crate) struct Ids {
-    defs: Vec<Id>,
-    modules: Vec<Id>,
-    /// Everything that a manifest says about a crate.
-    crates: Vec<Id>,
+    defs: Vec<Option<Key>>,
+    modules: Vec<Option<Key>>,
+    crates: Vec<Key>,
+    /// Variants, fields with a name, and type parameters.
+    parts: FxHashMap<Target, Key>,
 }
 
 struct IdBuilder<'p> {
     project: &'p Project,
+    symbols: &'p mut Symbols,
     ids: Ids,
-    /// How often a symbol was seen, by what is around it and its own part.
-    seen: FxHashMap<u64, u32>,
 }
 
 impl Ids {
-    pub(crate) fn new(project: &Project) -> Self {
+    pub(crate) fn new(project: &Project, symbols: &mut Symbols) -> Self {
+        let ids = Self {
+            defs: vec![None; project.defs.len()],
+            modules: vec![None; project.modules.len()],
+            ..Self::default()
+        };
         let mut builder = IdBuilder {
             project,
-            ids: Self {
-                defs: vec![Id::default(); project.defs.len()],
-                modules: vec![Id::default(); project.modules.len()],
-                crates: Vec::new(),
-            },
-            seen: FxHashMap::default(),
+            symbols,
+            ids,
         };
         for number in 0..project.crates.len() as CrateId {
-            let id = builder.add(0, &project.crate_descriptor(number));
-            builder.ids.crates.push(id);
+            let key = project.name_crate(builder.symbols, number);
+            builder.ids.crates.push(key);
         }
         for number in 0..project.defs.len() as u32 {
             builder.def(DefId(number));
@@ -138,21 +93,30 @@ impl Ids {
         builder.ids
     }
 
-    pub(crate) fn def(&self, id: DefId) -> u64 {
-        self.defs[id.0 as usize].hash
+    /// The symbol that a target has, unless it is outside of the project or not known.
+    pub(crate) fn symbol(&self, target: Target) -> Option<frigg_scip::Target> {
+        let key = match target {
+            Target::Def(def) => self.defs[def.0 as usize],
+            Target::Module(module) => self.modules[module.0 as usize],
+            Target::Variant(..) | Target::Field(..) | Target::Parameter(..) => {
+                self.parts.get(&target).copied()
+            }
+            Target::Local(number) => return Some(frigg_scip::Target::Local(number)),
+            Target::Outside | Target::Open => None,
+        };
+        key.map(Into::into)
     }
 
-    pub(crate) fn module(&self, id: ModuleId) -> u64 {
-        self.modules[id.0 as usize].hash
+    pub(crate) fn def_key(&self, id: DefId) -> Option<Key> {
+        self.defs[id.0 as usize]
     }
 
-    /// How many definitions with the same symbol come before this one.
-    pub(crate) fn position(&self, id: DefId) -> u32 {
-        self.defs[id.0 as usize].position
+    fn def(&self, id: DefId) -> u64 {
+        self.defs[id.0 as usize].map_or(0, Key::number)
     }
 
-    pub(crate) fn crate_position(&self, id: CrateId) -> u32 {
-        self.crates[id as usize].position
+    fn module(&self, id: ModuleId) -> u64 {
+        self.modules[id.0 as usize].map_or(0, Key::number)
     }
 
     fn head(&self, head: Head) -> u64 {
@@ -198,55 +162,39 @@ impl Ids {
 }
 
 impl IdBuilder<'_> {
-    fn add(&mut self, around: u64, own: &str) -> Id {
-        let mut mixer = Mixer::new(around);
-        mixer.text(own);
-        let position = self.seen.entry(mixer.finish()).or_default();
-        mixer.number(u64::from(*position));
-        let id = Id {
-            hash: mixer.finish(),
-            position: *position,
-            is_known: true,
-        };
-        *position += 1;
-        id
-    }
-
-    fn def(&mut self, id: DefId) -> u64 {
-        let known = self.ids.defs[id.0 as usize];
-        if known.is_known {
-            return known.hash;
+    fn def(&mut self, id: DefId) -> Key {
+        if let Some(known) = self.ids.defs[id.0 as usize] {
+            return known;
         }
         let around = match self.project.around(id) {
             Around::Def(around) => self.def(around),
             Around::Module(around) => self.module(around),
         };
-        let found = self.add(around, &self.project.descriptor(id));
-        self.ids.defs[id.0 as usize] = found;
-        found.hash
+        let key = self.project.name_def(self.symbols, around, id);
+        self.ids.defs[id.0 as usize] = Some(key);
+        if !self.project.is_std(id) {
+            let parts = &mut self.ids.parts;
+            self.project.name_parts(self.symbols, key, id, parts);
+        }
+        key
     }
 
-    fn module(&mut self, id: ModuleId) -> u64 {
-        let known = self.ids.modules[id.0 as usize];
-        if known.is_known {
-            return known.hash;
+    fn module(&mut self, id: ModuleId) -> Key {
+        if let Some(known) = self.ids.modules[id.0 as usize] {
+            return known;
         }
         let module = self.project.module(id);
-        let hash = match module.def {
+        let key = match module.def {
             // Symbols do not mention blocks, so all blocks of a function count as one.
             Some(def) if module.is_block => match self.project.around(def) {
                 Around::Def(around) => self.def(around),
                 Around::Module(around) => self.module(around),
             },
             Some(def) => self.def(def),
-            None => self.ids.crates[module.krate as usize].hash,
+            None => self.ids.crates[module.krate as usize],
         };
-        self.ids.modules[id.0 as usize] = Id {
-            hash,
-            position: 0,
-            is_known: true,
-        };
-        hash
+        self.ids.modules[id.0 as usize] = Some(key);
+        key
     }
 }
 
@@ -301,7 +249,7 @@ impl Prints<'_> {
     }
 
     fn name(&self, mixer: &mut Mixer, name: Name) {
-        mixer.text(self.project.names.text(name));
+        mix_text(mixer, self.project.names.text(name));
     }
 
     fn defs(&self, mixer: &mut Mixer, defs: impl ExactSizeIterator<Item = DefId>) {
@@ -338,7 +286,7 @@ impl Prints<'_> {
             Ty::Never => mixer.number(2),
             Ty::Primitive(primitive) => {
                 mixer.number(3);
-                mixer.text(primitive.name());
+                mix_text(mixer, primitive.name());
             }
             Ty::Adt(def, arguments) => {
                 mixer.number(4);
@@ -406,8 +354,8 @@ impl Prints<'_> {
         let removal = project.def(id).removal;
         let mut mixer = Mixer::new(0);
         let to = &mut mixer;
-        to.removal(removal);
-        to.flag(item.has_unknown_attribute);
+        mix_removal(to, removal);
+        mix_flag(to, item.has_unknown_attribute);
         self.name(to, item.name);
         self.name(to, item.macro_name);
         self.visibility(to, item.visibility, id);
@@ -418,7 +366,7 @@ impl Prints<'_> {
         }
         self.def_types(to, types);
         if let Some((removal, elsewhere)) = &types.elsewhere {
-            to.removal(*removal);
+            mix_removal(to, *removal);
             self.def_types(to, elsewhere);
         }
         match &item.data {
@@ -427,7 +375,7 @@ impl Prints<'_> {
                 for field in fields {
                     self.name(to, field.name);
                     self.visibility(to, field.visibility, id);
-                    to.removal(field.removal);
+                    mix_removal(to, field.removal);
                 }
             }
             ItemData::Enum { variants, .. } => {
@@ -435,10 +383,10 @@ impl Prints<'_> {
                     self.name(to, variant.name);
                     to.number(variant.shape as u64);
                     to.number(variant.fields.len() as u64);
-                    to.removal(variant.removal);
+                    mix_removal(to, variant.removal);
                     for field in &variant.fields {
                         self.name(to, field.name);
-                        to.removal(field.removal);
+                        mix_removal(to, field.removal);
                     }
                 }
             }
@@ -448,7 +396,7 @@ impl Prints<'_> {
                 implemented,
                 ..
             } => {
-                to.flag(*is_negative);
+                mix_flag(to, *is_negative);
                 // Traits from outside have nothing but their name.
                 let bounds = item.generics.bounds();
                 let bounds = bounds.flat_map(|list| &project.ast(id).bounds[list.range()]);
@@ -458,7 +406,7 @@ impl Prints<'_> {
                 }
                 if let Some(header) = project.header(id) {
                     self.defs(to, header.implemented.as_slice().iter().copied());
-                    to.flag(header.is_trait);
+                    mix_flag(to, header.is_trait);
                     to.number(header.head.map_or(0, |head| self.ids.head(head)));
                 }
             }
@@ -469,23 +417,23 @@ impl Prints<'_> {
                 ..
             } => {
                 to.number(*receiver as u64);
-                to.flag(*is_async);
-                to.flag(*has_body);
+                mix_flag(to, *is_async);
+                mix_flag(to, *has_body);
             }
             ItemData::MacroRules { rules, is_exported } => {
-                to.text(&rules.text);
-                to.flag(*is_exported);
+                mix_text(to, &rules.text);
+                mix_flag(to, *is_exported);
                 // It decides what some rules match.
                 to.number(u64::from(project.crate_at(project.def(id).module).edition));
             }
-            ItemData::MacroCall { arguments, .. } => to.text(&arguments.text),
+            ItemData::MacroCall { arguments, .. } => mix_text(to, &arguments.text),
             _ => {}
         }
         self.defs(to, project.members(id).iter().copied());
         for member in project.members(id) {
-            to.removal(project.def(*member).removal);
+            mix_removal(to, project.def(*member).removal);
         }
-        to.flag(project.derives_more(id));
+        mix_flag(to, project.derives_more(id));
         derived
             .iter()
             .for_each(|implemented| to.number(*implemented));
@@ -516,7 +464,7 @@ impl Prints<'_> {
             } => {
                 mixer.number(1);
                 self.types(mixer, parameters);
-                mixer.flag(*has_receiver);
+                mix_flag(mixer, *has_receiver);
                 self.ty(mixer, result);
             }
             Signature::Value(ty) => {
@@ -544,7 +492,15 @@ impl Prints<'_> {
     }
 }
 
-/// The fingerprint of every answer, by [`Ids::key`]. A question that is not here has no answer.
+/// The key of the question what a file depends on without asking.
+pub(crate) fn key_of_file(path: &str) -> u64 {
+    let mut mixer = Mixer::new(7);
+    mixer.bytes(path.as_bytes());
+    mixer.finish()
+}
+
+/// The fingerprint of every answer, by [`Ids::key`] or [`key_of_file`]. A question that is not here
+/// has no answer.
 pub(crate) fn answers(project: &Project, ids: &Ids) -> FxHashMap<u64, u64> {
     let prints = Prints { project, ids };
     let mut answers = FxHashMap::default();
@@ -598,9 +554,9 @@ pub(crate) fn answers(project: &Project, ids: &Ids) -> FxHashMap<u64, u64> {
         let id = ModuleId(number);
         let module = project.module(id);
         let mut mixer = Mixer::new(0);
-        mixer.flag(module.has_foreign_glob);
-        mixer.flag(module.has_foreign_trait);
-        mixer.flag(module.file.is_some());
+        mix_flag(&mut mixer, module.has_foreign_glob);
+        mix_flag(&mut mixer, module.has_foreign_trait);
+        mix_flag(&mut mixer, module.file.is_some());
         // Blocks share their question with others.
         let sum: &mut u64 = answers.entry(key(Question::Module(id))).or_default();
         *sum = sum.wrapping_add(mixer.finish());
@@ -617,8 +573,8 @@ pub(crate) fn answers(project: &Project, ids: &Ids) -> FxHashMap<u64, u64> {
             prints.res(&mut mixer, entry.res);
             prints.reach(&mut mixer, entry.reach);
             mixer.number(u64::from(entry.rank));
-            mixer.removal(entry.removal);
-            mixer.removal(entry.disputed_by);
+            mix_removal(&mut mixer, entry.removal);
+            mix_removal(&mut mixer, entry.disputed_by);
             add(name, mixer);
             // Methods of a trait can be called where the trait has another name.
             if let (Space::Types, Res::Def(def)) = (space, entry.res)
@@ -638,7 +594,7 @@ pub(crate) fn answers(project: &Project, ids: &Ids) -> FxHashMap<u64, u64> {
             let mut mixer = start(4);
             prints.defs(&mut mixer, defs.iter().copied());
             for def in defs {
-                mixer.removal(project.def(*def).removal);
+                mix_removal(&mut mixer, project.def(*def).removal);
             }
             let modules = inside.get(&id).map_or(&[][..], |modules| modules);
             for def in defs.iter().filter(|_| !modules.is_empty()) {
@@ -673,35 +629,43 @@ pub(crate) fn answers(project: &Project, ids: &Ids) -> FxHashMap<u64, u64> {
         prints.defs(&mut mixer, impls.iter().copied());
         answers.insert(key(Question::Impls(*implemented, *head)), mixer.finish());
     }
+    for (path, module) in project.files.iter().zip(&project.module_of_file) {
+        // A file can need more than a smaller share of the work allows.
+        let mut mixer = Mixer::new(min_work(project.files.len()) as u64);
+        if let Some(module) = module {
+            surroundings(&mut mixer, project, ids, *module);
+        }
+        answers.insert(key_of_file(path), mixer.finish());
+    }
     answers
 }
 
-/// Mixes in what a file depends on without asking: the crate that it is in and its place there.
-pub(crate) fn surroundings(mixer: &mut Mixer, project: &Project, ids: &Ids, module: ModuleId) {
+/// Mixes in the crate that a file is in and its place there.
+fn surroundings(mixer: &mut Mixer, project: &Project, ids: &Ids, module: ModuleId) {
     let krate = project.crate_at(module);
     mixer.number(ids.module(module));
-    mixer.flag(project.is_spent);
+    mix_flag(mixer, project.is_spent);
     mixer.number(u64::from(krate.edition));
-    mixer.text(&krate.name);
+    mix_text(mixer, &krate.name);
     if let Some(package) = project.workspace.packages.get(krate.package) {
-        mixer.text(&package.directory);
-        mixer.flag(package.flags.has_build_script);
+        mix_text(mixer, &package.directory);
+        mix_flag(mixer, package.flags.has_build_script);
         for (name, removal) in &package.flags.other_features {
-            mixer.text(name);
-            mixer.removal(*removal);
+            mix_text(mixer, name);
+            mix_removal(mixer, *removal);
         }
         mixer.number(package.flags.features.len() as u64);
         package
             .flags
             .features
             .iter()
-            .for_each(|feature| mixer.text(feature));
+            .for_each(|feature| mix_text(mixer, feature));
     }
     let library = krate.library.map(|(name, library)| (name, Some(library)));
     let mut dependencies = 0u64;
     for (name, found) in krate.dependencies().chain(library) {
         let mut mixer = Mixer::new(0);
-        mixer.text(project.names.text(name));
+        mix_text(&mut mixer, project.names.text(name));
         mixer.number(found.map_or(0, |found| ids.module(project.crates[found as usize].root)));
         dependencies = dependencies.wrapping_add(mixer.finish());
     }

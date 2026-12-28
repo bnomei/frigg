@@ -15,7 +15,6 @@ use crate::graph::scip::{
     put_document,
 };
 
-mod rust;
 #[cfg(test)]
 #[path = "../../../frigg-scip/tests/toy/language.rs"]
 mod toy;
@@ -27,7 +26,7 @@ const SCIP_SYMBOL_ROLE_DEFINITION: u32 = 1;
 /// If there is a generator for that language that runs an external tool, Frigg stands in for the
 /// tool. Otherwise the resolver is the generator. No file can be a source for two of them.
 pub(crate) const RESOLVERS: &[(SymbolLanguage, &dyn Resolver)] = &[
-    (SymbolLanguage::Rust, &rust::Rust),
+    (SymbolLanguage::Rust, &frigg_scip_rust::Rust),
     // Any language without a resolver and a generator would do.
     #[cfg(test)]
     (SymbolLanguage::Blade, &toy::Toy),

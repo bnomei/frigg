@@ -26,6 +26,13 @@ const MAX_SYMBOL: usize = 1_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Key(u64);
 
+impl Key {
+    /// For a [`Mixer`].
+    pub fn number(self) -> u64 {
+        self.0
+    }
+}
+
 impl Written for Key {
     fn write(&self, out: &mut Out) {
         Name(self.0).write(out);

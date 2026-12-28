@@ -2411,8 +2411,8 @@ fn a_rust_index_that_began_early_is_reported_once() {
         };
 
         server.start_own_generations(repository_id, 2);
-        // A second run would only find the index up to date.
-        let detail = Some("files=1 read=1 resolved=1".to_owned());
+        // A second run would only find the index up to date. The manifest is read too.
+        let detail = Some("files=1 read=2 resolved=1".to_owned());
         let status = crate::mcp::types::WorkspacePreciseGenerationStatus::Succeeded;
         assert_eq!(generate(), [(status, detail)]);
         assert!(generate().is_empty());
@@ -2621,7 +2621,7 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
         );
         server.start_own_generations(repository_id, 2);
         let all = [
-            "rust files=1 read=1 resolved=1",
+            "rust files=1 read=2 resolved=1",
             "toy files=2 read=2 resolved=2",
         ];
         assert_eq!(generate(&[]), all);

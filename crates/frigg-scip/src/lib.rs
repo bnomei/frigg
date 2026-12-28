@@ -74,7 +74,7 @@ pub use document::{
     Declaration, Definition, Document, Occurrence, Place, SymbolKind, Target, Writer,
 };
 pub use state::{File, Summary, update, version};
-pub use stored::{In, Name, Out, Stored, Written};
+pub use stored::{In, Mixer, Name, Out, Stored, Written};
 pub use symbols::{Key, OPEN_PREFIX, SYMBOL_PREFIX, Suffix, Symbols, open_symbol};
 pub use view::View;
 

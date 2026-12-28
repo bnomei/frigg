@@ -63,8 +63,13 @@ impl Default for Names {
 impl Names {
     /// A table without the reserved names, for names that were moved to another table.
     pub(crate) fn empty() -> Self {
+        Self::only_texts(Vec::new())
+    }
+
+    /// A table in which no name can be looked up.
+    pub(crate) fn only_texts(texts: Vec<Box<str>>) -> Self {
         Self {
-            texts: Vec::new(),
+            texts,
             numbers: FxHashMap::default(),
         }
     }
@@ -451,16 +456,16 @@ pub(crate) struct Item {
 
 /// What one file declares. This depends on nothing but the text of the file.
 #[derive(Debug, Default)]
-pub(crate) struct FileItems {
-    pub names: Names,
-    pub ast: Ast,
+pub struct FileItems {
+    pub(crate) names: Names,
+    pub(crate) ast: Ast,
     /// Items come after the item that contains them.
-    pub items: Vec<Item>,
+    pub(crate) items: Vec<Item>,
     /// Conditions of `#![cfg(..)]` at the top of the file.
-    pub cfg: Option<Box<str>>,
+    pub(crate) cfg: Option<Box<str>>,
     /// Names in attributes that could be macros. Such a macro can declare them, as salsa does with
     /// `constructor = new_internal`.
-    pub mentioned: Vec<Name>,
+    pub(crate) mentioned: Vec<Name>,
 }
 
 impl Item {
@@ -522,7 +527,10 @@ impl FileItems {
     pub(crate) fn rename(&mut self, shared: &mut Names) {
         let table = self.names.texts.iter().map(|text| shared.intern(text));
         let table = table.collect::<Vec<_>>();
-        let rename = |name: &mut Name| *name = table[name.0 as usize];
+        // A state that somebody forged can have numbers without a name.
+        let rename = |name: &mut Name| {
+            *name = table.get(name.0 as usize).copied().unwrap_or(Name::NONE);
+        };
         self.ast.rename(rename);
         self.mentioned.iter_mut().for_each(rename);
         for item in &mut self.items {

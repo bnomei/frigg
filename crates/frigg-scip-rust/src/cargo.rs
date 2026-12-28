@@ -90,9 +90,9 @@ struct Edge {
 
 /// Reads the workspace. `files` are all paths of the repository that matter, sorted, and `read`
 /// returns the text of one of them.
-pub(crate) fn read_workspace(
+pub(crate) fn read_workspace<T: AsRef<str>>(
     files: &[String],
-    read: impl Fn(&str) -> Option<String>,
+    read: impl Fn(&str) -> Option<T>,
     work: &Work,
 ) -> Workspace {
     let known = files.iter().map(String::as_str).collect::<HashSet<_>>();
@@ -102,7 +102,7 @@ pub(crate) fn read_workspace(
         .filter_map(|path| {
             Some(Manifest {
                 directory: parent(path).to_owned(),
-                table: toml::parse(&read(path)?),
+                table: toml::parse(read(path)?.as_ref()),
             })
         })
         .collect::<Vec<_>>();

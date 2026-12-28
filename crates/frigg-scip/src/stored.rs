@@ -9,24 +9,28 @@ use std::sync::Arc;
 /// How deep values can contain others. The threads of a run have a stack that is large enough.
 const MAX_DEPTH: u32 = 1_000;
 
-/// Mixes values into 64 bits. The results are kept on disk, so they must not depend on the version
-/// of a library.
+/// Mixes values into 64 bits.
+///
+/// Usually an answer is [`Written`], and nobody has to mix it. This is for a language that looks at
+/// the whole project once and then answers with a number for what it found. The results are kept on
+/// disk, so they do not depend on the version of a library.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Mixer(u64);
+pub struct Mixer(u64);
 
 impl Mixer {
-    pub(crate) fn new(start: u64) -> Self {
+    /// Another `start` gives other results.
+    pub fn new(start: u64) -> Self {
         let mut mixer = Self(0x243f_6a88_85a3_08d3);
         mixer.number(start);
         mixer
     }
 
-    pub(crate) fn number(&mut self, value: u64) {
+    pub fn number(&mut self, value: u64) {
         let mixed = u128::from(self.0 ^ value ^ 0xa076_1d64_78bd_642f) * 0xe703_7ed1_a0b4_28db;
         self.0 = (mixed as u64) ^ (mixed >> 64) as u64;
     }
 
-    pub(crate) fn bytes(&mut self, bytes: &[u8]) {
+    pub fn bytes(&mut self, bytes: &[u8]) {
         self.number(bytes.len() as u64);
         let (words, rest) = bytes.as_chunks::<8>();
         for word in words {
@@ -39,7 +43,7 @@ impl Mixer {
         }
     }
 
-    pub(crate) fn finish(mut self) -> u64 {
+    pub fn finish(mut self) -> u64 {
         self.number(0);
         self.0
     }

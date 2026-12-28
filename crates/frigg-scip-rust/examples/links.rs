@@ -7,7 +7,8 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::time::{Instant, UNIX_EPOCH};
 
-use frigg_scip_rust::{Document, File, update};
+use frigg_scip::{Document, File, update};
+use frigg_scip_rust::Rust;
 
 fn main() {
     let mut arguments = std::env::args().skip(1);
@@ -22,13 +23,16 @@ fn main() {
     let signature = |path: &str| {
         let data = std::fs::metadata(format!("{root}/{path}")).ok()?;
         let changed = data.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-        Some(changed.as_nanos() as u64 ^ data.len())
+        Some((data.len(), changed.as_nanos() as u64 ^ data.len()))
     };
     let mut files = Vec::new();
     for path in listed.lines() {
-        if let Some(signature) = signature(path) {
-            let path = path.to_owned();
-            files.push(File { path, signature });
+        if let Some((bytes, signature)) = signature(path) {
+            files.push(File {
+                path: path.to_owned(),
+                bytes,
+                signature,
+            });
         }
     }
     files.sort_by(|one, other| one.path.cmp(&other.path));
@@ -65,8 +69,10 @@ fn main() {
         (Some(out), Some(text)) => out.write_all(text.as_bytes()),
         _ => Ok(()),
     };
-    let (state, summary) =
-        update(&files, read, earlier.as_deref(), encode, take).expect("no error");
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let earlier = earlier.as_deref();
+    let updated = update(&Rust, threads, &files, read, earlier, encode, take);
+    let (state, summary) = updated.expect("no error");
     if let Some(path) = state_path {
         std::fs::write(path, &state).expect("the state should be writable");
     }

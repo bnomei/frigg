@@ -8,6 +8,7 @@
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
+use frigg_scip::Mixer;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::ast::{
@@ -17,8 +18,6 @@ use crate::ast::{
 use crate::cargo::{Dependency, Target, TargetKind, Workspace, file_name, join, parent};
 use crate::cfg::{self, Flags, Removal};
 use crate::lower::read_items;
-use crate::stable::Mixer;
-use crate::store::read_declarations;
 use crate::syntax::parse;
 use crate::tokens::{
     MacroCrate, Origin, PARSE_COST, Snippet, Token, TokenKind, expand, inside, position,
@@ -411,13 +410,6 @@ lang_items! {
     vec = "Vec",
 }
 
-/// A file with its declarations, see [`crate::store`].
-pub(crate) struct Source<'a> {
-    pub path: String,
-    pub facts: &'a [u8],
-    pub places: &'a [u8],
-}
-
 struct PendingImport {
     module: ModuleId,
     def: DefId,
@@ -467,10 +459,11 @@ const MAX_MODULE_DEPTH: usize = 250;
 const MAX_SUPERS: usize = 200;
 
 impl Project {
-    pub(crate) fn new<'a>(
+    /// `sources` are the files of the repository with what they declare, sorted by path.
+    pub(crate) fn new(
         workspace: Workspace,
-        standard_library: (&[u8], &[u8]),
-        sources: impl ExactSizeIterator<Item = Source<'a>>,
+        standard_library: FileItems,
+        sources: Vec<(String, FileItems)>,
         work: &Work,
     ) -> Self {
         let project = Self {
@@ -511,12 +504,11 @@ impl Project {
             changes: Vec::new(),
             work,
         };
-        let (facts, places) = standard_library;
-        builder.add_file(NO_FILE, facts, places);
-        for (number, source) in (0..).zip(sources) {
-            builder.file_numbers.insert(source.path.clone(), number);
-            builder.project.files.push(source.path);
-            builder.add_file(number, source.facts, source.places);
+        builder.add_file(NO_FILE, standard_library);
+        for (number, (path, items)) in (0..).zip(sources) {
+            builder.file_numbers.insert(path.clone(), number);
+            builder.project.files.push(path);
+            builder.add_file(number, items);
         }
         builder.add_crates();
         builder.fill_scopes();
@@ -1277,9 +1269,9 @@ impl Project {
 // Building
 
 impl Builder<'_> {
-    fn add_file(&mut self, file: FileId, facts: &[u8], places: &[u8]) {
-        let items = read_declarations(facts, places, &mut self.project.names);
-        self.add_unit(file, items.unwrap_or_default(), 0, None);
+    fn add_file(&mut self, file: FileId, mut items: FileItems) {
+        items.rename(&mut self.project.names);
+        self.add_unit(file, items, 0, None);
     }
 
     /// Adds items whose names are those of the project.
@@ -1368,7 +1360,7 @@ impl Builder<'_> {
         let root = self.add_root(number, file);
         let package = self.project.workspace.packages.get(target.package);
         let mut mark = Mixer::new(target.kind as u64);
-        mark.text(&target.root);
+        mark.bytes(target.root.as_bytes());
         let mark = mark.finish();
         self.project.marks.insert(mark, number);
         // Bodies cannot add names that the project looks up.

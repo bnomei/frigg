@@ -10,7 +10,7 @@ use crate::body::{Body, Links, Text};
 use crate::cfg::Removal;
 use crate::lower::Lower;
 use crate::project::{DefId, FileId, ModuleId, Res, Space, is_std_derive};
-use crate::syntax::{Field, Kind, NodeExt, parse};
+use crate::syntax::{Field, Kind, NodeExt, parse, parse_file};
 use crate::tokens::{Origin, TokenKind, inside, split_tokens, tokenize};
 use crate::types::{DefTypes, NO_VARIANT, Signature, Target, Ty, View};
 
@@ -42,7 +42,7 @@ pub(crate) fn resolve_file<'p>(
         out: Links::default(),
         definitions: Vec::new(),
     };
-    let Some(tree) = parse(text) else {
+    let Some((tree, left_out)) = parse_file(text) else {
         return FileLinks::default();
     };
     let mut origin = Origin::Offset(0);
@@ -72,7 +72,11 @@ pub(crate) fn resolve_file<'p>(
             resolver.attributes(s, tree.root_node(), module);
         }
     }
-    resolver.finish(text, tree.root_node())
+    let mut links = resolver.finish(text, tree.root_node());
+    let left_out = left_out.into_iter().map(|span| (span, Target::Open));
+    links.references.extend(left_out);
+    links.references.sort_unstable();
+    links
 }
 
 impl<'v, 'p> FileResolver<'v, 'p> {
@@ -401,14 +405,7 @@ impl<'v, 'p> FileResolver<'v, 'p> {
         seen: &FxHashSet<Span>,
         references: &mut Vec<(Span, Target)>,
     ) {
-        let is_name = matches!(
-            node.k(),
-            Kind::Identifier
-                | Kind::TypeIdentifier
-                | Kind::FieldIdentifier
-                | Kind::ShorthandFieldIdentifier
-        );
-        if is_name {
+        if node.k().is_name() {
             let span = node.place();
             if !seen.contains(&span) && self.is_declared(node.text(text)) {
                 references.push((span, Target::Open));
