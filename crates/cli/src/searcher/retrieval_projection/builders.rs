@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
 
+use memchr::memmem::Finder;
 use rayon::prelude::*;
 
 use crate::storage::{
@@ -28,6 +29,9 @@ use super::{RETRIEVAL_PROJECTION_INPUT_MODE_PATH, insert_bounded};
 const MAX_RELATIONS_PER_SOURCE: usize = 8;
 const MAX_SHARED_TERMS: usize = 8;
 const MAX_SURFACE_TERMS_PER_PATH: usize = 24;
+/// What a term of the path and the file stem add to the score of a line.
+const TERM_SCORE: usize = 6;
+const FILE_STEM_SCORE: usize = 10;
 
 pub(crate) fn build_path_relation_projection_records(
     path_witness: &[StoredPathWitnessProjection],
@@ -329,57 +333,143 @@ pub(super) fn build_path_anchor_sketch_projection_records_for_path(
         return None;
     };
     let contents = super::super::content_scrub::scrub_search_content(&projection.path, &contents);
-    let mut lower = String::new();
-    let mut strongest = Vec::new();
-    for (index, line) in contents.lines().enumerate() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        lower.clear();
-        lower.push_str(trimmed);
-        lower.make_ascii_lowercase();
-        let mut score = terms_in_line(surface_terms, &lower).count() * 6;
-        if !projection.file_stem.is_empty() && lower.contains(&projection.file_stem) {
-            score += 10;
-        }
-        if score == 0 && index > 0 {
-            continue;
-        }
-        insert_bounded(
-            &mut strongest,
-            (Reverse(score.max(1)), index + 1, trimmed),
-            MAX_ANCHOR_SKETCHES_PER_PATH,
-        );
-    }
+    let strongest = strongest_lines(&contents, &surface_terms.exact_terms, &projection.file_stem);
 
     Some(
         strongest
             .into_iter()
             .enumerate()
-            .map(
-                |(anchor_rank, (Reverse(score_hint), line, trimmed))| PathAnchorSketchProjection {
+            .map(|(anchor_rank, (Reverse(score_hint), start, trimmed))| {
+                let lines_before = memchr::memchr_iter(b'\n', &contents.as_bytes()[..start]);
+                PathAnchorSketchProjection {
                     path: projection.path.clone(),
                     anchor_rank,
-                    line,
+                    line: lines_before.count() + 1,
                     anchor_kind: "line_excerpt".to_owned(),
                     excerpt: trim_excerpt(trimmed),
-                    terms: terms_in_line(surface_terms, &trimmed.to_ascii_lowercase())
+                    terms: terms_in_line(&surface_terms.exact_terms, &trimmed.to_ascii_lowercase())
                         .cloned()
                         .collect(),
                     score_hint,
-                },
-            )
+                }
+            })
             .collect(),
     )
 }
 
-fn terms_in_line<'a>(
-    surface_terms: &'a PathSurfaceTermProjection,
-    lower_line: &'a str,
-) -> impl Iterator<Item = &'a String> {
-    surface_terms
-        .exact_terms
+/// The lines with the best scores, best first and then in the order of the file, as score, offset and
+/// text. The first line counts even without a word of the path.
+///
+/// Most lines cannot get among the best. So this does not score every line, but looks for the words
+/// in the whole text and goes on to the next line that has enough of them.
+fn strongest_lines<'a>(
+    contents: &'a str,
+    terms: &[String],
+    file_stem: &str,
+) -> Vec<(Reverse<usize>, usize, &'a str)> {
+    let lower = contents.to_ascii_lowercase();
+    let mut words = terms
+        .iter()
+        .map(|term| AnchorWord::new(term, TERM_SCORE))
+        .collect::<Vec<_>>();
+    if !file_stem.is_empty() {
+        match terms.iter().position(|term| term == file_stem) {
+            Some(term) => words[term].score += FILE_STEM_SCORE,
+            None => words.push(AnchorWord::new(file_stem, FILE_STEM_SCORE)),
+        }
+    }
+
+    let mut strongest = Vec::new();
+    let mut start = 0;
+    loop {
+        let length = memchr::memchr(b'\n', &lower.as_bytes()[start..]);
+        let end = length.map_or(lower.len(), |length| start + length);
+        let trimmed = contents[start..end].trim();
+        let lower_line = lower[start..end].trim();
+        let mut score = terms_in_line(terms, lower_line).count() * TERM_SCORE;
+        if !file_stem.is_empty() && lower_line.contains(file_stem) {
+            score += FILE_STEM_SCORE;
+        }
+        if start == 0 {
+            score = score.max(1);
+        }
+        if score > 0 && !trimmed.is_empty() {
+            insert_bounded(
+                &mut strongest,
+                (Reverse(score), start, trimmed),
+                MAX_ANCHOR_SKETCHES_PER_PATH,
+            );
+        }
+
+        // Of two lines with the same score the first one stays.
+        let score_to_beat = match strongest.get(MAX_ANCHOR_SKETCHES_PER_PATH - 1) {
+            Some((Reverse(score), ..)) => *score,
+            None => 0,
+        };
+        if end == lower.len() {
+            return strongest;
+        }
+        match next_line_above(score_to_beat, lower.as_bytes(), end + 1, &mut words) {
+            Some(line) => start = line,
+            None => return strongest,
+        }
+    }
+}
+
+/// A term or the file stem, and where it is next in a text.
+struct AnchorWord<'a> {
+    finder: Finder<'a>,
+    /// What the word adds to the score of a line.
+    score: usize,
+    /// `usize::MAX` after the last one.
+    next: usize,
+}
+
+impl<'a> AnchorWord<'a> {
+    fn new(word: &'a str, score: usize) -> Self {
+        Self {
+            finder: Finder::new(word),
+            score,
+            next: 0,
+        }
+    }
+}
+
+/// The start of the next line whose words may add up to more than `score`, from the line at `start`
+/// on.
+fn next_line_above(
+    score: usize,
+    text: &[u8],
+    mut start: usize,
+    words: &mut [AnchorWord<'_>],
+) -> Option<usize> {
+    loop {
+        for word in &mut *words {
+            if word.next < start {
+                let next = word.finder.find(&text[start..]);
+                word.next = next.map_or(usize::MAX, |next| start + next);
+            }
+        }
+        // No line before the word that brings the sum above `score` can have enough words.
+        words.sort_unstable_by_key(|word| word.next);
+        let mut sum = 0;
+        let decisive = words.iter().find(|word| {
+            sum += word.score;
+            sum > score
+        })?;
+        if decisive.next == usize::MAX {
+            return None;
+        }
+        match memchr::memrchr(b'\n', &text[start..decisive.next]) {
+            // The other words may not be in that line.
+            Some(line_break) => start += line_break + 1,
+            None => return Some(start),
+        }
+    }
+}
+
+fn terms_in_line<'a>(terms: &'a [String], lower_line: &'a str) -> impl Iterator<Item = &'a String> {
+    terms
         .iter()
         .filter(|term| lower_line.contains(term.as_str()))
         .take(8)
@@ -615,6 +705,44 @@ mod tests {
             term_weights: BTreeMap::new(),
             exact_terms: exact_terms.into_iter().map(str::to_owned).collect(),
         }
+    }
+
+    #[test]
+    fn path_anchor_sketch_keeps_the_lines_with_the_most_words_of_the_path() {
+        let workspace = TempWorkspace::new("best-lines");
+        let path = "std/json/parse.txt";
+        let anchors_of = |contents: &str| {
+            workspace.write(path, contents);
+            let anchors = build_path_anchor_sketch_projection_records(
+                workspace.path(),
+                &[StoredPathWitnessProjection::from_path(path)],
+                &[surface_terms(path, vec!["json", "parse", "std"])],
+            );
+            anchors
+                .into_iter()
+                .map(|anchor| (anchor.score_hint, anchor.line, anchor.excerpt, anchor.terms))
+                .collect::<Vec<_>>()
+        };
+        let anchor = |score: usize, line: usize, excerpt: &str, terms: &[&str]| {
+            let terms = terms.iter().map(|term| (*term).to_owned()).collect();
+            (score, line, excerpt.to_owned(), terms)
+        };
+
+        // The first line counts without a word. The file stem adds 10 to the 6 of its term.
+        let text = "a\r\n\n  json\njson std\njson\nJSON; std Parser\nstd json\nstd parse\n";
+        assert_eq!(
+            anchors_of(text),
+            [
+                anchor(28, 6, "JSON; std Parser", &["json", "parse", "std"]),
+                anchor(22, 8, "std parse", &["parse", "std"]),
+                anchor(12, 4, "json std", &["json", "std"]),
+            ]
+        );
+        assert_eq!(
+            anchors_of("a\nb\n\tstd\nc"),
+            [anchor(6, 3, "std", &["std"]), anchor(1, 1, "a", &[])]
+        );
+        assert_eq!(anchors_of("\nb\n"), []);
     }
 
     #[test]
