@@ -80,6 +80,22 @@ impl<'a> Lexer<'a> {
         self.load();
     }
 
+    /// Moves over the spaces and line feeds from the current character on, and returns them. Blank
+    /// space can be long, and this takes less time than a call of `advance` for each character.
+    #[inline]
+    pub fn advance_blanks(&mut self, skip: bool) -> &'a [u8] {
+        if !matches!(self.lookahead, 0x20 | 0x0a) {
+            return &[];
+        }
+        let start = self.position;
+        self.position += blank_length(self.source, start);
+        if skip {
+            self.token_start = self.position;
+        }
+        self.load();
+        &self.source[start..self.position]
+    }
+
     /// Moves on to `position` without a look at the characters before it. They are blank space
     /// before the token, as a scanner knows from an earlier token.
     pub fn skip_to(&mut self, position: usize) {
@@ -184,6 +200,41 @@ impl<'a> Lexer<'a> {
     }
 }
 
+/// How many bytes from `position` on are spaces or line feeds.
+#[inline]
+pub(crate) fn blank_length(source: &[u8], position: usize) -> usize {
+    let bytes = &source[position..];
+    let mut length = 0;
+    while let Some(&word) = bytes[length..].first_chunk() {
+        let word = u64::from_le_bytes(word);
+        // Sets the highest bit of each byte that is not `byte`.
+        let differs = |byte| {
+            let difference = word ^ u64::from_le_bytes([byte; 8]);
+            let low = u64::from_le_bytes([0x7f; 8]);
+            (((difference & low) + low) | difference) & !low
+        };
+        let others = differs(b' ') & differs(b'\n');
+        if others != 0 {
+            return length + others.trailing_zeros() as usize / 8;
+        }
+        length += 8;
+        length += wide_blank_length(&bytes[length..]);
+    }
+    let rest = bytes[length..].iter();
+    length + rest.take_while(|byte| matches!(byte, b' ' | b'\n')).count()
+}
+
+/// The length of the blocks at the start of `bytes` that have only spaces and line feeds.
+#[inline]
+fn wide_blank_length(bytes: &[u8]) -> usize {
+    let (blocks, _) = bytes.as_chunks::<32>();
+    let is_blank = |block: &&[u8; 32]| {
+        let is_blank = |blank, &byte| blank & ((byte == b' ') | (byte == b'\n'));
+        block.iter().fold(true, is_blank)
+    };
+    blocks.iter().take_while(is_blank).count() * 32
+}
+
 /// The offset of the first character after a byte order mark at the start of `source`.
 #[must_use]
 pub fn skip_byte_order_mark(source: &[u8]) -> usize {
@@ -238,6 +289,31 @@ mod tests {
             }
             assert!(lexer.eof());
             assert_eq!(lexer.lookahead(), 0);
+        }
+    }
+
+    #[test]
+    fn advance_blanks_moves_to_where_advance_does() {
+        for count in 0..80 {
+            for (blanks, after) in [(" ", ""), (" ", "\t "), ("\n  ", "é"), ("  \n", "\r\n")] {
+                let source = blanks.repeat(count) + after;
+                for skip in [false, true] {
+                    // A character that is not skipped comes first, and is part of the token.
+                    let source = format!("a{source}");
+                    let mut lexer = Lexer::new(source.as_bytes());
+                    let mut one_by_one = Lexer::new(source.as_bytes());
+                    lexer.advance(false);
+                    one_by_one.advance(false);
+                    while matches!(one_by_one.lookahead(), 0x20 | 0x0a) {
+                        one_by_one.advance(skip);
+                    }
+                    assert_eq!(lexer.advance_blanks(skip), blanks.repeat(count).as_bytes());
+                    assert_eq!(lexer.position(), one_by_one.position(), "{source:?}");
+                    assert_eq!(lexer.lookahead(), one_by_one.lookahead());
+                    assert_eq!(lexer.finish(), one_by_one.finish());
+                    assert_eq!(lexer.advance_blanks(skip), b"");
+                }
+            }
         }
     }
 

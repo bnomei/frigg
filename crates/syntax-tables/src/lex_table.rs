@@ -7,7 +7,7 @@
 //! This module reads the tables without bounds checks. [`LexTable::new`] checks every value first.
 #![allow(unsafe_code)]
 
-use crate::lexer::{DECODE_ERROR, decode};
+use crate::lexer::{DECODE_ERROR, blank_length, decode};
 use crate::{DecodeError, StateId, Symbol, Table, fail};
 
 /// The transition that ends a token.
@@ -146,6 +146,15 @@ impl LexTable {
             return found;
         }
         found.symbol = table.accept.get(state);
+        let is_blank = |at| matches!(source.get(at), Some(b' ' | b'\n'));
+        if is_blank(position)
+            && is_blank(position + 1)
+            && let Some(next) = self.after_blanks(state)
+        {
+            state = next;
+            found.position += blank_length(source, position);
+            found.start = found.position;
+        }
         loop {
             let mut size = 1;
             let column = match source.get(found.position) {
@@ -180,6 +189,27 @@ impl LexTable {
             }
             state = found.follow(table, transition, size);
         }
+    }
+
+    /// The state after spaces and line feeds, if `state` skips them and any number of them leads to
+    /// the same one. `run` does not look them up one by one then.
+    #[inline]
+    fn after_blanks(&self, state: usize) -> Option<usize> {
+        let transition = |state: usize, byte: u8| {
+            let column = usize::from(self.0.classes[usize::from(byte)]);
+            self.0.transitions.get(state << self.0.row_shift | column)
+        };
+        let first = transition(state, b' ');
+        if first & (SKIP | ACCEPT) != SKIP {
+            return None;
+        }
+        let next = usize::from(first >> STATE_SHIFT);
+        let others = [
+            transition(state, b'\n'),
+            transition(next, b' '),
+            transition(next, b'\n'),
+        ];
+        (others == [first; 3]).then_some(next)
     }
 
     #[inline(never)]
@@ -298,6 +328,42 @@ mod tests {
         assert_eq!(run(b"a\0", 0), (1, 0, 1, 1));
         assert_eq!(run(b"", 0), (NO_TOKEN, 0, 0, 0));
         assert_eq!(table.run(b"a", 0, 9).symbol, NO_TOKEN);
+    }
+
+    #[test]
+    fn run_skips_only_the_blanks_that_the_table_skips() {
+        let to_3 = 3 << STATE_SHIFT | SKIP;
+        // States 0 and 3 skip spaces and line feeds, except for one of these cases.
+        for missing in 0..=4 {
+            let mut blanks = [to_3; 4];
+            if let Some(transition) = blanks.get_mut(missing) {
+                *transition = STOP;
+            }
+            let mut parts = parts();
+            let mut classes = *parts.classes;
+            classes[usize::from(b'\n')] = 5;
+            parts.classes = Box::leak(Box::new(classes));
+            let mut transitions = parts.transitions.to_vec();
+            let row_3 = 3 << parts.row_shift;
+            for (at, transition) in [1, 5, row_3 | 1, row_3 | 5].into_iter().zip(blanks) {
+                transitions[at] = transition;
+            }
+            parts.transitions = Table::leak(transitions);
+            let table = LexTable::new(parts).unwrap();
+            for blank in [" ", "\n", " \n", "\n "] {
+                for count in 0..80 {
+                    let source = blank.repeat(count) + ")";
+                    let stops = |(at, byte): (usize, u8)| {
+                        let case = 2 * usize::from(at > 0) + usize::from(byte == b'\n');
+                        byte == b')' || blanks[case] == STOP
+                    };
+                    let end = source.bytes().enumerate().position(stops).unwrap();
+                    let found = table.run(source.as_bytes(), 0, 0);
+                    let found = (found.symbol, found.start, found.position);
+                    assert_eq!(found, (NO_TOKEN, end, end), "{missing} {source:?}");
+                }
+            }
+        }
     }
 
     #[test]

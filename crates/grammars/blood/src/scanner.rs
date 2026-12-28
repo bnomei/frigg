@@ -132,6 +132,9 @@ fn scan(lexer: &mut Lexer<'_>, valid_symbols: &[bool]) -> Option<u16> {
             break;
         }
         lexer.advance(true);
+        let blanks = lexer.advance_blanks(true);
+        saw_newline |= blanks.contains(&b'\n');
+        saw_hspace |= blanks.contains(&b' ');
         c = lexer.lookahead();
     }
     if c == 0 && lexer.eof() {
@@ -339,11 +342,12 @@ impl<'l, 's> Ahead<'l, 's> {
     fn skip_blank(&mut self, saw_newline: &mut bool) -> Option<i32> {
         loop {
             let c = self.peek();
-            if is_newline(c) {
-                *saw_newline = true;
+            if is_newline(c) || is_hspace(c) {
+                *saw_newline |= is_newline(c);
                 self.advance()?;
-            } else if is_hspace(c) {
-                self.advance()?;
+                let blanks = self.lexer.advance_blanks(false);
+                *saw_newline |= blanks.contains(&b'\n');
+                self.budget = self.budget.checked_sub(blanks.len())?;
             } else if is(c, b'/') {
                 self.advance()?;
                 if !self.sees(b'/') {
