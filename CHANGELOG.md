@@ -75,6 +75,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   `search_batch` does the same for its symbol searches. Only folders such as `src` count as runtime
   code, so in many Go and Python repositories most definitions were not found. With a class it
   still searches only there. Suggested next calls leave the class out.
+- Nim symbols no longer have the `*` that exports them in their name. `go_to_definition`,
+  `find_references` and the other navigation tools found no exported Nim symbol by its name.
 - `search_hybrid` in PHP repositories answers much faster while files differ from the last index
   run, and so do `find_implementations` and the first `find_references`. They parsed every PHP file
   again; now they read the stored parse results.

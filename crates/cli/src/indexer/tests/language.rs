@@ -502,6 +502,15 @@ fn symbols_nim_extracts_definition_metadata() -> FriggResult<()> {
         "expected Nim method symbol"
     );
 
+    let exported = concat!(
+        "type Trie* = object\n",
+        "proc toTrie*(text: string): Trie = discard\n",
+        "proc `*`*(a, b: Trie): Trie = a\n",
+    );
+    let symbols = extract_symbols_from_source(SymbolLanguage::Nim, path, exported)?;
+    let names = symbols.iter().map(|symbol| symbol.name.as_str());
+    assert_eq!(names.collect::<Vec<_>>(), ["Trie", "toTrie", "`*`"]);
+
     Ok(())
 }
 

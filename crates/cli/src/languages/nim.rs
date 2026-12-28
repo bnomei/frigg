@@ -27,21 +27,28 @@ pub(super) fn symbol_from_node(source: &str, node: Node<'_>) -> Option<(SymbolKi
         | "template_declaration"
         | "macro_declaration"
         | "converter_declaration" => {
-            node_field_text(node, source, "name").map(|name| (SymbolKind::Function, name))
+            declared_name(source, node).map(|name| (SymbolKind::Function, name))
         }
-        "method_declaration" => {
-            node_field_text(node, source, "name").map(|name| (SymbolKind::Method, name))
-        }
+        "method_declaration" => declared_name(source, node).map(|name| (SymbolKind::Method, name)),
         "type_declaration" => nim_type_symbol(source, node),
         _ => None,
     }
+}
+
+/// The name without the `*` that exports it, as in `proc run*()`.
+fn declared_name(source: &str, node: Node<'_>) -> Option<String> {
+    let mut name = node_field_text(node, source, "name")?;
+    if let Some(exported) = name.strip_suffix('*') {
+        name.truncate(exported.trim_end().len());
+    }
+    Some(name)
 }
 
 fn nim_type_symbol(source: &str, node: Node<'_>) -> Option<(SymbolKind, String)> {
     let name = node
         .children()
         .find(|child| child.is_named() && child.kind() == "type_symbol_declaration")
-        .and_then(|child| node_field_text(child, source, "name"))?;
+        .and_then(|child| declared_name(source, child))?;
 
     let kind = node
         .named_children()
