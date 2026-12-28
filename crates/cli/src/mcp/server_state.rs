@@ -757,6 +757,24 @@ pub(crate) struct PreciseIngestStats {
     pub failed_artifacts: Vec<PreciseArtifactFailureSample>,
 }
 
+impl PreciseIngestStats {
+    /// Counts the files of another set too.
+    pub(crate) fn add(&mut self, other: &Self) {
+        self.candidate_directories
+            .extend_from_slice(&other.candidate_directories);
+        self.discovered_artifacts
+            .extend_from_slice(&other.discovered_artifacts);
+        self.artifacts_discovered += other.artifacts_discovered;
+        self.artifacts_discovered_bytes += other.artifacts_discovered_bytes;
+        self.artifacts_ingested += other.artifacts_ingested;
+        self.artifacts_ingested_bytes += other.artifacts_ingested_bytes;
+        self.artifacts_failed += other.artifacts_failed;
+        self.artifacts_failed_bytes += other.artifacts_failed_bytes;
+        self.failed_artifacts
+            .extend_from_slice(&other.failed_artifacts);
+    }
+}
+
 /// Resource ceilings that keep reference search bounded across SCIP artifacts and source fallback.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FindReferencesResourceBudgets {
@@ -774,12 +792,28 @@ pub(crate) struct FindReferencesResourceBudgets {
 /// SCIP data of one repository and what it was loaded from.
 #[derive(Debug, Clone)]
 pub(crate) struct CachedPreciseGraph {
+    /// The data of all parts.
     pub graph: Arc<SymbolGraph>,
     pub ingest_stats: PreciseIngestStats,
     pub discovery: ScipArtifactDiscovery,
+    pub coverage_mode: PreciseCoverageMode,
+    pub parts: Vec<Arc<LoadedScipFiles>>,
+}
+
+/// SCIP files that are loaded together, so that a change of other files leaves their data as it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ScipFileSet {
+    pub discovery: ScipArtifactDiscovery,
     /// Size and modification time of the precise config, which can exclude SCIP files.
     pub config_digest: Option<(u64, Option<u64>)>,
-    pub coverage_mode: PreciseCoverageMode,
+}
+
+/// What a set of SCIP files contains.
+#[derive(Debug)]
+pub(crate) struct LoadedScipFiles {
+    pub files: ScipFileSet,
+    pub graph: SymbolGraph,
+    pub ingest_stats: PreciseIngestStats,
 }
 
 /// How completely precise artifacts cover navigation for one repository.
@@ -811,7 +845,7 @@ pub(crate) struct ScipArtifactDigest {
 }
 
 /// SCIP files found for precise ingest, and the directories that were searched.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ScipArtifactDiscovery {
     pub candidate_directories: Vec<String>,
     pub artifact_digests: Vec<ScipArtifactDigest>,

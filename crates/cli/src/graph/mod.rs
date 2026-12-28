@@ -3,6 +3,7 @@
 //! can ask structure-aware questions through one reusable substrate.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use thiserror::Error;
 
@@ -470,13 +471,30 @@ pub type SymbolGraphResult<T> = Result<T, SymbolGraphError>;
 #[derive(Debug, Clone, Default)]
 pub struct SymbolGraph {
     heuristic: HeuristicGraph,
-    precise: BTreeMap<String, PreciseRepository>,
+    /// SCIP data by repository, in parts that other graphs can share. No symbol and no file is in
+    /// more than one part of a repository.
+    precise: BTreeMap<String, Vec<Arc<PreciseRepository>>>,
 }
 
 impl SymbolGraph {
     /// Starts adding SCIP artifacts to a repository.
     pub fn scip_overlay(&mut self, repository_id: &str) -> ScipOverlay<'_> {
-        ScipOverlay::new(self.precise.entry(repository_id.to_owned()).or_default())
+        let parts = self.precise.entry(repository_id.to_owned()).or_default();
+        if parts.is_empty() {
+            parts.push(Arc::default());
+        }
+        ScipOverlay::new(Arc::make_mut(&mut parts[0]))
+    }
+
+    /// A graph with the SCIP data of others, which it shares with them. No two of them may know the
+    /// same file.
+    pub(crate) fn sharing_precise_data<'g>(graphs: impl IntoIterator<Item = &'g Self>) -> Self {
+        let mut shared = Self::default();
+        for (repository_id, parts) in graphs.into_iter().flat_map(|graph| &graph.precise) {
+            let all = shared.precise.entry(repository_id.clone()).or_default();
+            all.extend(parts.iter().cloned());
+        }
+        shared
     }
 }
 

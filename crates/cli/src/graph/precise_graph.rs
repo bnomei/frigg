@@ -6,10 +6,28 @@
 use super::*;
 
 impl SymbolGraph {
+    fn precise_parts(&self, repository_id: &str) -> impl Iterator<Item = &PreciseRepository> {
+        let parts = self.precise.get(repository_id).into_iter().flatten();
+        parts.map(Arc::as_ref)
+    }
+
+    /// The part that knows a symbol.
+    fn part_with_symbol(&self, repository_id: &str, symbol: &str) -> Option<&PreciseRepository> {
+        self.precise_parts(repository_id)
+            .find(|precise| precise.symbols.find(symbol).is_some())
+    }
+
+    /// The part that has occurrences in a file.
+    fn part_with_file(&self, repository_id: &str, path: &str) -> Option<&PreciseRepository> {
+        self.precise_parts(repository_id)
+            .find(|precise| !precise.occurrences_in(path).is_empty())
+    }
+
     /// Cardinality of currently loaded precise symbols, occurrences, and relationships.
     pub fn precise_counts(&self) -> PreciseGraphCounts {
         self.precise
             .values()
+            .flatten()
             .fold(PreciseGraphCounts::default(), |total, precise| {
                 PreciseGraphCounts {
                     symbols: total.symbols + precise.described_symbols().count(),
@@ -26,19 +44,22 @@ impl SymbolGraph {
 
     /// Looks up one precise symbol by repository and SCIP symbol identifier.
     pub fn precise_symbol(&self, repository_id: &str, symbol: &str) -> Option<PreciseSymbolRecord> {
-        let precise = self.precise.get(repository_id)?;
+        let precise = self.part_with_symbol(repository_id, symbol)?;
         precise.symbol_record(repository_id, precise.symbols.find(symbol)?)
     }
 
     /// All precise symbols registered for a repository, sorted for stable consumers.
     pub fn precise_symbols_for_repository(&self, repository_id: &str) -> Vec<PreciseSymbolRecord> {
-        let Some(precise) = self.precise.get(repository_id) else {
-            return Vec::new();
-        };
-        precise
-            .described_symbols()
-            .filter_map(|(symbol, _)| precise.symbol_record(repository_id, symbol))
-            .collect()
+        let mut symbols = self
+            .precise_parts(repository_id)
+            .flat_map(|precise| {
+                precise
+                    .described_symbols()
+                    .filter_map(|(symbol, _)| precise.symbol_record(repository_id, symbol))
+            })
+            .collect::<Vec<_>>();
+        symbols.sort_by(|left, right| left.symbol.cmp(&right.symbol));
+        symbols
     }
 
     /// All precise occurrences of a symbol (definitions and references), sorted by path/range.
@@ -88,7 +109,7 @@ impl SymbolGraph {
         symbol: &str,
         has_wanted_roles: fn(u32) -> bool,
     ) -> impl Iterator<Item = PreciseOccurrenceRecord> + use<'g> {
-        let precise = self.precise.get(repository_id);
+        let precise = self.part_with_symbol(repository_id, symbol);
         precise
             .map(|precise| {
                 precise
@@ -109,7 +130,7 @@ impl SymbolGraph {
         repository_id: &str,
         path: &str,
     ) -> Vec<PreciseOccurrenceRecord> {
-        let Some(precise) = self.precise.get(repository_id) else {
+        let Some(precise) = self.part_with_file(repository_id, path) else {
             return Vec::new();
         };
         precise
@@ -130,7 +151,7 @@ impl SymbolGraph {
         line: usize,
         column: Option<usize>,
     ) -> Option<PreciseSymbolRecord> {
-        let precise = self.precise.get(repository_id)?;
+        let precise = self.part_with_file(repository_id, path)?;
         precise
             .occurrences_in(path)
             .iter()
@@ -174,7 +195,7 @@ impl SymbolGraph {
         repository_id: &str,
         from_symbol: &str,
     ) -> Vec<PreciseRelationshipRecord> {
-        let Some(precise) = self.precise.get(repository_id) else {
+        let Some(precise) = self.part_with_symbol(repository_id, from_symbol) else {
             return Vec::new();
         };
         precise
@@ -191,7 +212,7 @@ impl SymbolGraph {
         to_symbol: &str,
         kinds: &[PreciseRelationshipKind],
     ) -> Vec<PreciseRelationshipRecord> {
-        let Some(precise) = self.precise.get(repository_id) else {
+        let Some(precise) = self.part_with_symbol(repository_id, to_symbol) else {
             return Vec::new();
         };
         precise
@@ -208,10 +229,11 @@ impl SymbolGraph {
         symbol_query: &str,
         fallback_symbol_name: &str,
     ) -> Option<PreciseSymbolRecord> {
-        let precise = self.precise.get(repository_id)?;
-        let (_, symbol) =
-            ranked_navigation_symbols(precise, symbol_query, fallback_symbol_name).min()?;
-        precise.symbol_record(repository_id, symbol)
+        self.ranked_navigation_symbols(repository_id, symbol_query, fallback_symbol_name)
+            .min_by_key(|(rank, symbol, _)| (*rank, *symbol))
+            .and_then(|(_, symbol, precise)| {
+                precise.symbol_record(repository_id, precise.symbols.find(symbol)?)
+            })
     }
 
     /// All precise symbols matching a navigation query, ordered by match quality then symbol id.
@@ -221,23 +243,30 @@ impl SymbolGraph {
         symbol_query: &str,
         fallback_symbol_name: &str,
     ) -> Vec<PreciseSymbolRecord> {
-        let Some(precise) = self.precise.get(repository_id) else {
-            return Vec::new();
-        };
-        let mut ranked = ranked_navigation_symbols(precise, symbol_query, fallback_symbol_name)
+        let mut ranked = self
+            .ranked_navigation_symbols(repository_id, symbol_query, fallback_symbol_name)
             .collect::<Vec<_>>();
         // A variable in some file is less likely meant than a symbol that other files can use.
-        ranked.sort_unstable_by_key(|(rank, symbol)| {
-            (
-                *rank,
-                is_local_symbol(precise.symbols.get(*symbol)),
-                *symbol,
-            )
-        });
+        ranked.sort_unstable_by_key(|(rank, symbol, _)| (*rank, is_local_symbol(symbol), *symbol));
         ranked
             .into_iter()
-            .filter_map(|(_, symbol)| precise.symbol_record(repository_id, symbol))
+            .filter_map(|(_, symbol, precise)| {
+                precise.symbol_record(repository_id, precise.symbols.find(symbol)?)
+            })
             .collect()
+    }
+
+    /// Match rank of every symbol that matches a navigation query, and the part that knows it.
+    fn ranked_navigation_symbols<'g>(
+        &'g self,
+        repository_id: &str,
+        symbol_query: &str,
+        fallback_symbol_name: &str,
+    ) -> impl Iterator<Item = (u8, &'g str, &'g PreciseRepository)> {
+        self.precise_parts(repository_id).flat_map(move |precise| {
+            ranked_navigation_symbols(precise, symbol_query, fallback_symbol_name)
+                .map(move |(rank, symbol)| (rank, precise.symbols.get(symbol), precise))
+        })
     }
 }
 

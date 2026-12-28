@@ -398,22 +398,47 @@ impl FriggMcpServer {
         ))
     }
 
-    /// Returns the cached SCIP data if the SCIP files and the precise config are still the same.
+    /// The SCIP files that a request can use now, in the sets that are loaded together.
+    fn scip_file_sets(root: &Path) -> Vec<ScipFileSet> {
+        vec![ScipFileSet {
+            discovery: Self::collect_scip_artifact_digests(root),
+            config_digest: Self::precise_config_digest(root),
+        }]
+    }
+
+    fn join_scip_discoveries<'a>(
+        sets: impl Iterator<Item = &'a ScipFileSet>,
+    ) -> ScipArtifactDiscovery {
+        let mut all = ScipArtifactDiscovery::default();
+        for ScipFileSet { discovery, .. } in sets {
+            all.candidate_directories
+                .extend_from_slice(&discovery.candidate_directories);
+            all.artifact_digests
+                .extend_from_slice(&discovery.artifact_digests);
+        }
+        all
+    }
+
+    /// Returns the cached SCIP data if it is what a request would load now.
     pub(in crate::mcp::server) fn cached_precise_graph(
         &self,
         repository_id: &str,
         root: &Path,
     ) -> Option<Arc<CachedPreciseGraph>> {
-        let cached = self
-            .cache_state
+        self.cached_scip_data(repository_id, &Self::scip_file_sets(root))
+    }
+
+    fn cached_scip_data(
+        &self,
+        repository_id: &str,
+        sets: &[ScipFileSet],
+    ) -> Option<Arc<CachedPreciseGraph>> {
+        self.cache_state
             .precise_graph_cache
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(repository_id)?;
-        let is_current = Self::collect_scip_artifact_digests(root).artifact_digests
-            == cached.discovery.artifact_digests
-            && Self::precise_config_digest(root) == cached.config_digest;
-        is_current.then_some(cached)
+            .get(repository_id)
+            .filter(|cached| cached.parts.iter().map(|part| &part.files).eq(sets))
     }
 
     pub(in crate::mcp::server) fn precise_graph_for_corpus(
@@ -424,7 +449,8 @@ impl FriggMcpServer {
         self.precise_graph_for_repository_root(&corpus.repository_id, &corpus.root, budgets)
     }
 
-    /// Returns the SCIP data of a repository, loading it at most once for all waiting requests.
+    /// Returns the SCIP data of a repository, loading it at most once for all waiting requests, and
+    /// only the sets of files that changed.
     ///
     /// Decoding a large SCIP file takes about a second and several times the memory of the result.
     pub(in crate::mcp::server) fn precise_graph_for_repository_root(
@@ -433,24 +459,44 @@ impl FriggMcpServer {
         root: &Path,
         budgets: FindReferencesResourceBudgets,
     ) -> Result<CachedPreciseGraph, ErrorData> {
-        if let Some(cached) = self.cached_precise_graph(repository_id, root) {
+        let sets = Self::scip_file_sets(root);
+        if let Some(cached) = self.cached_scip_data(repository_id, &sets) {
             return Ok((*cached).clone());
         }
         let builds = self.symbol_corpus_builds(repository_id);
         let _one_load = lock(&builds.precise_graph_load);
-        if let Some(cached) = self.cached_precise_graph(repository_id, root) {
+        let sets = Self::scip_file_sets(root);
+        if let Some(cached) = self.cached_scip_data(repository_id, &sets) {
             return Ok((*cached).clone());
         }
 
-        drop(self.take_cached_precise_graph(repository_id));
-        let config_digest = Self::precise_config_digest(root);
-        let discovery = Self::collect_scip_artifact_digests(root);
+        // What is outdated goes before its successor is loaded.
+        let mut kept = self
+            .take_cached_precise_graph(repository_id)
+            .map_or_else(Vec::new, |cached| cached.parts.clone());
+        kept.retain(|part| sets.contains(&part.files));
+        let mut parts = Vec::with_capacity(sets.len());
+        for files in sets {
+            parts.push(match kept.iter().find(|part| part.files == files) {
+                Some(part) => Arc::clone(part),
+                None => Arc::new(Self::load_scip_files(repository_id, root, files, budgets)?),
+            });
+        }
+        Ok((*self.cache_scip_data(repository_id, parts)).clone())
+    }
+
+    fn load_scip_files(
+        repository_id: &str,
+        root: &Path,
+        files: ScipFileSet,
+        budgets: FindReferencesResourceBudgets,
+    ) -> Result<LoadedScipFiles, ErrorData> {
         let mut graph = SymbolGraph::default();
         let ingest_stats = Self::ingest_precise_artifacts_for_repository(
             &mut graph,
             root,
             repository_id,
-            &discovery,
+            &files.discovery,
             budgets,
         )?;
         let coverage_mode = Self::precise_coverage_mode(&ingest_stats);
@@ -470,20 +516,38 @@ impl FriggMcpServer {
                 "precise graph has no usable artifact data after SCIP ingest failures"
             );
         }
-        let bytes = graph.estimated_heap_bytes();
-        let cached = CachedPreciseGraph {
-            graph: Arc::new(graph),
+        Ok(LoadedScipFiles {
+            files,
+            graph,
             ingest_stats,
-            discovery,
-            config_digest,
-            coverage_mode,
-        };
+        })
+    }
+
+    /// Puts the parts together, which copies none of their data.
+    fn cache_scip_data(
+        &self,
+        repository_id: &str,
+        parts: Vec<Arc<LoadedScipFiles>>,
+    ) -> Arc<CachedPreciseGraph> {
+        let graph = SymbolGraph::sharing_precise_data(parts.iter().map(|part| &part.graph));
+        let mut ingest_stats = PreciseIngestStats::default();
+        for part in &parts {
+            ingest_stats.add(&part.ingest_stats);
+        }
+        let bytes = graph.estimated_heap_bytes();
+        let cached = Arc::new(CachedPreciseGraph {
+            graph: Arc::new(graph),
+            coverage_mode: Self::precise_coverage_mode(&ingest_stats),
+            ingest_stats,
+            discovery: Self::join_scip_discoveries(parts.iter().map(|part| &part.files)),
+            parts,
+        });
         self.cache_state
             .precise_graph_cache
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(repository_id.to_owned(), Arc::new(cached.clone()), bytes);
-        Ok(cached)
+            .insert(repository_id.to_owned(), Arc::clone(&cached), bytes);
+        cached
     }
 
     pub(in crate::mcp::server) fn take_cached_precise_graph(
@@ -500,16 +564,16 @@ impl FriggMcpServer {
     /// Lets the next request load SCIP files again that failed, for example because the machine
     /// was too busy to decode them in time.
     pub(in crate::mcp::server) fn retry_failed_precise_artifacts(&self, repository_id: &str) {
-        let mut cache = self
+        let cached = self
             .cache_state
             .precise_graph_cache
             .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if cache
-            .get(repository_id)
-            .is_some_and(|cached| cached.ingest_stats.artifacts_failed > 0)
-        {
-            cache.remove(repository_id);
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(repository_id);
+        if let Some(cached) = cached.filter(|cached| cached.ingest_stats.artifacts_failed > 0) {
+            let mut parts = cached.parts.clone();
+            parts.retain(|part| part.ingest_stats.artifacts_failed == 0);
+            self.cache_scip_data(repository_id, parts);
         }
     }
 }

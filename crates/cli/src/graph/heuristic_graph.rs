@@ -141,7 +141,8 @@ impl SymbolGraph {
             + self
                 .precise
                 .values()
-                .map(PreciseRepository::heap_bytes)
+                .flatten()
+                .map(|part| part.heap_bytes())
                 .sum::<usize>()
     }
 

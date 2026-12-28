@@ -1029,6 +1029,86 @@ fn scip_overlay_ingest_preserves_overlapping_same_file_precise_data() {
 }
 
 #[test]
+fn graphs_that_share_their_scip_data_answer_like_one_graph() {
+    let index = |path: &str, symbols: [&str; 2]| {
+        let [first, second] = symbols.map(|symbol| {
+            serde_json::json!({"symbol": symbol, "display_name": "apply", "kind": 26, "relationships": [
+                {"symbol": symbols[0], "is_implementation": true},
+            ]})
+        });
+        let place = |symbol: &str, line: usize, roles: u32| serde_json::json!({"symbol": symbol, "range": [line, 4, 9], "symbol_roles": roles});
+        let places = [
+            place(symbols[0], 1, 1),
+            place(symbols[1], 2, 1),
+            place(symbols[0], 3, 0),
+        ];
+        let document = serde_json::json!({
+            "relative_path": path, "symbols": [first, second], "occurrences": places,
+        });
+        serde_json::json!({ "documents": [document] }).to_string()
+    };
+    // In the order of the symbols, those of the one file are between those of the other.
+    let files = [
+        ("one.ts", ["pkg a#", "pkg d#"]),
+        ("two.rs", ["pkg b#", "pkg c#"]),
+    ];
+    let mut whole = SymbolGraph::default();
+    let parts = files.map(|(path, symbols)| {
+        let payload = index(path, symbols);
+        let mut part = SymbolGraph::default();
+        for graph in [&mut part, &mut whole] {
+            add_json(graph, "repo-001", path, payload.as_bytes()).expect("the index is valid");
+        }
+        part
+    });
+    let shared = SymbolGraph::sharing_precise_data(&parts);
+
+    let answers = |graph: &SymbolGraph| {
+        let id = "repo-001";
+        let mut answers = vec![
+            format!("{:?}", graph.precise_counts()),
+            format!("{:?}", graph.precise_symbols_for_repository(id)),
+            format!(
+                "{:?}",
+                graph.select_precise_symbol_for_navigation(id, "Apply", "")
+            ),
+            format!(
+                "{:?}",
+                graph.matching_precise_symbols_for_navigation(id, "apply", "")
+            ),
+        ];
+        for symbol in files.iter().flat_map(|(_, symbols)| symbols) {
+            let kinds = [PreciseRelationshipKind::Implementation];
+            answers.push(format!("{:?}", graph.precise_symbol(id, symbol)));
+            answers.push(format!(
+                "{:?}",
+                graph.precise_occurrences_for_symbol(id, symbol)
+            ));
+            answers.push(format!(
+                "{:?}",
+                graph.precise_relationships_from_symbol(id, symbol)
+            ));
+            let to = graph.precise_relationships_to_symbol_by_kinds(id, symbol, &kinds);
+            answers.push(format!("{to:?}"));
+        }
+        for (path, _) in files {
+            let at_place = graph.select_precise_symbol_for_location(id, path, 3, Some(6));
+            answers.push(format!("{at_place:?}"));
+            answers.push(format!(
+                "{:?}",
+                graph.precise_occurrences_for_file(id, path)
+            ));
+        }
+        answers
+    };
+    assert_eq!(answers(&shared), answers(&whole));
+    let matching = shared.matching_precise_symbols_for_navigation("repo-001", "apply", "");
+    let symbols = matching.iter().map(|record| record.symbol.as_str());
+    let in_order = ["pkg a#", "pkg b#", "pkg c#", "pkg d#"];
+    assert_eq!(symbols.collect::<Vec<_>>(), in_order);
+}
+
+#[test]
 fn scip_overlay_resolves_collisions_by_order_and_rolls_back_failed_artifacts() {
     let mut graph = SymbolGraph::default();
     // `src/b.rs` comes first in the file, but documents apply in path order, so its label wins.

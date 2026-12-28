@@ -1541,7 +1541,6 @@ impl FriggMcpServer {
         if any_success {
             self.refresh_projections_for_generated_scip(&workspace);
             self.invalidate_repository_navigation_caches(&workspace.repository_id);
-            drop(self.take_cached_precise_graph(&workspace.repository_id));
         }
 
         Ok(WorkspacePreciseGenerationRunSummary {
@@ -1734,7 +1733,6 @@ impl FriggMcpServer {
                     server.refresh_projections_for_generated_scip(&workspace);
                 }
                 server.invalidate_repository_navigation_caches(&workspace.repository_id);
-                drop(server.take_cached_precise_graph(&workspace.repository_id));
                 server.maybe_spawn_workspace_runtime_prewarm(&workspace);
                 let detail = Some(format!(
                     "generators={} succeeded={} failed={}",

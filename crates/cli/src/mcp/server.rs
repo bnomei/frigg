@@ -103,12 +103,13 @@ use crate::mcp::server_cache::{
 };
 use crate::mcp::server_state::{
     CachedPreciseGraph, DeterministicSignatureHasher, DisambiguationRequiredSymbolTarget,
-    ExploreExecution, FindReferencesExecution, FindReferencesResourceBudgets,
+    ExploreExecution, FindReferencesExecution, FindReferencesResourceBudgets, LoadedScipFiles,
     NavigationTargetSelection, PreciseArtifactFailureSample, PreciseCoverageMode,
     PreciseIngestStats, RankedSymbolMatch, ReadFileExecution, RepositoryDiagnosticsSummary,
     RepositorySymbolCorpus, ResolvedNavigationTarget, ResolvedSymbolTarget, RuntimeTaskGuard,
     RuntimeTaskRegistry, ScipArtifactDigest, ScipArtifactDiscovery, ScipArtifactFormat,
-    SearchHybridExecution, SearchSymbolExecution, SearchTextExecution, SymbolCandidate,
+    ScipFileSet, SearchHybridExecution, SearchSymbolExecution, SearchTextExecution,
+    SymbolCandidate,
 };
 use crate::mcp::tool_surface::{
     TOOL_SURFACE_PROFILE_ENV, ToolSurfaceParityDiff, ToolSurfaceProfile,
