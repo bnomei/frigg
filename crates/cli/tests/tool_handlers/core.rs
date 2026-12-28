@@ -1940,6 +1940,70 @@ async fn core_search_hybrid_code_shaped_queries_surface_exact_assistance_and_ran
 }
 
 #[tokio::test]
+async fn core_search_hybrid_puts_exact_hits_first_only_for_code_shaped_queries() {
+    let workspace_root = temp_workspace_root("search-hybrid-exact-hits-first");
+    for (path, content) in [
+        (
+            "src/platform/host.rs",
+            "//! The platform host bridge.\n\n/// Starts the platform host bridge.\npub fn start_host() {}\n",
+        ),
+        (
+            "src/platform/bridge.rs",
+            "//! The bridge between platform and host.\npub fn open_bridge() {}\n",
+        ),
+        (
+            "NOTICE.md",
+            "The platform host bridge contains code under the Apache_License_Terms.\n",
+        ),
+        ("src/ui/screen.rs", "pub fn capture_screen() {}\n"),
+        (
+            "docs/capture_screen.md",
+            "# Capture screen\n\nTo capture the screen, call capture_screen, then capture_screen again.\n",
+        ),
+        (".gitignore", "*.tmp\n"),
+    ] {
+        let path = workspace_root.join(path);
+        fs::create_dir_all(path.parent().expect("fixture file should have a parent"))
+            .expect("failed to create fixture dir");
+        fs::write(path, content).expect("failed to seed fixture file");
+    }
+    fs::create_dir_all(workspace_root.join(".git")).expect("failed to create git dir");
+
+    let server = server_for_workspace_root(&workspace_root).await;
+    let ask = async |query: &str| {
+        server
+            .search_hybrid(Parameters(SearchHybridParams {
+                query: query.to_owned(),
+                repository_id: Some("repo-001".to_owned()),
+                language: None,
+                limit: Some(10),
+                weights: None,
+                semantic: Some(false),
+                response_mode: Some(ResponseMode::Full),
+                include_context_efficiency: None,
+            }))
+            .await
+            .expect("search_hybrid should succeed")
+            .0
+            .matches
+    };
+
+    // The document mentions the symbol twice and ranks higher, but the question names the symbol.
+    let code = ask("capture_screen").await;
+    assert_eq!(code[0].path, "src/ui/screen.rs");
+    assert_eq!(code[1].path, "docs/capture_screen.md");
+    assert!(code[1].blended_score > code[0].blended_score);
+
+    // The licence name in the notice looks like a symbol, but the question does not ask for it.
+    let sentence = ask("Which files define the platform host bridge?").await;
+    assert_eq!(sentence[0].path, "src/platform/host.rs");
+    assert!(sentence.iter().any(|matched| matched.path == "NOTICE.md"));
+    assert!(sentence.is_sorted_by(|left, right| left.blended_score >= right.blended_score));
+
+    cleanup_workspace_root(&workspace_root);
+}
+
+#[tokio::test]
 async fn core_search_hybrid_rejects_empty_query_with_typed_invalid_params() {
     let server = server_for_fixture().await;
     let error = match server

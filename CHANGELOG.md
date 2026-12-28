@@ -89,6 +89,12 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   Frigg ignored them and rebuilt all relations on many queries. Files are no longer related through
   SCIP local symbols or Go packages. The names of SCIP symbols are no longer search terms of a file,
   so SCIP files do not change which files the text search reads.
+- `search_hybrid` keeps the order of its ranking when the question is a sentence. Since 0.9.0 it
+  took a name out of the best rows, such as a license name in a notice, and sorted the answer again
+  by where that name occurs. Exact hits still come first when the question itself is code, such as
+  `capture_screen`. On 288 questions about 62 repositories, the expected file is now first 44 times
+  instead of 29. Each answer has the same files as before. `search_batch` merges its searches by
+  rank, so there some of the last rows change too.
 - Go navigation works with indexes from scip-go 0.2.10, whose typed occurrence ranges Frigg
   refused.
 - Navigation tools keep local variables of different files apart. SCIP numbers local variables per

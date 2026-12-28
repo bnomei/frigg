@@ -222,23 +222,21 @@ impl FriggMcpServer {
                         .into_iter()
                         .map(Self::search_hybrid_match_from_evidence)
                         .collect::<Vec<_>>();
-                    let exact_pivot_probe = Self::search_hybrid_exact_pivot_probe(
-                        &query,
-                        detected_query_shape,
-                        &matches,
-                    );
-                    let exact_pivot_assist = if let Some(probe) = exact_pivot_probe.as_deref() {
-                        Self::search_hybrid_exact_pivot_assistance(
-                            &server,
-                            probe,
-                            params_for_blocking.repository_id.as_deref(),
-                            params_for_blocking.language.as_deref(),
-                            &searcher,
-                            &matches,
-                        )?
-                    } else {
-                        None
-                    };
+                    // Exact hits overrule the ranking only when the question itself is code. A word
+                    // that merely occurs in the best matches says little about a sentence.
+                    let exact_pivot_assist =
+                        if detected_query_shape == SearchHybridQueryShape::CodeShaped {
+                            Self::search_hybrid_exact_pivot_assistance(
+                                &server,
+                                query.trim(),
+                                params_for_blocking.repository_id.as_deref(),
+                                params_for_blocking.language.as_deref(),
+                                &searcher,
+                                &matches,
+                            )?
+                        } else {
+                            None
+                        };
                     let (boosted_match_count, witness_demotion_was_applied) =
                         Self::search_hybrid_apply_guardrails(
                             &mut matches,
@@ -942,21 +940,6 @@ impl FriggMcpServer {
             || source.starts_with("witness:")
     }
 
-    /// Select the exact-pivot probe string when assist should run.
-    ///
-    /// - Code-shaped full query → probe is the full query (legacy path).
-    /// - Otherwise → first shaped identifier from the shared pivot extract (query + top matches).
-    /// - No shaped probe → `None` (skip assist).
-    fn search_hybrid_exact_pivot_probe(
-        query: &str,
-        query_shape: SearchHybridQueryShape,
-        matches: &[SearchHybridMatch],
-    ) -> Option<String> {
-        let pivot_sources = Self::hybrid_pivot_match_sources(matches);
-        let code_shaped = query_shape == SearchHybridQueryShape::CodeShaped;
-        crate::mcp::types::hybrid_exact_pivot_assist_probe(query, code_shaped, &pivot_sources)
-    }
-
     pub(in crate::mcp::server) fn search_hybrid_match_has_strong_lexical_anchor(
         matched: &SearchHybridMatch,
     ) -> bool {
@@ -1651,79 +1634,6 @@ mod tests {
         assert_eq!(
             FriggMcpServer::search_hybrid_query_shape("runtime capture flow"),
             SearchHybridQueryShape::Neutral
-        );
-    }
-
-    #[test]
-    fn search_hybrid_exact_pivot_assistance_runs_for_code_shaped_queries_with_semantic_enabled() {
-        assert!(
-            FriggMcpServer::search_hybrid_exact_pivot_probe(
-                "setNavigationContext",
-                SearchHybridQueryShape::CodeShaped,
-                &[],
-            )
-            .is_some()
-        );
-        assert!(
-            FriggMcpServer::search_hybrid_exact_pivot_probe(
-                "where is capture request flow handled after tool layer",
-                SearchHybridQueryShape::BroadNaturalLanguage,
-                &[],
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn search_hybrid_exact_pivot_probe_uses_shaped_token_for_broad_nl_with_match_excerpt() {
-        let matches = [hybrid_match_fixture(
-            "crates/cli/src/mcp/server/content.rs",
-            10,
-            &["lexical"],
-            "pub async fn read_match_impl(",
-        )];
-        let probe = FriggMcpServer::search_hybrid_exact_pivot_probe(
-            "where can I open nearby code for an earlier hit without retyping the path",
-            SearchHybridQueryShape::BroadNaturalLanguage,
-            &matches,
-        );
-        assert_eq!(probe.as_deref(), Some("read_match_impl"));
-    }
-
-    #[test]
-    fn search_hybrid_exact_pivot_probe_skips_broad_nl_without_shaped_tokens() {
-        let matches = [hybrid_match_fixture(
-            "docs/readme.md",
-            1,
-            &["lexical"],
-            "see the overview of how things work in practice",
-        )];
-        assert!(
-            FriggMcpServer::search_hybrid_exact_pivot_probe(
-                "how does the overview describe things in practice",
-                SearchHybridQueryShape::BroadNaturalLanguage,
-                &matches,
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn search_hybrid_exact_pivot_probe_prefers_full_query_when_code_shaped() {
-        let matches = [hybrid_match_fixture(
-            "src/lib.rs",
-            1,
-            &["lexical"],
-            "fn other_helper() {}",
-        )];
-        assert_eq!(
-            FriggMcpServer::search_hybrid_exact_pivot_probe(
-                "setNavigationContext",
-                SearchHybridQueryShape::CodeShaped,
-                &matches,
-            )
-            .as_deref(),
-            Some("setNavigationContext")
         );
     }
 
