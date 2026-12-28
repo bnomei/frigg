@@ -885,6 +885,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "frigg-scip-php"
+version = "0.11.0"
+dependencies = [
+ "frigg-grammar-php",
+ "frigg-scip",
+ "frigg-syntax",
+ "rustc-hash",
+ "serde_json",
+ "smallvec",
+]
+
+[[package]]
 name = "frigg-scip-python"
 version = "0.11.0"
 dependencies = [

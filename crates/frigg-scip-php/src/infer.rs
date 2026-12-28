@@ -1,0 +1,776 @@
+//! Types of members and results: what a signature means for one object and one call.
+
+use std::cell::RefCell;
+
+use frigg_scip::Name;
+use rustc_hash::FxHashMap;
+
+use crate::facts::{ClassKind, Member, Parameter, Signature, Space};
+use crate::types::{Conditional, Scope, Subject, Ty, class_name};
+use crate::view::{Bindings, Choice, Found, Instance, Lookup, ProjectView};
+
+/// More members than this for one name say nothing.
+const MAX_TARGETS: usize = 8;
+
+/// How deep the comparison of two types goes.
+const MAX_DEPTH: usize = 6;
+
+/// What the type parameters of a call stand for.
+pub(crate) type Solution = Vec<((Scope, Name), Ty)>;
+
+/// The members that a name can lead to.
+#[derive(Debug, Default)]
+pub(crate) struct Targets<'v> {
+    /// Each with the type of the object that it was found through.
+    pub found: Vec<(Found<'v>, Ty)>,
+    /// Whether there can be others.
+    pub is_open: bool,
+    /// Whether the search ended early, so that nothing is certain.
+    is_cut: bool,
+}
+
+/// Bounds of the type parameters around some code.
+pub(crate) type Bounds = Vec<((Scope, Name), Option<Ty>)>;
+
+/// Answers questions about types for the code of one file.
+pub(crate) struct Infer<'v, 'c> {
+    pub view: ProjectView<'v, 'c>,
+    parents: RefCell<FxHashMap<(Name, Name), Option<bool>>>,
+}
+
+/// Whether a type has an alternative with members.
+pub(crate) fn has_object(ty: &Ty) -> bool {
+    ty.alternatives().iter().any(|part| {
+        !matches!(
+            part,
+            Ty::Scalar | Ty::Never | Ty::Text(_) | Ty::Array(_) | Ty::Shape(_) | Ty::Unknown
+        )
+    })
+}
+
+impl<'v, 'c> Infer<'v, 'c> {
+    pub(crate) fn new(view: ProjectView<'v, 'c>) -> Self {
+        Self {
+            view,
+            parents: RefCell::default(),
+        }
+    }
+
+    pub(crate) fn is_a(&self, name: Name, other: Name) -> Option<bool> {
+        if name == other {
+            return Some(true);
+        }
+        if let Some(known) = self.parents.borrow().get(&(name, other)) {
+            return *known;
+        }
+        let answer = self.view.is_a(name, other);
+        self.parents.borrow_mut().insert((name, other), answer);
+        answer
+    }
+
+    /// Finds what `->name` or `::name` means for a value of a type.
+    pub(crate) fn members(
+        &self,
+        ty: &Ty,
+        space: Space,
+        name: Name,
+        from: Option<Name>,
+        bounds: &Bounds,
+    ) -> Targets<'v> {
+        let mut targets = Targets::default();
+        self.add_members(ty, space, name, from, bounds, &mut targets, 0);
+        if targets.found.len() > MAX_TARGETS || targets.is_cut || self.view.budget.is_spent() {
+            targets.found.clear();
+            targets.is_open = true;
+        }
+        targets
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_members(
+        &self,
+        ty: &Ty,
+        space: Space,
+        name: Name,
+        from: Option<Name>,
+        bounds: &Bounds,
+        targets: &mut Targets<'v>,
+        depth: usize,
+    ) {
+        // Type parameters can stand for each other, and there are more ways the deeper it goes.
+        if depth > MAX_DEPTH || !self.view.budget.spend(1) {
+            targets.is_cut = true;
+            return;
+        }
+        let inner = |ty: &Ty, targets: &mut Targets<'v>| {
+            self.add_members(ty, space, name, from, bounds, targets, depth + 1);
+        };
+        match ty {
+            Ty::Class((class, arguments)) => {
+                let instance = match self.view.instance(*class, arguments) {
+                    Choice::One(instance) => instance,
+                    Choice::Unclear | Choice::Nothing => {
+                        targets.is_open = true;
+                        return;
+                    }
+                };
+                match self.view.member(&instance, space, name, from) {
+                    Lookup::Found(mut found) => {
+                        let mut known = targets.found.iter();
+                        let is_known = known.any(|(known, _)| known.member.key == found.member.key);
+                        if !is_known || !found.member.facts.is_doc {
+                            let object = found.inner.take().unwrap_or_else(|| ty.clone());
+                            targets.found.push((found, object));
+                        }
+                    }
+                    Lookup::Open => targets.is_open = true,
+                    Lookup::Missing => {}
+                }
+            }
+            Ty::Callable(..) => inner(&Ty::of_php("closure"), targets),
+            Ty::Union(parts) => {
+                parts.iter().for_each(|part| inner(part, targets));
+                self.keep(&mut targets.found, |one, other| self.is_a(one, other));
+            }
+            Ty::Intersection(parts) => {
+                // One part is enough to have the member.
+                let mut own = Targets::default();
+                parts.iter().for_each(|part| inner(part, &mut own));
+                self.keep(&mut own.found, |one, other| self.is_a(other, one));
+                targets.is_open |= own.is_open && own.found.is_empty();
+                targets.is_cut |= own.is_cut;
+                targets.found.append(&mut own.found);
+            }
+            Ty::Parameter((scope, name)) => {
+                let mut bounds = bounds.iter().rev();
+                match bounds.find(|((of, known), _)| of == scope && known == name) {
+                    Some((_, Some(bound))) => inner(bound, targets),
+                    _ => targets.is_open = true,
+                }
+            }
+            Ty::Conditional(conditional) => {
+                inner(&conditional.yes, targets);
+                inner(&conditional.no, targets);
+            }
+            Ty::Unknown | Ty::Static(_) | Ty::Own | Ty::Parent => targets.is_open = true,
+            Ty::Never
+            | Ty::Scalar
+            | Ty::Text(_)
+            | Ty::Array(_)
+            | Ty::Shape(_)
+            | Ty::ClassName(_) => {}
+        }
+    }
+
+    /// Removes members of a class if those of another class say the same about the object.
+    fn keep(
+        &self,
+        found: &mut Vec<(Found<'v>, Ty)>,
+        is_covered: impl Fn(Name, Name) -> Option<bool>,
+    ) {
+        if found.len() < 2 || found.len() > MAX_TARGETS {
+            return;
+        }
+        let class = |ty: &Ty| match ty {
+            Ty::Class((name, _)) => Some(*name),
+            _ => None,
+        };
+        let classes = found.iter().map(|(_, ty)| class(ty)).collect::<Vec<_>>();
+        found.retain(|(_, ty)| {
+            let own = class(ty);
+            let mut others = classes.iter().filter(|other| **other != own);
+            !others.any(|other| match (own, other) {
+                (Some(own), Some(other)) => is_covered(own, *other) == Some(true),
+                _ => false,
+            })
+        });
+    }
+
+    /// Whether a comment can be right about something that the code declares as `native`.
+    fn fits(&self, doc: &Ty, native: &Ty) -> bool {
+        let fits_class = |name: Name, native: Name| {
+            // A comment with a parent of the class says less than the code.
+            let is_less = || name != native && self.is_a(native, name) == Some(true);
+            self.is_a(name, native) == Some(true) || self.is_a(name, native).is_none() && !is_less()
+        };
+        let fits_one = |name: Name| {
+            native.alternatives().iter().any(|native| match native {
+                Ty::Class((native, _)) => fits_class(name, *native),
+                Ty::Intersection(parts) => parts.iter().all(|part| match part {
+                    Ty::Class((native, _)) => fits_class(name, *native),
+                    _ => true,
+                }),
+                Ty::Scalar | Ty::Never | Ty::Text(_) | Ty::ClassName(_) => false,
+                _ => true,
+            })
+        };
+        doc.alternatives().iter().all(|doc| match doc {
+            Ty::Class((name, _)) => fits_one(*name),
+            Ty::Intersection(parts) => parts.iter().any(|part| match part {
+                Ty::Class((name, _)) => fits_one(*name),
+                _ => true,
+            }),
+            _ => true,
+        })
+    }
+
+    /// Chooses between what the code and the comment declare.
+    pub(crate) fn declared(&self, native: Option<&Ty>, doc: Option<&Ty>) -> Option<Ty> {
+        match (native, doc) {
+            (native, None) => native.cloned(),
+            (None, doc) => doc.cloned(),
+            (native, Some(Ty::Unknown)) => native.cloned(),
+            (Some(native), Some(doc)) if self.fits(doc, native) => Some(doc.clone()),
+            (native, _) => native.cloned(),
+        }
+    }
+
+    /// Whether what a property is declared as says more than the value that it gets.
+    pub(crate) fn says_more(&self, declared: &Ty, value: &Ty) -> bool {
+        match (declared, value) {
+            (Ty::Unknown, _) => false,
+            (Ty::Class((declared, _)), Ty::Class((value, _))) => {
+                declared != value && self.is_a(*declared, *value) == Some(true)
+            }
+            // An array without parts, for example.
+            _ => !has_object(value),
+        }
+    }
+
+    /// Searches the comments of parents for a member that has none.
+    fn inherited<T: PartialEq>(
+        &self,
+        found: &Found<'v>,
+        of: impl Fn(&'v Member, &Instance<'v>) -> Option<T>,
+    ) -> Option<T> {
+        let member = &found.member.facts;
+        if let Some(own) = of(member, &found.of) {
+            return Some(own);
+        }
+        if found.member.name == class_name("__construct") || member.is_private() {
+            return None;
+        }
+        // Parents come before interfaces, and none of several interfaces comes first.
+        let mut inherited = None::<(T, Name)>;
+        let mut is_unclear = false;
+        self.view.ancestors(&found.of, &mut |ancestor| {
+            let header = &ancestor.class.header;
+            if ancestor.class.key != found.of.class.key
+                && let Some(other) =
+                    self.view
+                        .declared_by(ancestor, member.space, found.member.name)
+                && let Some(new) = of(&other.member.facts, ancestor)
+            {
+                match &inherited {
+                    Some((known, _)) if *known == new => {}
+                    // An interface that extends another one is more exact.
+                    Some((_, from)) if self.is_a(*from, header.name) == Some(true) => {}
+                    Some((_, from)) if self.is_a(header.name, *from) != Some(true) => {
+                        is_unclear = true;
+                    }
+                    _ => inherited = Some((new, header.name)),
+                }
+            }
+            inherited.is_none() || header.kind == ClassKind::Interface && !is_unclear
+        });
+        inherited.map(|(known, _)| known).filter(|_| !is_unclear)
+    }
+
+    /// The type of a property or constant, or what a method returns. Type parameters of the
+    /// method stay as they are, and so does `static`.
+    pub(crate) fn member_type(&self, found: &Found<'v>) -> Option<Ty> {
+        if found.is_unsure {
+            return None;
+        }
+        let Signature {
+            native,
+            doc,
+            inferred,
+            ..
+        } = &found.member.facts.signature;
+        let is_settled = matches!(native, Some(Ty::Scalar | Ty::Never));
+        let doc = match doc {
+            Some(doc) => Some(self.view.fill(doc, &found.of)),
+            None if is_settled || found.member.facts.space == Space::Constant => None,
+            None => self.inherited(found, |member, of| {
+                let doc = member.signature.doc.as_ref()?;
+                Some(self.view.fill(doc, of))
+            }),
+        };
+        let native = native
+            .as_ref()
+            .map(|native| self.view.fill(native, &found.of));
+        let declared = self.declared(native.as_ref(), doc.as_ref());
+        declared.or_else(|| Some(self.view.fill(inferred.as_ref()?, &found.of)))
+    }
+
+    /// The types of the parameters of a method, seen from the class that it was found through.
+    pub(crate) fn method_parameters(&self, found: &Found<'v>) -> Vec<Ty> {
+        let parameters = &found.member.facts.signature.parameters;
+        if found.is_unsure || !self.view.budget.spend(parameters.len()) {
+            return Vec::new();
+        }
+        let types = parameters.iter().enumerate().map(|(number, parameter)| {
+            let native = parameter.native.as_ref();
+            let doc = match (&parameter.doc, native) {
+                (Some(doc), _) => Some(self.view.fill(doc, &found.of)),
+                // Only some types gain from what a comment further up says.
+                (None, Some(Ty::Scalar)) => None,
+                (None, _) => self.inherited(found, |member, of| {
+                    let parameter = member.signature.parameters.get(number)?;
+                    Some(self.view.fill(parameter.doc.as_ref()?, of))
+                }),
+            };
+            let native = native.map(|native| self.view.fill(native, &found.of));
+            self.declared(native.as_ref(), doc.as_ref())
+                .unwrap_or(Ty::Unknown)
+        });
+        types.collect()
+    }
+
+    pub(crate) fn parameters(&self, parameters: &[Parameter]) -> Vec<Ty> {
+        if !self.view.budget.spend(parameters.len()) {
+            return Vec::new();
+        }
+        let types = parameters.iter().map(|parameter| {
+            let declared = self.declared(parameter.native.as_ref(), parameter.doc.as_ref());
+            declared.unwrap_or(Ty::Unknown)
+        });
+        types.collect()
+    }
+
+    /// Learns from an argument what the type parameters in the type of a parameter stand for.
+    pub(crate) fn solve(
+        &self,
+        parameter: &Ty,
+        argument: &Ty,
+        solution: &mut Solution,
+        depth: usize,
+    ) {
+        if depth > MAX_DEPTH || !self.view.budget.spend(1) {
+            return Self::give_up(parameter, solution);
+        }
+        match (parameter, argument) {
+            (Ty::Parameter((scope, name)), argument) => {
+                let key = (*scope, *name);
+                match solution.iter_mut().find(|(known, _)| *known == key) {
+                    Some((_, known)) => {
+                        let old = std::mem::replace(known, Ty::Never);
+                        *known = old.or(argument.clone());
+                    }
+                    None => solution.push((key, argument.clone())),
+                }
+            }
+            (Ty::Union(parts), argument) => {
+                // What is written out takes its part of the argument first.
+                let is_open = |part: &&Ty| matches!(part, Ty::Parameter(..));
+                let mut left = Vec::new();
+                for argument in argument.alternatives() {
+                    let mut is_taken = false;
+                    for part in parts.iter().filter(|part| !is_open(part)) {
+                        if self.has_same_shape(part, argument) {
+                            self.solve(part, argument, solution, depth + 1);
+                            is_taken = true;
+                        }
+                    }
+                    if !is_taken {
+                        left.push(argument.clone());
+                    }
+                }
+                if left.is_empty() {
+                    return;
+                }
+                if !parts.iter().any(|part| is_open(&part)) {
+                    return Self::give_up(parameter, solution);
+                }
+                let left = Ty::union(left);
+                for part in parts.iter().filter(is_open) {
+                    self.solve(part, &left, solution, depth + 1);
+                }
+            }
+            (Ty::ClassName(part), argument) => {
+                for argument in argument.alternatives() {
+                    match argument {
+                        Ty::ClassName(class) => self.solve(part, class, solution, depth + 1),
+                        Ty::Text(text) => {
+                            self.solve(part, &Ty::class(text.class), solution, depth + 1);
+                        }
+                        _ => self.solve(part, &Ty::Unknown, solution, depth + 1),
+                    }
+                }
+            }
+            (Ty::Array(_) | Ty::Shape(_), argument) => {
+                let (key, value) = parameter.clone().items();
+                for argument in argument.alternatives() {
+                    let (other_key, other_value) = self.iterated(argument);
+                    self.solve(&key, &other_key, solution, depth + 1);
+                    self.solve(&value, &other_value, solution, depth + 1);
+                }
+            }
+            (Ty::Callable((_, result)), argument) => {
+                for argument in argument.alternatives() {
+                    if let Ty::Callable((_, other)) = argument {
+                        self.solve(result, other, solution, depth + 1);
+                    } else {
+                        self.solve(result, &Ty::Unknown, solution, depth + 1);
+                    }
+                }
+            }
+            (Ty::Class((name, parts)), argument) if !parts.is_empty() => {
+                for argument in argument.alternatives() {
+                    let bindings = self.bindings_as(argument, *name);
+                    for (number, part) in parts.iter().enumerate() {
+                        let other = bindings.as_ref().and_then(|all| all.get(number));
+                        let other = other.map_or(Ty::Unknown, |(_, ty)| ty.clone());
+                        self.solve(part, &other, solution, depth + 1);
+                    }
+                }
+            }
+            (Ty::Intersection(parts), argument) => {
+                for part in parts {
+                    self.solve(part, argument, solution, depth + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The argument says something about the type parameters in `parameter`, but not what.
+    fn give_up(parameter: &Ty, solution: &mut Solution) {
+        // The result is thrown away.
+        let _ = parameter.map(&mut |part| {
+            if let Ty::Parameter(key) = part {
+                match solution.iter_mut().find(|(known, _)| known == key) {
+                    Some((_, known)) => *known = Ty::Unknown,
+                    None => solution.push((*key, Ty::Unknown)),
+                }
+            }
+            None
+        });
+    }
+
+    /// The type parameters of `parent` in a value of a type.
+    fn bindings_as(&self, ty: &Ty, parent: Name) -> Option<Bindings> {
+        let Ty::Class((name, arguments)) = ty else {
+            return None;
+        };
+        let Choice::One(instance) = self.view.instance(*name, arguments) else {
+            return None;
+        };
+        self.view.as_parent(&instance, parent)
+    }
+
+    /// Whether an argument can be meant for this alternative of a parameter.
+    fn has_same_shape(&self, parameter: &Ty, argument: &Ty) -> bool {
+        match (parameter, argument) {
+            (Ty::ClassName(_), Ty::ClassName(_)) => true,
+            (Ty::ClassName(_), Ty::Text(text)) => text.is_qualified,
+            (Ty::Scalar | Ty::Text(_), Ty::Scalar | Ty::Text(_)) => true,
+            (Ty::Array(_) | Ty::Shape(_), Ty::Array(_) | Ty::Shape(_)) => true,
+            (Ty::Callable(..), Ty::Callable(..)) => true,
+            (Ty::Class((name, _)), Ty::Class((argument, _))) => {
+                self.is_a(*argument, *name) == Some(true)
+            }
+            _ => false,
+        }
+    }
+
+    /// Fills in what a call settles. What stays open is unknown.
+    pub(crate) fn settle(
+        &self,
+        ty: &Ty,
+        receiver: &Ty,
+        solution: &Solution,
+        bounds: &Bounds,
+        argument: &dyn Fn(Name) -> Option<Ty>,
+    ) -> Ty {
+        let settled = ty.map(&mut |part| match part {
+            Ty::Static(parts) => {
+                let parts = parts.iter();
+                let parts =
+                    parts.map(|part| self.settle(part, receiver, solution, bounds, argument));
+                Some(self.as_static(receiver, parts.collect()))
+            }
+            Ty::Parameter((scope, name)) => {
+                let key = (*scope, *name);
+                let known = solution.iter().find(|(known, _)| *known == key);
+                let known = known.map(|(_, ty)| ty.clone());
+                let bound = || {
+                    let bound = bounds.iter().find(|(known, _)| *known == key);
+                    let bound = bound.and_then(|(_, bound)| bound.clone());
+                    bound.filter(|bound| {
+                        !bound.has(&mut |ty| matches!(ty, Ty::Parameter(..) | Ty::Static(_)))
+                    })
+                };
+                Some(known.or_else(bound).unwrap_or(Ty::Unknown))
+            }
+            Ty::Conditional(conditional) => {
+                let Conditional {
+                    subject,
+                    test,
+                    is_null,
+                    is_negated,
+                    yes,
+                    no,
+                } = &**conditional;
+                let mut solution = solution.clone();
+                let holds = match subject {
+                    Subject::Argument(name) => match argument(*name) {
+                        Some(ty) => self.holds(&ty, test, &mut solution),
+                        // An argument that is left out is usually `null`.
+                        None if *is_null => Some(true),
+                        None if matches!(test, Ty::Class(_) | Ty::ClassName(_)) => Some(false),
+                        None => None,
+                    },
+                    Subject::Type(ty) => {
+                        let ty = self.settle(ty, receiver, &solution, bounds, argument);
+                        self.holds(&ty, test, &mut solution)
+                    }
+                };
+                let settle = |ty: &Ty| self.settle(ty, receiver, &solution, bounds, argument);
+                Some(match holds.map(|holds| holds != *is_negated) {
+                    Some(true) => settle(yes),
+                    Some(false) => settle(no),
+                    None => settle(yes).or(settle(no)),
+                })
+            }
+            _ => None,
+        });
+        settled.limited()
+    }
+
+    /// What `static` means for an object, where `parts` are for its type parameters.
+    pub(crate) fn as_static(&self, object: &Ty, parts: Vec<Ty>) -> Ty {
+        if parts.is_empty() {
+            return object.clone();
+        }
+        match object {
+            // A class that extends the one with the type parameters can have others.
+            Ty::Class((name, _)) => match self.view.class(*name) {
+                Choice::One(class) if class.header.templates.len() == parts.len() => {
+                    Ty::Class((*name, parts))
+                }
+                _ => Ty::Unknown,
+            },
+            _ => Ty::Unknown,
+        }
+    }
+
+    /// Whether a type passes the test of a condition, if that is certain.
+    fn holds(&self, ty: &Ty, test: &Ty, solution: &mut Solution) -> Option<bool> {
+        match (ty, test) {
+            (Ty::Unknown | Ty::Parameter(..) | Ty::Union(_) | Ty::Intersection(_), _) => None,
+            (Ty::ClassName(_), Ty::ClassName(_)) => {
+                self.solve(test, ty, solution, 0);
+                Some(true)
+            }
+            (Ty::Text(text), Ty::ClassName(_)) => {
+                let is_class =
+                    text.is_qualified || matches!(self.view.class(text.class), Choice::One(_));
+                if is_class {
+                    self.solve(test, ty, solution, 0);
+                }
+                Some(is_class)
+            }
+            (Ty::Class((name, _)), Ty::Class((other, _))) => self.is_a(*name, *other),
+            (Ty::Class(..) | Ty::ClassName(_) | Ty::Array(_) | Ty::Shape(_), Ty::Scalar) => {
+                Some(false)
+            }
+            (Ty::Class(..), Ty::ClassName(_)) => Some(false),
+            (Ty::Array(_) | Ty::Shape(_), Ty::Array(_)) => Some(true),
+            (Ty::Class(..), Ty::Array(_)) => Some(false),
+            _ => None,
+        }
+    }
+
+    /// The keys and values that `foreach` gets from a value.
+    pub(crate) fn iterated(&self, ty: &Ty) -> (Ty, Ty) {
+        let unknown = (Ty::Unknown, Ty::Unknown);
+        match ty {
+            Ty::Array(_) | Ty::Shape(_) => ty.clone().items(),
+            Ty::Class((name, arguments)) => {
+                self.iterated_class(*name, arguments).unwrap_or(unknown)
+            }
+            Ty::Union(parts) => {
+                let arrays = parts.iter().filter(|part| matches!(part, Ty::Array(_)));
+                let has_array = arrays.count() > 0;
+                let mut keys = Vec::new();
+                let mut values = Vec::new();
+                for part in parts {
+                    if matches!(part, Ty::Scalar | Ty::Text(_) | Ty::ClassName(_)) {
+                        continue;
+                    }
+                    let (key, value) = self.iterated(part);
+                    // `Collection|Item[]` is an old way to say what a collection has.
+                    if value.is_unknown() && has_array && matches!(part, Ty::Class(..)) {
+                        continue;
+                    }
+                    keys.push(key);
+                    values.push(value);
+                }
+                match values.is_empty() {
+                    true => unknown,
+                    false => (Ty::union(keys), Ty::union(values)),
+                }
+            }
+            Ty::Intersection(parts) => {
+                let mut parts = parts.iter().map(|part| self.iterated(part));
+                parts
+                    .find(|(_, value)| !value.is_unknown())
+                    .unwrap_or(unknown)
+            }
+            _ => unknown,
+        }
+    }
+
+    fn iterated_class(&self, name: Name, arguments: &[Ty]) -> Option<(Ty, Ty)> {
+        let Choice::One(instance) = self.view.instance(name, arguments) else {
+            // `Collection<int, Item>` of another package has the values last.
+            let value = arguments.last().cloned()?;
+            let key = arguments.first().filter(|_| arguments.len() > 1);
+            return Some((key.cloned().unwrap_or(Ty::Unknown), value));
+        };
+        for parent in ["iteratoraggregate", "iterator", "traversable"] {
+            if let Some(bindings) = self.view.as_parent(&instance, class_name(parent))
+                && let [(_, key), (_, value), ..] = &bindings[..]
+                && !value.is_unknown()
+            {
+                return Some((key.clone(), value.clone()));
+            }
+        }
+        // Without type parameters, the methods tell.
+        for (method, is_iterator) in [("getiterator", true), ("current", false)] {
+            if let Lookup::Found(found) =
+                self.view
+                    .member(&instance, Space::Method, class_name(method), None)
+                && let Some(ty) = self.member_type(&found)
+            {
+                if !is_iterator {
+                    return Some((Ty::Unknown, ty));
+                }
+                if let Ty::Class((inner, arguments)) = &ty
+                    && *inner != name
+                    && !arguments.is_empty()
+                {
+                    return self
+                        .view
+                        .budget
+                        .deeper(|| self.iterated_class(*inner, arguments))?;
+                }
+                return None;
+            }
+        }
+        None
+    }
+
+    /// The value behind `$value[$key]`.
+    pub(crate) fn element(&self, ty: &Ty, key: Option<Name>) -> Ty {
+        match ty {
+            Ty::Array(parts) => parts.1.clone(),
+            Ty::Shape(parts) => match key {
+                Some(key) => {
+                    let part = parts.iter().find(|(known, _)| *known == key);
+                    part.map_or(Ty::Unknown, |(_, ty)| ty.clone())
+                }
+                None => ty.clone().items().1,
+            },
+            Ty::Union(parts) => {
+                let parts = parts.iter().filter(|part| !matches!(part, Ty::Scalar));
+                let parts = parts.map(|part| self.element(part, key));
+                match Ty::union(parts) {
+                    Ty::Never => Ty::Unknown,
+                    ty => ty,
+                }
+            }
+            Ty::Class((name, arguments)) => {
+                let Choice::One(instance) = self.view.instance(*name, arguments) else {
+                    return Ty::Unknown;
+                };
+                if let Some(bindings) = self.view.as_parent(&instance, class_name("arrayaccess"))
+                    && let [_, (_, value), ..] = &bindings[..]
+                    && !value.is_unknown()
+                {
+                    return value.clone();
+                }
+                match self
+                    .view
+                    .member(&instance, Space::Method, class_name("offsetget"), None)
+                {
+                    Lookup::Found(found) => {
+                        let ty = self.member_type(&found).unwrap_or(Ty::Unknown);
+                        self.settle(&ty, &Ty::Unknown, &Vec::new(), &Vec::new(), &|_| None)
+                    }
+                    _ => Ty::Unknown,
+                }
+            }
+            Ty::Text(_) => Ty::Scalar,
+            _ => Ty::Unknown,
+        }
+    }
+
+    /// What a value of a type is after `instanceof` said yes.
+    pub(crate) fn narrowed(&self, ty: &Ty, class: &Ty) -> Ty {
+        let Ty::Class((target, _)) = class else {
+            return match class {
+                Ty::Union(parts) => Ty::union(parts.iter().map(|part| self.narrowed(ty, part))),
+                _ => Ty::Unknown,
+            };
+        };
+        let mut parts = Vec::new();
+        for part in ty.alternatives() {
+            match part {
+                Ty::Class((name, _)) => {
+                    if self.is_a(*name, *target) == Some(true) {
+                        parts.push(part.clone());
+                    } else if self.is_a(*target, *name) == Some(true) {
+                        parts.push(class.clone());
+                    } else if self.can_be_both(*name, *target) {
+                        parts.push(Ty::intersection([class.clone(), part.clone()]));
+                    }
+                }
+                Ty::Intersection(all) => {
+                    let is_known = all.iter().any(|one| {
+                        matches!(one, Ty::Class((name, _)) if self.is_a(*name, *target) == Some(true))
+                    });
+                    parts.push(match is_known {
+                        true => part.clone(),
+                        false => Ty::intersection([class.clone(), part.clone()]),
+                    });
+                }
+                Ty::Parameter(..) => parts.push(Ty::intersection([part.clone(), class.clone()])),
+                Ty::Unknown => parts.push(class.clone()),
+                _ => {}
+            }
+        }
+        match parts.is_empty() {
+            true => class.clone(),
+            false => Ty::union(parts),
+        }
+    }
+
+    /// Whether an object can have both classes although none is a parent of the other.
+    fn can_be_both(&self, one: Name, other: Name) -> bool {
+        let is_real = |name| match self.view.class(name) {
+            Choice::One(class) => {
+                matches!(class.header.kind, ClassKind::Class | ClassKind::Enum)
+            }
+            _ => false,
+        };
+        !(is_real(one) && is_real(other))
+    }
+
+    /// What a value of a type is after `instanceof` said no.
+    pub(crate) fn without(&self, ty: &Ty, class: &Ty) -> Ty {
+        let Ty::Class((target, _)) = class else {
+            return ty.clone();
+        };
+        let left = ty.alternatives().iter().filter(|part| match part {
+            Ty::Class((name, _)) => self.is_a(*name, *target) != Some(true),
+            _ => true,
+        });
+        match Ty::union(left.cloned()) {
+            Ty::Never => Ty::Unknown,
+            left => left,
+        }
+    }
+}

@@ -1,0 +1,21 @@
+[package]
+name = "frigg-scip-php"
+authors.workspace = true
+categories.workspace = true
+description = "Finds what the names in PHP code and Blade templates refer to, for Frigg's navigation."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+frigg-grammar-php.workspace = true
+frigg-scip.workspace = true
+frigg-syntax.workspace = true
+rustc-hash.workspace = true
+serde_json.workspace = true
+smallvec.workspace = true

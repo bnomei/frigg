@@ -5,6 +5,7 @@ members = [
   "crates/frigg-scip",
   "crates/frigg-scip-goose",
   "crates/frigg-scip-lua",
+  "crates/frigg-scip-php",
   "crates/frigg-scip-python",
   "crates/frigg-scip-rust",
   "crates/grammar-convert",
@@ -18,6 +19,7 @@ default-members = [
   "crates/frigg-scip",
   "crates/frigg-scip-goose",
   "crates/frigg-scip-lua",
+  "crates/frigg-scip-php",
   "crates/frigg-scip-python",
   "crates/frigg-scip-rust",
   "crates/grammars/*",
@@ -114,6 +116,9 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.frigg-scip-lua]
+opt-level = 2
+
+[profile.dev.package.frigg-scip-php]
 opt-level = 2
 
 [profile.dev.package.frigg-scip-python]
