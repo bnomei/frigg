@@ -1,0 +1,984 @@
+//! What names in Goose code are linked to.
+//!
+//! The code of the tests says it itself. After a name, `‹=x›` marks a declaration and calls it `x`,
+//! and `‹x›` a name that refers to it. `‹x+y›` refers to two, `‹?›` is open, and `‹!›` comes from
+//! outside of the project. After an import, `‹@a.goose›` is the file that it loads.
+//!
+//! With `GOOSE_PROGRAMS=<directory>` the programs are also written there, without the marks, so
+//! that the compiler can check that the code is right.
+
+use std::collections::BTreeMap;
+
+use frigg_scip::Document;
+use frigg_scip::check::{self, Run, Texts, run};
+use frigg_scip_goose::Goose;
+
+/// Line and column, and what a mark says about the name there.
+struct Mark {
+    path: String,
+    line: u32,
+    column: u32,
+    name: String,
+    says: String,
+}
+
+fn texts(files: &[(&str, &str)]) -> Texts {
+    let files = files.iter();
+    files
+        .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+        .collect()
+}
+
+/// Takes the marks out of the code.
+fn read(files: &[(&str, &str)]) -> (Texts, Vec<Mark>) {
+    let mut texts = Texts::new();
+    let mut marks = Vec::new();
+    for (path, marked) in files {
+        let mut text = String::new();
+        let mut rest = *marked;
+        while let Some((before, after)) = rest.split_once('‹') {
+            text.push_str(before);
+            let (says, after) = after.split_once('›').expect("a mark has an end");
+            rest = after;
+            let is_path = says.starts_with('@');
+            let is_part =
+                |sign: char| sign.is_alphanumeric() || sign == '_' || is_path && sign == '.';
+            let start = text.trim_end_matches(is_part).len();
+            // The dot of `import .a;` does not belong to the path.
+            let start = start + usize::from(is_path && text[start..].starts_with('.'));
+            let line_start = text[..start].rfind('\n').map_or(0, |end| end + 1);
+            marks.push(Mark {
+                path: (*path).to_owned(),
+                line: text[..start].matches('\n').count() as u32,
+                column: (start - line_start) as u32,
+                name: text[start..].to_owned(),
+                says: says.to_owned(),
+            });
+        }
+        text.push_str(rest);
+        texts.insert((*path).to_owned(), text);
+    }
+    (texts, marks)
+}
+
+/// The symbols at a place, and whether they are declared there.
+fn at(document: &Document, line: u32, column: u32) -> Vec<(&str, bool)> {
+    let all = document.occurrences.iter().filter(|occurrence| {
+        (occurrence.place.start_line, occurrence.place.start_column) == (line, column)
+    });
+    let all = all.map(|occurrence| {
+        let symbol = document.symbols[occurrence.symbol as usize].as_str();
+        (symbol, occurrence.is_definition)
+    });
+    all.collect()
+}
+
+/// Numbers of local symbols mean something else in every file.
+fn everywhere(path: &str, symbol: &str) -> String {
+    if symbol.starts_with("local ") {
+        format!("{path} {symbol}")
+    } else {
+        symbol.to_owned()
+    }
+}
+
+#[track_caller]
+fn check(files: &[(&str, &str)]) {
+    let (texts, marks) = read(files);
+    if let Some(directory) = std::env::var_os("GOOSE_PROGRAMS") {
+        let line = std::panic::Location::caller().line();
+        let directory = std::path::Path::new(&directory).join(line.to_string());
+        for (path, text) in &texts {
+            let path = directory.join(path);
+            std::fs::create_dir_all(path.parent().expect("a file is in a directory"))
+                .expect("the directory can be created");
+            std::fs::write(path, text).expect("the file can be written");
+        }
+    }
+    let run = run(&Goose, &texts, None);
+    assert_eq!(run.summary.unfinished, 0);
+    let symbols = |mark: &Mark, is_definition: bool| {
+        let all = at(&run.documents[&mark.path], mark.line, mark.column).into_iter();
+        let all = all.filter(|(_, is_declared)| *is_declared == is_definition);
+        all.map(|(symbol, _)| everywhere(&mark.path, symbol))
+            .collect::<Vec<_>>()
+    };
+    let mut declared = BTreeMap::new();
+    for mark in &marks {
+        if let Some(label) = mark.says.strip_prefix('=') {
+            let symbol = symbols(mark, true);
+            let place = format!("{}:{} {}", mark.path, mark.line + 1, mark.name);
+            assert_eq!(symbol.len(), 1, "nothing is declared at {place}");
+            declared.insert(symbol[0].clone(), label);
+        }
+    }
+    for path in texts.keys() {
+        let file = at(&run.documents[path], 0, 0)
+            .into_iter()
+            .find(|(_, is_declared)| *is_declared);
+        let (symbol, _) = file.expect("every file is declared");
+        declared.insert(symbol.to_owned(), path);
+    }
+    let mut wrong = Vec::new();
+    for mark in marks.iter().filter(|mark| !mark.says.starts_with('=')) {
+        let found = symbols(mark, false);
+        let found = found.iter().map(|symbol| match declared.get(symbol) {
+            Some(label) => *label,
+            None if symbol.starts_with("frigg open ") => "?",
+            None => symbol.as_str(),
+        });
+        let mut found = found.collect::<Vec<_>>();
+        if found.is_empty() {
+            found.push("!");
+        }
+        found.sort_unstable();
+        let mut wanted = mark
+            .says
+            .trim_start_matches('@')
+            .split('+')
+            .collect::<Vec<_>>();
+        wanted.sort_unstable();
+        if found != wanted {
+            let place = format!("{}:{} {}", mark.path, mark.line + 1, mark.name);
+            wrong.push(format!(
+                "{place} is {}, not {}",
+                found.join("+"),
+                wanted.join("+")
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+// --- Programs ---
+
+#[test]
+fn everything_that_a_program_loads_is_visible_in_all_of_its_files() {
+    check(&[
+        (
+            "main.goose",
+            "import shapes‹@shapes.goose›;
+import .parts.report‹@parts/report.goose›;
+fn main() { report‹report›(area‹area›(Circle‹Circle› { r‹r›: 2.0 })); }
+fn unit‹=unit›() -> i64 { 1 }
+",
+        ),
+        (
+            "shapes.goose",
+            "struct Circle‹=Circle› { r‹=r›: f64 }
+fn area‹=area›(c‹=c›: Circle‹Circle›) -> f64 { c‹c›.r‹r› * c‹c›.r‹r› * PI‹PI› }
+let PI‹=PI› = 3.0;
+",
+        ),
+        // This one imports nothing.
+        (
+            "parts/report.goose",
+            "fn report‹=report›(x: f64) { print(x, unit‹unit›()); }\n",
+        ),
+    ]);
+}
+
+#[test]
+fn a_name_that_differs_between_programs_is_open() {
+    check(&[
+        (
+            "one.goose",
+            "import a;\nimport shared;\nfn main() { run‹a›(); start(); }\n",
+        ),
+        (
+            "two.goose",
+            "import b;\nimport shared;\nfn main() { run‹b›(); start(); }\n",
+        ),
+        ("a.goose", "fn run‹=a›() { print(\"a\"); }\n"),
+        ("b.goose", "fn run‹=b›() { print(\"b\"); }\n"),
+        (
+            "shared.goose",
+            "fn start() { run‹?›(); stop‹stop›(); }\nfn stop‹=stop›() {}\n",
+        ),
+    ]);
+}
+
+/// Without an entry point, others can load more files than the code says.
+#[test]
+fn what_the_repository_has_elsewhere_is_open_only_without_an_entry_point() {
+    let elsewhere = ("elsewhere.goose", "fn helper() {}\n");
+    check(&[
+        elsewhere,
+        ("part.goose", "fn run() { helper‹?›(); nobody‹!›(); }\n"),
+    ]);
+    check(&[
+        elsewhere,
+        ("part.goose", "fn run() { helper‹!›(); }\n"),
+        ("main.goose", "import part;\nfn main() { run(); }\n"),
+        // A part of something else that has the same file does not change that.
+        ("other.goose", "import .part;\nimport .gone;\n"),
+    ]);
+}
+
+#[test]
+fn an_import_without_its_file_can_mean_the_others_with_the_name() {
+    let shared = ("shared/common.goose", "fn put‹=put›() {}\n");
+    check(&[
+        (
+            "app/main.goose",
+            "import wire‹@one/wire.goose›;\nfn main() { put‹put›(); size‹size›(); }\n",
+        ),
+        (
+            "one/wire.goose",
+            "import shared.common‹@shared/common.goose›;\nfn size‹=size›() {}\n",
+        ),
+        shared,
+    ]);
+    // Both of them load the same file, but have a function of their own.
+    check(&[
+        (
+            "app/main.goose",
+            "import wire‹?›;\nfn main() { put‹put›(); size‹?›(); gone‹!›(); }\n",
+        ),
+        ("one/wire.goose", "import shared.common;\nfn size() {}\n"),
+        ("two/wire.goose", "import shared.common;\nfn size() {}\n"),
+        shared,
+    ]);
+}
+
+#[test]
+fn packages_have_their_own_directories() {
+    check(&[
+        (
+            "main.goose",
+            "import util‹@lib/util.goose› from \"./lib\";
+import web‹!› from \"github.com/someone/web@v1\";
+import util.more‹@lib/more.goose›;
+import helper‹@helper.goose›;
+fn main() { util‹util›::run‹run›(); util::more‹more›(); web‹!›::serve‹!›(); help‹own›(); }
+",
+        ),
+        ("helper.goose", "fn help‹=own›() {}\n"),
+        (
+            "lib/util.goose",
+            "namespace util‹=util›;\nimport helper‹@lib/helper.goose›;\nfn run‹=run›() { help‹help›(); }\n",
+        ),
+        (
+            "lib/more.goose",
+            "namespace util;\nfn more‹=more›() { help‹help›(); }\n",
+        ),
+        ("lib/helper.goose", "namespace util;\nfn help‹=help›() {}\n"),
+    ]);
+}
+
+// --- Namespaces ---
+
+#[test]
+fn names_are_looked_for_in_their_own_namespace_first() {
+    check(&[
+        (
+            "main.goose",
+            "import image;
+namespace g‹=g› = image‹image›;
+fn blur‹=global›(n: i64) -> i64 { n }
+fn image‹image›::sharpen‹=sharpen›(n: i64) -> i64 { edge‹edge›(n) }
+fn main() {
+    print(blur‹global›(1), image‹image›::blur‹blur›(1), g‹g›::blur‹blur›(1));
+    print(image::sharpen‹sharpen›(1), image::all‹all›(Pixel‹!› { value: 1 }));
+}
+struct Pixel { value: i64 }
+"
+            .replace("Pixel‹!›", "image::Pixel‹Pixel›")
+            .leak(),
+        ),
+        (
+            "image.goose",
+            "namespace image‹=image›;
+struct Pixel‹=Pixel› { value‹=value›: i64 }
+fn blur‹=blur›(n: i64) -> i64 { ::blur‹global›(n) + edge‹edge›(n) }
+fn edge‹=edge›(n: i64) -> i64 { n }
+fn all‹=all›(p: Pixel‹Pixel›) -> i64 { blur‹blur›(p.value‹value›) }
+",
+        ),
+    ]);
+}
+
+#[test]
+fn a_call_with_a_dot_starts_in_the_namespace_of_the_type() {
+    check(&[
+        (
+            "main.goose",
+            "import audio_file;
+fn length‹=global›(n: i64) -> i64 { n }
+fn main() {
+    let clip = clips::Clip { samples: 3 };
+    print(clip.length‹length›(), 4.length‹global›(), clip.samples‹samples›);
+}
+",
+        ),
+        (
+            "audio_file.goose",
+            "namespace clips;
+struct Clip { samples‹=samples›: i64 }
+fn length‹=length›(c: Clip&) -> i64 { c.samples‹samples› }
+",
+        ),
+    ]);
+}
+
+// --- Overloads ---
+
+#[test]
+fn overloads_are_chosen_by_the_types_of_the_arguments() {
+    check(&[(
+        "main.goose",
+        "struct Cat { age‹=cat_age›: i64 }
+struct Dog { age‹=dog_age›: i64 }
+fn name‹=cat›(c: Cat&) -> i64 { c.age‹cat_age› }
+fn name‹=dog›(d: Dog&) -> i64 { d.age‹dog_age› }
+fn name‹=number›(n: i64) -> i64 { n }
+fn name‹=any›<T>(x: T, times: i64) -> i64 { times }
+fn scale‹=whole›(x: i64, by: i64 = 2) -> i64 { x * by }
+fn scale‹=real›(x: f64) -> f64 { x }
+fn young(x) -> i64 { name‹?›(x) + x.age‹?› }
+fn main() {
+    let cat = Cat { age‹cat_age›: 1 };
+    let dog = Dog { age‹dog_age›: 2 };
+    print(name‹cat›(cat), name‹dog›(dog), cat.name‹cat›(), dog.name‹dog›(), name‹number›(1));
+    print(name‹any›(cat, 1), name‹any›(1.5, 2), cat.name‹any›(3));
+    print(scale‹whole›(1), scale‹whole›(1, 3), scale‹real›(1.5), young(cat));
+}
+",
+    )]);
+}
+
+#[test]
+fn a_call_with_an_enum_means_the_functions_for_all_variants() {
+    check(&[(
+        "main.goose",
+        "enum Shape { Circle‹=Circle› { r‹=r›: f64 }, Square‹=Square› { side‹=side›: f64 }, Point‹=Point› }
+fn size‹=circle›(s: Shape.Circle‹Circle›) -> f64 { s.r‹r› }
+fn size‹=square›(s: Shape.Square‹Square›) -> f64 { s.side‹side› }
+fn size‹=point›(s: Shape.Point‹Point›) -> f64 { 0.0 }
+fn width(s: Shape&) -> f64 {
+    match s {
+        Circle‹Circle› c => c.r‹r› * 2.0,
+        Square‹Square› q => q.side‹side›,
+        Point‹Point› => 0.0,
+    }
+}
+fn main() {
+    let shapes: Shape[2] = [Shape.Circle‹Circle› { r‹r›: 1.0 }, Shape.Point‹Point›];
+    for shape in shapes { print(size‹circle+square+point›(shape), width(shape)); }
+    print(size‹square›(Shape.Square { side: 1.0 }));
+}
+",
+    )]);
+}
+
+#[test]
+fn functions_of_the_library_and_the_language_are_outside() {
+    check(&[(
+        "main.goose",
+        "import std‹!›;
+struct Limits { high‹=high›: i64 }
+fn max‹=max›(l: Limits&, n: i64) -> i64 { max‹!›(l.high‹high›, n) }
+fn main() {
+    let limits = Limits { high: 3 };
+    var list: i64[>..] = [];
+    list.push‹!›(max‹max›(limits, 4));
+    print‹!›(max‹!›(1, 2), limits.max‹max›(3), list.len‹!›, list[0].max‹!›(5));
+}
+",
+    )]);
+}
+
+// --- Types of values ---
+
+#[test]
+fn fields_are_found_through_calls_loops_and_blocks() {
+    check(&[(
+        "main.goose",
+        "struct Point { x‹=x›: i64 }
+struct Line { x‹=line_x›: i64, start‹=start›: Point, ends‹=ends›: Point[2] }
+struct Pair<A, B> { one‹=one›: A, two‹=two›: B }
+type Dot = Point;
+fn origin() -> Point { Point { x: 0 } }
+fn found(l: Line&) -> Point, bool { return l.start, true; }
+fn each_end<F>(line: Line&) { for p in line.ends { F(p.x‹x›, p); } }
+fn main() {
+    let line = Line { x‹line_x›: 1, start‹start›: origin(), ends‹ends›: [origin(), Dot { x‹x›: 2 }] };
+    print(line.x‹line_x›, line.start‹start›.x‹x›, line.ends‹ends›[1].x‹x›, origin().x‹x›);
+    for p in line.ends { print(p.x‹x›); }
+    for p in line.ends[0..1] { print(p.x‹x›); }
+    each_end(line) { n, p => print(n, p.x‹x›); };
+    let end, is_there = found(line);
+    let chosen = if is_there { end } else { line.start };
+    print(end.x‹x›, chosen.x‹x›);
+    let pair = Pair { one: line.start, two: Pair { one: 1, two: end } };
+    print(pair.one‹one›.x‹x›, pair.two‹two›.two‹two›.x‹x›);
+}
+",
+    )]);
+}
+
+#[test]
+fn compile_time_loops_declare_names_for_fields_and_types() {
+    check(&[(
+        "main.goose",
+        "struct Pair { a: i64, b: i64 }
+fn main() {
+    let pair = Pair { a: 1, b: 2 };
+    const for <Name‹=Name›, Field‹=Field›> in fields<Pair> { print(Name‹Name›, pair.Field‹Field›); }
+}
+",
+    )]);
+}
+
+// --- Scopes ---
+
+#[test]
+fn inner_names_hide_outer_ones_after_their_declaration() {
+    check(&[(
+        "main.goose",
+        "let step‹=global› = 10;
+fn grow(n‹=n›: i64, by: i64 = step‹global›) -> i64 { n‹n› + by }
+fn main() {
+    let step‹=outer› = step‹global› + 1;
+    { let step‹=inner› = step‹outer› + 1; print(step‹inner›); }
+    for step‹=each› in step‹outer› { print(step‹each›); }
+    print(step‹outer›, grow(1));
+}
+",
+    )]);
+}
+
+#[test]
+fn nested_functions_see_each_other_and_hide_those_outside() {
+    check(&[(
+        "main.goose",
+        "fn parse‹=top›(n: i64) -> i64 { n }
+fn main() {
+    print(parse‹top›(1));
+    recursive fn odd‹=odd›(n: i64) -> bool { if n == 0 { false } else { even‹even›(n - 1) } }
+    recursive fn even‹=even›(n: i64) -> bool { if n == 0 { true } else { odd‹odd›(n - 1) } }
+    print(odd‹odd›(3));
+    fn parse‹=one›(n: i64) -> i64 { n + 1 }
+    fn parse‹=two›(x: f64) -> f64 { x }
+    print(parse‹one›(1), parse‹two›(1.5));
+}
+",
+    )]);
+}
+
+#[test]
+fn a_block_that_gets_nothing_has_no_it() {
+    check(&[(
+        "main.goose",
+        "fn twice<F>() { F(); F(); }
+fn each<F>(n: i64) { for i in n { F(i); } }
+fn main() {
+    var it‹=it› = 1;
+    twice() { it‹it› += 1; };
+    each(3) { print(it‹!›); };
+    each(3) { n‹=n› => print(n‹n›, it‹it›); };
+}
+",
+    )]);
+}
+
+// --- Broken code ---
+
+#[test]
+fn names_that_broken_code_could_declare_are_open() {
+    check(&[
+        (
+            "main.goose",
+            "import shapes;
+fn main() { edge‹edge›(); area‹?›(1); limit‹?›(); print(MOST‹?›, most‹!›); nobody‹!›(); }
+",
+        ),
+        (
+            "shapes.goose",
+            "fn edge‹=edge›() { below‹below›(); area‹?›(1); }
+fn below‹=below›() {}
+fn area width: i64) -> i64 {
+    let limit = max(width, 8);
+    return limit;
+}
+fn far(n: i64) -> bool {
+    if n < 0 { return false; }
+    for i in 3 * n { list.push(Row { .. })); }
+    return true;
+}
+const MOST: i64 = 1;
+fn last() { below‹below›(); }
+",
+        ),
+    ]);
+}
+
+#[test]
+fn a_missing_brace_does_not_take_the_functions_after_it() {
+    check(&[
+        (
+            "main.goose",
+            "import shapes;\nfn main() { edge‹edge›(); area‹?›(1); last‹last›(2); limit‹?›(); }\n",
+        ),
+        (
+            "shapes.goose",
+            "fn edge‹=edge›() {}
+fn area width: i64) {
+    let limit = max(width, 8);
+    if limit > 8 { print(limit);
+}
+fn last‹=last›(n‹=n›: i64) { let width‹=width› = n‹n›; edge‹edge›(); print(n‹n›, width‹width›); }
+",
+        ),
+    ]);
+}
+
+/// The parser reads the second function as a part of the first one. From there on, the variables of
+/// the first one mean nothing.
+#[test]
+fn a_function_in_broken_code_has_its_own_variables() {
+    check(&[(
+        "main.goose",
+        "struct Row { width‹=width›: i64 }
+fn main() {}
+fn draw(row‹=row›: Row&, end: i64, sizes: const i64[:]) {
+    var x = row‹row›.width;
+    for i in sizes.len {
+        if x = end { break; }
+        let step = if i == end { row.width } else { end };
+        for part in [row.width, sizes[i], row.width] {
+            if x < end { print(part); }
+            print(row.width, part);
+        }
+        if i < end { print(i); }
+    }
+}
+fn wide(row: Row&, end: i64) {
+    print(row‹?›.width);
+}
+",
+    )]);
+}
+
+/// The same, where the parser takes `fn` for a name.
+#[test]
+fn a_function_after_one_that_ends_too_early_has_its_own_variables() {
+    check(&[(
+        "main.goose",
+        "struct Row { width: i64, height: i64 }
+fn main() {}
+fn copy(row‹=row›: Row&, kind‹=kind›: i64) -> Row {
+    if kind == 1  return Row { width: 1, height: 1 }; }
+    if kind == 2 { return Row { width: 2, height: 2 }; }
+}
+struct Cell { text: const u8[:], lines: const i64[:], out: i64[>..]&, width: i64 = 0, height: i64 = 0 }
+fn wide(cell: Cell&, row: Row&, start: i64, end: i64, kind: i64) {
+    print(row‹?›.width);
+}
+fn high(cell: Cell&, start: i64, text: const u8[:], end: i64) {}
+",
+    )]);
+}
+
+/// `inclusive` seems to be a part of the type that `row` returns, and `inner` to have no body.
+#[test]
+fn names_after_a_function_that_the_parser_did_not_see_are_open() {
+    check(&[
+        (
+            "main.goose",
+            "fn main() {}
+fn row(all: const i64[:], i: i64, j: i64) -> bool
+    return i >= 0 && i < all.len && all[j] != 0;
+}
+fn inclusive(all: const i64[:], i: i64) -> bool {
+    return i‹?› >= 0 && i <= all.len && all‹?›[i‹?›] != 0;
+}
+",
+        ),
+        (
+            "other.goose",
+            "fn main() {}
+fn outer(first‹=first›: i64) {
+    print(first‹first›);
+    fn inner(first: i64) - i64 { return first‹?›; }
+}
+",
+        ),
+    ]);
+}
+
+/// Colons are missing. The language has functions with the names `copy` and `free` too.
+#[test]
+fn names_next_to_something_that_is_missing_are_open() {
+    check(&[(
+        "main.goose",
+        "struct Row { width: i64, kind: i64 }
+fn main() {}
+fn draw(row const Row‹?›&, end‹=end›: i64) { print(end‹end›); }
+fn read(width‹=width›: i64, kind‹=kind›: i64) -> Row {
+    print(kind‹kind›);
+    return Row { width width‹?›, kind: kind‹kind› };
+}
+struct Text { size: i64, copy: const u8[:], free: u8 }
+fn write() -> Text { return Text { size: 1, copy‹?› \"a\", free: 'b' }; }
+fn clear() -> Text { return Text { free‹?› 'b' }; }
+",
+    )]);
+}
+
+/// The language has a function `take` too. It is meant only if that of the project does not fit.
+#[test]
+fn calls_do_not_choose_by_parameters_that_are_broken() {
+    check(&[
+        (
+            "main.goose",
+            "import shapes;\nfn main() { take‹?›(1, 2, 3); edge‹edge›(1); }\n",
+        ),
+        (
+            "shapes.goose",
+            "fn take(list: const i64[:] row: i64, by: i64) {}
+fn edge‹=edge›(n: i64) { take‹?›(1, 2, 3); }
+",
+        ),
+    ]);
+}
+
+/// A brace too many puts the function for circles into another one.
+#[test]
+fn a_function_for_a_variant_can_be_lost() {
+    check(&[
+        (
+            "main.goose",
+            "import circles;
+enum Shape { Square, Circle, Dot }
+fn draw(shape: Shape.Square) {}
+fn draw(shape: Shape.Dot) {}
+fn main() { let shape: Shape = Shape.Dot; draw‹?›(shape); }
+",
+        ),
+        (
+            "circles.goose",
+            "fn first(n: i64) { if n > 1 {{ print(n); } }
+fn ::draw(shape: Shape.Circle) {}
+",
+        ),
+    ]);
+}
+
+/// The parser puts `size` of the namespace into the function before it, which has no end.
+#[test]
+fn a_function_that_seems_to_be_in_another_one_still_hides_others() {
+    check(&[
+        (
+            "main.goose",
+            "import shapes;
+import lines;
+fn main() { shapes::draw(); print(size‹size›(1)); }
+fn size‹=size›(n: i64) -> i64 { 1 }
+",
+        ),
+        (
+            "shapes.goose",
+            "namespace shapes;
+fn draw() { if limit‹limit›() > 1 { print(limit()); }
+fn size(n: i64) -> i64 { 2 }
+",
+        ),
+        (
+            "lines.goose",
+            "namespace shapes;
+fn limit‹=limit›() -> i64 { size‹?›(1) }
+",
+        ),
+    ]);
+}
+
+/// `Tree` seems to have no `Node`, but that does not make the other one the only one.
+#[test]
+fn members_of_a_broken_type_are_not_ruled_out() {
+    check(&[(
+        "main.goose",
+        "enum List‹=list› { Leaf, Node‹=node› { next‹=next›: List& } }
+enum Tree { Leaf, Node next: Tree&<u32 in trees> } }
+var trees: Tree[>..] = [];
+fn main() {}
+fn size(list: List&) -> i64 { 1 }
+fn size(tree: Tree&) -> i64 {
+    match tree { Node‹?› node => size‹?›(node.next‹?›), _ => 1 }
+}
+fn last(list: List‹list›&) -> i64 {
+    match list { Node‹node› node => size(node.next‹next›), _ => 1 }
+}
+",
+    )]);
+}
+
+/// The parser takes `var` for a name, and the body of the first loop for a part of the head of the
+/// second one.
+#[test]
+fn a_variable_in_broken_code_can_hide_those_before_it() {
+    check(&[(
+        "main.goose",
+        "fn main() {
+    var size‹=size› = 1;
+    let other‹=other› = 2;
+    print(size‹size›, other‹other›);
+    ( var size = 3;
+    print(size‹?›, other‹other›);
+    let size‹=new› = 4;
+    print(size‹new›);
+    let more,, other = both();
+    print(other‹?›, size‹new›);
+}
+fn sum(rows‹=rows›: i64[>..]&, all: i64[>..]&, n: i64) {
+    let end‹=end› = n;
+    let s = 5;
+    for s in n * n { rows] += all[s‹?›]; }
+    for s in n * end { rows[s‹?›] += end; }
+    print(rows‹rows›, end‹end›);
+}
+",
+    )]);
+}
+
+/// Without the brace after `cells`, the parser leaves out `.cells if cell`.
+#[test]
+fn what_the_parser_left_out_changes_the_types_around_it() {
+    check(&[(
+        "main.goose",
+        "struct Row { width: i64, cells‹=cells›: Cell[>..] }
+struct Cell { width: i64 }
+fn main() {}
+fn find(row‹=row›: Row&, width‹=width›: i64) -> i64 {
+    for cell, i in row‹row›.cells  if cell.width‹?› == width‹width› { return i; } }
+    return -1;
+}
+",
+    )]);
+}
+
+/// A default value sees neither the other parameters nor the variables around the function.
+#[test]
+fn defaults_cannot_use_what_hides_a_global() {
+    check(&[(
+        "main.goose",
+        "let step = 1;
+let limit = 2;
+fn grow(step: i64, by: i64 = step‹?›) -> i64 { step + by }
+fn main() {
+    let limit = 3;
+    fn cut(n: i64 = limit‹?›) -> i64 { n }
+    print(grow(1), cut(), limit);
+}
+",
+    )]);
+}
+
+/// Everything outside of the broken function is as before.
+#[test]
+fn a_mistake_in_a_function_does_not_reach_others() {
+    check(&[
+        (
+            "main.goose",
+            "import shapes;\nfn main() { area‹area›(1); edge‹edge›(2); }\n",
+        ),
+        (
+            "shapes.goose",
+            "fn edge‹=edge›(n‹=n›: i64) { area‹area›(n‹n›); }
+fn area‹=area›(width‹=width›: i64) { let w = width‹width› + * 2; print(w); }
+fn last(n‹=other›: i64) { edge‹edge›(n‹other›); }
+",
+        ),
+    ]);
+}
+
+// --- What every language has to keep to ---
+
+/// Files that learn from each other whatever they can.
+const PARTS: &[(&str, &[&[&str]])] = &[
+    (
+        "app/main.goose",
+        &[
+            &["import std;\n", "import lib from \"../lib\";\n"],
+            &[
+                "import shapes;\n",
+                "import .shapes;\n",
+                "import lib.shapes;\n",
+            ],
+            &["import shared;\n"],
+            &["namespace app;\n"],
+            &["fn main() {\n", "fn start() {\n", "fn main( {\n"],
+            &[
+                "    let c = Circle { r: 1 };\n",
+                "    let c = lib::Circle { r: 1 };\n",
+            ],
+            &["    print(c.r, size(c), c.size(), max(c.r, 1));\n"],
+            &[
+                "    each(c) { print(it.r, size(it)); };\n",
+                "    each(c) { x => x.r; };\n",
+            ],
+            &["}\n"],
+        ],
+    ),
+    (
+        "app/shapes.goose",
+        &[
+            &["namespace lib;\n", "namespace app;\n"],
+            &[
+                "struct Circle { r: i64 }\n",
+                "struct Circle { r: Radius }\n",
+                "type Circle = Radius;\n",
+            ],
+            &[
+                "fn size(c: Circle&) -> i64 { c.r }\n",
+                "fn size<T>(c: T) -> Circle { c }\n",
+            ],
+            &[
+                "fn each<F>(c: Circle&) { F(c); }\n",
+                "fn each<F>(c: Circle&) { F(); }\n",
+            ],
+        ],
+    ),
+    (
+        "lib/shapes.goose",
+        &[
+            &["namespace lib;\n"],
+            &[
+                "enum Circle { Small { r: i64 }, Large }\n",
+                "struct Circle { r: i64 }\n",
+            ],
+            &["fn size(c: Circle.Small) -> i64 { c.r }\nfn size(c: Circle.Large) -> i64 { 2 }\n"],
+            &[
+                "fn max(a: i64, b: i64) -> i64 { a }\n",
+                "fn max(a b) -> {\n",
+            ],
+        ],
+    ),
+    (
+        "shared.goose",
+        &[
+            &["struct Radius { r: i64 }\n"],
+            &["fn size(r: Radius&) -> i64 { r.r }\n", "let size = 3;\n"],
+            &["import app.shapes;\n"],
+        ],
+    ),
+    (
+        "test.goose",
+        &[
+            &["import shared;\n"],
+            &["import app.shapes;\n"],
+            &["fn main() { size(1); }\n"],
+        ],
+    ),
+];
+
+/// The first variant of everything.
+fn project() -> Texts {
+    let parts = PARTS.iter().map(|(path, parts)| {
+        let text = parts.iter().map(|part| part[0]).collect::<String>();
+        ((*path).to_owned(), text)
+    });
+    parts.collect()
+}
+
+#[test]
+fn an_edit_leads_to_the_same_as_a_fresh_run() {
+    check::edits(&Goose, PARTS, 40);
+}
+
+#[test]
+fn code_that_only_moves_changes_nothing_elsewhere() {
+    check::moves(&Goose, &project());
+}
+
+#[test]
+fn broken_code_and_states_are_survived() {
+    check::broken_code(&Goose, &project(), 200);
+    check::broken_states(&Goose, &project(), 200);
+}
+
+/// Every file is a program that also has all files after it, so there are far too many to compare.
+#[test]
+fn a_project_that_is_too_large_has_no_links() {
+    let files = (0..3_000).map(|number| {
+        let next = number + 1;
+        (
+            format!("m{number}.goose"),
+            format!("import .m{next};\nfn main() {{ f(1); }}\n"),
+        )
+    });
+    let last = ("m3000.goose".to_owned(), "fn f(x: i64) {}\n".to_owned());
+    let run = run(&Goose, &files.chain([last]).collect(), None);
+    assert_eq!(run.summary.unfinished, 3_001);
+}
+
+/// At every level, a name depends on the type of what is inside.
+#[test]
+fn code_that_is_nested_too_deep_stays_open() {
+    let declarations = "struct Node { next: Node& }
+struct Other { next: Other& }
+struct Box<T> { item: T }
+fn wrap(n: Node&) -> Node& { n }
+fn wrap(o: Other&) -> Other& { o }
+fn main() { run(Node {}); }
+";
+    let nested = |code: &dyn Fn(usize) -> String| {
+        check::nesting(&Goose, |depth| {
+            let code = code(depth);
+            texts(&[(
+                "main.goose",
+                &format!("{declarations}fn run(start: Node&) {{\n{code}\n}}\n"),
+            )])
+        });
+    };
+    let around = |before: &str, inside: &str, after: &str, depth: usize| {
+        format!("{}{inside}{}", before.repeat(depth), after.repeat(depth))
+    };
+    // Expressions, also those in arguments and indexes.
+    nested(&|depth| around("(", "start", ".next)", depth) + ";");
+    nested(&|depth| around("wrap(", "start", ").next", depth) + ";");
+    nested(&|depth| around("[", "start", "][0].next", depth) + ";");
+    nested(&|depth| around("start.wrap().next.next; -(", "start", ")", depth) + ";");
+    // Blocks of several kinds.
+    nested(&|depth| around("{ ", "start", " }.next", depth) + ";");
+    nested(&|depth| around("if true { ", "start", ".next } else { start }.next", depth) + ";");
+    nested(&|depth| around("match 1 { _ => ", "start", " }.next", depth) + ";");
+    nested(&|depth| around("for start in [start] {\n", "start.next;", "\n}", depth));
+    nested(&|depth| around("wrap(start) { x => x;\n", "start.next;", "\n};", depth));
+    // Types.
+    nested(&|depth| format!("let x:\n{}; x.item;", around("Box<", "Node", ">", depth)));
+    nested(&|depth| around("(", "start", " as Node&).next", depth) + ";");
+    // Functions inside of each other.
+    nested(&|depth| {
+        around(
+            "fn inner(start: Node&) -> Node& {\n",
+            "start.next",
+            "\n}\ninner(start).next",
+            depth,
+        ) + ";"
+    });
+}
+
+/// A long chain is not nested for the reader, and must not take the time of its square.
+#[test]
+fn long_chains_are_linked() {
+    let conditions = "if start.next == start { 1 } else ".repeat(2_000);
+    let sum = "start.next.age + ".repeat(5_000);
+    let code = format!(
+        "struct Node {{ next: Node&, age: i64 }}
+fn main() {{}}
+fn run(start: Node&) -> i64 {{ {conditions}{{ {sum}1 }} }}
+"
+    );
+    let run: Run = run(&Goose, &texts(&[("main.goose", &code)]), None);
+    assert_eq!(run.summary.unfinished, 0);
+    let document = &run.documents["main.goose"];
+    let is_open = |symbol: &String| symbol.starts_with("frigg open ");
+    assert!(!document.symbols.iter().any(is_open));
+    let references = document
+        .occurrences
+        .iter()
+        .filter(|one| !one.is_definition)
+        .count();
+    assert_eq!(references, 1 + 1 + 2_000 * 3 + 5_000 * 3);
+}

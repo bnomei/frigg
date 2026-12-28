@@ -32,6 +32,13 @@ The source of the Nim grammar under MPL-2.0 is
 <https://github.com/bnomei/frigg/tree/main/crates/grammars/nim>: `grammar.js` and `src/scanner.rs`
 are the editable source, `src/tables.bin` is generated.
 
+Standard library of Goose, in `crates/frigg-scip-goose/library`. Frigg reads it to find what Goose
+code refers to. The commit is in the `UPSTREAM` file there:
+
+- Goose, <https://github.com/aardappel/goose>, `stdlib`
+  - Copyright Wouter van Oortmerssen
+  - License: Apache-2.0
+
 License texts shipped with this crate:
 
 - `LICENSES/Apache-2.0.txt`

@@ -3,6 +3,7 @@ members = [
   "crates/cli",
   "crates/frigg-embed",
   "crates/frigg-scip",
+  "crates/frigg-scip-goose",
   "crates/frigg-scip-lua",
   "crates/grammar-convert",
   "crates/grammars/*",
@@ -13,6 +14,7 @@ members = [
 default-members = [
   "crates/cli",
   "crates/frigg-scip",
+  "crates/frigg-scip-goose",
   "crates/frigg-scip-lua",
   "crates/grammars/*",
   "crates/blade-syntax",
@@ -98,6 +100,9 @@ opt-level = 3
 
 # Their tests parse and resolve whole projects again and again.
 [profile.dev.package.frigg-scip]
+opt-level = 2
+
+[profile.dev.package.frigg-scip-goose]
 opt-level = 2
 
 [profile.dev.package.frigg-scip-lua]

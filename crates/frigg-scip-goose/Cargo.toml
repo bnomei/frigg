@@ -1,0 +1,20 @@
+[package]
+name = "frigg-scip-goose"
+authors.workspace = true
+categories.workspace = true
+description = "Finds what the names in Goose code refer to, for Frigg."
+version.workspace = true
+edition.workspace = true
+# The files in `library` are those of the Goose compiler.
+license = "MIT AND Apache-2.0"
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+frigg-grammar-goose.workspace = true
+frigg-scip.workspace = true
+frigg-syntax.workspace = true
+rustc-hash.workspace = true

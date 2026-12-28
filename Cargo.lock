@@ -857,6 +857,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "frigg-scip-goose"
+version = "0.11.0"
+dependencies = [
+ "frigg-grammar-goose",
+ "frigg-scip",
+ "frigg-syntax",
+ "rustc-hash",
+]
+
+[[package]]
 name = "frigg-scip-lua"
 version = "0.11.0"
 dependencies = [
