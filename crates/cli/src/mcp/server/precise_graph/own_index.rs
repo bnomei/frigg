@@ -13,6 +13,7 @@
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use frigg_scip::{Role, Summary};
 
@@ -31,6 +32,8 @@ const INDEX: &str = "index.scip";
 const STATE: &str = "index.state";
 /// The sources that the index was made from, and the parts that it consists of.
 const SOURCES: &str = "index.sources";
+/// The sources with which the resolver panicked, and what it said.
+const PANIC: &str = "index.panic";
 /// Larger files are left out. This is not the limit of the command line, because all processes have
 /// to agree on which files belong to the index.
 const MAX_SOURCE_BYTES: u64 = DEFAULT_MAX_FILE_BYTES as u64;
@@ -50,6 +53,8 @@ pub(in crate::mcp::server) struct OwnIndexCheck {
     /// index and the hidden ones that it is made from, and what `is_unwanted` depends on.
     is_current: Answered<(String, Vec<FileMetadataDigest>, ScipFileSet)>,
     is_being_written: bool,
+    /// The signature of the symbol corpus when a request last found the index outdated.
+    outdated_since: Option<String>,
 }
 
 type Answered<Q> = Option<(Q, bool)>;
@@ -303,14 +308,21 @@ impl<'a> OwnIndex<'a> {
             .collect()
     }
 
+    fn program(&self) -> String {
+        format!(
+            "{} {:x}",
+            env!("CARGO_PKG_VERSION"),
+            self.resolver.version()
+        )
+    }
+
     /// Tells with which program and from which sources the files of the index were made.
     fn stamp(&self, signature: &str) -> io::Result<String> {
         let directory = self.directory();
         let length = |name: &str| fs::metadata(directory.join(name)).map(|found| found.len());
         Ok(format!(
-            "{} {:x} {} {} {signature}",
-            env!("CARGO_PKG_VERSION"),
-            self.resolver.version(),
+            "{} {} {} {signature}",
+            self.program(),
             length(INDEX)?,
             length(STATE)?,
         ))
@@ -507,6 +519,9 @@ impl<'a> OwnIndex<'a> {
     }
 
     /// Brings the index up to date, and tells what that took.
+    ///
+    /// A defect in a resolver must not do more harm than a missing index, so a panic ends here. The
+    /// same sources would only repeat it, in every process that is asked about them.
     fn write(&self, threads: usize) -> FriggResult<String> {
         self.make_directory()?;
         let lock = self.open_lock()?;
@@ -519,15 +534,44 @@ impl<'a> OwnIndex<'a> {
         if self.is_current(&files) {
             return Ok("already up to date".to_owned());
         }
-        let mut written = Err(FriggError::Internal("there is no earlier index".to_owned()));
-        if let Some(earlier) = self.earlier() {
-            written = self.continue_from(threads, &files, Some(earlier));
+        let panicked = self.directory().join(PANIC);
+        let sources = || format!("{} {}\n", self.program(), self.sources(&files).1);
+        if is_regular_file(&panicked)
+            && let Ok(last) = fs::read_to_string(&panicked)
+            && let Some(message) = last.strip_prefix(&sources())
+        {
+            return Err(FriggError::Internal(message.to_owned()));
         }
+        let run = |earlier| {
+            catch_unwind(AssertUnwindSafe(|| {
+                self.continue_from(threads, &files, earlier)
+            }))
+        };
         // What the last run left can be damaged.
-        let written = written.or_else(|_| self.continue_from(threads, &files, None));
-        if written.is_err() {
-            for name in [INDEX, STATE, SOURCES] {
-                let _ = fs::remove_file(self.unfinished(name));
+        let continued = self.earlier().map(|earlier| run(Some(earlier)));
+        let written = match continued {
+            Some(Ok(Ok(detail))) => Ok(detail),
+            _ => run(None).unwrap_or_else(|panic| {
+                let text = panic.downcast_ref::<String>().map(String::as_str);
+                let text = text.or_else(|| panic.downcast_ref().copied());
+                let name = self.resolver.name();
+                let message = format!("the {name} resolver panicked: {}", text.unwrap_or("?"));
+                let written = self.create_unfinished(PANIC).and_then(|mut file| {
+                    file.write_all((sources() + &message).as_bytes())?;
+                    fs::rename(self.unfinished(PANIC), &panicked)
+                });
+                if let Err(error) = written {
+                    warn!(%error, "failed to note that a resolver panicked");
+                }
+                Err(FriggError::Internal(message))
+            }),
+        };
+        match written {
+            Ok(_) => _ = fs::remove_file(&panicked),
+            Err(_) => {
+                for name in [INDEX, STATE, SOURCES, PANIC] {
+                    let _ = fs::remove_file(self.unfinished(name));
+                }
             }
         }
         written
@@ -657,6 +701,7 @@ impl FriggMcpServer {
         let mut usable = Vec::new();
         let mut outdated = Vec::new();
         let mut being_written = Vec::new();
+        let mut is_edited = false;
         for own in OwnIndex::all(root) {
             let last = checks.entry(own.resolver.name()).or_default();
             if !is_regular_file(&own.path()) {
@@ -695,10 +740,20 @@ impl FriggMcpServer {
                     },
                     config_digest: others.config_digest,
                 }),
-                false => outdated.push(own),
+                false => {
+                    outdated.push(own);
+                    if let Some(signature) = corpus_signature {
+                        let last = last.outdated_since.replace(signature.to_owned());
+                        is_edited |= last.as_deref() != Some(signature);
+                    }
+                }
             }
         }
         drop(checks);
+        if is_edited {
+            // Without a watcher only requests notice an edit. What failed can succeed now.
+            self.scip_invalidate_repository_precise_generation_cache(repository_id);
+        }
         if corpus_signature.is_some() {
             being_written.extend(self.refresh_own_indexes(repository_id, &outdated, &[]));
         }
@@ -981,6 +1036,48 @@ mod tests {
         let kept = repository.own().discard_if_damaged();
         kept.expect("the index should be looked at");
         assert!(repository.is_current());
+    }
+
+    #[test]
+    fn a_resolver_that_panics_does_so_once_for_the_same_sources() {
+        let repository = Repository::new("panic");
+        repository.run();
+        let index = repository.index();
+        for (number, threads) in [1, 4].into_iter().enumerate() {
+            let line = format!("other{number}()\n");
+            repository.write("one.toy", &format!("type One\n  two : One\n{line}panic\n"));
+            let failure = || {
+                repository
+                    .own()
+                    .write(threads)
+                    .map_err(|error| error.to_string())
+            };
+            let first = failure().expect_err("the resolver should panic");
+            assert!(first.contains("the toy resolver panicked: "), "{first}");
+            assert!(first.contains("a file says so"), "{first}");
+            assert!(!repository.is_current());
+            assert!(repository.index() == index, "the last index stays");
+            let directory = fs::read_dir(repository.0.join(".frigg")).expect("a directory");
+            let names = directory.flatten().map(|entry| entry.file_name());
+            let mut names = names.collect::<Vec<_>>();
+            names.sort();
+            assert_eq!(names, ["toy", "toy-lock.unfinished"]);
+
+            // Nobody would find this if it panicked again.
+            let note = repository.file(PANIC);
+            let mut text = fs::read_to_string(&note).expect("there should be a note");
+            text.push_str(" (from the note)");
+            fs::write(&note, text).expect("the note is writable");
+            assert_eq!(failure(), Err(format!("{first} (from the note)")));
+
+            repository.write("one.toy", &format!("type One\n  two : One\n{line}"));
+            repository.run();
+            assert!(!note.exists());
+            assert!(repository.index() == repository.fresh_index());
+            repository.write("one.toy", "type One\n  two : One\n");
+            repository.run();
+            assert!(repository.index() == index);
+        }
     }
 
     #[test]

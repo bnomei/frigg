@@ -117,6 +117,8 @@ enum Statement {
     /// What comes after `do`.
     Code(Vec<Range<usize>>),
     Wastes(&'static str, u32),
+    /// Stands for a defect of a resolver.
+    Panics,
     Package(Range<usize>),
 }
 
@@ -135,6 +137,7 @@ fn statements(text: &str) -> impl Iterator<Item = Statement> {
             "use" => return all.next().map(Statement::Uses),
             "package" => return all.next().map(Statement::Package),
             "do" => return Some(Statement::Code(all.collect())),
+            "panic" => return Some(Statement::Panics),
             "waste" => {
                 let what = ["declare", "project", "answer", "resolve"];
                 let word = all.next().and_then(|what| word(&what))?;
@@ -251,7 +254,7 @@ impl Language for Toy {
                         _ => facts.items.push(item),
                     }
                 }
-                Statement::Code(_) => {}
+                Statement::Code(_) | Statement::Panics => {}
                 Statement::Wastes("declare", steps) => _ = budget.spend(steps as usize),
                 Statement::Wastes("project", steps) => facts.waste = steps,
                 Statement::Wastes("answer", steps) => facts.answer_waste = steps,
@@ -436,6 +439,7 @@ impl Language for Toy {
                 Statement::Wastes("resolve", steps) => {
                     _ = view.budget().spend(*steps as usize);
                 }
+                Statement::Panics => unreachable!("a file says so"),
                 _ => {}
             }
         }

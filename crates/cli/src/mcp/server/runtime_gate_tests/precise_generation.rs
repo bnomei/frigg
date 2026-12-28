@@ -2834,24 +2834,68 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
 
         // A run that failed is repeated after the next edit, and not for every request.
         let in_the_way = workspace_root.join(".frigg/toy-index.scip.unfinished");
+        let report_edit = || {
+            let paths = ["toys/app.toy".to_owned()];
+            report(
+                repository_id,
+                RepositoryCacheInvalidation::FilesChanged(&paths),
+            );
+        };
+        let has_failed = |run: &&(String, _)| run.1 == RuntimeTaskStatus::Failed;
+        let mut failures = 0;
+        let mut expect_one_failure = || {
+            assert_eq!(load().parts.len(), 2);
+            let failed = runs();
+            failures += 1;
+            assert_eq!(failed.iter().filter(has_failed).count(), failures);
+            assert_eq!(load().parts.len(), 2);
+            assert!(load().ingest_stats.being_written.is_empty());
+            assert_eq!(runs(), failed);
+        };
+        let expect_success = || {
+            let before = runs();
+            report_edit();
+            assert_ne!(runs(), before);
+            assert_eq!(load().parts.len(), 3);
+        };
+        let expect_success_without_a_watcher = || {
+            assert_eq!(load().parts.len(), 2);
+            runs();
+            assert_eq!(load().parts.len(), 3);
+        };
         fs::create_dir(&in_the_way).expect("failed to create a directory");
         std::thread::sleep(Duration::from_millis(20));
         write("toys/app.toy", &format!("\n{app}"));
-        assert_eq!(load().parts.len(), 2);
-        let failed = runs();
-        let has_failed = |run: &&(String, _)| run.1 == RuntimeTaskStatus::Failed;
-        assert_eq!(failed.iter().filter(has_failed).count(), 1);
-        assert_eq!(load().parts.len(), 2);
-        assert!(load().ingest_stats.being_written.is_empty());
-        assert_eq!(runs(), failed);
+        expect_one_failure();
         fs::remove_dir(&in_the_way).expect("failed to remove a directory");
-        let paths = ["toys/app.toy".to_owned()];
-        report(
-            repository_id,
-            RepositoryCacheInvalidation::FilesChanged(&paths),
-        );
-        assert_ne!(runs(), failed);
-        assert_eq!(load().parts.len(), 3);
+        expect_success();
+
+        // A resolver that panics does no more harm, whoever starts it: a request, the watcher or the
+        // command line.
+        let broken = |line: &str| write("toys/app.toy", &format!("{app}{line}\npanic\n"));
+        std::thread::sleep(Duration::from_millis(20));
+        broken("");
+        expect_one_failure();
+        write("toys/app.toy", &format!("{app}more()\n"));
+        expect_success_without_a_watcher();
+        broken("more()");
+        report_edit();
+        expect_one_failure();
+        for threads in [1, 2] {
+            broken(&format!("more{threads}()"));
+            let changed = ["toys/app.toy".to_owned()];
+            let begun =
+                server.begin_precise_generation(repository_id, &changed, &[], None, threads);
+            let begun = begun.expect("the generation should begin");
+            let run = server.finish_precise_generation(begun).generators;
+            let [toy] = run.as_slice() else {
+                panic!("only one language should have work");
+            };
+            let class = crate::mcp::types::WorkspacePreciseFailureClass::ToolPanic;
+            assert_eq!(toy.summary.failure_class, Some(class));
+        }
+        write("toys/app.toy", app);
+        expect_success();
 
         // An index that is there does not count when its generator is switched off.
         write(
