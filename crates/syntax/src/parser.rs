@@ -167,6 +167,8 @@ impl Parser {
         if source.len() > MAX_SOURCE_LENGTH {
             return None;
         }
+        // After a panic, the nodes of another file are still here.
+        self.clear();
         let tables = self.language.tables;
         let mut parse = Parse {
             language: tables,

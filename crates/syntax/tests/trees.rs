@@ -3,10 +3,13 @@
 
 mod json;
 
-use std::sync::Arc;
+use std::panic::AssertUnwindSafe;
+use std::sync::{Arc, LazyLock};
 
 use frigg_syntax::{Node, Parser, Point, Query, Tree};
-use frigg_syntax_tables::LanguageFn;
+use frigg_syntax_tables::{
+    ExternalScanner, ExternalScannerTables, LanguageFn, LanguageTables, Lexer,
+};
 
 const SOURCE: &str = "[\n  {\"é\": 1}, // one\n  null]";
 
@@ -155,6 +158,46 @@ fn a_parser_forgets_the_last_file() {
     assert!(first.root_node().has_error() && !second.root_node().has_error());
     assert_eq!(second.root_node().descendants().len(), 5);
     assert_eq!(first.root_node().end_byte(), long.len());
+}
+
+/// Frigg uses a parser again after a panic.
+#[test]
+fn a_parser_forgets_a_file_that_it_did_not_finish() {
+    /// Rust's scanner, but it panics at an `X`.
+    struct Panics(Box<dyn ExternalScanner>);
+
+    impl ExternalScanner for Panics {
+        fn scan(&mut self, lexer: &mut Lexer<'_>, valid_symbols: &[bool]) -> bool {
+            assert_ne!(lexer.lookahead(), i32::from(b'X'));
+            self.0.scan(lexer, valid_symbols)
+        }
+        fn serialize(&mut self, buffer: &mut [u8]) -> usize {
+            self.0.serialize(buffer)
+        }
+        fn deserialize(&mut self, buffer: &[u8]) {
+            self.0.deserialize(buffer);
+        }
+    }
+
+    fn scanner() -> &'static ExternalScannerTables {
+        let rust = frigg_grammar_rust::LANGUAGE.tables();
+        rust.external_scanner.as_ref().unwrap()
+    }
+
+    static TABLES: LazyLock<LanguageTables> = LazyLock::new(|| LanguageTables {
+        external_scanner: Some(ExternalScannerTables {
+            create: || Box::new(Panics((scanner().create)())),
+            ..scanner().clone()
+        }),
+        ..frigg_grammar_rust::LANGUAGE.tables().clone()
+    });
+
+    let mut parser = Parser::new(LanguageFn::from_fn(|| &TABLES).into());
+    let parse = AssertUnwindSafe(|| parser.parse("fn f() { g(1);X }"));
+    assert!(std::panic::catch_unwind(parse).is_err());
+    let tree = parser.parse("fn f() {}").unwrap();
+    assert_eq!(tree.root_node().byte_range(), 0..9);
+    assert!(!tree.root_node().has_error());
 }
 
 /// Frigg parses and searches on threads with the usual 2 MiB of stack, also in debug builds. Its
