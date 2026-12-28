@@ -4,7 +4,7 @@ Frigg's release assets are the source of truth for binary installers:
 
 - `cargo binstall frigg` uses `[package.metadata.binstall]` in `crates/cli/Cargo.toml`.
 - `npx @bnomei/frigg` is published from `npm/frigg`; the wrapper downloads the matching GitHub Release asset and verifies its `.sha256`.
-- `docker run ghcr.io/bnomei/frigg:<version>` is built from `Dockerfile`, which downloads the GNU/glibc Linux release asset for the target image architecture so the default local semantic provider remains available.
+- `docker run ghcr.io/bnomei/frigg:<version>` is built from `Dockerfile`, which downloads the GNU/glibc Linux release asset for the target image architecture.
 - Scoop bucket metadata lives in the sibling `scoop-frigg` repository. Its manifest consumes the Windows `.zip` release asset and published `.sha256` checksum.
 
 The npm publish job is skipped unless the release environment provides `NPM_TOKEN`.
@@ -29,9 +29,8 @@ VERSION=0.11.0 TARGET=aarch64-unknown-linux-gnu scripts/package-release.sh
 VERSION=0.11.0 TARGET=aarch64-unknown-linux-gnu scripts/smoke-release.sh
 ```
 
-Static musl assets omit the default local ONNX provider because ONNX Runtime does not
-publish musl binaries. The npm wrapper detects Node's runtime libc and selects these assets on musl
-instead of hard-coding GNU Linux:
+The npm wrapper detects Node's runtime libc and selects the static musl assets on musl instead of
+hard-coding GNU Linux:
 
 ```bash
 VERSION=0.11.0 TARGET=x86_64-unknown-linux-musl scripts/build-release.sh
@@ -45,8 +44,7 @@ VERSION=0.11.0 TARGET=aarch64-unknown-linux-musl scripts/smoke-release.sh
 
 Use `cross` for these targets unless the matching musl C toolchain is installed on the host.
 
-The Intel macOS release asset also omits the default local ONNX provider because
-`ort-sys` does not provide prebuilt ONNX Runtime binaries for `x86_64-apple-darwin`:
+The Intel macOS release asset is built on an Intel or Apple silicon Mac:
 
 ```bash
 VERSION=0.11.0 TARGET=x86_64-apple-darwin scripts/build-release.sh

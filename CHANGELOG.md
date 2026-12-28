@@ -99,6 +99,7 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   `ORT_DYLIB_PATH`, and `ORT_DYLIB_PATH` has no effect. Vectors differ from 0.11.0 in the last digits.
   A full index of `sharkdp/bat` takes 9 s instead of 15 s on 8 Linux cores and 5 s instead of 12 s on
   an Apple M6, and needs about 240 MB instead of 690 to 750 MB.
+- The musl and Intel macOS releases now include the local embedding provider.
 - A new cache of the local model is filled at a fixed revision, and each file is checked against its
   SHA-256. Existing caches keep their files. When one is damaged, the error names it, and
   `frigg index` downloads that file again. The download uses the certificates of the system, as all
