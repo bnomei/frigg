@@ -15,16 +15,18 @@
 //! ], 50);
 //! ```
 //!
-//! Then give a project to [`moves`], [`broken_code`] and [`broken_states`].
+//! Then give a project to [`moves`], [`broken_code`] and [`broken_states`], and nested code to
+//! [`nesting`].
 //!
 //! Give [`edits`] parts for everything that one file can learn from another. It is the test that
 //! finds what the design of this crate cannot rule out, such as an order that changes from run to
 //! run.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use crate::budget::MAX_DEPTH;
 use crate::stored::hash_bytes;
-use crate::{Document, File, Language, Summary, update};
+use crate::{Document, File, Language, Place, SYMBOL_PREFIX, Summary, update};
 
 /// The texts of a project by their paths.
 pub type Texts = BTreeMap<String, String>;
@@ -197,6 +199,141 @@ pub fn broken_code<L: Language>(language: &L, texts: &Texts, count: u64) {
             &fresh,
             &format!("{path} was broken with seed {seed}"),
         );
+    }
+}
+
+/// What a run says about the names in a project.
+#[derive(Default)]
+struct Names {
+    /// How many places of a name are mentioned.
+    mentioned: BTreeMap<String, usize>,
+    /// Names with the code that declares what they are linked to.
+    links: BTreeSet<(String, String)>,
+}
+
+/// The code from a place to the end of its line.
+fn code_at<'t>(lines: &BTreeMap<&str, Vec<&'t str>>, path: &str, place: Place) -> &'t str {
+    let line: &'t str = lines[path][place.start_line as usize];
+    &line[place.start_column as usize..]
+}
+
+/// Numbers of local symbols mean something else in every file.
+fn unique<'r>(path: &'r str, symbol: &'r str) -> (&'r str, &'r str) {
+    match symbol.starts_with("local ") {
+        true => (path, symbol),
+        false => ("", symbol),
+    }
+}
+
+impl Names {
+    fn of(run: &Run, texts: &Texts) -> Self {
+        let lines = texts.iter();
+        let lines = lines
+            .map(|(path, text)| (path.as_str(), text.split('\n').collect()))
+            .collect::<BTreeMap<_, Vec<_>>>();
+        let is_empty = |place: Place| {
+            (place.start_line, place.start_column) == (place.end_line, place.end_column)
+        };
+        let mut declared = BTreeMap::new();
+        for (path, document) in &run.documents {
+            for occurrence in document.occurrences.iter().filter(|one| one.is_definition) {
+                let symbol = &document.symbols[occurrence.symbol as usize];
+                let code = match is_empty(occurrence.place) {
+                    true => path.clone(),
+                    false => code_at(&lines, path, occurrence.place)
+                        .chars()
+                        .take(40)
+                        .collect(),
+                };
+                declared.entry(unique(path, symbol)).or_insert(code);
+            }
+        }
+        let open = format!("{SYMBOL_PREFIX}open ");
+        let mut names = Self::default();
+        for (path, document) in &run.documents {
+            let mut last = None;
+            for occurrence in &document.occurrences {
+                let place = occurrence.place;
+                if is_empty(place) {
+                    continue;
+                }
+                let mut name = code_at(&lines, path, place);
+                if place.start_line == place.end_line {
+                    name = &name[..(place.end_column - place.start_column) as usize];
+                }
+                if last.replace(place) != Some(place) {
+                    *names.mentioned.entry(name.to_owned()).or_default() += 1;
+                }
+                let symbol = document.symbols[occurrence.symbol as usize].as_str();
+                if !occurrence.is_definition && !symbol.starts_with(&open) {
+                    let target = declared.get(&unique(path, symbol));
+                    let target = target.map_or(symbol, String::as_str);
+                    names.links.insert((name.to_owned(), target.to_owned()));
+                }
+            }
+        }
+        names
+    }
+}
+
+/// How often a name is written in the files of a project.
+fn count(texts: &Texts, name: &str) -> usize {
+    let is_part =
+        |sign: Option<char>| sign.is_some_and(|sign| sign.is_alphanumeric() || sign == '_');
+    let all = texts.values().map(|text| {
+        let places = text.match_indices(name).filter(|(at, _)| {
+            !is_part(text[..*at].chars().next_back())
+                && !is_part(text[at + name.len()..].chars().next())
+        });
+        places.count()
+    });
+    all.sum()
+}
+
+/// Code that is nested too deep is not known, and must not look like something else.
+///
+/// `nested` gives a project in which something is nested as often as the number says, such as
+/// `f(f(f(x)))` for 3. The number must not change what a name means. Then every name that is linked
+/// has to be linked to the same at every depth or be open, and none can be missing.
+///
+/// Let a name at every level depend on what is inside, as in `((x.y).y).y`. The wrong link is next
+/// to the place where a language stops, and further outside nothing shows it.
+///
+/// Things count as the same if the code looks the same where they are declared, up to the end of
+/// the line. So give another line to what a wrong link could lead to.
+///
+/// Call this for everything that a language follows with [`Budget::deeper`](crate::Budget::deeper):
+/// expressions, types, blocks, and declarations inside of others.
+pub fn nesting<L: Language>(language: &L, nested: impl Fn(usize) -> Texts) {
+    let empty = run(language, &Texts::new(), None);
+    let names_at = |depth: usize| {
+        let texts = nested(depth);
+        let run = run(language, &texts, Some(&empty));
+        let names = Names::of(&run, &texts);
+        (texts, run.summary, names)
+    };
+    let (texts, _, few) = names_at(3);
+    assert!(!few.links.is_empty(), "no name is linked");
+    // Others are also written where they are no names, for example in comments.
+    let complete = few.mentioned.iter();
+    let complete = complete.filter(|(name, mentioned)| count(&texts, name) == **mentioned);
+    let complete = complete.map(|(name, _)| name).collect::<Vec<_>>();
+    // A language can go several levels deeper for each that is written, and some around all.
+    let limit = MAX_DEPTH as usize;
+    let depths = (1..=8).flat_map(|levels| (limit - 12) / levels..=limit / levels + 1);
+    for depth in depths.chain([1_000, 10_000]) {
+        let (texts, summary, deep) = names_at(depth);
+        let wrong = deep.links.difference(&few.links).next();
+        assert_eq!(wrong, None, "a wrong link at a depth of {depth}");
+        // The summary tells about files that are not complete.
+        if summary.unfinished > 0 {
+            continue;
+        }
+        for name in &complete {
+            let mentioned = deep.mentioned.get(*name).copied().unwrap_or(0);
+            let written = count(&texts, name);
+            assert_eq!(mentioned, written, "places of {name} at a depth of {depth}");
+        }
     }
 }
 

@@ -86,9 +86,9 @@ struct Project {
     declared: FxHashMap<Key, Declared>,
 }
 
-/// A part of a line: a name, a sign, or `()`.
+/// A part of a line: a name or a sign.
 fn tokens(line: &str, start: usize) -> impl Iterator<Item = Range<usize>> {
-    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || !byte.is_ascii();
     let bytes = line.as_bytes();
     let mut at = 0;
     std::iter::from_fn(move || {
@@ -115,7 +115,7 @@ struct Line {
 enum Statement {
     Declares(Line),
     Uses(Range<usize>),
-    /// Names behind each other.
+    /// What comes after `do`.
     Code(Vec<Range<usize>>),
     Wastes(&'static str, u32),
     Package(Range<usize>),
@@ -135,13 +135,7 @@ fn statements(text: &str) -> impl Iterator<Item = Statement> {
         match word(&first)? {
             "use" => return all.next().map(Statement::Uses),
             "package" => return all.next().map(Statement::Package),
-            "do" => {
-                let names = all.filter(|range| {
-                    let word = word(range).unwrap_or_default();
-                    word.starts_with(|first: char| first.is_ascii_alphabetic())
-                });
-                return Some(Statement::Code(names.collect()));
-            }
+            "do" => return Some(Statement::Code(all.collect())),
             "waste" => {
                 let what = ["declare", "project", "answer", "resolve"];
                 let word = all.next().and_then(|what| word(&what))?;
@@ -427,55 +421,127 @@ impl Language for Toy {
             }
         }
         let modules = visible(path, uses.map(|at| &text[at.clone()]), find_module);
-        let scope = |name: &str| {
-            let name = Name::of(name);
-            look_up(&modules, |module| {
-                view.ask(Question::Scope { module, name })
-            })
+        let mut code = Code {
+            text,
+            view,
+            out,
+            modules,
+            tokens: [].iter(),
         };
         for statement in &lines {
-            let names = match statement {
-                Statement::Declares(line) => line.ty.as_slice(),
-                Statement::Code(names) => names,
+            match statement {
+                Statement::Declares(line) => code.read(line.ty.as_slice()),
+                Statement::Code(tokens) => code.read(tokens),
                 Statement::Wastes("resolve", steps) => {
                     _ = view.budget().spend(*steps as usize);
-                    continue;
                 }
-                _ => continue,
-            };
-            let mut before = None;
-            for (number, at) in names.iter().enumerate() {
-                let name = &text[at.clone()];
-                let found = match (number, before) {
-                    (0, _) => scope(name),
-                    (_, Some(of)) => view.ask(Question::Member {
-                        of,
-                        name: Name::of(name),
-                    }),
-                    _ => Some(Answer::Unclear),
-                };
-                before = None;
-                let key = match found {
-                    Some(Answer::Key(key)) => key,
-                    Some(_) => {
-                        out.open(at.clone());
-                        continue;
-                    }
-                    None => {
-                        out.outside(at.clone());
-                        continue;
-                    }
-                };
-                if let Some(Answer::Declared(declared)) = view.ask(Question::Declared(key)) {
-                    before = declared.ty;
-                    if declared.is_outside {
-                        out.outside(at.clone());
-                        continue;
-                    }
-                }
-                out.refer(at.clone(), key);
+                _ => {}
             }
         }
+    }
+}
+
+/// Goes through code and says what its names refer to.
+struct Code<'a, 'v, 'w> {
+    text: &'a str,
+    view: &'a View<'v, Toy>,
+    out: &'a mut Writer<'w, Toy>,
+    modules: Vec<Option<Key>>,
+    /// What comes next.
+    tokens: std::slice::Iter<'a, Range<usize>>,
+}
+
+fn is_name(word: &str) -> bool {
+    word.starts_with(char::is_alphabetic)
+}
+
+impl<'a, 'v> Code<'a, 'v, '_> {
+    fn read(&mut self, tokens: &'a [Range<usize>]) {
+        self.tokens = tokens.iter();
+        // There can be more `)` than `(`.
+        while !self.tokens.as_slice().is_empty() {
+            self.chain();
+        }
+    }
+
+    /// Names behind each other, up to the end or a `)`. Returns the type of the last one.
+    fn chain(&mut self) -> Option<Key> {
+        let (text, view) = (self.text, self.view);
+        let mut before = None;
+        let mut is_first = true;
+        while let Some(at) = self.tokens.next() {
+            match &text[at.clone()] {
+                "(" => {
+                    let inner = view.budget().deeper(|| self.chain());
+                    if inner.is_none() {
+                        self.open_part();
+                    }
+                    // `f(x)` is about `f`, and `(x)` is about `x`.
+                    if is_first {
+                        (before, is_first) = (inner.flatten(), false);
+                    }
+                }
+                ")" => break,
+                word if is_name(word) => {
+                    let name = Name::of(word);
+                    let found = match before {
+                        _ if is_first => self.scope(name),
+                        Some(of) => view.ask(Question::Member { of, name }),
+                        // Whatever is before the name is not known.
+                        None => Some(Answer::Unclear),
+                    };
+                    (before, is_first) = (self.link(at, found), false);
+                }
+                _ => {}
+            }
+        }
+        before
+    }
+
+    /// Goes to the `)` that belongs to the last `(` when the code between them is too deep. This
+    /// does not call itself, and nothing is known about the names.
+    fn open_part(&mut self) {
+        let mut depth = 1;
+        while depth > 0
+            && let Some(at) = self.tokens.next()
+        {
+            match &self.text[at.clone()] {
+                "(" => depth += 1,
+                ")" => depth -= 1,
+                word if is_name(word) => self.out.open(at.clone()),
+                _ => {}
+            }
+        }
+    }
+
+    fn scope(&self, name: Name) -> Option<Answer<'v>> {
+        look_up(&self.modules, |module| {
+            self.view.ask(Question::Scope { module, name })
+        })
+    }
+
+    /// Says what a name refers to, and returns the type of that.
+    fn link(&mut self, at: &Range<usize>, found: Option<Answer<'v>>) -> Option<Key> {
+        let key = match found {
+            Some(Answer::Key(key)) => key,
+            Some(_) => {
+                self.out.open(at.clone());
+                return None;
+            }
+            None => {
+                self.out.outside(at.clone());
+                return None;
+            }
+        };
+        let (ty, is_outside) = match self.view.ask(Question::Declared(key)) {
+            Some(Answer::Declared(declared)) => (declared.ty, declared.is_outside),
+            _ => (None, false),
+        };
+        match is_outside {
+            true => self.out.outside(at.clone()),
+            false => self.out.refer(at.clone(), key),
+        }
+        ty
     }
 }
 
@@ -669,6 +735,19 @@ fn a_spent_budget_leaves_names_open() {
         None,
     );
     assert_eq!(links(&run, "app.toy"), "toy One start start size? start?");
+}
+
+#[test]
+fn code_that_is_nested_too_deep_stays_open() {
+    check::nesting(&Toy, |depth| {
+        let (open, close) = ("(".repeat(depth), ").size".repeat(depth));
+        let calls = "start(".repeat(depth);
+        let app = format!(
+            "type Circle\n  size : Circle\nstart() : Circle\nsize() : Circle\n  \
+             do {open}start(){close}\n  do {calls}start(){close}\n"
+        );
+        texts(&[("app.toy", &app)])
+    });
 }
 
 #[test]

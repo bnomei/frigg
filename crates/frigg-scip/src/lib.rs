@@ -38,12 +38,17 @@
 //! that point to other facts by number could point to themselves.
 //!
 //! *Whatever the code decides the size of is counted* by a [`Budget`]: every loop over names,
-//! members or candidates, and every function that calls itself. When a budget is spent, stop and
-//! return anything. What was found out until then is not used for links:
+//! members or candidates, and every function that calls itself. When a budget is spent, stop looking
+//! things up and return anything:
 //!
 //! - The budget of `declare`: the facts of the file are not known ([`Source::facts`] is `None`).
 //! - The budget of `project`: no name of any file is linked.
-//! - The budget of `resolve`, which its answers count against too: no further name of the file.
+//! - The budget of `resolve`, which its answers count against too: every further name is open. Go
+//!   through the rest of the file without asking, so that none is missing.
+//!
+//! Code that is nested too deep for [`Budget::deeper`] is not known either, but only the language
+//! can tell which names depend on it. Leave them open, and go through what is inside without
+//! recursion to mark the names there.
 //!
 //! Lengths of names and symbols, and the sizes of facts and documents, have limits of their own.
 //!

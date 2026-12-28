@@ -3,7 +3,7 @@
 use std::cell::Cell;
 
 /// How deep [`Budget::deeper`] goes. The threads of a run have a stack that is large enough for it.
-const MAX_DEPTH: u32 = 400;
+pub(crate) const MAX_DEPTH: u32 = 400;
 
 /// How much can still be done for a file, or for the project.
 ///
@@ -51,7 +51,10 @@ impl Budget {
     /// Does something one level deeper. Every function that calls itself has to go through this,
     /// because the code decides how often it does.
     ///
-    /// Returns `None` without doing anything when it is too deep or the budget is spent.
+    /// Returns `None` without doing anything when it is too deep or the budget is spent. That means
+    /// "not known" and never "nothing there": leave every name open that depends on it. Being too
+    /// deep does not spend the budget, so [`Writer`](crate::Writer) still links what the language
+    /// says. [`check::nesting`](crate::check::nesting) finds names that are wrong because of it.
     pub fn deeper<T>(&self, inner: impl FnOnce() -> T) -> Option<T> {
         let depth = self.depth.get();
         if depth == MAX_DEPTH || !self.spend(1) {
