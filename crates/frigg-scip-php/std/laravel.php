@@ -663,6 +663,24 @@ trait Makes
 
 }
 
+namespace Illuminate\Database {
+
+class Connection
+{
+    /** @return \Illuminate\Database\Query\Builder */ public function table($table, $as = null) {}
+    /** @return \Illuminate\Database\Query\Builder */ public function query() {}
+    /** @return array<int, \stdClass> */ public function select($query) {}
+    /** @return \stdClass|null */ public function selectOne($query) {}
+    /**
+     * @template T
+     * @param callable(static): T $callback
+     * @return T
+     */
+    public function transaction($callback, $attempts = 1) {}
+}
+
+}
+
 namespace Illuminate\Database\Query {
 
 class Builder implements \Illuminate\Contracts\Database\Query\Builder
@@ -673,6 +691,14 @@ class Builder implements \Illuminate\Contracts\Database\Query\Builder
     /** @return \stdClass */ public function sole() {}
     /** @return \Illuminate\Support\Collection<int, \stdClass> */ public function get() {}
     /** @return \Illuminate\Support\LazyCollection<int, \stdClass> */ public function cursor() {}
+    /** @return \Illuminate\Support\LazyCollection<int, \stdClass> */ public function lazy() {}
+    /** @return \Illuminate\Support\LazyCollection<int, \stdClass> */ public function lazyById() {}
+    /** @return \Illuminate\Support\LazyCollection<int, \stdClass> */ public function lazyByIdDesc() {}
+    /** @param callable(\Illuminate\Support\Collection<int, \stdClass>, int): mixed $callback */ public function chunk($count, $callback): bool {}
+    /** @param callable(\Illuminate\Support\Collection<int, \stdClass>, int): mixed $callback */ public function chunkById($count, $callback): bool {}
+    /** @param callable(\Illuminate\Support\Collection<int, \stdClass>, int): mixed $callback */ public function chunkByIdDesc($count, $callback): bool {}
+    /** @param callable(\stdClass, int): mixed $callback */ public function each($callback): bool {}
+    /** @param callable(\stdClass, int): mixed $callback */ public function eachById($callback): bool {}
     /** @return static */ public function newQuery() {}
     public function truncate(): void {}
 }
@@ -1893,6 +1919,9 @@ class DB extends Facade
 {
     /** @return \Illuminate\Database\Query\Builder */ public static function table($table, $as = null) {}
     /** @return \Illuminate\Database\Query\Builder */ public static function query() {}
+    /** @return \Illuminate\Database\Connection */ public static function connection($name = null) {}
+    /** @return array<int, \stdClass> */ public static function select($query) {}
+    /** @return \stdClass|null */ public static function selectOne($query) {}
     /**
      * @template T
      * @param callable(): T $callback

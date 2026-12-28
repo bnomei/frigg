@@ -93,6 +93,7 @@ fn queries_relations_and_collections_know_their_model() {
         (
             "app/use.php",
             r"use App\Models\{Comment, Post, Tag, User}; //= App/Models/Comment# App/Models/Post# App/Models/Tag# App/Models/User#
+use Illuminate\Support\Facades\DB;                        //=
 function f(User $user, Post $post) {                       //= App/Models/User# App/Models/Post#
     Post::where('id', 1)->first()->publish();              //= App/Models/Post# App/Models/Post#publish().
     Post::query()->with('x')->published(new Tag)->latest()->firstOrFail()->publish(); //= App/Models/Post# App/Models/Post#scopePublished(). App/Models/Tag# App/Models/Post#publish().
@@ -111,6 +112,8 @@ function f(User $user, Post $post) {                       //= App/Models/User# 
     Post::query()->missing()->first();                     //= App/Models/Post#
     tap($post)->publish()->author; optional($post->author)->posts(); //= App/Models/Post#publish(). App/Models/Post#author(). App/Models/Post#author(). App/Models/User#posts().
     collect([1])->map(fn ($id): Post|User|null => $id)->map(fn (User $one) => $one->posts()); //= App/Models/Post# App/Models/User# App/Models/User# App/Models/User#posts().
+    DB::table('posts')->first()->casts; $post->comments()->toBase()->get()->each(fn ($row) => $row->casts); //= App/Models/Post#comments().
+    foreach (DB::connection('x')->select('y') as $row) { $row->casts; } $missing->casts; //= casts?
 }
 ",
         ),

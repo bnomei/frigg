@@ -156,7 +156,7 @@ fn names_are_open_when_the_repository_does_not_settle_them() {
     expect(&[
         (
             "classes.php",
-            "class A extends \\Vendor\\Base { function own() {} }\nclass B { function __call($name, $values) {} private function hidden() {} function other() {} }",
+            "class A extends \\Vendor\\Base { public $own; function own() {} }\nclass B { function __call($name, $values) {} private function hidden() {} function other() {} }",
         ),
         (
             "use.php",
@@ -165,6 +165,7 @@ fn names_are_open_when_the_repository_does_not_settle_them() {
     $b->other(); $b->own(); $b->hidden(); $b->nobody(); //= B#other(). own? hidden?
     $c->own(); $d->own(); $d->nobody(); //= own?
     \Vendor\C::own(); \Vendor\C::$own; //=
+    $e = new \stdClass; $e->own; $d->own; $e->own(); //= own? own?
     $a->$d(); $d(); new $d;          //=
 }
 ",
@@ -615,7 +616,6 @@ abstract class Four { use Asks; function g() { $this->run(); } } //= Asks# Asks#
     )]);
 }
 
-/// PHP does not say which of several declarations counts, so none of them is certain.
 /// What PHP 8.4 to 8.6 added, and names that are words of the language.
 #[test]
 fn new_syntax_is_known() {
@@ -660,6 +660,7 @@ __halt_compiler(); new A;
     ]);
 }
 
+/// PHP does not say which of several declarations counts, so none of them is certain.
 #[test]
 fn names_are_open_when_several_declarations_fit() {
     expect(&[

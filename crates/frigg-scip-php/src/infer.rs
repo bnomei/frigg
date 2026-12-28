@@ -184,6 +184,10 @@ impl<'v, 'c> Infer<'v, 'c> {
                 let Wanted {
                     space, name, from, ..
                 } = wanted;
+                // What is in such an object comes from the outside, for example a row of a table.
+                if space == Space::Property && *class == class_name("stdClass") {
+                    return targets.add(Others::Outside);
+                }
                 match self.view.member(&instance, space, name, from) {
                     Lookup::Found(mut found) => {
                         let mut known = targets.found.iter();
