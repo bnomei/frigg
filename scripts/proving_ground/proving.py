@@ -20,6 +20,7 @@ import bench
 import golden
 import plan
 import scip
+import stress
 
 HERE = pathlib.Path(__file__).resolve().parent
 SHOWCASES = HERE.parent.parent / "showcases"
@@ -330,6 +331,43 @@ def check(args) -> int:
     return compare_directories(old, new, args.drift)
 
 
+def ask_at_once(args) -> int:
+    """Let many sessions ask one server while files change, with and without SCIP files."""
+    binary = args.binary.expanduser().resolve(strict=True)
+    with_scip = [c for c in manifest() if c["slug"] in scip.INDEXERS and c["tier"] != "large"]
+    failed = False
+    for corpus in select(args) if args.corpus else with_scip:
+        slug = corpus["slug"]
+        prepare_corpus(corpus)
+        root = checkout(corpus)
+        queries = plan.cached(root, corpus, showcase(corpus), HOME / "plans")
+        artifacts = sorted((HOME / "scip" / directory(slug)).glob("*.scip"))
+        if slug in scip.INDEXERS and not artifacts:
+            raise SystemExit(f"{slug} has no SCIP files here; run `proving.py scip` once")
+        for files in ([], artifacts) if artifacts else ([],):
+            started = time.monotonic()
+            found = stress.run(
+                binary, root, queries, HOME, files, args.rounds, args.repeats, args.limit
+            )
+            failed |= bool(found["problems"])
+            lines = [
+                f"{'FAIL' if found['problems'] else 'pass'}  {slug}  "
+                f"{'with' if files else 'without'} SCIP files  {len(found['seconds'])} answers, "
+                f"slowest {max(found['seconds'], default=0):.1f} s  "
+                f"({time.monotonic() - started:.0f} s)"
+            ]
+            for number, problem, differences in found["problems"]:
+                suffix = " differs from the answer to a single session" if differences else ""
+                lines.append(f"    round {number + 1}: {problem}{suffix}")
+                lines += [
+                    f"      {entry['kind']:<8} {entry['where']}  {entry['detail']}"
+                    for entry in differences[:5]
+                ]
+            print(*lines, sep="\n", flush=True)
+    print("FAIL" if failed else "PASS")
+    return 1 if failed else 0
+
+
 def benchmark(args) -> int:
     binary = args.binary.expanduser().resolve(strict=True)
     busy = os.getloadavg()[0]
@@ -377,6 +415,8 @@ def gate(args) -> int:
         ("futura", [*cargo, "test", "-p", "frigg", "--features", "futura-bench", "--test",
                     "futura_bench", "--release", "--", "--nocapture"], 1800),
         ("release build", [*cargo, "build", "--release", "-p", "frigg"], 1800),
+        ("stress", [sys.executable, str(HERE / "proving.py"), "stress", "--binary",
+                    str(repository / "target/release/frigg")], 3600),
     ]
     # Cargo 1.92 sets this only at compile time, and the CLI tests read it while they run.
     env = {**os.environ, "CARGO_BIN_EXE_frigg": str(repository / "target/debug/frigg")}
@@ -397,7 +437,7 @@ def gate(args) -> int:
                 verdict = f"FAIL (no exit within {limit}s)"
         results.append((name, verdict, log))
         print(f"{name:<16}{verdict:<8}{log}", flush=True)
-    built = results[-1][1] == "pass"
+    built = dict(result[:2] for result in results)["release build"] == "pass"
     for base in args.base:
         name, log = f"golden {base.name}", out / f"golden-{base.name}.log"
         verdict = "FAIL (no binary)"
@@ -458,6 +498,15 @@ def main() -> int:
     sub.add_argument("--candidate", type=pathlib.Path, required=True)
     sub.add_argument("--out", type=pathlib.Path)
     sub.add_argument("--drift", action="store_true", help="also print work-counter drift")
+    sub = command("stress", ask_at_once, "ask from many sessions at once while files change",
+                  corpora=False)
+    sub.add_argument("--binary", type=pathlib.Path, required=True)
+    sub.add_argument("--corpus", action="append", help="owner/name or name, repeatable")
+    sub.add_argument("--rounds", type=int, default=6, help="sets of changed files")
+    sub.add_argument("--repeats", type=int, default=20,
+                     help="times all sessions ask at once per set, each with new content")
+    sub.add_argument("--limit", type=float, default=20,
+                     help="seconds to wait for one answer; Frigg gives up on a search after 30")
     sub = command("bench", benchmark, "time one binary; run nothing else meanwhile")
     sub.add_argument("--binary", type=pathlib.Path, required=True)
     sub.add_argument("--out", type=pathlib.Path, required=True, help="JSON file, resumed if present")

@@ -123,12 +123,12 @@ def full_index(binary, root, env, extra=(), artifacts=()) -> dict:
     return client.run_cli(binary, root, env, "index", extra=extra)
 
 
-def ask(session, query: dict, replacements) -> tuple[list, float]:
+def ask(session, query: dict, replacements, limit: float = 1800) -> tuple[list, float]:
     """Run one planned query, following continuations, and return its normalized pages."""
     arguments = dict(query["args"])
     producer = query.get("target_from") or query.get("match_from")
     if producer:
-        found, _ = session.call(producer["tool"], producer["args"])
+        found, _ = session.call(producer["tool"], producer["args"], limit)
         if timed_out([found]):
             return [normalize(found, replacements)], 0.0
         rows = found.get("matches") or []
@@ -141,7 +141,7 @@ def ask(session, query: dict, replacements) -> tuple[list, float]:
             arguments["match_id"] = rows[0]["match_id"]
     pages, seconds = [], None
     for _ in range(query.get("pages", 1)):
-        answer, elapsed = session.call(query["tool"], arguments)
+        answer, elapsed = session.call(query["tool"], arguments, limit)
         seconds = elapsed if seconds is None else seconds
         pages.append(normalize(answer, replacements))
         token = (answer.get("completeness") or {}).get("continuation")

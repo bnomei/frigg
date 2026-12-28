@@ -35,7 +35,8 @@ uv run $P compare ~/frigg-corpora/recordings/base ~/frigg-corpora/recordings/pat
 | `--drift` | Also print work counters and rounded scores, which may change without failing the comparison. |
 
 `gate --base <recording>...` runs rustfmt, clippy, the tests on stable and 1.92, the futura bench under
-a time limit, a release build and one comparison per base recording, and prints one verdict.
+a time limit, a release build, the stress check and one comparison per base recording, and prints one
+verdict.
 
 ## What is compared
 
@@ -107,6 +108,29 @@ fresh index. Frigg embeds the path with the text, so only equal text within one 
 adds such a file.
 
 A repository that Frigg cannot embed is recorded with its error, so it must keep failing the same way.
+
+## Ask from many sessions at once
+
+```bash
+uv run $P scip                                  # once, creates the SCIP files
+uv run $P stress --binary target/release/frigg
+```
+
+Eight HTTP sessions ask one `frigg serve` at the same moment, half of them `search_hybrid` and the
+others one of the remaining tools. Before each time, up to 200 files get new content that no index run
+has seen. This runs on every small repository with SCIP files, once without those files and once with
+them.
+
+The check fails when an answer does not come within `--limit` seconds, or when it differs from the
+answer that a single session of a new server gives for the same files. Once per round the files also
+change while Frigg answers. Those answers must only come, because nobody can say which content they
+should show.
+
+The limit is 20 seconds, because Frigg answers a search that hangs with an error after 30. Navigation
+tools have no such deadline and never answer.
+
+A hang needs an unlucky moment, so `--rounds` and `--repeats` decide how likely the check is to find
+one. After a hang the check kills the server and goes on with the next repository.
 
 ## Time a patch
 
