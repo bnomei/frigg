@@ -2035,7 +2035,7 @@ fn precise_artifact_discovery_rejects_symlink_escape() {
 }
 
 #[test]
-fn manifest_source_paths_filter_to_symbol_corpus_capability() {
+fn symbol_corpus_files_have_a_language_with_symbols() {
     let digests = vec![
         FileMetadataDigest {
             path: PathBuf::from("src/lib.rs"),
@@ -2059,16 +2059,9 @@ fn manifest_source_paths_filter_to_symbol_corpus_capability() {
         },
     ];
 
-    let source_paths = FriggMcpServer::manifest_source_paths_for_digests(&digests);
+    let files = FriggMcpServer::symbol_corpus_files(&digests);
 
-    assert_eq!(
-        source_paths,
-        vec![
-            PathBuf::from("src/lib.rs"),
-            PathBuf::from("src/server.php"),
-            PathBuf::from("src/app.ts")
-        ]
-    );
+    assert_eq!(files, [&digests[0], &digests[1], &digests[2]]);
 }
 
 #[test]

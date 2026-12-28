@@ -551,7 +551,7 @@ impl FriggMcpServer {
                     *target_index,
                     &target_corpus.symbols,
                     &target_corpus.symbols_by_relative_path,
-                    &target_corpus.canonical_symbol_name_by_stable_id,
+                    &target_corpus.canonical_symbol_names,
                     &target_corpus.container_symbol_index_by_index,
                     |path| {
                         Self::navigation_path_within_root(target_root, path)

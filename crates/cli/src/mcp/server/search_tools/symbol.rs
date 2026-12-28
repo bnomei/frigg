@@ -161,10 +161,9 @@ impl FriggMcpServer {
                                 .get(&query_lower)
                             {
                                 for symbol_index in symbol_indices {
-                                    if corpus
-                                        .canonical_symbol_name_by_stable_id
-                                        .get(corpus.symbols[*symbol_index].stable_id.as_str())
-                                        .is_some_and(|canonical| canonical != &query)
+                                    if corpus.canonical_symbol_names[*symbol_index]
+                                        .as_deref()
+                                        .is_some_and(|canonical| canonical != query)
                                         && let Some(candidate) = Self::build_ranked_symbol_match(
                                             corpus,
                                             *symbol_index,

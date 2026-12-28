@@ -220,14 +220,14 @@ pub(crate) fn blood_symbol_names(
 pub(crate) fn assign_blood_containers(
     symbols: &[SymbolDefinition],
     symbols_by_relative_path: &BTreeMap<String, Vec<usize>>,
-    names_by_stable_id: &BTreeMap<String, String>,
+    full_names: &[Option<Box<str>>],
     container_by_index: &mut [Option<usize>],
 ) {
     let mut owners: HashMap<&str, Vec<usize>> = HashMap::new();
     for (index, symbol) in symbols.iter().enumerate() {
         if symbol.language == SymbolLanguage::Blood
             && is_owner_kind(symbol.kind)
-            && let Some(name) = names_by_stable_id.get(&symbol.stable_id)
+            && let Some(name) = full_names[index].as_deref()
         {
             owners.entry(name).or_default().push(index);
         }
@@ -246,8 +246,8 @@ pub(crate) fn assign_blood_containers(
             if container_by_index[index].is_some() {
                 continue;
             }
-            let owner = names_by_stable_id
-                .get(&symbol.stable_id)
+            let owner = full_names[index]
+                .as_deref()
                 .and_then(|name| name.rsplit_once('.'))
                 .map(|(owner, _)| owner);
             container_by_index[index] = owner
@@ -279,7 +279,7 @@ pub(crate) fn blood_symbols_named(
     query: &str,
     symbols: &[SymbolDefinition],
     indices_by_lower_name: &BTreeMap<String, Vec<usize>>,
-    names_by_stable_id: &BTreeMap<String, String>,
+    full_names: &[Option<Box<str>>],
 ) -> Vec<(usize, BloodNameMatch)> {
     let query_lower = query.to_ascii_lowercase();
     let Some((_, leaf)) = query_lower.rsplit_once('.') else {
@@ -296,7 +296,7 @@ pub(crate) fn blood_symbols_named(
         .filter(|index| symbols[**index].language == SymbolLanguage::Blood)
         .filter_map(|&index| {
             let symbol = &symbols[index];
-            let name = names_by_stable_id.get(&symbol.stable_id)?;
+            let name = full_names[index].as_deref()?;
             let name_match = if name == query {
                 BloodNameMatch::Whole
             } else if is_tail(name, query) {
@@ -593,7 +593,7 @@ pub(crate) fn blood_implementation_candidates<'a>(
     target_index: usize,
     symbols: &'a [SymbolDefinition],
     symbols_by_relative_path: &BTreeMap<String, Vec<usize>>,
-    names_by_stable_id: &BTreeMap<String, String>,
+    full_names: &[Option<Box<str>>],
     container_by_index: &[Option<usize>],
     read_source: impl Fn(&Path) -> Option<String>,
 ) -> Vec<ImplementationMatchCandidate<'a>> {
@@ -613,8 +613,8 @@ pub(crate) fn blood_implementation_candidates<'a>(
             SymbolKind::Enum,
         ]
     };
-    let Some(full_name) = names_by_stable_id
-        .get(&implemented.stable_id)
+    let Some(full_name) = full_names[implemented_index]
+        .as_deref()
         .filter(|_| implemented_kinds.contains(&implemented.kind))
     else {
         return Vec::new();

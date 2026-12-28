@@ -75,9 +75,8 @@ impl FriggMcpServer {
             terms.push(raw_name.to_owned());
         }
         if let Some(canonical_name) = target_corpus
-            .canonical_symbol_name_by_stable_id
-            .get(target_symbol.stable_id.as_str())
-            .map(|value| value.trim())
+            .canonical_symbol_name(&target_symbol.stable_id)
+            .map(str::trim)
             .filter(|value| !value.is_empty() && *value != raw_name)
             && seen.insert(canonical_name.to_owned())
         {
@@ -178,10 +177,9 @@ impl FriggMcpServer {
         })?;
         if target_symbol.language == SymbolLanguage::Blood {
             let full_name = target_corpus
-                .canonical_symbol_name_by_stable_id
-                .get(&target_symbol.stable_id)
+                .canonical_symbol_name(&target_symbol.stable_id)
                 .unwrap_or(&target_symbol.name);
-            resolver = resolver.for_blood_name(full_name.clone());
+            resolver = resolver.for_blood_name(full_name.to_owned());
         }
         let heuristic_cache_key = HeuristicReferenceCacheKey {
             repository_id: target_corpus.repository_id.clone(),
@@ -1397,22 +1395,12 @@ mod tests {
             runtime_repository_id: "repo".to_owned(),
             root,
             root_signature: "test-root-signature".to_owned(),
-            source_hashes: vec![None; source_paths.len()],
             source_paths,
             symbols: vec![target_symbol],
             container_symbol_index_by_index: vec![None],
-            symbols_by_relative_path: BTreeMap::new(),
-            symbol_index_by_stable_id: BTreeMap::new(),
-            symbol_indices_by_name: BTreeMap::new(),
-            symbol_indices_by_lower_name: BTreeMap::new(),
-            canonical_symbol_name_by_stable_id: BTreeMap::new(),
-            symbol_indices_by_canonical_name: BTreeMap::new(),
-            symbol_indices_by_lower_canonical_name: BTreeMap::new(),
+            canonical_symbol_names: vec![None],
             rust_symbol_context_by_index: vec![None],
-            rust_implementation_facts: Vec::new(),
-            php_evidence_by_relative_path: BTreeMap::new(),
-            blade_evidence_by_relative_path: BTreeMap::new(),
-            diagnostics: RepositoryDiagnosticsSummary::default(),
+            ..RepositorySymbolCorpus::default()
         }
     }
 

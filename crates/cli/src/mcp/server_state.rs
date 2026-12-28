@@ -25,23 +25,38 @@ use rmcp::handler::server::wrapper::Json;
 use serde_json::Value;
 use tracing::info;
 
+/// One source file of a corpus.
+#[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+pub(crate) struct CorpusSourceFile {
+    pub size_bytes: u64,
+    pub mtime_ns: Option<u64>,
+    /// Hash of the content. `None` for a file that could not be read.
+    pub hash: Option<blake3::Hash>,
+    pub parsed: bool,
+    /// Position of its first symbol. The symbols of a file follow each other.
+    pub first_symbol: usize,
+    pub symbol_count: usize,
+}
+
 /// Indexed symbol corpus for one repository, including lookup indexes and language evidence.
-#[derive(Clone)]
+#[derive(Clone, Default)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub(crate) struct RepositorySymbolCorpus {
     pub repository_id: String,
     pub runtime_repository_id: String,
     pub root: PathBuf,
     pub root_signature: String,
     pub source_paths: Vec<PathBuf>,
-    /// Content hash of each source path. `None` for a file that could not be read.
-    pub source_hashes: Vec<Option<blake3::Hash>>,
+    pub source_files: Vec<CorpusSourceFile>,
     pub symbols: Vec<SymbolDefinition>,
     pub container_symbol_index_by_index: Vec<Option<usize>>,
     pub symbols_by_relative_path: BTreeMap<String, Vec<usize>>,
     pub symbol_index_by_stable_id: BTreeMap<String, usize>,
     pub symbol_indices_by_name: BTreeMap<String, Vec<usize>>,
     pub symbol_indices_by_lower_name: BTreeMap<String, Vec<usize>>,
-    pub canonical_symbol_name_by_stable_id: BTreeMap<String, String>,
+    /// Full name of each symbol, such as `App\\Report::send`, where its language has one.
+    pub canonical_symbol_names: Vec<Option<Box<str>>>,
     pub symbol_indices_by_canonical_name: BTreeMap<String, Vec<usize>>,
     pub symbol_indices_by_lower_canonical_name: BTreeMap<String, Vec<usize>>,
     pub rust_symbol_context_by_index: Vec<Option<RustSymbolContext>>,
@@ -60,14 +75,20 @@ impl RepositorySymbolCorpus {
             + path_bytes(&self.root)
             + self.root_signature.len()
             + path_vec_bytes(&self.source_paths)
-            + self.source_hashes.capacity() * size_of::<Option<blake3::Hash>>()
+            + size_of_val(self.source_files.as_slice())
             + symbol_vec_bytes(&self.symbols)
             + self.container_symbol_index_by_index.capacity() * size_of::<Option<usize>>()
             + string_vec_map_bytes(&self.symbols_by_relative_path)
             + string_usize_map_bytes(&self.symbol_index_by_stable_id)
             + string_vec_map_bytes(&self.symbol_indices_by_name)
             + string_vec_map_bytes(&self.symbol_indices_by_lower_name)
-            + string_string_map_bytes(&self.canonical_symbol_name_by_stable_id)
+            + size_of_val(self.canonical_symbol_names.as_slice())
+            + self
+                .canonical_symbol_names
+                .iter()
+                .flatten()
+                .map(|name| name.len())
+                .sum::<usize>()
             + string_vec_map_bytes(&self.symbol_indices_by_canonical_name)
             + string_vec_map_bytes(&self.symbol_indices_by_lower_canonical_name)
             + self.rust_symbol_context_by_index.capacity() * size_of::<Option<RustSymbolContext>>()
@@ -214,6 +235,7 @@ fn blade_evidence_bytes(evidence: &BladeSourceEvidence) -> usize {
 
 /// Aggregate diagnostic counts collected while building one repository symbol corpus.
 #[derive(Debug, Clone, Default)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(crate) struct RepositoryDiagnosticsSummary {
     pub manifest_walk_count: usize,
     pub manifest_read_count: usize,

@@ -285,32 +285,6 @@ pub(crate) fn extract_source_evidence_from_source(
     evidence
 }
 
-pub(crate) fn mark_local_flux_overlays(
-    evidence: &mut BladeSourceEvidence,
-    symbols: &[SymbolDefinition],
-    symbol_indices_by_name: &BTreeMap<String, Vec<usize>>,
-) {
-    for component_name in &evidence.flux_components {
-        let local_component_name = component_name.replacen("flux:", "flux.", 1);
-        let local_overlay = symbol_indices_by_name
-            .get(&local_component_name)
-            .into_iter()
-            .flatten()
-            .any(|index| {
-                let symbol = &symbols[*index];
-                symbol.language == SymbolLanguage::Blade && symbol.kind == SymbolKind::Component
-            });
-        if !local_overlay {
-            continue;
-        }
-        evidence
-            .flux_hints
-            .entry(component_name.clone())
-            .or_default()
-            .local_overlay = true;
-    }
-}
-
 /// Resolves Blade relation evidence into graph edges between indexed symbols.
 pub(crate) fn resolve_relation_evidence_edges(
     symbols: &[SymbolDefinition],

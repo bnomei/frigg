@@ -633,6 +633,147 @@ fn symbol_corpus_outlives_index_runs_but_not_edits_that_keep_size_and_time() {
 }
 
 #[test]
+fn updated_symbol_corpus_equals_one_of_a_new_server_after_every_edit() {
+    const FILES: [(&str, &[&str]); 12] = [
+        ("README.md", &["# One\n", "# Two\n"]),
+        ("src/a.rs", RUST),
+        ("src/b.rs", RUST),
+        ("src/deep/c.rs", RUST),
+        ("app/Contract.php", PHP),
+        ("app/Report.php", PHP),
+        ("app/deep/Sender.php", PHP),
+        ("resources/views/a.blade.php", BLADE),
+        ("resources/views/components/flux/button.blade.php", BLADE),
+        (
+            "web/index.ts",
+            &["export class Cart {}\n", "export function send() {}\n", ""],
+        ),
+        ("shop/cart.blood", BLOOD),
+        ("shop/total.blood", BLOOD),
+    ];
+    const RUST: &[&str] = &[
+        "pub trait Send {}\npub struct Mail;\nimpl Send for Mail {}\n",
+        "pub struct Mail;\nimpl Mail { fn send(&self) {} }\n#[cfg(test)]\nmod tests { fn check() {} }\n",
+        "mod deep { pub fn send() {} pub fn SEND() {} }\n",
+        "// nothing\n",
+    ];
+    const PHP: &[&str] = &[
+        "<?php\nnamespace App;\ninterface Contract { public function send(): void; }\n",
+        "<?php\nnamespace App;\nclass Report implements Contract { public function send(): void {} }\n",
+        "<?php\nnamespace App\\Mail;\nclass Sender { public function send(): void {} public function SEND2() {} }\n",
+        "<?php\n",
+    ];
+    const BLADE: &[&str] = &[
+        "@extends('a')\n<flux:button />\n<livewire:cart />\n",
+        "<x-slot:footer></x-slot:footer>\n",
+        "",
+    ];
+    const BLOOD: &[&str] = &[
+        "namespace shop;\n\npub struct Cart { items: i64 }\n",
+        "namespace shop;\n\npub fn free() -> i64 { 0 }\npub fn Cart.total(c: Cart) -> i64 { 0 }\n",
+        "namespace shop;\n\npub struct Cart { items: i64 }\npub fn Cart.total(c: Cart) -> i64 { 1 }\n",
+        "namespace store;\n\npub struct Basket { items: i64 }\n",
+    ];
+
+    let workspace_root = temp_workspace_root("symbol-corpus-updates");
+    fs::create_dir_all(workspace_root.join(".git")).expect("failed to create Git marker");
+    let corpus_of = |server: &FriggMcpServer| {
+        let workspace = server
+            .known_workspaces()
+            .into_iter()
+            .next()
+            .expect("server should register workspace");
+        server
+            .adopt_workspace(&workspace, true)
+            .expect("server should adopt known workspace");
+        server
+            .collect_repository_symbol_corpora(Some(&workspace.repository_id))
+            .expect("symbol corpus should build")
+            .remove(0)
+    };
+    let new_server = || {
+        FriggMcpServer::new(
+            FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
+                .expect("workspace root must produce valid config"),
+        )
+    };
+    let write = |path: &str, content: &[u8]| {
+        let path = workspace_root.join(path);
+        fs::create_dir_all(path.parent().expect("fixture has a parent"))
+            .expect("failed to create fixture directory");
+        fs::write(path, content).expect("failed to write fixture");
+    };
+    for (path, contents) in FILES {
+        write(path, contents[0].as_bytes());
+    }
+    let server = new_server();
+    let report = server.repository_cache_invalidation_callback();
+    let repository_id = corpus_of(&server).repository_id.clone();
+
+    let mut state = 7_u32;
+    let mut random = |below: usize| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 16) as usize % below
+    };
+    let (mut rust_facts, mut php_names, mut types_in_other_files) = (0, 0, 0);
+    let mut held = Vec::new();
+    for step in 0..300 {
+        let mut edits = Vec::new();
+        for _ in 0..1 + random(3) {
+            let (path, contents) = FILES[random(FILES.len())];
+            match random(12) {
+                0..2 => {
+                    let _ = fs::remove_file(workspace_root.join(path));
+                    edits.push(path);
+                }
+                2 => {
+                    let _ = fs::remove_dir_all(workspace_root.join("src/deep"));
+                    edits.push("src/deep");
+                }
+                3 => {
+                    write(path, &[0xff, 0xfe]);
+                    edits.push(path);
+                }
+                _ => {
+                    write(path, contents[random(contents.len())].as_bytes());
+                    edits.push(path);
+                }
+            }
+        }
+        let reported = edits
+            .iter()
+            .map(|path| path.to_string())
+            .collect::<Vec<_>>();
+        report(&repository_id, (step % 10 != 0).then_some(&reported[..]));
+
+        let updated = corpus_of(&server);
+        let built = corpus_of(&new_server());
+        assert!(
+            *updated == *built,
+            "step {step}, edits {edits:?}: updated {updated:#?}, built {built:#?}"
+        );
+        rust_facts += built.rust_implementation_facts.len();
+        php_names += built.symbol_indices_by_canonical_name.len();
+        types_in_other_files += built
+            .container_symbol_index_by_index
+            .iter()
+            .zip(&built.symbols)
+            .filter(|(container, symbol)| {
+                container.is_some_and(|container| built.symbols[container].path != symbol.path)
+            })
+            .count();
+        // A request that still uses an old corpus must not see it change.
+        if step % 7 == 0 {
+            held.push((Arc::clone(&updated), (*updated).clone()));
+        }
+    }
+    assert!(rust_facts > 0 && php_names > 0 && types_in_other_files > 0);
+    assert!(held.iter().all(|(shared, copy)| **shared == *copy));
+
+    let _ = fs::remove_dir_all(workspace_root);
+}
+
+#[test]
 fn symbol_corpus_from_stored_parse_results_equals_one_parsed_from_disk() {
     let workspace_root = temp_workspace_root("symbol-corpus-stored-facts");
     let files = [
@@ -713,10 +854,7 @@ fn symbol_corpus_from_stored_parse_results_equals_one_parsed_from_disk() {
         stored.container_symbol_index_by_index,
         parsed.container_symbol_index_by_index
     );
-    assert_eq!(
-        stored.canonical_symbol_name_by_stable_id,
-        parsed.canonical_symbol_name_by_stable_id
-    );
+    assert_eq!(stored.canonical_symbol_names, parsed.canonical_symbol_names);
     assert_eq!(
         stored.php_evidence_by_relative_path,
         parsed.php_evidence_by_relative_path

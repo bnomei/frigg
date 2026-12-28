@@ -485,9 +485,6 @@ impl FriggMcpServer {
         corpus: &RepositorySymbolCorpus,
         symbol_index: usize,
     ) -> (Option<String>, Option<String>) {
-        let Some(symbol) = corpus.symbols.get(symbol_index) else {
-            return (None, None);
-        };
         let container = corpus
             .container_symbol_index_by_index
             .get(symbol_index)
@@ -496,9 +493,9 @@ impl FriggMcpServer {
                     .and_then(|index| corpus.symbols.get(index).map(|symbol| symbol.name.clone()))
             });
         let signature = corpus
-            .canonical_symbol_name_by_stable_id
-            .get(symbol.stable_id.as_str())
-            .cloned();
+            .canonical_symbol_names
+            .get(symbol_index)
+            .and_then(|name| name.as_deref().map(str::to_owned));
         (container, signature)
     }
 
@@ -589,7 +586,7 @@ impl FriggMcpServer {
             query,
             &corpus.symbols,
             &corpus.symbol_indices_by_lower_name,
-            &corpus.canonical_symbol_name_by_stable_id,
+            &corpus.canonical_symbol_names,
         )
         .into_iter()
         .filter_map(|(symbol_index, name_match)| {
@@ -654,7 +651,7 @@ impl FriggMcpServer {
                 symbol_query,
                 &corpus.symbols,
                 &corpus.symbol_indices_by_lower_name,
-                &corpus.canonical_symbol_name_by_stable_id,
+                &corpus.canonical_symbol_names,
             ) {
                 if name_match < BloodNameMatch::Prefix {
                     let rank = 1 + name_match as u8;
@@ -674,13 +671,10 @@ impl FriggMcpServer {
                     .get(&query_lower)
                 {
                     for symbol_index in symbol_indices {
-                        let Some(canonical_name) = corpus
-                            .canonical_symbol_name_by_stable_id
-                            .get(corpus.symbols[*symbol_index].stable_id.as_str())
-                        else {
-                            continue;
-                        };
-                        if canonical_name != symbol_query {
+                        if corpus.canonical_symbol_names[*symbol_index]
+                            .as_deref()
+                            .is_some_and(|canonical_name| canonical_name != symbol_query)
+                        {
                             Self::push_symbol_candidate(&mut candidates, corpus, *symbol_index, 2);
                         }
                     }
@@ -1342,7 +1336,7 @@ impl FriggMcpServer {
                     name,
                     &corpus.symbols,
                     &corpus.symbol_indices_by_lower_name,
-                    &corpus.canonical_symbol_name_by_stable_id,
+                    &corpus.canonical_symbol_names,
                 )
                 .iter()
                 .any(|(_, name_match)| *name_match == BloodNameMatch::Whole)
@@ -1753,7 +1747,6 @@ mod tests {
     use super::{FriggMcpServer, NavigationPhpHelperKind, RepositorySymbolCorpus};
     use crate::indexer::{SourceSpan, SymbolDefinition, SymbolKind, byte_offset_for_line_column};
     use crate::languages::SymbolLanguage;
-    use crate::mcp::server_state::RepositoryDiagnosticsSummary;
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -1787,8 +1780,8 @@ mod tests {
             root: PathBuf::from("/repo"),
             root_signature: "snapshot".to_owned(),
             source_paths: vec![PathBuf::from("src/lib.rs")],
-            source_hashes: vec![None],
             container_symbol_index_by_index: vec![None; symbols.len()],
+            canonical_symbol_names: vec![None; symbols.len()],
             symbols_by_relative_path: BTreeMap::from([(
                 "src/lib.rs".to_owned(),
                 (0..symbols.len()).collect(),
@@ -1798,17 +1791,9 @@ mod tests {
                 .enumerate()
                 .map(|(index, symbol)| (symbol.stable_id.clone(), index))
                 .collect(),
-            symbol_indices_by_name: BTreeMap::new(),
-            symbol_indices_by_lower_name: BTreeMap::new(),
-            canonical_symbol_name_by_stable_id: BTreeMap::new(),
-            symbol_indices_by_canonical_name: BTreeMap::new(),
-            symbol_indices_by_lower_canonical_name: BTreeMap::new(),
             rust_symbol_context_by_index: vec![None; symbols.len()],
-            rust_implementation_facts: Vec::new(),
-            php_evidence_by_relative_path: BTreeMap::new(),
-            blade_evidence_by_relative_path: BTreeMap::new(),
-            diagnostics: RepositoryDiagnosticsSummary::default(),
             symbols,
+            ..RepositorySymbolCorpus::default()
         }
     }
 

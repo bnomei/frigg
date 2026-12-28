@@ -8,7 +8,7 @@ use std::sync::{MutexGuard, TryLockError};
 use rayon::prelude::*;
 
 use super::*;
-use crate::indexer::{SourceEvidence, StoredSourceFacts};
+use crate::indexer::{SourceEvidence, SourceFacts, StoredSourceFacts};
 use crate::languages::{
     RustIndexedSourceAnalysis, analyze_rust_indexed_source, assign_blood_containers,
     blood_symbol_names,
@@ -16,6 +16,7 @@ use crate::languages::{
 use crate::manifest_validation::{
     ValidatedManifestSnapshot, latest_validated_manifest_snapshot, recheck_latest_manifest_snapshot,
 };
+use crate::mcp::server_state::CorpusSourceFile;
 
 /// Manifest state that identifies one symbol corpus and lists the files it covers.
 struct SymbolCorpusManifest {
@@ -29,10 +30,22 @@ const CORPUS_BATCH_FILES: usize = 256;
 /// Above this many reported paths, all files are compared.
 const MAX_REPORTED_PATHS: usize = 4096;
 
+/// New position of a symbol whose file changed or is gone.
+const REMOVED: usize = usize::MAX;
+
+/// What a corpus has to do for one file.
+enum SourceFileUpdate {
+    /// The old corpus has this content at this file position.
+    Kept(usize),
+    Read(Option<blake3::Hash>, Option<SourceFacts>),
+}
+
 /// Facts of one file that need the merged symbol list, computed in parallel, merged in path order.
 enum SymbolFacts {
     Rust(RustIndexedSourceAnalysis),
     Blood(Vec<(usize, String)>),
+    /// The file is not the one its symbols came from any more.
+    Outdated,
 }
 
 /// Locks `mutex` and reports whether another thread held it first.
@@ -62,6 +75,371 @@ impl ReportedFiles {
             .ancestors()
             .filter_map(Path::to_str)
             .any(|path| self.paths.contains_key(path))
+    }
+}
+
+/// Adds a position to the ones listed under `key`, which stay ordered by `order`.
+fn insert_position<'a, T: Ord>(
+    positions_by_key: &mut BTreeMap<String, Vec<usize>>,
+    key: String,
+    position: usize,
+    order: impl Fn(usize) -> T + 'a,
+) {
+    let positions = positions_by_key.entry(key).or_default();
+    let place = positions.partition_point(|other| order(*other) < order(position));
+    positions.insert(place, position);
+}
+
+impl RepositorySymbolCorpus {
+    pub(super) fn canonical_symbol_name(&self, stable_id: &str) -> Option<&str> {
+        let position = self.symbol_index_by_stable_id.get(stable_id)?;
+        self.canonical_symbol_names[*position].as_deref()
+    }
+
+    /// Brings the corpus to the state of `files`, which are sorted by path. Only changed files are
+    /// read, and the result equals a corpus built from nothing.
+    ///
+    /// The indexes refer to symbols by position. So the symbols of unchanged files move to their
+    /// new places first, then the indexes follow them, and the changed files are added last.
+    fn update(&mut self, files: &[&FileMetadataDigest], reported: &ReportedFiles) {
+        let root = self.root.clone();
+        let old_paths = std::mem::take(&mut self.source_paths);
+        let old_files = std::mem::take(&mut self.source_files);
+        let old_position = |file: &FileMetadataDigest| old_paths.binary_search(&file.path).ok();
+        let same_metadata = |file: &FileMetadataDigest, old: usize| {
+            old_files[old].size_bytes == file.size_bytes && old_files[old].mtime_ns == file.mtime_ns
+        };
+        let changed = files
+            .iter()
+            .filter(|file| !old_position(file).is_some_and(|old| same_metadata(file, old)))
+            .count();
+        // The few files of an edit are newer than the stored results.
+        let stored_facts = if changed > CORPUS_BATCH_FILES {
+            StoredSourceFacts::load(&root, &self.runtime_repository_id, |_| true)
+        } else {
+            StoredSourceFacts::default()
+        };
+        let compare = |file: &&FileMetadataDigest| {
+            let old = old_position(file);
+            let relative_path = FriggMcpServer::relative_display_path(&root, &file.path);
+            if let Some(old) = old
+                && same_metadata(file, old)
+                && !reported.contains(&relative_path)
+            {
+                return SourceFileUpdate::Kept(old);
+            }
+            let Some((source, hash)) = read_source(&file.path) else {
+                return SourceFileUpdate::Read(None, None);
+            };
+            match old {
+                Some(old) if old_files[old].hash == Some(hash) => SourceFileUpdate::Kept(old),
+                _ => SourceFileUpdate::Read(
+                    Some(hash),
+                    stored_facts.current(&file.path, &relative_path, &source, &hash),
+                ),
+            }
+        };
+        // Rayon starts work from other requests only when its workers run dry, so small batches let
+        // a search in another repository in between them.
+        let mut updates = Vec::with_capacity(files.len());
+        for files in files.chunks(CORPUS_BATCH_FILES) {
+            updates.par_extend(files.par_iter().with_max_len(8).map(compare));
+        }
+        drop(stored_facts);
+
+        let mut kept = vec![false; old_files.len()];
+        let mut symbol_count = 0;
+        for update in &updates {
+            match update {
+                SourceFileUpdate::Kept(old) => {
+                    kept[*old] = true;
+                    symbol_count += old_files[*old].symbol_count;
+                }
+                SourceFileUpdate::Read(_, facts) => {
+                    symbol_count += facts.as_ref().map_or(0, |facts| facts.symbols.len());
+                }
+            }
+        }
+        for (path, _) in old_paths.iter().zip(kept).filter(|(_, kept)| !kept) {
+            let relative_path = FriggMcpServer::relative_display_path(&root, path);
+            self.php_evidence_by_relative_path.remove(&relative_path);
+            self.blade_evidence_by_relative_path.remove(&relative_path);
+        }
+
+        let mut old_symbols = std::mem::take(&mut self.symbols)
+            .into_iter()
+            .zip(std::mem::take(&mut self.canonical_symbol_names))
+            .zip(std::mem::take(&mut self.rust_symbol_context_by_index));
+        let mut new_positions = Vec::with_capacity(old_symbols.len());
+        self.symbols.reserve_exact(symbol_count);
+        self.canonical_symbol_names.reserve_exact(symbol_count);
+        self.rust_symbol_context_by_index
+            .reserve_exact(symbol_count);
+        let mut read_files = Vec::new();
+        for (file, update) in files.iter().zip(updates) {
+            let first_symbol = self.symbols.len();
+            let (hash, parsed) = match update {
+                SourceFileUpdate::Kept(old) => {
+                    let old = old_files[old];
+                    while new_positions.len() < old.first_symbol {
+                        old_symbols.next();
+                        new_positions.push(REMOVED);
+                    }
+                    for ((symbol, name), context) in old_symbols.by_ref().take(old.symbol_count) {
+                        new_positions.push(self.symbols.len());
+                        self.symbols.push(symbol);
+                        self.canonical_symbol_names.push(name);
+                        self.rust_symbol_context_by_index.push(context);
+                    }
+                    (old.hash, old.parsed)
+                }
+                SourceFileUpdate::Read(hash, facts) => {
+                    let parsed = facts.is_some();
+                    if let Some(facts) = facts {
+                        self.append_facts(&file.path, facts);
+                    }
+                    read_files.push(self.source_files.len());
+                    (hash, parsed)
+                }
+            };
+            self.source_paths.push(file.path.clone());
+            self.source_files.push(CorpusSourceFile {
+                size_bytes: file.size_bytes,
+                mtime_ns: file.mtime_ns,
+                hash,
+                parsed,
+                first_symbol,
+                symbol_count: self.symbols.len() - first_symbol,
+            });
+        }
+        new_positions.resize(new_positions.len() + old_symbols.count(), REMOVED);
+        self.diagnostics.symbol_extraction_count =
+            self.source_files.iter().filter(|file| !file.parsed).count();
+
+        self.update_indexes(&new_positions, &read_files);
+        self.add_symbol_facts(&read_files);
+        self.container_symbol_index_by_index = FriggMcpServer::container_symbol_index_by_index(
+            &self.symbols,
+            &self.symbols_by_relative_path,
+        );
+        assign_blood_containers(
+            &self.symbols,
+            &self.symbols_by_relative_path,
+            &self.canonical_symbol_names,
+            &mut self.container_symbol_index_by_index,
+        );
+    }
+
+    fn append_facts(&mut self, path: &Path, facts: SourceFacts) {
+        let evidence = facts
+            .evidence
+            .filter(|_| FriggMcpServer::navigation_path_within_root(&self.root, path));
+        let relative_path = FriggMcpServer::relative_display_path(&self.root, path);
+        let names = match &evidence {
+            Some(SourceEvidence::Php(evidence)) => Some(&evidence.canonical_names_by_stable_id),
+            _ => None,
+        };
+        self.canonical_symbol_names
+            .extend(facts.symbols.iter().map(|symbol| {
+                names
+                    .and_then(|names| names.get(&symbol.stable_id))
+                    .map(|name| name.as_str().into())
+            }));
+        self.symbols.extend(facts.symbols);
+        self.rust_symbol_context_by_index
+            .resize(self.symbols.len(), None);
+        match evidence {
+            Some(SourceEvidence::Php(evidence)) => {
+                self.php_evidence_by_relative_path
+                    .insert(relative_path, evidence);
+            }
+            Some(SourceEvidence::Blade(evidence)) => {
+                self.blade_evidence_by_relative_path
+                    .insert(relative_path, evidence);
+            }
+            None => {}
+        }
+    }
+
+    /// Lets every index follow the symbols to `new_positions` and adds those of `read_files`.
+    fn update_indexes(&mut self, new_positions: &[usize], read_files: &[usize]) {
+        let moved = new_positions
+            .iter()
+            .enumerate()
+            .any(|(old, new)| old != *new);
+        let follow = |positions_by_key: &mut BTreeMap<String, Vec<usize>>| {
+            if moved {
+                positions_by_key.retain(|_, positions| {
+                    positions.retain_mut(|position| {
+                        *position = new_positions[*position];
+                        *position != REMOVED
+                    });
+                    !positions.is_empty()
+                });
+            }
+        };
+        let symbols = &self.symbols;
+        let names = &self.canonical_symbol_names;
+        let files = &self.source_files;
+        let read_symbols = || {
+            read_files.iter().flat_map(|file| {
+                let file = files[*file];
+                file.first_symbol..file.first_symbol + file.symbol_count
+            })
+        };
+        let stable_id = |position: usize| symbols[position].stable_id.as_str();
+        rayon::scope(|scope| {
+            scope.spawn(|_| {
+                follow(&mut self.symbols_by_relative_path);
+                for file in read_files {
+                    let CorpusSourceFile {
+                        first_symbol,
+                        symbol_count,
+                        ..
+                    } = files[*file];
+                    if symbol_count == 0 {
+                        continue;
+                    }
+                    let mut positions =
+                        (first_symbol..first_symbol + symbol_count).collect::<Vec<_>>();
+                    positions.sort_by_key(|position| {
+                        let symbol = &symbols[*position];
+                        (symbol.line, symbol.span.start_column, &symbol.stable_id)
+                    });
+                    self.symbols_by_relative_path.insert(
+                        FriggMcpServer::relative_display_path(
+                            &self.root,
+                            &self.source_paths[*file],
+                        ),
+                        positions,
+                    );
+                }
+            });
+            scope.spawn(|_| {
+                if moved {
+                    self.symbol_index_by_stable_id.retain(|_, position| {
+                        *position = new_positions[*position];
+                        *position != REMOVED
+                    });
+                }
+                self.symbol_index_by_stable_id.extend(
+                    read_symbols().map(|position| (stable_id(position).to_owned(), position)),
+                );
+            });
+            scope.spawn(|_| {
+                follow(&mut self.symbol_indices_by_name);
+                for position in read_symbols() {
+                    let name = symbols[position].name.clone();
+                    insert_position(&mut self.symbol_indices_by_name, name, position, |at| at);
+                }
+            });
+            scope.spawn(|_| {
+                follow(&mut self.symbol_indices_by_lower_name);
+                for position in read_symbols() {
+                    let name = symbols[position].name.to_ascii_lowercase();
+                    insert_position(
+                        &mut self.symbol_indices_by_lower_name,
+                        name,
+                        position,
+                        |at| at,
+                    );
+                }
+            });
+            // Only PHP has names at this point. Blood lookups do not need these two.
+            scope.spawn(|_| {
+                follow(&mut self.symbol_indices_by_canonical_name);
+                for position in read_symbols() {
+                    if let Some(name) = names[position].as_deref() {
+                        insert_position(
+                            &mut self.symbol_indices_by_canonical_name,
+                            name.to_owned(),
+                            position,
+                            stable_id,
+                        );
+                    }
+                }
+            });
+            scope.spawn(|_| {
+                follow(&mut self.symbol_indices_by_lower_canonical_name);
+                for position in read_symbols() {
+                    if let Some(name) = names[position].as_deref() {
+                        insert_position(
+                            &mut self.symbol_indices_by_lower_canonical_name,
+                            name.to_ascii_lowercase(),
+                            position,
+                            stable_id,
+                        );
+                    }
+                }
+            });
+        });
+        self.rust_implementation_facts.retain_mut(|fact| {
+            fact.source_symbol_index = new_positions[fact.source_symbol_index];
+            fact.source_symbol_index != REMOVED
+        });
+    }
+
+    /// Adds the Rust and Blood facts of `read_files`, which refer to positions of symbols.
+    fn add_symbol_facts(&mut self, read_files: &[usize]) {
+        for files in read_files.chunks(CORPUS_BATCH_FILES) {
+            let batch = files
+                .par_iter()
+                .with_max_len(8)
+                .filter_map(|file| Some((*file, self.symbol_facts(*file)?)))
+                .collect::<Vec<_>>();
+            for (file, facts) in batch {
+                match facts {
+                    SymbolFacts::Rust(analysis) => {
+                        for (position, context) in analysis.symbol_contexts_by_index {
+                            self.rust_symbol_context_by_index[position] = Some(context);
+                        }
+                        let first_symbol = self.source_files[file].first_symbol;
+                        let place = self
+                            .rust_implementation_facts
+                            .partition_point(|fact| fact.source_symbol_index < first_symbol);
+                        self.rust_implementation_facts
+                            .splice(place..place, analysis.implementation_facts);
+                    }
+                    SymbolFacts::Blood(names) => {
+                        for (position, name) in names {
+                            self.canonical_symbol_names[position] = Some(name.into());
+                        }
+                    }
+                    // Without a hash, the next request that hears of the edit reads it again.
+                    SymbolFacts::Outdated => self.source_files[file].hash = None,
+                }
+            }
+        }
+    }
+
+    fn symbol_facts(&self, file: usize) -> Option<SymbolFacts> {
+        let path = &self.source_paths[file];
+        let language = supported_language_for_path(path, LanguageCapability::SymbolCorpus)?;
+        if !matches!(language, SymbolLanguage::Rust | SymbolLanguage::Blood) {
+            return None;
+        }
+        let file_symbol_indices = self
+            .symbols_by_relative_path
+            .get(&FriggMcpServer::relative_display_path(&self.root, path))?;
+        if !FriggMcpServer::navigation_path_within_root(&self.root, path) {
+            return None;
+        }
+        let (source, hash) = read_source(path)?;
+        if self.source_files[file].hash != Some(hash) {
+            return Some(SymbolFacts::Outdated);
+        }
+        Some(match language {
+            SymbolLanguage::Rust => SymbolFacts::Rust(analyze_rust_indexed_source(
+                &source,
+                &self.symbols,
+                file_symbol_indices,
+            )),
+            _ => SymbolFacts::Blood(blood_symbol_names(
+                &source,
+                &self.symbols,
+                file_symbol_indices,
+            )),
+        })
     }
 }
 
@@ -120,17 +498,15 @@ impl FriggMcpServer {
         }
     }
 
-    pub(super) fn drop_cached_symbol_corpus(&self, repository_id: &str) {
-        let outdated = self
-            .cache_state
+    pub(super) fn take_cached_symbol_corpus(
+        &self,
+        repository_id: &str,
+    ) -> Option<Arc<RepositorySymbolCorpus>> {
+        self.cache_state
             .symbol_corpus_cache
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(repository_id);
-        if outdated.is_some() {
-            // Freeing millions of small blocks takes hundreds of milliseconds.
-            rayon::spawn(move || drop(outdated));
-        }
+            .remove(repository_id)
     }
 
     fn symbol_corpus_builds(&self, repository_id: &str) -> Arc<SymbolCorpusBuilds> {
@@ -154,6 +530,7 @@ impl FriggMcpServer {
     /// repository builds one at a time. Requests that wait share the next result, but never one
     /// whose manifest was read before they arrived. A build that has started always finishes and
     /// reaches the cache, even when its own request times out, so a retry does not start over.
+    /// After an edit, a build only reads the changed files and updates the previous corpus.
     pub(super) fn collect_repository_symbol_corpus(
         &self,
         repository_id: String,
@@ -190,10 +567,13 @@ impl FriggMcpServer {
         let last_report = lock(&builds.reported).reports;
         let corpus = match self.unchanged_symbol_corpus(&builds, &repository_id, &manifest) {
             Some(corpus) => corpus,
-            None => {
-                self.drop_cached_symbol_corpus(&repository_id);
-                self.build_symbol_corpus(repository_id, runtime_repository_id, root, manifest)?
-            }
+            None => self.update_symbol_corpus(
+                &builds,
+                repository_id,
+                runtime_repository_id,
+                root,
+                manifest,
+            ),
         };
         lock(&builds.reported)
             .paths
@@ -250,7 +630,7 @@ impl FriggMcpServer {
             corpus
                 .source_paths
                 .iter()
-                .zip(&corpus.source_hashes)
+                .zip(&corpus.source_files)
                 .filter(|(path, _)| {
                     reported.contains(&Self::relative_display_path(&corpus.root, path))
                 })
@@ -258,7 +638,7 @@ impl FriggMcpServer {
         };
         files
             .par_iter()
-            .all(|(path, hash)| read_source(path).map(|(_, hash)| hash) == **hash)
+            .all(|(path, file)| read_source(path).map(|(_, hash)| hash) == file.hash)
             .then_some(())?;
         Some(corpus)
     }
@@ -330,176 +710,42 @@ impl FriggMcpServer {
         })
     }
 
-    fn build_symbol_corpus(
+    /// Brings the repository's cached corpus up to date with the manifest, or builds the first one.
+    fn update_symbol_corpus(
         &self,
+        builds: &SymbolCorpusBuilds,
         repository_id: String,
         runtime_repository_id: String,
         root: PathBuf,
         manifest: SymbolCorpusManifest,
-    ) -> Result<Arc<RepositorySymbolCorpus>, ErrorData> {
-        let SymbolCorpusManifest {
-            root_signature,
-            file_digests,
-            mut diagnostics,
-        } = manifest;
-        let mut source_paths = Self::manifest_source_paths_for_digests(file_digests.as_ref());
-        source_paths.sort();
-        drop(file_digests);
-
-        let stored_facts = StoredSourceFacts::load(&root, &runtime_repository_id, |_| true);
-        let mut source_hashes = Vec::with_capacity(source_paths.len());
-        let mut symbols = Vec::new();
-        let mut php_evidence_by_relative_path = BTreeMap::new();
-        let mut blade_evidence_by_relative_path = BTreeMap::new();
-        let mut canonical_symbol_name_by_stable_id = BTreeMap::new();
-        // Rayon starts work from other requests only when its workers run dry, so small batches let
-        // a search in another repository in between them. Merging follows the sorted path order.
-        for paths in source_paths.chunks(CORPUS_BATCH_FILES) {
-            let batch = paths
-                .par_iter()
-                .with_max_len(8)
-                .map(|path| {
-                    let Some((source, hash)) = read_source(path) else {
-                        return (None, None);
-                    };
-                    let relative_path = Self::relative_display_path(&root, path);
-                    let facts = stored_facts.current(path, &relative_path, &source, &hash);
-                    (Some(hash), facts)
-                })
-                .collect::<Vec<_>>();
-            for (path, (hash, facts)) in paths.iter().zip(batch) {
-                source_hashes.push(hash);
-                let Some(mut facts) = facts else {
-                    diagnostics.symbol_extraction_count += 1;
-                    continue;
-                };
-                symbols.append(&mut facts.symbols);
-                let Some(evidence) = facts.evidence else {
-                    continue;
-                };
-                if !Self::navigation_path_within_root(&root, path) {
-                    continue;
-                }
-                let relative_path = Self::relative_display_path(&root, path);
-                match evidence {
-                    SourceEvidence::Php(evidence) => {
-                        canonical_symbol_name_by_stable_id
-                            .extend(evidence.canonical_names_by_stable_id.clone());
-                        php_evidence_by_relative_path.insert(relative_path, evidence);
-                    }
-                    SourceEvidence::Blade(evidence) => {
-                        blade_evidence_by_relative_path.insert(relative_path, evidence);
-                    }
-                }
-            }
-        }
-        drop(stored_facts);
-        let symbols_by_relative_path = Self::symbols_by_relative_path(&root, &symbols);
-        let symbol_index_by_stable_id = Self::symbol_index_by_stable_id(&symbols);
-        let symbol_indices_by_name = Self::symbol_indices_by_name(&symbols);
-        let symbol_indices_by_lower_name = Self::symbol_indices_by_lower_name(&symbols);
-        for evidence in blade_evidence_by_relative_path.values_mut() {
-            mark_local_flux_overlays(evidence, &symbols, &symbol_indices_by_name);
-        }
-        let mut rust_symbol_context_by_index = vec![None; symbols.len()];
-        let mut rust_implementation_facts = Vec::new();
-        let mut blood_names_by_stable_id = BTreeMap::new();
-
-        // Rust and Blood facts refer to positions in the merged symbol list.
-        let symbol_facts = |path: &PathBuf| {
-            let language = supported_language_for_path(path, LanguageCapability::SymbolCorpus)?;
-            if !matches!(language, SymbolLanguage::Rust | SymbolLanguage::Blood) {
-                return None;
-            }
-            let file_symbol_indices =
-                symbols_by_relative_path.get(&Self::relative_display_path(&root, path))?;
-            if !Self::navigation_path_within_root(&root, path) {
-                return None;
-            }
-            let source = fs::read_to_string(path).ok()?;
-            Some(match language {
-                SymbolLanguage::Rust => SymbolFacts::Rust(analyze_rust_indexed_source(
-                    &source,
-                    &symbols,
-                    file_symbol_indices,
-                )),
-                _ => SymbolFacts::Blood(blood_symbol_names(&source, &symbols, file_symbol_indices)),
-            })
-        };
-        for paths in source_paths.chunks(CORPUS_BATCH_FILES) {
-            for facts in paths
-                .par_iter()
-                .with_max_len(8)
-                .filter_map(symbol_facts)
-                .collect::<Vec<_>>()
-            {
-                match facts {
-                    SymbolFacts::Rust(analysis) => {
-                        for (symbol_index, context) in analysis.symbol_contexts_by_index {
-                            if let Some(slot) = rust_symbol_context_by_index.get_mut(symbol_index) {
-                                *slot = Some(context);
-                            }
-                        }
-                        rust_implementation_facts.extend(analysis.implementation_facts);
-                    }
-                    SymbolFacts::Blood(names) => blood_names_by_stable_id.extend(
-                        names
-                            .into_iter()
-                            .map(|(index, name)| (symbols[index].stable_id.clone(), name)),
-                    ),
-                }
-            }
-        }
-        let symbol_indices_by_canonical_name = Self::symbol_indices_by_canonical_name(
-            &symbol_index_by_stable_id,
-            &canonical_symbol_name_by_stable_id,
+    ) -> Arc<RepositorySymbolCorpus> {
+        let cached = self.take_cached_symbol_corpus(&repository_id);
+        // Copied only while another request still uses the old state.
+        let mut corpus = cached.map_or_else(
+            || RepositorySymbolCorpus {
+                repository_id: repository_id.clone(),
+                runtime_repository_id,
+                root,
+                ..RepositorySymbolCorpus::default()
+            },
+            Arc::unwrap_or_clone,
         );
-        let symbol_indices_by_lower_canonical_name = Self::symbol_indices_by_lower_canonical_name(
-            &symbol_index_by_stable_id,
-            &canonical_symbol_name_by_stable_id,
+        let reported = lock(&builds.reported).clone();
+        corpus.root_signature = manifest.root_signature;
+        corpus.diagnostics = manifest.diagnostics;
+        corpus.update(
+            &Self::symbol_corpus_files(&manifest.file_digests),
+            &reported,
         );
-        let mut container_symbol_index_by_index =
-            Self::container_symbol_index_by_index(&symbols, &symbols_by_relative_path);
-        assign_blood_containers(
-            &symbols,
-            &symbols_by_relative_path,
-            &blood_names_by_stable_id,
-            &mut container_symbol_index_by_index,
-        );
-        // Added after the two canonical indexes, which Blood lookups do not need.
-        canonical_symbol_name_by_stable_id.append(&mut blood_names_by_stable_id);
 
-        let corpus = Arc::new(RepositorySymbolCorpus {
-            repository_id: repository_id.clone(),
-            runtime_repository_id,
-            root,
-            root_signature,
-            source_paths,
-            source_hashes,
-            symbols,
-            container_symbol_index_by_index,
-            symbols_by_relative_path,
-            symbol_index_by_stable_id,
-            symbol_indices_by_name,
-            symbol_indices_by_lower_name,
-            canonical_symbol_name_by_stable_id,
-            symbol_indices_by_canonical_name,
-            symbol_indices_by_lower_canonical_name,
-            rust_symbol_context_by_index,
-            rust_implementation_facts,
-            php_evidence_by_relative_path,
-            blade_evidence_by_relative_path,
-            diagnostics,
-        });
-
+        let corpus = Arc::new(corpus);
         let bytes = corpus.estimated_heap_bytes();
         self.cache_state
             .symbol_corpus_cache
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(repository_id, Arc::clone(&corpus), bytes);
-
-        Ok(corpus)
+        corpus
     }
 
     pub(super) fn load_latest_manifest_snapshot(
@@ -559,115 +805,16 @@ impl FriggMcpServer {
         )
     }
 
-    pub(super) fn manifest_source_paths_for_digests(
+    pub(super) fn symbol_corpus_files(
         file_digests: &[FileMetadataDigest],
-    ) -> Vec<PathBuf> {
-        let mut source_paths = Vec::new();
-        for digest in file_digests {
-            if supported_language_for_path(&digest.path, LanguageCapability::SymbolCorpus).is_some()
-            {
-                source_paths.push(digest.path.clone());
-            }
-        }
-        source_paths
-    }
-
-    pub(super) fn symbols_by_relative_path(
-        root: &Path,
-        symbols: &[SymbolDefinition],
-    ) -> BTreeMap<String, Vec<usize>> {
-        let mut symbols_by_relative_path = BTreeMap::new();
-        for (index, symbol) in symbols.iter().enumerate() {
-            symbols_by_relative_path
-                .entry(Self::relative_display_path(root, &symbol.path))
-                .or_insert_with(Vec::new)
-                .push(index);
-        }
-        for indices in symbols_by_relative_path.values_mut() {
-            indices.sort_by(|left, right| {
-                symbols[*left]
-                    .line
-                    .cmp(&symbols[*right].line)
-                    .then(
-                        symbols[*left]
-                            .span
-                            .start_column
-                            .cmp(&symbols[*right].span.start_column),
-                    )
-                    .then(symbols[*left].stable_id.cmp(&symbols[*right].stable_id))
-            });
-        }
-        symbols_by_relative_path
-    }
-
-    pub(super) fn symbol_index_by_stable_id(
-        symbols: &[SymbolDefinition],
-    ) -> BTreeMap<String, usize> {
-        symbols
+    ) -> Vec<&FileMetadataDigest> {
+        file_digests
             .iter()
-            .enumerate()
-            .map(|(index, symbol)| (symbol.stable_id.clone(), index))
+            .filter(|digest| {
+                supported_language_for_path(&digest.path, LanguageCapability::SymbolCorpus)
+                    .is_some()
+            })
             .collect()
-    }
-
-    pub(super) fn symbol_indices_by_name(
-        symbols: &[SymbolDefinition],
-    ) -> BTreeMap<String, Vec<usize>> {
-        let mut symbol_indices_by_name = BTreeMap::new();
-        for (index, symbol) in symbols.iter().enumerate() {
-            symbol_indices_by_name
-                .entry(symbol.name.clone())
-                .or_insert_with(Vec::new)
-                .push(index);
-        }
-        symbol_indices_by_name
-    }
-
-    pub(super) fn symbol_indices_by_lower_name(
-        symbols: &[SymbolDefinition],
-    ) -> BTreeMap<String, Vec<usize>> {
-        let mut symbol_indices_by_lower_name = BTreeMap::new();
-        for (index, symbol) in symbols.iter().enumerate() {
-            symbol_indices_by_lower_name
-                .entry(symbol.name.to_ascii_lowercase())
-                .or_insert_with(Vec::new)
-                .push(index);
-        }
-        symbol_indices_by_lower_name
-    }
-
-    pub(super) fn symbol_indices_by_canonical_name(
-        symbol_index_by_stable_id: &BTreeMap<String, usize>,
-        canonical_symbol_name_by_stable_id: &BTreeMap<String, String>,
-    ) -> BTreeMap<String, Vec<usize>> {
-        let mut symbol_indices_by_canonical_name = BTreeMap::new();
-        for (stable_id, canonical_name) in canonical_symbol_name_by_stable_id {
-            let Some(symbol_index) = symbol_index_by_stable_id.get(stable_id).copied() else {
-                continue;
-            };
-            symbol_indices_by_canonical_name
-                .entry(canonical_name.clone())
-                .or_insert_with(Vec::new)
-                .push(symbol_index);
-        }
-        symbol_indices_by_canonical_name
-    }
-
-    pub(super) fn symbol_indices_by_lower_canonical_name(
-        symbol_index_by_stable_id: &BTreeMap<String, usize>,
-        canonical_symbol_name_by_stable_id: &BTreeMap<String, String>,
-    ) -> BTreeMap<String, Vec<usize>> {
-        let mut symbol_indices_by_lower_canonical_name = BTreeMap::new();
-        for (stable_id, canonical_name) in canonical_symbol_name_by_stable_id {
-            let Some(symbol_index) = symbol_index_by_stable_id.get(stable_id).copied() else {
-                continue;
-            };
-            symbol_indices_by_lower_canonical_name
-                .entry(canonical_name.to_ascii_lowercase())
-                .or_insert_with(Vec::new)
-                .push(symbol_index);
-        }
-        symbol_indices_by_lower_canonical_name
     }
 
     pub(super) fn register_php_declaration_relations(
@@ -805,14 +952,16 @@ mod tests {
             }
         }
 
-        let root = PathBuf::from("/repo");
         let symbols = vec![
             symbol("outer", "/repo/src/a.rs", 0, 100),
             symbol("inner", "/repo/src/a.rs", 10, 80),
             symbol("leaf", "/repo/src/a.rs", 20, 30),
             symbol("other-file", "/repo/src/b.rs", 20, 30),
         ];
-        let by_path = FriggMcpServer::symbols_by_relative_path(&root, &symbols);
+        let by_path = BTreeMap::from([
+            ("src/a.rs".to_owned(), vec![0, 1, 2]),
+            ("src/b.rs".to_owned(), vec![3]),
+        ]);
 
         assert_eq!(
             FriggMcpServer::container_symbol_index_by_index(&symbols, &by_path),
@@ -845,9 +994,13 @@ mod tests {
         let deadline_passed = Arc::new(std::sync::atomic::AtomicBool::new(true));
 
         crate::mcp::with_search_work_cancellation(Some(deadline_passed), || {
-            server
-                .build_symbol_corpus("repo".into(), "repo".into(), root.clone(), manifest())
-                .expect("a started build should finish");
+            server.update_symbol_corpus(
+                &SymbolCorpusBuilds::default(),
+                "repo".into(),
+                "repo".into(),
+                root.clone(),
+                manifest(),
+            );
         });
 
         let cached = server

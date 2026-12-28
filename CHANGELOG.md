@@ -54,6 +54,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - `search_structural` compiles its query once per request and searches files in parallel. Questions
   about all PHP files of Symfony take about 3 seconds instead of 54 to 105. It now stops after 30
   seconds with the same retryable `timeout` error as the other search tools.
+- Symbol search and navigation answer much sooner after an edit. In repositories of 5,000 to 14,000
+  files the first call took 0.6 to 1.6 seconds, and so did the first one after the index run that
+  follows. Now only the changed files are read again, and the index run costs nothing.
 - `search_hybrid` in PHP repositories answers much faster while files differ from the last index
   run, and so do `find_implementations` and the first `find_references`. They parsed every PHP file
   again; now they read the stored parse results.

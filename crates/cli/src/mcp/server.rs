@@ -39,10 +39,10 @@ use crate::languages::{
     FLUX_REGISTRY_VERSION, HeuristicImplementationStrategy, LanguageCapability,
     LanguageSupportCapability, SymbolLanguage, extract_blade_source_evidence_from_source,
     heuristic_implementation_strategy, heuristic_rust_implementation_candidates,
-    mark_local_flux_overlays, parse_rust_impl_signature, parse_supported_language,
-    resolve_blade_relation_evidence_edges, rust_enclosing_symbol_context,
-    rust_navigation_query_hint_from_source, rust_relative_path_module_segments,
-    rust_source_suffix_looks_like_call, supported_language_for_path,
+    parse_rust_impl_signature, parse_supported_language, resolve_blade_relation_evidence_edges,
+    rust_enclosing_symbol_context, rust_navigation_query_hint_from_source,
+    rust_relative_path_module_segments, rust_source_suffix_looks_like_call,
+    supported_language_for_path,
 };
 use crate::manifest_validation::{
     RepositoryManifestFreshness, RepositorySemanticFreshness, repository_freshness_status,
@@ -447,7 +447,7 @@ struct SymbolCorpusBuilds {
 }
 
 /// Files that may have changed since the cached corpus read them.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct ReportedFiles {
     /// Repository-relative files and directories with the number of their last report. The empty
     /// path stands for the whole repository.
@@ -1442,7 +1442,7 @@ impl FriggMcpServer {
                 Some(json!({ "repository_id": repository_id })),
             ));
         };
-        self.drop_cached_symbol_corpus(&workspace.repository_id);
+        drop(self.take_cached_symbol_corpus(&workspace.repository_id));
         self.invalidate_repository_response_freshness_cache(&workspace.repository_id);
         self.invalidate_repository_precise_generator_probe_cache(&workspace.repository_id);
         self.scip_invalidate_repository_precise_generation_cache(&workspace.repository_id);

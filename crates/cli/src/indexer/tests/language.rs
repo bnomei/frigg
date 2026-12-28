@@ -663,20 +663,7 @@ fn blade_source_evidence_extracts_relations_livewire_wire_and_flux_hints() -> Fr
     let path = Path::new("resources/views/dashboard/show.blade.php");
     let source = blade_source_evidence_fixture();
     let symbols = extract_symbols_from_source(SymbolLanguage::Blade, path, source)?;
-    let mut evidence = extract_blade_source_evidence_from_source(source, &symbols);
-
-    let overlay_path = Path::new("resources/views/components/flux/button.blade.php");
-    let overlay_symbols = extract_symbols_from_source(SymbolLanguage::Blade, overlay_path, "")?;
-    let mut combined_symbols = symbols.clone();
-    combined_symbols.extend(overlay_symbols);
-    let mut symbol_indices_by_name = BTreeMap::new();
-    for (index, symbol) in combined_symbols.iter().enumerate() {
-        symbol_indices_by_name
-            .entry(symbol.name.clone())
-            .or_insert_with(Vec::new)
-            .push(index);
-    }
-    mark_local_flux_overlays(&mut evidence, &combined_symbols, &symbol_indices_by_name);
+    let evidence = extract_blade_source_evidence_from_source(source, &symbols);
 
     assert!(
         evidence.relations.iter().any(|relation| {
@@ -719,13 +706,7 @@ fn blade_source_evidence_extracts_relations_livewire_wire_and_flux_hints() -> Fr
         vec!["wire:click".to_owned(), "wire:model.live".to_owned()]
     );
     assert_eq!(evidence.flux_components, vec!["flux:button".to_owned()]);
-    assert!(
-        evidence
-            .flux_hints
-            .get("flux:button")
-            .is_some_and(|hint| hint.local_overlay),
-        "expected local overlay discovery to enrich flux component hints"
-    );
+    assert!(evidence.flux_hints.contains_key("flux:button"));
 
     Ok(())
 }

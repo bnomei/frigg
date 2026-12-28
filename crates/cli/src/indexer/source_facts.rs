@@ -381,6 +381,7 @@ impl SourceFacts {
 
 /// Parse results that the last index run stored, by repository-relative path. They only save
 /// parsing, so a database that cannot be read is the same as one without them.
+#[derive(Default)]
 pub(crate) struct StoredSourceFacts(HashMap<String, SourceFactsRecord>);
 
 impl StoredSourceFacts {

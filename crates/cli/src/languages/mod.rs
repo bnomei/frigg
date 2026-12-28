@@ -25,7 +25,6 @@ pub(crate) use blade::{
     BladeRelationEvidence, BladeRelationKind, BladeSourceEvidence, FLUX_REGISTRY_VERSION,
     FluxComponentHint, collect_symbols_from_source as collect_blade_symbols_from_source,
     extract_source_evidence_from_source as extract_blade_source_evidence_from_source,
-    mark_local_flux_overlays,
     resolve_relation_evidence_edges as resolve_blade_relation_evidence_edges,
 };
 pub(crate) use blood::{
