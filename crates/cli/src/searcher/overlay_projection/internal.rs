@@ -34,17 +34,26 @@ const MAX_TEST_SUBJECT_LINKS_PER_SUBJECT: usize = 6;
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(in crate::searcher) struct PathOverlayBoost {
     pub(in crate::searcher) bonus_millis: u32,
+    /// The part of `bonus_millis` that comes from SCIP relations.
+    scip_bonus_millis: u32,
     pub(in crate::searcher) provenance_ids: BTreeSet<String>,
 }
 
 impl PathOverlayBoost {
     pub(in crate::searcher) fn merge(&mut self, other: Self) {
         self.bonus_millis = self.bonus_millis.saturating_add(other.bonus_millis);
+        self.scip_bonus_millis = self
+            .scip_bonus_millis
+            .saturating_add(other.scip_bonus_millis);
         self.provenance_ids.extend(other.provenance_ids);
     }
 
     pub(in crate::searcher) fn bonus_score(&self) -> f32 {
         self.bonus_millis as f32 / 1000.0
+    }
+
+    pub(in crate::searcher) fn bonus_millis_without_scip(&self) -> u32 {
+        self.bonus_millis - self.scip_bonus_millis
     }
 }
 
@@ -418,6 +427,7 @@ pub(in crate::searcher) fn accumulate_test_subject_overlay_boosts(
             bonus_millis: shared_overlap
                 .saturating_mul(180)
                 .saturating_add(capped_score_hint.saturating_mul(10)),
+            scip_bonus_millis: 0,
             provenance_ids: BTreeSet::from([format!(
                 "overlay:test_subject:test:{}:{}",
                 projection.test_path, projection.subject_path
@@ -447,6 +457,7 @@ pub(in crate::searcher) fn accumulate_test_subject_overlay_boosts(
             bonus_millis: shared_overlap
                 .saturating_mul(90)
                 .saturating_add(capped_score_hint.saturating_mul(6)),
+            scip_bonus_millis: 0,
             provenance_ids: BTreeSet::from([format!(
                 "overlay:test_subject:subject:{}:{}",
                 projection.subject_path, projection.test_path
@@ -574,6 +585,7 @@ pub(in crate::searcher) fn accumulate_companion_surface_overlay_boosts(
             if bonus_millis > best_boost.bonus_millis {
                 best_boost = PathOverlayBoost {
                     bonus_millis,
+                    scip_bonus_millis: 0,
                     provenance_ids,
                 };
             }
@@ -592,7 +604,6 @@ pub(in crate::searcher) fn accumulate_relation_overlay_boosts(
     surface_terms_by_path: &BTreeMap<String, PathSurfaceTermProjection>,
     intent: &HybridRankingIntent,
     query_context: &HybridPathWitnessQueryContext,
-    include_scip: bool,
 ) -> BTreeMap<String, PathOverlayBoost> {
     if !wants_companion_surface_overlay(intent) {
         return BTreeMap::new();
@@ -613,9 +624,6 @@ pub(in crate::searcher) fn accumulate_relation_overlay_boosts(
         }
     };
     for relation in relations {
-        if !include_scip && relation.evidence_source == RETRIEVAL_PROJECTION_INPUT_MODE_SCIP {
-            continue;
-        }
         let relation_bonus = relation_kind_bonus(relation, intent);
         if relation_bonus == 0 {
             continue;
@@ -902,8 +910,10 @@ fn relation_overlay_boost(
             relation.src_path, relation.dst_path
         ));
     }
+    let is_scip = relation.evidence_source == RETRIEVAL_PROJECTION_INPUT_MODE_SCIP;
     PathOverlayBoost {
         bonus_millis,
+        scip_bonus_millis: if is_scip { bonus_millis } else { 0 },
         provenance_ids,
     }
 }
@@ -1401,7 +1411,6 @@ mod tests {
                 &surface_terms,
                 &HybridRankingIntent::from_query(query),
                 &HybridPathWitnessQueryContext::from_query_text(query),
-                true,
             )["src/shared.rs"]
                 .bonus_millis
         };

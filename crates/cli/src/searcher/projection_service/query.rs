@@ -95,11 +95,11 @@ impl ProjectionStoreService {
     pub(in crate::searcher) fn projected_path_witness_candidates_for_repository(
         &self,
         repository: &RepositoryCandidateUniverse,
-        base_repository: Option<&RepositoryCandidateUniverse>,
+        base_repository: &RepositoryCandidateUniverse,
+        mut overlay_boosts_by_path: BTreeMap<String, PathOverlayBoost>,
         intent: &HybridRankingIntent,
         query_context: &HybridPathWitnessQueryContext,
     ) -> Option<Vec<PathWitnessCandidate>> {
-        let base_repository = base_repository.unwrap_or(repository);
         let projections = if let Some(snapshot_id) = base_repository.snapshot_id.as_deref() {
             self.load_read_only_path_witness_projections_for_repository(
                 base_repository,
@@ -139,13 +139,6 @@ impl ProjectionStoreService {
                     )
                 });
 
-        let overlay_boosts_by_path = self.overlay_boosts_for_repository(
-            repository,
-            Some(base_repository),
-            intent,
-            query_context,
-            true,
-        );
         let mut scored = Vec::new();
         for (rel_path, path) in &base_candidates_by_path {
             let projection = projections_by_path.get(rel_path)?;
@@ -161,10 +154,7 @@ impl ProjectionStoreService {
                     .and_then(|surface_terms| surface_terms.get(rel_path)),
                 query_context,
             );
-            let overlay_boost = overlay_boosts_by_path
-                .get(rel_path)
-                .cloned()
-                .unwrap_or_default();
+            let overlay_boost = overlay_boosts_by_path.remove(rel_path).unwrap_or_default();
             let Some(score) = base_score
                 .map(|score| score + surface_term_bonus + overlay_boost.bonus_score())
                 .or_else(|| {
@@ -174,7 +164,7 @@ impl ProjectionStoreService {
             else {
                 continue;
             };
-            surface_term_provenance_ids.extend(overlay_boost.provenance_ids.clone());
+            surface_term_provenance_ids.extend(overlay_boost.provenance_ids);
             scored.push(PathWitnessCandidate {
                 score,
                 repository_id: repository.repository_id.clone(),
@@ -197,8 +187,7 @@ impl ProjectionStoreService {
                 query_context,
             );
             let overlay_boost = overlay_boosts_by_path
-                .get(&candidate.relative_path)
-                .cloned()
+                .remove(&candidate.relative_path)
                 .unwrap_or_default();
             let Some(score) = base_score
                 .map(|score| score + surface_term_bonus + overlay_boost.bonus_score())
@@ -209,7 +198,7 @@ impl ProjectionStoreService {
             else {
                 continue;
             };
-            surface_term_provenance_ids.extend(overlay_boost.provenance_ids.clone());
+            surface_term_provenance_ids.extend(overlay_boost.provenance_ids);
             scored.push(PathWitnessCandidate {
                 score,
                 repository_id: repository.repository_id.clone(),
@@ -228,7 +217,6 @@ impl ProjectionStoreService {
         base_repository: Option<&RepositoryCandidateUniverse>,
         intent: &HybridRankingIntent,
         query_context: &HybridPathWitnessQueryContext,
-        include_scip: bool,
     ) -> BTreeMap<String, PathOverlayBoost> {
         let mut overlay_boosts_by_path = BTreeMap::<String, PathOverlayBoost>::new();
         let base_repository = base_repository.unwrap_or(repository);
@@ -267,7 +255,6 @@ impl ProjectionStoreService {
                         path_surface_terms.as_ref(),
                         intent,
                         query_context,
-                        include_scip,
                     ) {
                         merge_path_overlay_boost(&mut overlay_boosts_by_path, path, boost);
                     }

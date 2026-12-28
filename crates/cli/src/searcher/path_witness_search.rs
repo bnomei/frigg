@@ -53,7 +53,44 @@ struct BoundedOverlaySeedFrontier<'a> {
     candidates: Vec<OverlaySeedCandidateRef<'a>>,
 }
 
+/// What the seed selection and the recall of one query both start from. Building the overlay boosts
+/// walks every stored path relation of a repository, so a query builds them once.
+pub(super) struct PathWitnessInputs {
+    /// Candidate universe plus the hidden workflows and root config files that the intent asks for.
+    universe: SearchCandidateUniverse,
+    /// Overlay boosts by path, one map per repository of `universe`.
+    overlay_boosts: Vec<BTreeMap<String, PathOverlayBoost>>,
+}
+
 impl TextSearcher {
+    pub(super) fn path_witness_inputs(
+        &self,
+        candidate_universe: &SearchCandidateUniverse,
+        filters: &NormalizedSearchFilters,
+        intent: &HybridRankingIntent,
+        query_context: &HybridPathWitnessQueryContext,
+    ) -> PathWitnessInputs {
+        let universe =
+            self.candidate_universe_with_hidden_workflows(candidate_universe, filters, intent);
+        let overlay_boosts = candidate_universe
+            .repositories
+            .iter()
+            .zip(&universe.repositories)
+            .map(|(base_repository, repository)| {
+                self.projection_store_service.overlay_boosts_for_repository(
+                    repository,
+                    Some(base_repository),
+                    intent,
+                    query_context,
+                )
+            })
+            .collect();
+        PathWitnessInputs {
+            universe,
+            overlay_boosts,
+        }
+    }
+
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn search_path_witness_recall_with_filters(
         &self,
@@ -73,10 +110,16 @@ impl TextSearcher {
             limit,
         };
         let candidate_universe = self.build_candidate_universe(&empty_query, &normalized_filters);
+        let inputs = self.path_witness_inputs(
+            &candidate_universe,
+            &normalized_filters,
+            intent,
+            &HybridPathWitnessQueryContext::from_query_text(query_text),
+        );
         self.search_path_witness_recall_in_universe(
             query_text,
             &candidate_universe,
-            &normalized_filters,
+            inputs,
             limit,
             intent,
         )
@@ -86,7 +129,7 @@ impl TextSearcher {
         &self,
         query_text: &str,
         candidate_universe: &SearchCandidateUniverse,
-        filters: &NormalizedSearchFilters,
+        inputs: PathWitnessInputs,
         limit: usize,
         intent: &HybridRankingIntent,
     ) -> FriggResult<SearchExecutionOutput> {
@@ -103,13 +146,17 @@ impl TextSearcher {
             .iter()
             .map(|repository| (repository.repository_id.clone(), repository))
             .collect::<BTreeMap<_, _>>();
-        let candidate_universe =
-            self.candidate_universe_with_hidden_workflows(candidate_universe, filters, intent);
-        for repository in &candidate_universe.repositories {
+        for ((base_repository, repository), overlay_boosts_by_path) in candidate_universe
+            .repositories
+            .iter()
+            .zip(&inputs.universe.repositories)
+            .zip(inputs.overlay_boosts)
+        {
             let repository_candidates = self
                 .projected_path_witness_candidates_for_repository(
                     repository,
-                    base_repositories.get(&repository.repository_id).copied(),
+                    base_repository,
+                    overlay_boosts_by_path,
                     intent,
                     &query_context,
                 )
@@ -201,7 +248,7 @@ impl TextSearcher {
             total_matches: matches.len(),
             matches,
             file_matches: Default::default(),
-            diagnostics: candidate_universe.diagnostics,
+            diagnostics: inputs.universe.diagnostics,
             lexical_backend: None,
             lexical_backend_note: None,
         })
@@ -210,7 +257,8 @@ impl TextSearcher {
     pub(super) fn projected_path_witness_candidates_for_repository(
         &self,
         repository: &RepositoryCandidateUniverse,
-        base_repository: Option<&RepositoryCandidateUniverse>,
+        base_repository: &RepositoryCandidateUniverse,
+        overlay_boosts_by_path: BTreeMap<String, PathOverlayBoost>,
         intent: &HybridRankingIntent,
         query_context: &HybridPathWitnessQueryContext,
     ) -> Option<Vec<PathWitnessCandidate>> {
@@ -218,6 +266,7 @@ impl TextSearcher {
             .projected_path_witness_candidates_for_repository(
                 repository,
                 base_repository,
+                overlay_boosts_by_path,
                 intent,
                 query_context,
             )
@@ -225,33 +274,20 @@ impl TextSearcher {
 
     pub(super) fn build_overlay_aware_path_witness_seed_universe(
         &self,
-        candidate_universe: &SearchCandidateUniverse,
-        filters: &NormalizedSearchFilters,
+        inputs: &PathWitnessInputs,
         intent: &HybridRankingIntent,
         query_context: &HybridPathWitnessQueryContext,
         lexical_limit: usize,
     ) -> Option<SearchCandidateUniverse> {
         let per_repository_limit = lexical_limit.saturating_div(2).saturating_add(4).max(10);
         let overlay_reserve = overlay_seed_reserve_slots(intent, per_repository_limit);
-        let expanded_universe =
-            self.candidate_universe_with_hidden_workflows(candidate_universe, filters, intent);
         let mut repositories = Vec::new();
-        for repository in &expanded_universe.repositories {
-            let base_repository = candidate_universe
-                .repositories
-                .iter()
-                .find(|candidate| candidate.repository_id == repository.repository_id);
-            // SCIP relations score files, but they do not choose which files are searched. A seed
-            // file without a query term in its path is not searched, so they could hide a file.
-            let overlay_boosts_by_path =
-                self.projection_store_service.overlay_boosts_for_repository(
-                    repository,
-                    base_repository,
-                    intent,
-                    query_context,
-                    false,
-                );
-            let no_boost = PathOverlayBoost::default();
+        for (repository, overlay_boosts_by_path) in inputs
+            .universe
+            .repositories
+            .iter()
+            .zip(&inputs.overlay_boosts)
+        {
             let mut scored = BoundedOverlaySeedFrontier::new(per_repository_limit);
             let mut overlay_scored = BoundedOverlaySeedFrontier::new(per_repository_limit);
             for candidate in &repository.candidates {
@@ -260,13 +296,16 @@ impl TextSearcher {
                     intent,
                     query_context,
                 );
-                let overlay_boost = overlay_boosts_by_path
+                // SCIP relations score files, but they do not choose which files are searched. A seed
+                // file without a query term in its path is not searched, so they could hide a file.
+                let boost_millis = overlay_boosts_by_path
                     .get(&candidate.relative_path)
-                    .unwrap_or(&no_boost);
-                let has_overlay = overlay_boost.bonus_millis > 0;
+                    .map_or(0, PathOverlayBoost::bonus_millis_without_scip);
+                let boost_score = boost_millis as f32 / 1000.0;
+                let has_overlay = boost_millis > 0;
                 let Some(score) = base_score
-                    .map(|score| score + overlay_boost.bonus_score())
-                    .or_else(|| has_overlay.then(|| overlay_boost.bonus_score()))
+                    .map(|score| score + boost_score)
+                    .or_else(|| has_overlay.then_some(boost_score))
                 else {
                     continue;
                 };
@@ -340,7 +379,7 @@ impl TextSearcher {
 
         Some(SearchCandidateUniverse {
             repositories,
-            diagnostics: expanded_universe.diagnostics,
+            diagnostics: inputs.universe.diagnostics.clone(),
         })
     }
 }

@@ -131,8 +131,7 @@ fn overlay_aware_path_witness_seed_universe_clones_source_candidate_universe_bef
     let query_context = HybridPathWitnessQueryContext::from_query_text("build pipeline automation");
     let overlay_seed_universe = searcher
         .build_overlay_aware_path_witness_seed_universe(
-            &universe,
-            &filters,
+            &searcher.path_witness_inputs(&universe, &filters, &intent, &query_context),
             &intent,
             &query_context,
             8,
@@ -275,7 +274,7 @@ fn path_witness_recall_frontier_matches_full_sort_under_crowding() -> FriggResul
     let output = searcher.search_path_witness_recall_in_universe(
         "build pipeline automation",
         &universe,
-        &filters,
+        searcher.path_witness_inputs(&universe, &filters, &intent, &query_context),
         5,
         &intent,
     )?;
@@ -523,7 +522,10 @@ fn projected_path_witness_candidates_treat_partial_test_subject_rows_as_read_onl
     let candidates = searcher
         .projected_path_witness_candidates_for_repository(
             repository,
-            Some(repository),
+            repository,
+            searcher
+                .projection_store_service
+                .overlay_boosts_for_repository(repository, None, &intent, &query_context),
             &intent,
             &query_context,
         )
@@ -668,7 +670,10 @@ fn projected_path_witness_candidates_apply_test_subject_overlay_boosts() -> Frig
     let candidates = searcher
         .projected_path_witness_candidates_for_repository(
             repository,
-            Some(repository),
+            repository,
+            searcher
+                .projection_store_service
+                .overlay_boosts_for_repository(repository, None, &intent, &query_context),
             &intent,
             &query_context,
         )
@@ -755,7 +760,10 @@ fn projected_path_witness_candidates_apply_entrypoint_surface_overlay_boosts() -
     let candidates = searcher
         .projected_path_witness_candidates_for_repository(
             repository,
-            Some(repository),
+            repository,
+            searcher
+                .projection_store_service
+                .overlay_boosts_for_repository(repository, None, &intent, &query_context),
             &intent,
             &query_context,
         )
@@ -918,7 +926,10 @@ fn projected_path_witness_candidates_apply_relation_overlay_boosts_from_snapshot
     let candidates = searcher
         .projected_path_witness_candidates_for_repository(
             repository,
-            Some(repository),
+            repository,
+            searcher
+                .projection_store_service
+                .overlay_boosts_for_repository(repository, None, &intent, &query_context),
             &intent,
             &query_context,
         )
@@ -1011,8 +1022,7 @@ fn overlay_aware_path_witness_seed_universe_promotes_reverse_subject_companions(
 
     let overlay_seed_universe = searcher
         .build_overlay_aware_path_witness_seed_universe(
-            &universe,
-            &filters,
+            &searcher.path_witness_inputs(&universe, &filters, &intent, &query_context),
             &intent,
             &query_context,
             8,
@@ -1255,8 +1265,7 @@ fn overlay_aware_path_witness_seed_universe_recalls_hidden_ci_workflows() -> Fri
 
     let overlay_seed_universe = searcher
         .build_overlay_aware_path_witness_seed_universe(
-            &universe,
-            &filters,
+            &searcher.path_witness_inputs(&universe, &filters, &intent, &query_context),
             &intent,
             &query_context,
             8,

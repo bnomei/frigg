@@ -119,15 +119,25 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
     let candidate_intake_elapsed_us = candidate_universe_build.candidate_intake_elapsed_us;
     let freshness_validation_elapsed_us = candidate_universe_build.freshness_validation_elapsed_us;
     let candidate_universe = candidate_universe_build.universe;
-    let path_witness_lexical_universe = path_witness_query_context.as_ref().and_then(|context| {
-        searcher.build_overlay_aware_path_witness_seed_universe(
+    let path_witness_inputs = path_witness_query_context.as_ref().map(|context| {
+        searcher.path_witness_inputs(
             &candidate_universe,
             &normalized_filters,
             &ranking_intent,
             context,
-            path_witness_working_limit,
         )
     });
+    let path_witness_lexical_universe = path_witness_query_context
+        .as_ref()
+        .zip(path_witness_inputs.as_ref())
+        .and_then(|(context, inputs)| {
+            searcher.build_overlay_aware_path_witness_seed_universe(
+                inputs,
+                &ranking_intent,
+                context,
+                path_witness_working_limit,
+            )
+        });
     let lexical_candidate_universe = path_witness_lexical_universe
         .as_ref()
         .unwrap_or(&candidate_universe);
@@ -348,12 +358,12 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
             }
         }
 
-        if wants_path_witness_recall {
+        if let Some(inputs) = path_witness_inputs {
             let witness_started_at = Instant::now();
             witness_output = searcher.search_path_witness_recall_in_universe(
                 &query_text,
                 &candidate_universe,
-                &normalized_filters,
+                inputs,
                 path_witness_working_limit,
                 &ranking_intent,
             )?;
