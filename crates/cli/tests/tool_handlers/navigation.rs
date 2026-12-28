@@ -4155,6 +4155,74 @@ async fn navigation_incoming_calls_marks_callable_precise_occurrences_as_calls()
 }
 
 #[tokio::test]
+async fn navigation_incoming_calls_names_a_recursive_method_as_its_own_caller() {
+    let workspace_root = temp_workspace_root("navigation-incoming-recursive-method");
+    let src_root = workspace_root.join("src");
+    fs::create_dir_all(&src_root).expect("failed to create temporary fixture");
+    fs::write(
+        src_root.join("lib.rs"),
+        "pub struct Tree;\n\
+         impl Tree {\n\
+         pub fn walk(&self) {\n\
+         self.walk();\n\
+         }\n\
+         }\n",
+    )
+    .expect("failed to seed temporary fixture source");
+    write_scip_fixture(
+        &workspace_root,
+        "recursive.json",
+        r#"{
+          "documents": [
+            {
+              "relative_path": "src/lib.rs",
+              "occurrences": [
+                { "symbol": "scip-rust pkg repo#walk", "range": [2, 7, 11], "symbol_roles": 1 },
+                { "symbol": "scip-rust pkg repo#walk", "range": [3, 5, 9], "symbol_roles": 8 }
+              ],
+              "symbols": [
+                {
+                  "symbol": "scip-rust pkg repo#walk",
+                  "display_name": "walk",
+                  "kind": "method",
+                  "relationships": []
+                }
+              ]
+            }
+          ]
+        }"#,
+    );
+
+    let server = server_for_workspace_root(&workspace_root).await;
+    let response = server
+        .incoming_calls(Parameters(IncomingCallsParams {
+            target: None,
+            symbol: Some("walk".to_owned()),
+            repository_id: Some("repo-001".to_owned()),
+            path: None,
+            line: None,
+            column: None,
+            include_follow_up_structural: None,
+            limit: Some(20),
+            continuation: None,
+            response_mode: Some(ResponseMode::Full),
+        }))
+        .await
+        .expect("incoming_calls should answer for a recursive method")
+        .0;
+
+    let [call] = &response.matches[..] else {
+        panic!("one call expected, got {:?}", response.matches);
+    };
+    assert_eq!(call.source_symbol, "walk");
+    assert_eq!((call.line, call.call_line), (3, Some(4)));
+    assert_eq!(call.relation, "calls");
+    assert_eq!(call.precision.as_deref(), Some("precise"));
+
+    cleanup_workspace_root(&workspace_root);
+}
+
+#[tokio::test]
 async fn navigation_incoming_calls_matches_precise_typescript_symbols_without_display_names() {
     let workspace_root = temp_workspace_root("navigation-incoming-typescript-symbol-tail");
     let src_root = workspace_root.join("src");

@@ -525,7 +525,6 @@ impl FriggMcpServer {
                                 &target_corpus.repository_id,
                                 &precise_target.symbol,
                             ),
-                            &target.symbol.stable_id,
                         );
                         if !matches.is_empty() {
                             selected_precise_symbol = Some(precise_target.symbol.clone());
@@ -547,7 +546,6 @@ impl FriggMcpServer {
                             &target.root,
                             precise_target,
                         ),
-                        &target.symbol.stable_id,
                     ));
                 }
 

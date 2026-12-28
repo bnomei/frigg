@@ -201,6 +201,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   rank, so there some of the last rows change too.
 - Go navigation works with indexes from scip-go 0.2.10, whose typed occurrence ranges Frigg
   refused.
+- `incoming_calls` names a recursive function as its own caller. It named what is around the
+  function, such as the `impl`.
 - Navigation tools keep local variables of different files apart. SCIP numbers local variables per
   file, and Frigg mixed up the ones with the same number, often under the wrong name.
   `go_to_definition` and `find_references` also find local variables by name, if no other symbol has

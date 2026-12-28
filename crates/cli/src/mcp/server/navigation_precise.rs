@@ -881,7 +881,6 @@ impl FriggMcpServer {
                     target_corpus,
                     root,
                     &occurrence,
-                    None,
                     &mut symbols_of_files,
                 )?;
                 if enclosing_symbol.kind.as_str() != "impl" {
@@ -1073,7 +1072,6 @@ impl FriggMcpServer {
         target_corpus: &'a RepositorySymbolCorpus,
         root: &Path,
         occurrence: &crate::graph::PreciseOccurrenceRecord,
-        exclude_symbol_id: Option<&str>,
         symbols_of_files: &mut SymbolsOfFiles<'a>,
     ) -> Option<&'a SymbolDefinition> {
         if !symbols_of_files.contains_key(&occurrence.path) {
@@ -1104,9 +1102,7 @@ impl FriggMcpServer {
         };
         let mut smallest: Option<&SymbolDefinition> = None;
         symbols_of_files[&occurrence.path].around(&occurrence.range, &mut |symbol| {
-            if exclude_symbol_id != Some(symbol.stable_id.as_str())
-                && smallest.is_none_or(|smallest| size(symbol) < size(smallest))
-            {
+            if smallest.is_none_or(|smallest| size(symbol) < size(smallest)) {
                 smallest = Some(symbol);
             }
         });
@@ -1120,7 +1116,6 @@ impl FriggMcpServer {
         precision: &str,
         precise_target: &crate::graph::PreciseSymbolRecord,
         occurrences: Vec<crate::graph::PreciseOccurrenceRecord>,
-        exclude_symbol_id: &str,
     ) -> Vec<CallHierarchyMatch> {
         let mut sources = OccurrenceSources::default();
         let mut symbols_of_files = SymbolsOfFiles::new();
@@ -1131,7 +1126,6 @@ impl FriggMcpServer {
                     target_corpus,
                     root,
                     &occurrence,
-                    Some(exclude_symbol_id),
                     &mut symbols_of_files,
                 )?;
                 let relation = Self::classify_precise_incoming_occurrence_relation(
@@ -1289,7 +1283,6 @@ impl FriggMcpServer {
                     corpus,
                     root,
                     occurrence,
-                    None,
                     &mut symbols_of_files,
                 )
                 .is_some_and(|enclosing| enclosing.stable_id == symbol.stable_id)
@@ -1337,7 +1330,6 @@ impl FriggMcpServer {
                     target_corpus,
                     root,
                     occurrence,
-                    None,
                     &mut symbols_of_files,
                 )?;
                 if enclosing_symbol.stable_id != enclosing_symbol_id {
