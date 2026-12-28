@@ -959,110 +959,110 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "edited:search_hybrid/showcase-default:binary-entrypoint-and-config",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "fb799673b3df0672"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "29940d27ef8da3f8"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "edited:search_hybrid/showcase-default:examples-subcommands-and-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "4a1e0655828eb4ff"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "eb5fa843c0984289"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "edited:search_hybrid/showcase:binary-entrypoint-and-config",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "c32fd40f5f9f311d"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "e7c437c4aa223b78"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "edited:search_hybrid/showcase:config-env-and-help",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
-    "differences": "af12e173b5ba3dbd"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "720362d212262703"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "edited:search_hybrid/showcase:examples-subcommands-and-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "a4b2e284f9936a56"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "0b69e73c249162a2"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "native:search_hybrid/showcase-default:binary-entrypoint-and-config",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "e1ccd14608942169"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "b2d555895d627b46"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "native:search_hybrid/showcase-default:examples-subcommands-and-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "e02d78e61854dad4"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "755744e75d3957f5"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "native:search_hybrid/showcase:binary-entrypoint-and-config",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "d3ffcaa45a846c6b"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "e6bff8dcefc1157f"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "native:search_hybrid/showcase:config-env-and-help",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
-    "differences": "af12e173b5ba3dbd"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "720362d212262703"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "native:search_hybrid/showcase:examples-subcommands-and-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "a4b2e284f9936a56"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "0b69e73c249162a2"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "restored:search_hybrid/showcase-default:binary-entrypoint-and-config",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "e1ccd14608942169"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "b2d555895d627b46"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "restored:search_hybrid/showcase-default:examples-subcommands-and-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "e02d78e61854dad4"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "755744e75d3957f5"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "restored:search_hybrid/showcase:binary-entrypoint-and-config",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "d3ffcaa45a846c6b"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "e6bff8dcefc1157f"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "restored:search_hybrid/showcase:config-env-and-help",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
-    "differences": "af12e173b5ba3dbd"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "720362d212262703"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "restored:search_hybrid/showcase:examples-subcommands-and-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "a4b2e284f9936a56"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "0b69e73c249162a2"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "search_batch/nim:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "01ac678534d9d8fd"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "63f659eb69172998"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "search_hybrid/entrypoint:nim",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "c036c73bd66bca50"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "0ca925af156fadef"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "search_hybrid/showcase-default:binary-entrypoint-and-config",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "e1ccd14608942169"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "b2d555895d627b46"
   },
   {
     "corpus": "c-blake/cligen",
@@ -1079,44 +1079,44 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "search_hybrid/showcase-default:examples-subcommands-and-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "e02d78e61854dad4"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "755744e75d3957f5"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "search_hybrid/showcase-default:result-print-and-parse-runtime",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "44ca30d2204d82b5"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "bb35163b5bb7a135"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "search_hybrid/showcase:binary-entrypoint-and-config",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "d3ffcaa45a846c6b"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "e6bff8dcefc1157f"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "search_hybrid/showcase:config-env-and-help",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
-    "differences": "af12e173b5ba3dbd"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "720362d212262703"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "search_hybrid/showcase:dispatch-argparse-and-conversion",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
-    "differences": "0aa9ee5a70780db6"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "7eaf69db2e942676"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "search_hybrid/showcase:examples-subcommands-and-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "a4b2e284f9936a56"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "0b69e73c249162a2"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "search_hybrid/showcase:result-print-and-parse-runtime",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "fa44dce1a8bf6ad1"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "0621bf784e196c86"
   },
   {
     "corpus": "c-blake/cligen",
@@ -2303,20 +2303,20 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-edited:search_batch/nim:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "bfb404b99d25941b"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "20f2786268ea3899"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-edited:search_hybrid/entrypoint:nim",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "ac9c39ca7eed9d61"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "df55408ddb930735"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-edited:search_hybrid/showcase-default:binary-entrypoint-and-config",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "f19a3db32fd0614c"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "f8fb2579da363b45"
   },
   {
     "corpus": "c-blake/cligen",
@@ -2333,20 +2333,20 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-edited:search_hybrid/showcase-default:examples-subcommands-and-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "2c57e28463b820fd"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "b8e754ff1e8c20ed"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-edited:search_hybrid/showcase-default:result-print-and-parse-runtime",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "3d3bcaba1b043d39"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "a8d31b709663e750"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-edited:search_hybrid/showcase:binary-entrypoint-and-config",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "81e5ee848ec6e31a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "a050cc058e71a47c"
   },
   {
     "corpus": "c-blake/cligen",
@@ -2363,20 +2363,20 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-edited:search_hybrid/showcase:examples-subcommands-and-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "36521001b11aff13"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "bff2f59e38c0511f"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-edited:search_hybrid/showcase:result-print-and-parse-runtime",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "adfd2e5cc3d09f7d"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "e3052086926e80f4"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-edited:search_hybrid/tests:nim",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "12b48cea3b15beff"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "2e5af5ebebaf6495"
   },
   {
     "corpus": "c-blake/cligen",
@@ -2393,20 +2393,20 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-restored:search_batch/nim:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "e902678198e436c4"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "99cece3e78542d37"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-restored:search_hybrid/entrypoint:nim",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "c036c73bd66bca50"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "0ca925af156fadef"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-restored:search_hybrid/showcase-default:binary-entrypoint-and-config",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "f1b4879065b6efef"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "577e15c73a9ccd2d"
   },
   {
     "corpus": "c-blake/cligen",
@@ -2423,20 +2423,20 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-restored:search_hybrid/showcase-default:examples-subcommands-and-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "bd1cfcac863c5bc6"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "35dab0340aea2852"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-restored:search_hybrid/showcase-default:result-print-and-parse-runtime",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "34c105ec0ed1de5a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "cdb7ee029e9ab783"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-restored:search_hybrid/showcase:binary-entrypoint-and-config",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "6ec6b4dc5ff834e8"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "3f71dce1d02d361a"
   },
   {
     "corpus": "c-blake/cligen",
@@ -2453,14 +2453,14 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-restored:search_hybrid/showcase:examples-subcommands-and-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "36521001b11aff13"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "bff2f59e38c0511f"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-restored:search_hybrid/showcase:result-print-and-parse-runtime",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "adfd2e5cc3d09f7d"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "e3052086926e80f4"
   },
   {
     "corpus": "c-blake/cligen",
@@ -2483,20 +2483,20 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic:search_batch/nim:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "e902678198e436c4"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "99cece3e78542d37"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic:search_hybrid/entrypoint:nim",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "c036c73bd66bca50"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "0ca925af156fadef"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic:search_hybrid/showcase-default:binary-entrypoint-and-config",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "f1b4879065b6efef"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "577e15c73a9ccd2d"
   },
   {
     "corpus": "c-blake/cligen",
@@ -2513,20 +2513,20 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic:search_hybrid/showcase-default:examples-subcommands-and-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "bd1cfcac863c5bc6"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "35dab0340aea2852"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic:search_hybrid/showcase-default:result-print-and-parse-runtime",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "34c105ec0ed1de5a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "cdb7ee029e9ab783"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic:search_hybrid/showcase:binary-entrypoint-and-config",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "6ec6b4dc5ff834e8"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "3f71dce1d02d361a"
   },
   {
     "corpus": "c-blake/cligen",
@@ -2543,14 +2543,14 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic:search_hybrid/showcase:examples-subcommands-and-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "36521001b11aff13"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "bff2f59e38c0511f"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic:search_hybrid/showcase:result-print-and-parse-runtime",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "adfd2e5cc3d09f7d"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "e3052086926e80f4"
   },
   {
     "corpus": "c-blake/cligen",
@@ -5453,32 +5453,32 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "edited:search_symbol/nim:scoped:argHelp",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "5b1a3d2fe32d102c"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "8fafda79cf734d06"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "find_implementations/nim:target:requireSep",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "0ea5e8ffdc052937"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "9807fe4936801739"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "find_implementations/nim:target:srcPath",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "2397d4c6f57343fa"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "1867305ef7fe6b5d"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "find_references/nim:target:requireSep",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "b01a352d870c4520"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "82e6178a7965658d"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "find_references/nim:target:srcPath",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "9d25ec8d3005e40e"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "579f5b11e4315ccb"
   },
   {
     "corpus": "c-blake/cligen",
@@ -5495,8 +5495,8 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "restored:find_implementations/nim:target:srcPath",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "2397d4c6f57343fa"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "1867305ef7fe6b5d"
   },
   {
     "corpus": "c-blake/cligen",
@@ -5507,74 +5507,74 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "restored:search_symbol/nim:scoped:argHelp",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "5b1a3d2fe32d102c"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "8fafda79cf734d06"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "search_symbol/nim:exact:argHelp",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "f1242de53c27d7a5"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "bb3f2eb2c4bbe298"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "search_symbol/nim:exact:argParse",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "5e3654c986125eec"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "9aac23542e5a1571"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "search_symbol/nim:exact:nearUnity4",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "3c23e235d4435f28"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "e41341db73a827ff"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "search_symbol/nim:exact:newSeqNoInit",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "2ecc23b79c7b83a0"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "fc77bddbb41f16c6"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "search_symbol/nim:exact:requireSep",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "7f3dd43021912f46"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "8db899b92c8d5c1d"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "search_symbol/nim:exact:srcPath",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "164d735f3e6c776f"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "dfff0a9ce8015299"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "search_symbol/nim:lower:newSeqNoInit",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "bc483006c7cc18d3"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "9dd1d1ec9724f782"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "search_symbol/nim:lower:requireSep",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "fdb06b5344a32405"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "359435d0619d2017"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "search_symbol/nim:prefix:newSeqNoInit",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "b3bb7866340aa10c"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "c52653e98ea6dd13"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "search_symbol/nim:prefix:requireSep",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "d0903674e9bab77d"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "f2beddf0e43619e6"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "search_symbol/nim:scoped:argHelp",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "5b1a3d2fe32d102c"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "8fafda79cf734d06"
   },
   {
     "corpus": "c-blake/cligen",
@@ -5869,5 +5869,347 @@
     "answer": "semantic:search_batch/java:mixed",
     "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
     "differences": "91ff074412ad778f"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "document_symbols/nim:largest",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "ff127c67b4f5b554"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "document_symbols/nim:median",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "f81b62eeb0fda0c4"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "document_symbols/nim:sampled",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "0ccabb1fb3e0e9b3"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "document_symbols/nim:top-level",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "ff127c67b4f5b554"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "edited:find_declarations/nim:symbol:argHelp",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "187481df9ae96c2f"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "edited:find_implementations/nim:symbol:argHelp",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "187481df9ae96c2f"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "edited:find_references/nim:symbol:argHelp",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "187481df9ae96c2f"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "edited:go_to_definition/nim:symbol:argHelp",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "187481df9ae96c2f"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "edited:incoming_calls/nim:symbol:argHelp",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "187481df9ae96c2f"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "edited:outgoing_calls/nim:symbol:argHelp",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "187481df9ae96c2f"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "edited:search_batch/nim:same-text",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "8c3c465e740a769c"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "edited:search_symbol/nim:any:argHelp",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "ec34b79e50c038cb"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "find_declarations/nim:symbol:argHelp",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "187481df9ae96c2f"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "find_declarations/nim:symbol:requireSep",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "39d828d268666e3d"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "find_declarations/nim:symbol:srcPath",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "b4fa9ebf1d98612e"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "find_implementations/nim:symbol:argHelp",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "187481df9ae96c2f"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "find_implementations/nim:symbol:requireSep",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "85be6308c674db2d"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "find_implementations/nim:symbol:srcPath",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "23a763aec90c3d07"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "find_references/nim:location:requireSep",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "494bb620866bf4eb"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "find_references/nim:location:srcPath",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "ddc7677b43344b00"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "find_references/nim:symbol:argHelp",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "187481df9ae96c2f"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "find_references/nim:symbol:requireSep",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "3f484b711790699d"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "find_references/nim:symbol:srcPath",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "4cddd956cbfcef6e"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "go_to_definition/nim:location:requireSep",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "89f24221721f68af"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "go_to_definition/nim:location:srcPath",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "b318ffc32c557989"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "go_to_definition/nim:symbol:argHelp",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "187481df9ae96c2f"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "go_to_definition/nim:symbol:requireSep",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "8028219f2c7da00f"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "go_to_definition/nim:symbol:srcPath",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "84ee23de3195efc5"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "incoming_calls/nim:location:requireSep",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "1f4be2c76320eb65"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "incoming_calls/nim:location:srcPath",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "b4bb293c62c3e0c4"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "incoming_calls/nim:symbol:argHelp",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "187481df9ae96c2f"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "incoming_calls/nim:symbol:requireSep",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "6ba6aff5c38d6593"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "incoming_calls/nim:symbol:srcPath",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "d2eca613e6802af7"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "native:search_batch/nim:same-text",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "8c3c465e740a769c"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "outgoing_calls/nim:location:requireSep",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "68856f573eccadb1"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "outgoing_calls/nim:location:srcPath",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "3227b868eb4aec3e"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "outgoing_calls/nim:symbol:argHelp",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "187481df9ae96c2f"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "outgoing_calls/nim:symbol:requireSep",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "c732ae688ae9869e"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "outgoing_calls/nim:symbol:srcPath",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "1dfd7d938be31708"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:document_symbols/nim:sampled",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "0ccabb1fb3e0e9b3"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:find_declarations/nim:symbol:argHelp",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "187481df9ae96c2f"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:find_declarations/nim:symbol:srcPath",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "b4fa9ebf1d98612e"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:find_implementations/nim:symbol:argHelp",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "187481df9ae96c2f"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:find_implementations/nim:symbol:srcPath",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "23a763aec90c3d07"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:find_references/nim:symbol:argHelp",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "187481df9ae96c2f"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:go_to_definition/nim:symbol:argHelp",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "187481df9ae96c2f"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:go_to_definition/nim:symbol:srcPath",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "84ee23de3195efc5"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:incoming_calls/nim:symbol:argHelp",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "187481df9ae96c2f"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:outgoing_calls/nim:symbol:argHelp",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "187481df9ae96c2f"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:outgoing_calls/nim:symbol:srcPath",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "1dfd7d938be31708"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:search_batch/nim:same-text",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "8c3c465e740a769c"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:search_symbol/nim:any:argHelp",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "ec34b79e50c038cb"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "search_batch/nim:same-text",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "8c3c465e740a769c"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "search_symbol/nim:any:argHelp",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "ec34b79e50c038cb"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "semantic-edited:search_batch/nim:same-text",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "8c3c465e740a769c"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "semantic-restored:search_batch/nim:same-text",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "8c3c465e740a769c"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "semantic:search_batch/nim:same-text",
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
+    "differences": "8c3c465e740a769c"
   }
 ]
