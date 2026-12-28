@@ -6421,5 +6421,347 @@
     "answer": "restored:impact_bundle/java:symbol:Rectangle",
     "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
     "differences": "fbb5c8395a90b835"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "edited:find_declarations/rust:symbol:StripAnsiMode",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "dddb2f8d14ef6550"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "edited:find_references/rust:target:to_ansi_color",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "e304047a85ae0bb2"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "edited:go_to_definition/rust:symbol:strip_trailing_newline",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "823bcb4cad04448b"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "edited:go_to_definition/rust:symbol:to_ansi_color",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "4f4d7889ef68a82f"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "edited:impact_bundle/rust:symbol:strip_trailing_newline",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "2c85179d40d75fc6"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "edited:incoming_calls/rust:location:StripAnsiMode",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "ca1470b87db8d5fd"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "edited:incoming_calls/rust:location:to_ansi_color",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "0668b433104631d6"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "edited:outgoing_calls/rust:symbol:strip_trailing_newline",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "d3e2ea48bcd4a82e"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "edited:outgoing_calls/rust:symbol:to_ansi_color",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "d3e2ea48bcd4a82e"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "find_declarations/rust:symbol:StripAnsiMode",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "dddb2f8d14ef6550"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "find_declarations/rust:symbol:strip_trailing_newline",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "823bcb4cad04448b"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "find_declarations/rust:symbol:to_ansi_color",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "4f4d7889ef68a82f"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "find_references/rust:location:StripAnsiMode",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "dde3080fef0629db"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "find_references/rust:location:to_ansi_color",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "93b1a0cf0c1b6216"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "find_references/rust:symbol:StripAnsiMode",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "9c472b026cd24f00"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "find_references/rust:symbol:strip_trailing_newline",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "9f21623a08c4ce57"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "find_references/rust:symbol:to_ansi_color",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "e304047a85ae0bb2"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "find_references/rust:target:StripAnsiMode",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "9c472b026cd24f00"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "find_references/rust:target:to_ansi_color",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "e304047a85ae0bb2"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "go_to_definition/rust:location:StripAnsiMode",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "35b9fa2c713b8cbd"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "go_to_definition/rust:location:to_ansi_color",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "b5b87df589c0d068"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "go_to_definition/rust:symbol:StripAnsiMode",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "dddb2f8d14ef6550"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "go_to_definition/rust:symbol:strip_trailing_newline",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "823bcb4cad04448b"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "go_to_definition/rust:symbol:to_ansi_color",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "4f4d7889ef68a82f"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "impact_bundle/rust:symbol:StripAnsiMode",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "543a95d83be9588d"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "impact_bundle/rust:symbol:strip_trailing_newline",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "2c85179d40d75fc6"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "impact_bundle/rust:symbol:to_ansi_color",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "74c64236ab599bb1"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "incoming_calls/rust:location:StripAnsiMode",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "eb6cfc23ab7e40c9"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "incoming_calls/rust:location:to_ansi_color",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "133e4f7c4e0b31a2"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "incoming_calls/rust:symbol:StripAnsiMode",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "5ce848b2fc3b1554"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "incoming_calls/rust:symbol:strip_trailing_newline",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "05ffbb9a1b0b1903"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "incoming_calls/rust:symbol:to_ansi_color",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "7a41b09f262e499a"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "outgoing_calls/rust:location:StripAnsiMode",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "1ab9fb5e449fc7ae"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "outgoing_calls/rust:location:to_ansi_color",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "1ab9fb5e449fc7ae"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "outgoing_calls/rust:symbol:StripAnsiMode",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "d3e2ea48bcd4a82e"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "outgoing_calls/rust:symbol:strip_trailing_newline",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "d3e2ea48bcd4a82e"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "outgoing_calls/rust:symbol:to_ansi_color",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "d3e2ea48bcd4a82e"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:impact_bundle/rust:symbol:strip_trailing_newline",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "37ca33ad3a3fd2de"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:incoming_calls/rust:symbol:strip_trailing_newline",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "2bd73e1809c32986"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:outgoing_calls/rust:symbol:strip_trailing_newline",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "2bd73e1809c32986"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "restored:find_declarations/rust:symbol:StripAnsiMode",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "dddb2f8d14ef6550"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "restored:find_references/rust:target:to_ansi_color",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "e304047a85ae0bb2"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "restored:go_to_definition/rust:symbol:strip_trailing_newline",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "823bcb4cad04448b"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "restored:go_to_definition/rust:symbol:to_ansi_color",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "4f4d7889ef68a82f"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "restored:impact_bundle/rust:symbol:strip_trailing_newline",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "2c85179d40d75fc6"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "restored:incoming_calls/rust:location:StripAnsiMode",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "eb6cfc23ab7e40c9"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "restored:incoming_calls/rust:location:to_ansi_color",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "133e4f7c4e0b31a2"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "restored:outgoing_calls/rust:symbol:strip_trailing_newline",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "d3e2ea48bcd4a82e"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "restored:outgoing_calls/rust:symbol:to_ansi_color",
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
+    "differences": "d3e2ea48bcd4a82e"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:impact_bundle/typescript:symbol:ProxyStatusGroup",
+    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete.",
+    "differences": "37ca33ad3a3fd2de"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:impact_bundle/typescript:symbol:storeProxyToForm",
+    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete.",
+    "differences": "37ca33ad3a3fd2de"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:incoming_calls/typescript:location:storeProxyToForm",
+    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete.",
+    "differences": "1a2d63e933274fdf"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:incoming_calls/typescript:symbol:ProxyStatusGroup",
+    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete.",
+    "differences": "2bd73e1809c32986"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:incoming_calls/typescript:symbol:storeProxyToForm",
+    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete.",
+    "differences": "2bd73e1809c32986"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:outgoing_calls/typescript:location:storeProxyToForm",
+    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete.",
+    "differences": "1a2d63e933274fdf"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:outgoing_calls/typescript:symbol:ProxyStatusGroup",
+    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete.",
+    "differences": "2bd73e1809c32986"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:outgoing_calls/typescript:symbol:storeProxyToForm",
+    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete.",
+    "differences": "2bd73e1809c32986"
   }
 ]
