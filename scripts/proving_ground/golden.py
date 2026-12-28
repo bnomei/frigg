@@ -59,6 +59,8 @@ SERVER_LIMIT_KB = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 40
 # Frigg scans this many nearest chunks, then filters them and sorts by distance and chunk id. Only
 # this first cut depends on the order in which chunks were stored, which edits change.
 SEMANTIC_SCAN_LIMIT = 4096
+# Another embedding engine changes the last digits of a score. Such a change counts as drift.
+SEMANTIC_ROUNDING = 1e-5
 EDITED_SEMANTIC = ("semantic-edited:", "semantic-restored:")
 SEMANTIC = ("--semantic-runtime-enabled", "true", "--semantic-runtime-provider", "local")
 
@@ -523,7 +525,10 @@ def diff(old, new, where: str = "", diagnostic: bool = False) -> list[dict]:
         # Start long strings shortly before the first difference, or it could be cut off.
         same = next((i for i, (a, b) in enumerate(zip(old, new)) if a != b), min(len(old), len(new)))
         old, new = old[max(0, same - 40) :], new[max(0, same - 40) :]
-    return [entry("changed", f"{_short(old)} -> {_short(new)}")]
+    change = entry("changed", f"{_short(old)} -> {_short(new)}")
+    if isinstance(old, float) and isinstance(new, float):
+        change["apart"] = abs(old - new)
+    return [change]
 
 
 def split_ties(old: list, new: list, vectors: dict) -> tuple[list[dict], list[str]]:

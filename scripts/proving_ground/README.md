@@ -32,7 +32,7 @@ uv run $P compare ~/frigg-corpora/recordings/base ~/frigg-corpora/recordings/pat
 | `--fresh-only` | Run only the first of the phases below. |
 | `--semantic` | Add the semantic phases. Combine it with `--fresh-only` to skip the others. |
 | `--jobs 3` | Corpora recorded at once. |
-| `--drift` | Also print work counters, which may change without failing the comparison. |
+| `--drift` | Also print work counters and rounded scores, which may change without failing the comparison. |
 
 `gate --base <recording>...` runs rustfmt, clippy, the tests on stable and 1.92, the futura bench under
 a time limit, a release build and one comparison per base recording, and prints one verdict.
@@ -91,6 +91,8 @@ Frigg up to 0.11.0 needs, and Frigg downloads the MiniLM model (87 MB), both int
 `~/frigg-corpora/semantic`.
 The phases ask every hybrid and batch question three more times. On 0.11.0 and a busy 8-CPU machine
 that added 11 s for roc-pg, 24 s for Cachet, 40 s for gson and 200 s for frp.
+Scores of these answers may differ by less than 0.00001, because another embedding engine rounds
+differently. Such differences are drift.
 
 Frigg scans the 4,096 nearest chunks, then filters them and sorts by distance and chunk id. Only that
 first cut depends on the order in which chunks were stored, and edits change that order. After an

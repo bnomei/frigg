@@ -229,6 +229,9 @@ def compare_directories(old_dir: pathlib.Path, new_dir: pathlib.Path, show_drift
                     totals["ties"] += bool(ties)
                     for swap in ties:
                         print(f"{slug}  {query}\n    tie      {swap}")
+            if query.startswith("semantic"):
+                for entry in found:
+                    entry["diagnostic"] |= entry.get("apart", 1) < golden.SEMANTIC_ROUNDING
             strict = [entry for entry in found if not entry["diagnostic"]]
             reason = accepted_reason(slug, query, strict)
             if reason:
