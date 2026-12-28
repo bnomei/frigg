@@ -6,6 +6,7 @@
 //! An index that Frigg makes itself counts only as long as it fits the sources, and is written again
 //! after most edits. So it is a part of its own, and the other SCIP files stay loaded meanwhile.
 
+use super::own_index::{FileParts, OpenIndex};
 use super::symbol_index::lock;
 use super::*;
 use crate::languages::resolver_named;
@@ -219,7 +220,9 @@ impl FriggMcpServer {
                 break;
             }
 
-            if artifact_digest.size_bytes > max_artifact_bytes {
+            // Of an own index, only a part may count. It has its turn when the file is open.
+            let own = OwnIndex::at(workspace_root, &artifact_digest.path);
+            if own.is_none() && artifact_digest.size_bytes > max_artifact_bytes {
                 warn!(
                     repository_id,
                     path = %artifact_digest.path.display(),
@@ -269,16 +272,14 @@ impl FriggMcpServer {
             }
             processed_bytes = projected_processed_bytes;
 
-            let opened = fs::File::open(&artifact_digest.path).and_then(|mut file| {
-                if let Some(own) = OwnIndex::at(workspace_root, &artifact_digest.path)
-                    && !own.is_intact(&mut file)
-                {
-                    own.discard_if_damaged()?;
-                    return Err(std::io::Error::other("the index is damaged"));
-                }
-                file.metadata().map(|metadata| (file, metadata.len()))
-            });
-            let (payload, payload_bytes) = match opened {
+            let opened = match own {
+                Some(own) => own.open_intact().map(OpenIndex::into_payload),
+                None => fs::File::open(&artifact_digest.path).and_then(|file| {
+                    let bytes = file.metadata()?.len();
+                    Ok(FileParts::new(std::iter::once(0..bytes), file))
+                }),
+            };
+            let payload = match opened {
                 Ok(opened) => opened,
                 Err(err) => {
                     warn!(
@@ -300,6 +301,7 @@ impl FriggMcpServer {
                     continue;
                 }
             };
+            let payload_bytes = payload.len();
             if payload_bytes > max_artifact_bytes {
                 warn!(
                     repository_id,

@@ -2505,9 +2505,16 @@ fn edits_during_an_index_run_count_as_changed_in_the_next_one() {
             let details = details.collect::<Option<Vec<_>>>().expect("details");
             (summary.changed_paths, summary.deleted_paths, details)
         };
-        let scip_file = || {
-            let path = workspace_root.join(".frigg/rust/index.scip");
-            fs::read(path).expect("there should be an index of Rust code")
+        let precise_data = || {
+            let id = &workspace.repository_id;
+            server.take_cached_precise_graph(id);
+            let budgets = server.find_references_resource_budgets();
+            let data = server.precise_graph_for_repository_root(id, &workspace.root, budgets);
+            let graph = data.expect("the index of Rust code should load").graph;
+            let paths = ["src/lib.rs", "src/added.rs", "src/gone.rs"];
+            let places = paths.map(|path| graph.precise_occurrences_for_file(id, path));
+            assert!(!places[1].is_empty());
+            format!("{:?} {places:?}", graph.precise_symbols_for_repository(id))
         };
 
         let (_, _, details) = index(IndexMode::Full, &|| {
@@ -2525,10 +2532,10 @@ fn edits_during_an_index_run_count_as_changed_in_the_next_one() {
         assert_eq!(changed, ["src/added.rs", "src/lib.rs"]);
         assert_eq!(deleted, ["src/gone.rs"]);
         assert_eq!(details.len(), 1);
-        let continued = scip_file();
+        let continued = precise_data();
         fs::remove_dir_all(workspace_root.join(".frigg/rust")).expect("there is an index");
         generate_for_command_line(&server, &workspace.repository_id, &[]);
-        assert!(continued == scip_file(), "it should be like a new index");
+        assert_eq!(continued, precise_data(), "it should be like a new index");
 
         let nothing = (Vec::new(), Vec::new(), Vec::new());
         assert_eq!(index(IndexMode::ChangedOnly, &|| ()), nothing);
@@ -2818,9 +2825,9 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
         assert_eq!(load().parts.len(), 3);
 
         // A damaged index is not read, and a later request has it written again.
-        let intact = fs::read(&toy_index).expect("there should be an index");
-        let mut damaged = intact.clone();
-        damaged[intact.len() / 2] ^= 1;
+        let mut damaged = fs::read(&toy_index).expect("there should be an index");
+        let end = damaged.len();
+        damaged[end - 20] ^= 1;
         fs::write(&toy_index, damaged).expect("failed to damage the index");
         assert_eq!(load().ingest_stats.artifacts_failed, 1);
         for _ in 0..400 {
@@ -2830,10 +2837,10 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
             std::thread::sleep(Duration::from_millis(25));
         }
         assert_eq!(load().ingest_stats.artifacts_ingested, 2);
-        assert!(fs::read(&toy_index).is_ok_and(|bytes| bytes == intact));
+        assert_eq!(two(&load().graph, 3), answer);
 
         // A run that failed is repeated after the next edit, and not for every request.
-        let in_the_way = workspace_root.join(".frigg/toy-index.scip.unfinished");
+        let in_the_way = workspace_root.join(".frigg/toy-index.state.unfinished");
         let report_edit = || {
             let paths = ["toys/app.toy".to_owned()];
             report(

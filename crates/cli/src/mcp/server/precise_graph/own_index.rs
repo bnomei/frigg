@@ -12,7 +12,8 @@
 
 use std::cell::OnceCell;
 use std::collections::HashMap;
-use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
+use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use frigg_scip::{Role, Summary};
@@ -140,7 +141,8 @@ pub(super) struct OwnIndex<'a> {
     resolver: &'static dyn Resolver,
 }
 
-/// A piece of the index file: its start, or the document of a source file.
+/// A piece of the index file: its start, or the document of a source file. An empty document says that
+/// the file is gone.
 ///
 /// The index can be damaged on disk, and then it would send readers to the wrong place. So every
 /// piece is compared with its hash before anyone uses it.
@@ -187,20 +189,119 @@ impl Part {
     }
 }
 
-/// The last index, to copy documents from that are still true.
-struct EarlierIndex {
-    index: fs::File,
-    state: Vec<u8>,
-    /// Documents with their offset, by path.
-    documents: HashMap<String, (u64, Part)>,
+/// An index on disk.
+///
+/// A run adds new documents to the end of the file and leaves the outdated ones where they are, until
+/// they take a third of it. So the size of an edit decides what it costs, and not that of the index.
+pub(super) struct OpenIndex {
+    file: fs::File,
+    /// The lines of all pieces.
+    list: String,
+    /// The pieces that count, with their offset, by path: the last document of each file, and the
+    /// start of the index.
+    parts: HashMap<String, (u64, Part)>,
+    /// Where the last piece ends. What comes after it is from a run that did not finish.
+    end: u64,
 }
 
-impl EarlierIndex {
-    fn document(&mut self, path: &str) -> io::Result<(&Part, Vec<u8>)> {
-        let found = self.documents.get(path);
+impl OpenIndex {
+    /// Reads the document of a file, or the start of the index.
+    fn document(&mut self, path: &str) -> io::Result<Vec<u8>> {
+        let found = self.parts.get(path);
         let (offset, part) = found.ok_or_else(|| io::Error::other("a document is missing"))?;
-        self.index.seek(SeekFrom::Start(*offset))?;
-        Ok((part, part.read(&mut self.index)?))
+        self.file.seek(SeekFrom::Start(*offset))?;
+        part.read(&mut self.file)
+    }
+
+    fn bytes(&self) -> u64 {
+        self.parts.values().map(|(_, part)| part.length).sum()
+    }
+
+    fn in_order(&self) -> Vec<&(u64, Part)> {
+        let mut parts = self.parts.values().collect::<Vec<_>>();
+        parts.sort_by_key(|(offset, _)| *offset);
+        parts
+    }
+
+    /// Whether all that counts is what was written.
+    fn is_intact(&self) -> bool {
+        self.in_order().into_iter().all(|(offset, part)| {
+            let mut file = &self.file;
+            file.seek(SeekFrom::Start(*offset)).is_ok() && part.read(&mut file).is_ok()
+        })
+    }
+
+    fn can_grow(&self) -> bool {
+        let current = self.bytes();
+        self.end - current < current / 2
+    }
+
+    /// All that counts, as if nothing else was in the file.
+    pub(super) fn into_payload(self) -> FileParts {
+        let mut ranges = Vec::<Range<u64>>::new();
+        for (offset, part) in self.in_order() {
+            match ranges.last_mut() {
+                Some(last) if last.end == *offset => last.end += part.length,
+                _ => ranges.push(*offset..offset + part.length),
+            }
+        }
+        FileParts::new(ranges, self.file)
+    }
+}
+
+/// Some ranges of a file, one after the other.
+pub(super) struct FileParts {
+    file: fs::File,
+    /// Where each range starts in the file, and where it ends here.
+    ranges: Vec<(u64, u64)>,
+    at: u64,
+}
+
+impl FileParts {
+    pub(super) fn new(ranges: impl IntoIterator<Item = Range<u64>>, file: fs::File) -> Self {
+        let mut length = 0;
+        let ranges = ranges.into_iter().map(|range| {
+            length += range.end - range.start;
+            (range.start, length)
+        });
+        let ranges = ranges.collect();
+        Self {
+            file,
+            ranges,
+            at: 0,
+        }
+    }
+
+    pub(super) fn len(&self) -> u64 {
+        self.ranges.last().map_or(0, |(_, end)| *end)
+    }
+}
+
+impl Read for FileParts {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        let index = self.ranges.partition_point(|(_, end)| *end <= self.at);
+        let Some((start, end)) = self.ranges.get(index) else {
+            return Ok(0);
+        };
+        let begin = index.checked_sub(1).map_or(0, |last| self.ranges[last].1);
+        self.file.seek(SeekFrom::Start(start + self.at - begin))?;
+        let left = usize::try_from(end - self.at).unwrap_or(usize::MAX);
+        let length = bytes.len().min(left);
+        let read = self.file.read(&mut bytes[..length])?;
+        self.at += read as u64;
+        Ok(read)
+    }
+}
+
+impl Seek for FileParts {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let at = match to {
+            SeekFrom::Start(at) => Some(at),
+            SeekFrom::End(distance) => self.len().checked_add_signed(distance),
+            SeekFrom::Current(distance) => self.at.checked_add_signed(distance),
+        };
+        self.at = at.ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.at)
     }
 }
 
@@ -300,12 +401,43 @@ impl<'a> OwnIndex<'a> {
         is_intact.then_some(text)
     }
 
-    fn read_parts(&self) -> Option<Vec<Part>> {
-        self.read_sources()?
-            .lines()
-            .skip(1)
-            .map(Part::parse)
-            .collect()
+    /// Opens the index of any state of the sources.
+    fn open(&self) -> Option<OpenIndex> {
+        let sources = self.read_sources()?;
+        let (_, list) = sources.split_once('\n')?;
+        let mut parts = HashMap::new();
+        let mut end = 0u64;
+        for line in list.lines() {
+            let part = Part::parse(line)?;
+            let offset = end;
+            end = end.checked_add(part.length)?;
+            match part.length {
+                0 => parts.remove(&part.path),
+                _ => parts.insert(part.path.clone(), (offset, part)),
+            };
+        }
+        Some(OpenIndex {
+            file: fs::File::open(self.path()).ok()?,
+            list: list.to_owned(),
+            parts,
+            end,
+        })
+    }
+
+    /// Opens the index if it still says what was written. A damaged one counts as outdated from now
+    /// on, so that the next request writes it again.
+    pub(super) fn open_intact(&self) -> io::Result<OpenIndex> {
+        let open = || self.open().filter(OpenIndex::is_intact);
+        if let Some(index) = open() {
+            return Ok(index);
+        }
+        let lock = self.open_lock()?;
+        let _ = lock.lock();
+        // Another process can have written it again since.
+        if open().is_none() {
+            fs::remove_file(self.directory().join(SOURCES))?;
+        }
+        Err(io::Error::other("the index is damaged"))
     }
 
     fn program(&self) -> String {
@@ -352,28 +484,6 @@ impl<'a> OwnIndex<'a> {
     pub(super) fn has_sources(&self, files: &RepositoryFiles<'_>) -> bool {
         let mut covered = self.covered(files);
         covered.any(|(path, _)| self.resolver.role_of(&path) == Some(Role::Source))
-    }
-
-    /// Whether an opened index still says what was written.
-    pub(super) fn is_intact(&self, index: &mut fs::File) -> bool {
-        let Some(parts) = self.read_parts() else {
-            return false;
-        };
-        let mut reader = BufReader::new(&mut *index);
-        parts.iter().all(|part| part.read(&mut reader).is_ok()) && index.rewind().is_ok()
-    }
-
-    /// Makes a damaged index count as outdated, so that the next request writes it again.
-    pub(super) fn discard_if_damaged(&self) -> io::Result<()> {
-        let lock = self.open_lock()?;
-        let _ = lock.lock();
-        // Another process can have written it again since.
-        let path = self.path();
-        let is_intact = is_regular_file(&path) && self.is_intact(&mut fs::File::open(&path)?);
-        match is_intact {
-            true => Ok(()),
-            false => fs::remove_file(self.directory().join(SOURCES)),
-        }
     }
 
     /// Whether the user switched the generator off, or there is another index of such files. One from
@@ -481,25 +591,6 @@ impl<'a> OwnIndex<'a> {
         (sources, FriggMcpServer::root_signature(&entries))
     }
 
-    /// The last index of this version of Frigg, if it is complete.
-    fn earlier(&self) -> Option<EarlierIndex> {
-        self.complete_signature()?;
-        let directory = self.directory();
-        let mut offset = 0u64;
-        let mut documents = HashMap::new();
-        for part in self.read_parts()? {
-            let start = offset;
-            offset = offset.checked_add(part.length)?;
-            documents.insert(part.path.clone(), (start, part));
-        }
-        let index = fs::File::open(directory.join(INDEX)).ok()?;
-        (index.metadata().ok()?.len() == offset).then_some(EarlierIndex {
-            index,
-            state: fs::read(directory.join(STATE)).ok()?,
-            documents,
-        })
-    }
-
     /// Brings the index up to date.
     pub(super) fn run(
         &self,
@@ -548,7 +639,17 @@ impl<'a> OwnIndex<'a> {
             }))
         };
         // What the last run left can be damaged.
-        let continued = self.earlier().map(|earlier| run(Some(earlier)));
+        let earlier = self.is_complete().then(|| self.open()).flatten();
+        let continued = earlier.map(|earlier| {
+            let end = earlier.end;
+            let continued = run(Some(earlier));
+            if !matches!(continued, Ok(Ok(_))) {
+                // Without what this run added, the last index is as it was.
+                let index = fs::OpenOptions::new().write(true).open(self.path());
+                let _ = index.and_then(|index| index.set_len(end));
+            }
+            continued
+        });
         let written = match continued {
             Some(Ok(Ok(detail))) => Ok(detail),
             _ => run(None).unwrap_or_else(|panic| {
@@ -581,24 +682,39 @@ impl<'a> OwnIndex<'a> {
         &self,
         threads: usize,
         files: &RepositoryFiles<'_>,
-        mut earlier: Option<EarlierIndex>,
+        mut earlier: Option<OpenIndex>,
     ) -> FriggResult<String> {
         let directory = self.directory();
         let (files, signature) = self.sources(files);
-        let state = earlier
-            .as_mut()
-            .map(|earlier| std::mem::take(&mut earlier.state));
+        let state = earlier.as_ref().map(|_| fs::read(directory.join(STATE)));
+        let state = state.transpose()?;
 
-        let metadata = ScipMetadata {
-            tool_name: OWN_TOOL,
-            tool_version: env!("CARGO_PKG_VERSION"),
-            project_root: &format!("file://{}", self.root.display()),
+        let grown = earlier.as_ref().filter(|earlier| earlier.can_grow());
+        let is_grown = grown.is_some();
+        let (mut list, index) = match grown {
+            Some(earlier) => {
+                let index = fs::OpenOptions::new().append(true).open(self.path())?;
+                (earlier.list.clone(), index)
+            }
+            None => {
+                let mut index = self.create_unfinished(INDEX)?;
+                let metadata = ScipMetadata {
+                    tool_name: OWN_TOOL,
+                    tool_version: env!("CARGO_PKG_VERSION"),
+                    project_root: &format!("file://{}", self.root.display()),
+                };
+                let mut start = Vec::new();
+                ScipWriter::new(&mut start, &metadata)?.finish()?;
+                index.write_all(&start)?;
+                (Part::new("", &start).line(), index)
+            }
         };
-        let mut start = Vec::new();
-        ScipWriter::new(&mut start, &metadata)?.finish()?;
-        let mut index = BufWriter::new(self.create_unfinished(INDEX)?);
-        index.write_all(&start)?;
-        let mut parts = Part::new("", &start).line();
+        let mut index = BufWriter::new(index);
+        let mut gone = BTreeSet::new();
+        if let Some(earlier) = grown {
+            let paths = earlier.parts.keys().filter(|path| !path.is_empty());
+            gone.extend(paths.cloned());
+        }
 
         let (state, summary) = self.resolver.update(
             threads,
@@ -606,33 +722,46 @@ impl<'a> OwnIndex<'a> {
             &|path| read_text(&self.root.join(path)),
             state.as_deref(),
             &mut |path, document| {
-                let (part, document) = match (document, &mut earlier) {
-                    (Some(document), _) => (&Part::new(path, &document), document),
-                    (None, Some(earlier)) => earlier.document(path)?,
+                gone.remove(path);
+                let (line, document) = match (document, &mut earlier) {
+                    (Some(document), earlier) => {
+                        let part = Part::new(path, &document);
+                        let last = earlier.as_ref().and_then(|earlier| earlier.parts.get(path));
+                        // It was resolved again because of another file, and is still the same.
+                        if is_grown && last.is_some_and(|(_, last)| last.hash == part.hash) {
+                            return Ok(());
+                        }
+                        (part.line(), document)
+                    }
+                    (None, Some(_)) if is_grown => return Ok(()),
+                    (None, Some(earlier)) => {
+                        let document = earlier.document(path)?;
+                        (earlier.parts[path].1.line(), document)
+                    }
                     (None, None) => return Err(io::Error::other("there is no earlier index")),
                 };
-                parts.push_str(&part.line());
+                list.push_str(&line);
                 index.write_all(&document)
             },
         )?;
         index.flush()?;
-        drop(index);
+        // Then nobody was asked about the documents, and what a server has loaded stays as it is.
         if summary.is_unchanged {
-            // The index stays as it is, and so does what a server has loaded from it.
-            let sources = self.read_sources();
-            let sources = sources.ok_or_else(|| io::Error::other("there is no earlier index"))?;
-            parts = sources
-                .lines()
-                .skip(1)
-                .map(|line| format!("{line}\n"))
-                .collect();
-            fs::remove_file(self.unfinished(INDEX))?;
+            let earlier = earlier.ok_or_else(|| io::Error::other("there is no earlier index"))?;
+            list = earlier.list;
+        } else if !gone.is_empty() {
+            for path in gone {
+                list.push_str(&Part::new(&path, &[]).line());
+            }
+            // Servers see by the size and the date of the index that it says something else.
+            index.get_ref().set_modified(SystemTime::now())?;
         }
+        drop(index);
         self.create_unfinished(STATE)?.write_all(&state)?;
 
         // Without its sources an index counts as outdated, so stopping in between is safe. To rename
         // a file over another one takes longer, because ext4 then writes it to the disk at once.
-        let replaced = match summary.is_unchanged {
+        let replaced = match summary.is_unchanged || is_grown {
             true => &[STATE][..],
             false => &[STATE, INDEX],
         };
@@ -645,7 +774,8 @@ impl<'a> OwnIndex<'a> {
         for name in replaced {
             fs::rename(self.unfinished(name), directory.join(name))?;
         }
-        let mut sources = format!("{}\n{parts}", self.stamp(&signature)?);
+        let _ = fs::remove_file(self.unfinished(INDEX));
+        let mut sources = format!("{}\n{list}", self.stamp(&signature)?);
         let hash = blake3::hash(sources.as_bytes()).to_hex();
         sources.push_str(&format!("{hash}\n"));
         self.create_unfinished(SOURCES)?
@@ -913,10 +1043,33 @@ mod tests {
             fs::read(self.own().path()).expect("there should be an index")
         }
 
-        fn fresh_index(&self) -> Vec<u8> {
-            fs::remove_dir_all(self.own().directory()).expect("there should be a directory");
-            self.run();
-            self.index()
+        /// What a server would load: all documents by path, and the start of the index.
+        fn documents(&self) -> io::Result<BTreeMap<String, Vec<u8>>> {
+            let mut index = self.own().open_intact()?;
+            let paths = index.parts.keys().cloned().collect::<Vec<_>>();
+            let documents = paths.into_iter().map(|path| {
+                let document = index.document(&path)?;
+                Ok((path, document))
+            });
+            documents.collect()
+        }
+
+        fn has_same_documents_as_a_new_index(&self) -> bool {
+            let copy = Self(self.0.with_extension("copy"));
+            let files = live_files(&self.0).expect("the files can be listed");
+            for file in files.entries.iter() {
+                let path = file.path.strip_prefix(&self.0).expect("it is inside");
+                let text = fs::read_to_string(&file.path).expect("it is readable");
+                copy.write(&path.to_string_lossy(), &text);
+            }
+            copy.run();
+            let [mut own, mut new] = [self, &copy].map(|repository| {
+                let documents = repository.documents();
+                documents.expect("the index should be intact")
+            });
+            // It has the path of the repository.
+            assert!(own.remove("").is_some() && new.remove("").is_some());
+            own == new
         }
     }
 
@@ -940,7 +1093,7 @@ mod tests {
     }
 
     #[test]
-    fn an_index_continues_from_the_last_one_and_is_the_same_as_a_new_one() {
+    fn an_index_continues_from_the_last_one_and_says_the_same_as_a_new_one() {
         let repository = Repository::new("continue");
         // Line breaks in paths must not confuse the list of sources.
         #[cfg(unix)]
@@ -958,7 +1111,7 @@ mod tests {
         repository.write("one.toy", "type One\n  two : One\n  do missing\n");
         assert!(!repository.is_current());
         assert_eq!(repository.run(), format!("files={files} read=1 resolved=1"));
-        assert!(repository.index() == repository.fresh_index());
+        assert!(repository.has_same_documents_as_a_new_index());
 
         // The same text with a new date leaves the index in place, so nobody has to load it again.
         let written = |name| {
@@ -976,7 +1129,7 @@ mod tests {
         assert!(written(STATE) > state);
         repository.write("one.toy", "type One\n  two : One\n");
         assert_eq!(repository.run(), format!("files={files} read=1 resolved=1"));
-        assert!(repository.index() == repository.fresh_index());
+        assert!(repository.has_same_documents_as_a_new_index());
 
         // An index without its other files is not used.
         fs::remove_file(repository.file(STATE)).expect("the state exists");
@@ -988,62 +1141,130 @@ mod tests {
         repository.write("one.toy", &large);
         let left = files - 1;
         assert_eq!(repository.run(), format!("files={left} read=0 resolved=1"));
-        assert!(repository.index() == repository.fresh_index());
+        assert!(repository.has_same_documents_as_a_new_index());
     }
 
     #[test]
-    fn a_damaged_index_is_noticed_and_written_again() {
+    fn an_edit_adds_to_the_index_until_a_third_is_outdated() {
+        let repository = Repository::new("grow");
+        for number in 0..20 {
+            let text = format!("type T{number}\n  next : T{number}\n");
+            repository.write(&format!("t{number}.toy"), &text);
+        }
+        repository.run();
+
+        // `app.toy` uses what changes here, so it is resolved again. It still says the same.
+        let before = repository.index().len();
+        repository.write("one.toy", "type One\n  two : Text\n");
+        assert_eq!(repository.run(), "files=22 read=1 resolved=2");
+        let mut index = repository.own().open().expect("there is an index");
+        let added = index.document("one.toy").expect("it has a document").len();
+        assert_eq!(repository.index().len(), before + added);
+
+        let mut last = repository.index();
+        let mut sizes = Vec::new();
+        for edit in 0..40 {
+            let lines = "\n".repeat(edit % 7 + 1);
+            repository.write("t3.toy", &format!("{lines}type T3\n  next : T3\n"));
+            if edit == 3 {
+                fs::remove_file(repository.0.join("t4.toy")).expect("the file exists");
+            }
+            repository.run();
+            let index = repository.index();
+            sizes.push(index.len());
+            if index.len() > last.len() {
+                assert!(index.starts_with(&last), "edit {edit}");
+            }
+            assert!(
+                repository.has_same_documents_as_a_new_index(),
+                "edit {edit}"
+            );
+            last = index;
+        }
+        let smallest = sizes.iter().min().expect("there are sizes");
+        let largest = sizes.iter().max().expect("there are sizes");
+        assert!(
+            *largest > smallest * 5 / 4 && *largest < smallest * 8 / 5,
+            "{sizes:?}"
+        );
+        let shrunk = sizes.windows(2).filter(|pair| pair[1] < pair[0]).count();
+        assert!((1..5).contains(&shrunk), "{sizes:?}");
+    }
+
+    /// After a power cut, a file can be shorter than it was written, or have the right length and
+    /// nothing but zeros in a part of it.
+    #[test]
+    fn a_damaged_index_is_never_loaded_and_written_again() {
         let repository = Repository::new("damaged");
         repository.run();
+        let whole = repository.index().len();
+        repository.write("one.toy", "\ntype One\n  two : One\n");
+        repository.run();
+        let right = repository.documents().expect("the index is intact");
         let intact = [INDEX, STATE, SOURCES].map(|name| {
             let bytes = fs::read(repository.file(name)).expect("the file exists");
             (name, bytes)
         });
+        assert!(intact[0].1.len() > whole, "the edit was added to the index");
+        let zeros_from = |bytes: &[u8], start: usize| {
+            let mut damaged = bytes.to_vec();
+            damaged[start..].fill(0);
+            damaged
+        };
         for (name, bytes) in &intact {
-            // The last document is the one that a later run copies.
-            for at in [bytes.len() / 2, bytes.len() - 20] {
+            let flipped = |at: usize| {
                 let mut damaged = bytes.clone();
                 damaged[at] ^= 1;
-                for (name, bytes) in &intact {
-                    fs::write(repository.file(name), bytes).expect("the file is writable");
-                }
-                fs::write(repository.file(name), damaged).expect("the file is writable");
+                damaged
+            };
+            let mut cases = vec![
+                ("truncated", bytes[..bytes.len() / 2].to_vec()),
+                ("empty", Vec::new()),
+                ("zeros", zeros_from(bytes, 0)),
+                ("zeros at the end", zeros_from(bytes, bytes.len() / 2)),
+                ("another byte", flipped(bytes.len() - 20)),
+            ];
+            if *name == INDEX {
+                cases.push(("without what was added", bytes[..whole].to_vec()));
+                cases.push(("zeros in what was added", zeros_from(bytes, whole)));
+            }
+            for (case, damaged) in cases {
+                for with_an_edit in [false, true] {
+                    let case = format!("{name}: {case}, edit: {with_an_edit}");
+                    for (name, bytes) in &intact {
+                        fs::write(repository.file(name), bytes).expect("the file is writable");
+                    }
+                    fs::write(repository.file(name), &damaged).expect("the file is writable");
+                    if let Ok(documents) = repository.documents() {
+                        // The state is only for the next run. Everything else has to be right.
+                        assert!(*name == STATE && documents == right, "{case}");
+                    }
 
-                if *name == INDEX {
-                    let mut index = fs::File::open(repository.file(INDEX)).expect("an index");
-                    assert!(!repository.own().is_intact(&mut index));
+                    // The next run after somebody tried to load it, or two runs, make it right.
+                    if with_an_edit {
+                        repository.write("app.toy", "use one\nstart() : One\n");
+                    }
+                    repository.run();
+                    if repository.documents().is_err() {
+                        assert!(!repository.is_current(), "{case}");
+                        repository.run();
+                    }
+                    assert!(repository.is_current(), "{case}");
+                    assert!(repository.has_same_documents_as_a_new_index(), "{case}");
+                    let app = "use one\nstart() : One\n  do start().two\n";
+                    repository.write("app.toy", app);
+                    repository.run();
                 }
-                repository.write("app.toy", &format!("start{at}()\n"));
-                repository.run();
-                assert!(repository.index() == repository.fresh_index(), "{name}");
             }
         }
-
-        let index = repository.index();
-        fs::write(repository.file(INDEX), &index[..index.len() / 2]).expect("it is writable");
-        assert!(!repository.own().is_complete());
-        repository.run();
-        assert!(repository.index() == index);
-
-        let mut damaged = index.clone();
-        damaged[index.len() / 2] ^= 1;
-        fs::write(repository.file(INDEX), damaged).expect("it is writable");
-        let discarded = repository.own().discard_if_damaged();
-        discarded.expect("the index should be discarded");
-        assert!(!repository.is_current());
-        repository.run();
-        assert!(repository.index() == index);
-        let kept = repository.own().discard_if_damaged();
-        kept.expect("the index should be looked at");
-        assert!(repository.is_current());
     }
 
     #[test]
     fn a_resolver_that_panics_does_so_once_for_the_same_sources() {
         let repository = Repository::new("panic");
         repository.run();
-        let index = repository.index();
         for (number, threads) in [1, 4].into_iter().enumerate() {
+            let index = repository.index();
             let line = format!("other{number}()\n");
             repository.write("one.toy", &format!("type One\n  two : One\n{line}panic\n"));
             let failure = || {
@@ -1073,10 +1294,10 @@ mod tests {
             repository.write("one.toy", &format!("type One\n  two : One\n{line}"));
             repository.run();
             assert!(!note.exists());
-            assert!(repository.index() == repository.fresh_index());
+            assert!(repository.has_same_documents_as_a_new_index());
             repository.write("one.toy", "type One\n  two : One\n");
             repository.run();
-            assert!(repository.index() == index);
+            assert!(repository.has_same_documents_as_a_new_index());
         }
     }
 
