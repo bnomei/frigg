@@ -9,7 +9,7 @@ use frigg_syntax::Node;
 
 use crate::indexer::SymbolKind;
 
-use super::registry::{SymbolReader, node_field_text, node_name_text};
+use super::registry::{SymbolReader, node_name_text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PythonScope {
@@ -46,9 +46,14 @@ pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
         }
         "type_alias_statement" => |source, node| match enclosing_python_scope(node) {
             PythonScope::Function => None,
-            PythonScope::Module | PythonScope::Class => node_field_text(node, source, "left")
-                .and_then(|name| normalize_identifier_like_name(&name))
-                .map(|name| (SymbolKind::TypeAlias, name)),
+            // The name comes first, in front of any type parameters.
+            PythonScope::Module | PythonScope::Class => node
+                .child_by_field_name("left")?
+                .descendants()
+                .find(|node| node.kind() == "identifier")?
+                .utf8_text(source.as_bytes())
+                .ok()
+                .map(|name| (SymbolKind::TypeAlias, name.to_owned())),
         },
         _ => return None,
     };
@@ -73,13 +78,4 @@ fn enclosing_python_scope(node: Node<'_>) -> PythonScope {
     } else {
         PythonScope::Module
     }
-}
-
-fn normalize_identifier_like_name(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    (!trimmed.is_empty()
-        && trimmed
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_'))
-    .then(|| trimmed.to_owned())
 }

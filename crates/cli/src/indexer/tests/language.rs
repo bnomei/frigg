@@ -243,6 +243,10 @@ fn symbols_python_extracts_definition_metadata() -> FriggResult<()> {
         "expected Python type alias symbol"
     );
     assert!(
+        find_symbol(&symbols, SymbolKind::TypeAlias, "Table", 8).is_some(),
+        "expected Python type alias symbol with type parameters"
+    );
+    assert!(
         find_symbol(&symbols, SymbolKind::Class, "Service", 2).is_some(),
         "expected Python class symbol"
     );

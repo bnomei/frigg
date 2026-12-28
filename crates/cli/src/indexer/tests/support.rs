@@ -417,6 +417,7 @@ pub(super) fn python_symbols_fixture() -> &'static str {
         "\n",
         "def helper() -> Alias:\n",
         "    return \"ok\"\n",
+        "type Table[K: Hashable, *V] = dict[K, tuple[*V]]\n",
     )
 }
 
