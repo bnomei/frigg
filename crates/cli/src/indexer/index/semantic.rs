@@ -3,30 +3,32 @@
 //! Wires plan building, dirty-path diffing, semantic executor selection, and progress callbacks
 //! into the public `index_repository` entry points used by CLI utilities and watch refresh.
 
+use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::domain::{FriggError, FriggResult};
 use crate::embeddings::provider_factory::canonical_provider_model;
 use crate::languages::semantic_chunk_language_for_path;
 use crate::settings::{SemanticRuntimeConfig, SemanticRuntimeCredentials};
-use crate::storage::{Storage, StorageSession};
+use crate::storage::{SemanticChunkEmbeddingRecord, Storage, StorageSession};
 
 use super::super::manifest::{
     diff, manifest_entry_to_file_digest, normalize_deleted_repository_relative_path,
     normalize_repository_relative_path,
 };
 use super::super::semantic::{
-    RuntimeSemanticEmbeddingExecutor, SemanticIndexStorage, SemanticRuntimeEmbeddingExecutor,
-    build_semantic_embedding_records, resolve_semantic_runtime_config_from_env,
+    RuntimeSemanticEmbeddingExecutor, SemanticEmbeddingBuild, SemanticIndexStorage,
+    SemanticRuntimeEmbeddingExecutor, build_semantic_embedding_records,
+    resolve_semantic_runtime_config_from_env,
 };
 use super::super::{
-    FileDigest, IndexDiagnostics, ManifestBuildDiagnostic, ManifestBuilder, ManifestDiff,
-    SemanticRefreshMode, SemanticRefreshPlan,
+    FileDigest, IndexDiagnostics, ManifestBuilder, ManifestDiff, SemanticRefreshMode,
+    SemanticRefreshPlan,
 };
-use super::execution::{execute_index_plan, index_lock};
+use super::execution::{execute_index_plan, index_locks};
 use super::plan::{
     IndexMode, IndexPlan, IndexProgressEvent, IndexProgressPhase, IndexProgressStatus,
     IndexSummary, build_index_plan,
@@ -272,8 +274,9 @@ fn index_repository_with_semantic_executor_and_dirty_paths(
     mut on_progress: impl FnMut(IndexProgressEvent),
 ) -> FriggResult<IndexSummary> {
     let started_at = Instant::now();
-    let lock = index_lock(db_path);
-    let _index_guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let locks = index_locks(db_path);
+    let _embeddings_guard = semantic_runtime.enabled.then(|| locks.embeddings());
+    let runs = locks.index();
     let db_preexisted = db_path.exists();
     let initialize_storage_started_at = Instant::now();
     on_progress(IndexProgressEvent::new(
@@ -426,6 +429,8 @@ fn index_repository_with_semantic_executor_and_dirty_paths(
         semantic_runtime,
         credentials,
         executor,
+        &locks,
+        runs,
         || on_before_commit(&plan),
         &mut on_progress,
     )?;
@@ -652,22 +657,48 @@ fn dedup_semantic_paths(paths: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-/// Executes embedding replace/advance for a planned semantic refresh against the open session.
-///
-/// Returns the files that were left out because they are not valid UTF-8.
+/// Computes the embeddings of a planned semantic refresh, or takes over stored ones for text that did
+/// not change.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn execute_semantic_refresh_plan(
+pub(super) fn build_semantic_refresh(
     repository_id: &str,
     workspace_root: &Path,
-    previous_snapshot_id: Option<&str>,
     snapshot_id: &str,
     semantic_refresh: &SemanticRefreshPlan,
     semantic_runtime: &SemanticRuntimeConfig,
     credentials: &SemanticRuntimeCredentials,
     executor: &dyn SemanticRuntimeEmbeddingExecutor,
-    storage: &mut StorageSession,
+    storage: &StorageSession,
     on_file_progress: &mut impl FnMut(usize, usize),
-) -> FriggResult<Vec<ManifestBuildDiagnostic>> {
+) -> FriggResult<SemanticEmbeddingBuild> {
+    let mut records_manifest = Cow::Borrowed(&semantic_refresh.records_manifest);
+    if semantic_refresh.mode == SemanticRefreshMode::IncrementalAdvance {
+        records_manifest = Cow::Owned(readable_semantic_records_for_incremental(
+            workspace_root,
+            &records_manifest,
+        ));
+    }
+    build_semantic_embedding_records(
+        repository_id,
+        workspace_root,
+        snapshot_id,
+        &records_manifest,
+        semantic_runtime,
+        credentials,
+        executor,
+        Some(storage as &dyn SemanticIndexStorage),
+        on_file_progress,
+    )
+}
+
+/// Stores what [`build_semantic_refresh`] returned.
+pub(super) fn store_semantic_refresh(
+    repository_id: &str,
+    snapshot_id: &str,
+    semantic_refresh: &SemanticRefreshPlan,
+    records: &[SemanticChunkEmbeddingRecord],
+    storage: &mut StorageSession,
+) -> FriggResult<()> {
     let provider = semantic_refresh
         .provider
         .as_deref()
@@ -676,58 +707,25 @@ pub(crate) fn execute_semantic_refresh_plan(
         .model
         .as_deref()
         .ok_or_else(|| FriggError::Internal("semantic refresh plan missing model".to_owned()))?;
-
-    match semantic_refresh.mode {
-        SemanticRefreshMode::Disabled | SemanticRefreshMode::ReuseExisting => Ok(Vec::new()),
-        SemanticRefreshMode::FullRebuild | SemanticRefreshMode::FullRebuildFromChangedOnly => {
-            let semantic_build = build_semantic_embedding_records(
-                repository_id,
-                workspace_root,
-                snapshot_id,
-                &semantic_refresh.records_manifest,
-                semantic_runtime,
-                credentials,
-                executor,
-                Some(&*storage as &dyn SemanticIndexStorage),
-                on_file_progress,
-            )?;
-            storage.replace_semantic_embeddings_for_repository(
-                repository_id,
-                snapshot_id,
-                provider,
-                model,
-                &semantic_build.records,
-            )?;
-            Ok(semantic_build.skipped)
-        }
-        SemanticRefreshMode::IncrementalAdvance => {
-            let records_manifest = readable_semantic_records_for_incremental(
-                workspace_root,
-                &semantic_refresh.records_manifest,
-            );
-            let semantic_build = build_semantic_embedding_records(
-                repository_id,
-                workspace_root,
-                snapshot_id,
-                &records_manifest,
-                semantic_runtime,
-                credentials,
-                executor,
-                Some(&*storage as &dyn SemanticIndexStorage),
-                on_file_progress,
-            )?;
-            storage.advance_semantic_embeddings_for_repository(
-                repository_id,
-                previous_snapshot_id,
-                snapshot_id,
-                provider,
-                model,
-                &semantic_refresh.changed_paths,
-                &semantic_refresh.deleted_paths,
-                &semantic_build.records,
-            )?;
-            Ok(semantic_build.skipped)
-        }
+    if semantic_refresh.mode == SemanticRefreshMode::IncrementalAdvance {
+        storage.advance_semantic_embeddings_for_repository(
+            repository_id,
+            semantic_refresh.advance_from_snapshot_id.as_deref(),
+            snapshot_id,
+            provider,
+            model,
+            &semantic_refresh.changed_paths,
+            &semantic_refresh.deleted_paths,
+            records,
+        )
+    } else {
+        storage.replace_semantic_embeddings_for_repository(
+            repository_id,
+            snapshot_id,
+            provider,
+            model,
+            records,
+        )
     }
 }
 

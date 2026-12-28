@@ -173,6 +173,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - `workspace` no longer waits up to 10 seconds for a precise generator when semantic search is off.
   It answers once the lexical index is ready. While a generator runs, the answer has a
   `precise_hint`, because navigation can be heuristic until it ends.
+- An edit is indexed while the embeddings of its repository are still being computed. It had to wait
+  until they were done, which can take minutes. Its own embeddings follow shortly after them.
 - `frigg index` prints `ok index: lexical status=ready` for each repository before the precise
   generators start. A server can search the repository from then on. `ok index: complete` is still
   the last line.

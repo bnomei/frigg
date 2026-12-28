@@ -1020,7 +1020,7 @@ fn stored_projections(db_path: &Path, snapshot_id: &str) -> Vec<String> {
 }
 
 /// Checks that an index run for changed files stores what a new index of the same files has.
-fn assert_changed_run_equals_new_index(
+pub(super) fn assert_changed_run_equals_new_index(
     workspace_root: &Path,
     db_path: &Path,
     step: &str,

@@ -2,6 +2,7 @@
 
 use crate::indexer::index_repository_with_runtime_config_and_dirty_paths_and_plan_callback;
 
+use super::manifest::assert_changed_run_equals_new_index;
 use super::support::*;
 
 #[test]
@@ -629,6 +630,141 @@ fn semantic_indexing_failure_rolls_back_new_manifest_snapshot() -> FriggResult<(
         !semantic_rows.is_empty(),
         "previous semantic rows should remain intact after rollback"
     );
+
+    cleanup_workspace(&workspace_root);
+    cleanup_db(&db_path);
+    Ok(())
+}
+
+/// Indexes the repository without embeddings, `edits` times with a new edit or once as it is, while
+/// the run that asks for embeddings waits for them.
+struct IndexingSemanticEmbeddingExecutor {
+    workspace_root: PathBuf,
+    db_path: PathBuf,
+    edits: usize,
+    fails: bool,
+}
+
+impl SemanticRuntimeEmbeddingExecutor for IndexingSemanticEmbeddingExecutor {
+    fn embed_documents<'a>(
+        &'a self,
+        provider: SemanticRuntimeProvider,
+        model: &'a str,
+        input: Vec<String>,
+        trace_id: Option<String>,
+    ) -> Pin<Box<dyn Future<Output = FriggResult<Vec<Vec<f32>>>> + Send + 'a>> {
+        let (root, db_path, edits) = (
+            self.workspace_root.clone(),
+            self.db_path.clone(),
+            self.edits,
+        );
+        let (done, is_done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for edit in 0..edits.max(1) {
+                if edits > 0 {
+                    let source = format!("pub fn edit_{edit}() {{}}\n");
+                    fs::write(root.join("src/main.rs"), source).expect("edit");
+                    let class = format!("<?php\nclass Mail{edit} extends Mailer {{}}\n");
+                    // Every second edit adds a file, which changes more rows.
+                    fs::write(root.join(format!("app/Mail{}.php", edit / 2)), class)
+                        .expect("edit or add a file");
+                }
+                assert_changed_run_equals_new_index(&root, &db_path, &format!("edit {edit}"))
+                    .expect("index beside the embeddings");
+            }
+            _ = done.send(());
+        });
+        is_done
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("other runs must not wait for the embeddings");
+        if self.fails {
+            FailingSemanticEmbeddingExecutor.embed_documents(provider, model, input, trace_id)
+        } else {
+            FixtureSemanticEmbeddingExecutor.embed_documents(provider, model, input, trace_id)
+        }
+    }
+}
+
+#[test]
+fn edits_are_indexed_while_embeddings_are_computed() -> FriggResult<()> {
+    let db_path = temp_db_path("semantic-edits-meanwhile");
+    let workspace_root = temp_workspace_root("semantic-edits-meanwhile");
+    prepare_workspace(
+        &workspace_root,
+        &[
+            ("src/main.rs", "pub fn first() {}\n"),
+            ("app/Mailer.php", "<?php\nclass Mailer {}\n"),
+        ],
+    )?;
+    let embedded = index_repository_with_semantic_executor(
+        "repo-001",
+        &workspace_root,
+        &db_path,
+        IndexMode::Full,
+        &semantic_runtime_enabled_openai(),
+        &SemanticRuntimeCredentials {
+            openai_api_key: Some("test-openai-key".to_owned()),
+            ..SemanticRuntimeCredentials::default()
+        },
+        &IndexingSemanticEmbeddingExecutor {
+            workspace_root: workspace_root.clone(),
+            db_path: db_path.clone(),
+            edits: DEFAULT_RETAINED_MANIFEST_SNAPSHOTS + 2,
+            fails: false,
+        },
+    )?;
+
+    let storage = Storage::new(&db_path);
+    let latest = storage.load_latest_manifest_snapshot_id("repo-001")?;
+    assert_ne!(latest.as_ref(), Some(&embedded.snapshot_id));
+    // So many edits prune the first snapshot, but its embeddings are of no use without it.
+    assert_eq!(
+        storage.load_latest_manifest_snapshot_id_with_semantic_embeddings_for_repository_model(
+            "repo-001",
+            "openai",
+            "text-embedding-3-small",
+        )?,
+        Some(embedded.snapshot_id)
+    );
+    let snapshots: i64 = rusqlite::Connection::open(&db_path)
+        .and_then(|db| db.query_row("SELECT COUNT(*) FROM snapshot", [], |row| row.get(0)))
+        .expect("count snapshots");
+    assert_eq!(snapshots, DEFAULT_RETAINED_MANIFEST_SNAPSHOTS as i64 + 1);
+    let step = "after the embeddings";
+    let unchanged = assert_changed_run_equals_new_index(&workspace_root, &db_path, step)?;
+    assert_eq!(Some(unchanged.snapshot_id), latest);
+
+    cleanup_workspace(&workspace_root);
+    cleanup_db(&db_path);
+    Ok(())
+}
+
+#[test]
+fn failed_embeddings_keep_a_snapshot_that_another_run_reported() -> FriggResult<()> {
+    let db_path = temp_db_path("semantic-failure-beside-run");
+    let workspace_root = temp_workspace_root("semantic-failure-beside-run");
+    prepare_workspace(&workspace_root, &[("src/main.rs", "pub fn first() {}\n")])?;
+    index_repository_with_semantic_executor(
+        "repo-001",
+        &workspace_root,
+        &db_path,
+        IndexMode::Full,
+        &semantic_runtime_enabled_openai(),
+        &SemanticRuntimeCredentials {
+            openai_api_key: Some("test-openai-key".to_owned()),
+            ..SemanticRuntimeCredentials::default()
+        },
+        &IndexingSemanticEmbeddingExecutor {
+            workspace_root: workspace_root.clone(),
+            db_path: db_path.clone(),
+            edits: 0,
+            fails: true,
+        },
+    )
+    .expect_err("the provider fails");
+
+    let latest = Storage::new(&db_path).load_latest_manifest_snapshot_id("repo-001")?;
+    assert!(latest.is_some(), "the other run found this index current");
 
     cleanup_workspace(&workspace_root);
     cleanup_db(&db_path);

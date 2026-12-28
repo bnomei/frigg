@@ -809,20 +809,20 @@ async fn run_supervisor(
             let mut task_guard = match task_guard {
                 Ok(task_guard) => task_guard,
                 Err(_) => {
-                    let retry_delay = scheduler
-                        .mark_failed(&repository_id, class, now, retry)
-                        .unwrap_or(retry);
+                    let is_first_wait = scheduler.defer(&repository_id, class, now, retry);
                     publish_scheduler_queue_snapshots(&scheduler, &queue_snapshots);
-                    report_watch_event(
-                        &reporter,
-                        WatchEvent::RefreshDeferred {
-                            repository_id: repository.repository_id.clone(),
-                            root: repository.root.clone(),
-                            refresh_class: class.as_str(),
-                            reason: "active_task",
-                            retry_ms: retry_delay.as_millis(),
-                        },
-                    );
+                    if is_first_wait {
+                        report_watch_event(
+                            &reporter,
+                            WatchEvent::RefreshDeferred {
+                                repository_id: repository.repository_id.clone(),
+                                root: repository.root.clone(),
+                                refresh_class: class.as_str(),
+                                reason: "active_task",
+                                retry_ms: retry.as_millis(),
+                            },
+                        );
+                    }
                     continue;
                 }
             };
@@ -927,18 +927,14 @@ async fn run_supervisor(
                         let plan_repository_id = repository.repository_id.clone();
                         let progress_repository_id = repository.repository_id.clone();
                         let plan_epochs = Arc::clone(&worker_epochs);
-                        let index_mode = if recent_paths.is_empty() {
-                            IndexMode::Full
-                        } else {
-                            IndexMode::ChangedOnly
-                        };
                         let commit_repository_id = repository.repository_id.clone();
                         let commit_epochs = Arc::clone(&worker_epochs);
                         index_repository_with_runtime_config_and_dirty_paths_and_progress_and_commit_callback(
                             &repository.storage_repository_id,
                             &repository.root,
                             &repository.db_path,
-                            index_mode,
+                            // Also when no embeddings exist yet. They need no second parse.
+                            IndexMode::ChangedOnly,
                             &semantic_runtime,
                             &semantic_credentials,
                             &recent_paths,
@@ -1834,14 +1830,18 @@ mod tests {
             &ready.repository_id,
         ));
 
-        assert_eq!(
-            scheduler.mark_failed(&ready.repository_id, ready.class, now, retry),
-            Some(retry)
-        );
+        assert!(scheduler.defer(&ready.repository_id, ready.class, now, retry));
         assert!(scheduler.repository_pending("repo-001", WatchRefreshClass::ManifestFast));
         assert!(
             scheduler.next_ready_refresh(now).is_none(),
-            "pending manifest refresh should back off while old task is active"
+            "pending manifest refresh should wait while old task is active"
+        );
+        // A long task must not lengthen the wait after its end, and is reported once.
+        let now = now + retry;
+        assert!(!scheduler.defer(&ready.repository_id, ready.class, now, retry));
+        assert_eq!(
+            scheduler.next_ready_refresh(now + retry),
+            Some(ready.clone())
         );
 
         registry.finish_task(&task_id, RuntimeTaskStatus::Succeeded, None);
@@ -2100,7 +2100,7 @@ mod tests {
 
         assert!(
             scheduler.next_ready_refresh(now).is_none(),
-            "latched scheduler should not dispatch while active_class is set"
+            "latched scheduler should not dispatch while a refresh is active"
         );
 
         let events = Arc::new(std::sync::Mutex::new(Vec::new()));

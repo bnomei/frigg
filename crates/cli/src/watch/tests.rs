@@ -1146,6 +1146,68 @@ fn scheduler_passes_manifest_recent_paths_to_semantic_followup() {
 }
 
 #[test]
+fn an_edit_is_indexed_beside_the_embeddings_and_embedded_after_them() {
+    use WatchRefreshClass::{ManifestFast, SemanticFollowup};
+
+    let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+    let retry = Duration::from_secs(5);
+    let debounce = Duration::from_millis(750);
+    // The embeddings end before the index run of the edit, after it, or fail after it.
+    for case in ["before", "after", "failed"] {
+        let mut scheduler = WatchSchedulerState::new(1);
+        let mut now = Instant::now();
+        scheduler.record_path_change(0, PathBuf::from("one.rs"), now, debounce);
+        scheduler.mark_started(0, ManifestFast);
+        scheduler.mark_succeeded(0, ManifestFast, now);
+        scheduler.enqueue_semantic_followup(0, now);
+        assert_eq!(
+            scheduler.mark_started(0, SemanticFollowup),
+            paths(&["one.rs"])
+        );
+
+        scheduler.record_path_change(0, PathBuf::from("two.rs"), now, debounce);
+        now += debounce;
+        let ready = scheduler
+            .next_ready_refresh(now)
+            .expect("the edit waits for the embeddings");
+        assert_eq!(ready.class, ManifestFast);
+        assert_eq!(scheduler.mark_started(0, ManifestFast), paths(&["two.rs"]));
+        assert_eq!(scheduler.next_ready_refresh(now), None, "{case}");
+
+        let expected = if case == "before" {
+            scheduler.mark_succeeded(0, SemanticFollowup, now);
+            assert_eq!(scheduler.next_ready_refresh(now), None, "{case}");
+            scheduler.mark_succeeded(0, ManifestFast, now);
+            scheduler.enqueue_semantic_followup(0, now);
+            paths(&["two.rs"])
+        } else {
+            scheduler.mark_succeeded(0, ManifestFast, now);
+            scheduler.enqueue_semantic_followup(0, now);
+            assert_eq!(scheduler.next_ready_refresh(now), None, "{case}");
+            if case == "after" {
+                scheduler.mark_succeeded(0, SemanticFollowup, now);
+                paths(&["two.rs"])
+            } else {
+                scheduler.mark_failed(0, SemanticFollowup, now, retry);
+                now += retry;
+                paths(&["one.rs", "two.rs"])
+            }
+        };
+        let ready = scheduler
+            .next_ready_refresh(now)
+            .expect("the edit gets no embeddings");
+        assert_eq!(ready.class, SemanticFollowup, "{case}");
+        assert_eq!(
+            scheduler.mark_started(0, SemanticFollowup),
+            expected,
+            "{case}"
+        );
+        scheduler.mark_succeeded(0, SemanticFollowup, now);
+        assert_eq!(scheduler.next_ready_refresh(now + retry), None, "{case}");
+    }
+}
+
+#[test]
 fn scheduler_allows_manifest_fast_while_other_root_runs_semantic_followup() {
     let mut scheduler = WatchSchedulerState::new(2);
     let now = Instant::now();

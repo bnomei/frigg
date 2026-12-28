@@ -105,6 +105,7 @@ impl From<String> for RepositorySelector {
 
 #[derive(Debug, Clone, Default)]
 struct RefreshQueueState {
+    active: bool,
     pending: bool,
     first_pending_at: Option<Instant>,
     debounce_deadline: Option<Instant>,
@@ -123,6 +124,7 @@ impl RefreshQueueState {
     }
 
     fn mark_started(&mut self) {
+        self.active = true;
         self.pending = false;
         self.first_pending_at = None;
         self.debounce_deadline = None;
@@ -130,6 +132,7 @@ impl RefreshQueueState {
     }
 
     fn mark_succeeded(&mut self, now: Instant) {
+        self.active = false;
         self.retry_deadline = None;
         self.retry_attempts = 0;
         if self.rerun_requested {
@@ -151,6 +154,7 @@ impl RefreshQueueState {
     fn mark_failed(&mut self, now: Instant, retry: Duration) -> Duration {
         self.retry_attempts = self.retry_attempts.saturating_add(1);
         let retry_delay = retry_backoff_delay(retry, self.retry_attempts);
+        self.active = false;
         self.pending = true;
         self.first_pending_at = Some(now);
         self.rerun_requested = false;
@@ -159,7 +163,15 @@ impl RefreshQueueState {
         retry_delay
     }
 
+    /// Waits for a task of another owner, which is no failure and so does not lengthen the delay.
+    /// Returns whether it did not wait before.
+    fn defer(&mut self, now: Instant, delay: Duration) -> bool {
+        self.debounce_deadline = None;
+        self.retry_deadline.replace(now + delay).is_none()
+    }
+
     fn mark_blocked(&mut self) {
+        self.active = false;
         self.pending = false;
         self.first_pending_at = None;
         self.rerun_requested = false;
@@ -191,13 +203,13 @@ fn retry_backoff_delay(base: Duration, attempts_after_failure: u32) -> Duration 
 
 #[derive(Debug, Clone)]
 pub(super) struct RepositoryWatchState {
-    active_class: Option<WatchRefreshClass>,
     manifest_fast: RefreshQueueState,
     semantic_followup: RefreshQueueState,
     recent_paths: VecDeque<PathBuf>,
     dirty_path_hints: BTreeSet<PathBuf>,
     manifest_fast_inflight_paths: BTreeSet<PathBuf>,
     semantic_followup_paths: BTreeSet<PathBuf>,
+    semantic_followup_inflight_paths: BTreeSet<PathBuf>,
 }
 
 impl RepositoryWatchState {
@@ -216,9 +228,7 @@ impl RepositoryWatchState {
         }
         self.manifest_fast.pending = true;
         let first_pending_at = *self.manifest_fast.first_pending_at.get_or_insert(now);
-        if self.manifest_fast.retry_deadline.is_some()
-            && self.active_class != Some(WatchRefreshClass::ManifestFast)
-        {
+        if self.manifest_fast.retry_deadline.is_some() && !self.manifest_fast.active {
             return;
         }
         let max_delay = debounce
@@ -226,11 +236,11 @@ impl RepositoryWatchState {
             .unwrap_or(Duration::MAX);
         self.manifest_fast.debounce_deadline =
             Some(std::cmp::min(now + debounce, first_pending_at + max_delay));
-        if self.active_class == Some(WatchRefreshClass::ManifestFast) {
+        if self.manifest_fast.active {
             self.manifest_fast.rerun_requested = true;
         }
         if !self.semantic_followup.pending
-            && self.active_class != Some(WatchRefreshClass::SemanticFollowup)
+            && !self.semantic_followup.active
             && self.semantic_followup.retry_deadline.is_none()
         {
             self.semantic_followup = RefreshQueueState::default();
@@ -246,16 +256,15 @@ impl RepositoryWatchState {
     }
 
     fn enqueue_semantic_followup(&mut self, now: Instant) {
-        if self.active_class == Some(WatchRefreshClass::SemanticFollowup)
-            || self.semantic_followup.pending
-        {
-            return;
+        if self.semantic_followup.active {
+            // It works on an older snapshot, so the new one needs another run after it.
+            self.semantic_followup.rerun_requested = true;
+        } else if !self.semantic_followup.pending {
+            self.semantic_followup.enqueue(now);
         }
-        self.semantic_followup.enqueue(now);
     }
 
     fn mark_started(&mut self, class: WatchRefreshClass) -> Vec<PathBuf> {
-        self.active_class = Some(class);
         match class {
             WatchRefreshClass::ManifestFast => {
                 self.manifest_fast.mark_started();
@@ -271,21 +280,27 @@ impl RepositoryWatchState {
             }
             WatchRefreshClass::SemanticFollowup => {
                 self.semantic_followup.mark_started();
-                self.semantic_followup_paths.iter().cloned().collect()
+                self.semantic_followup_inflight_paths =
+                    std::mem::take(&mut self.semantic_followup_paths);
+                self.semantic_followup_inflight_paths
+                    .iter()
+                    .cloned()
+                    .collect()
             }
         }
     }
 
     fn mark_succeeded(&mut self, class: WatchRefreshClass, now: Instant) {
-        self.active_class = self.active_class.filter(|active| *active != class);
         match class {
             WatchRefreshClass::ManifestFast => {
                 self.manifest_fast_inflight_paths.clear();
                 self.manifest_fast.mark_succeeded(now);
             }
             WatchRefreshClass::SemanticFollowup => {
+                self.semantic_followup_inflight_paths.clear();
                 self.semantic_followup.mark_succeeded(now);
-                if !self.semantic_followup.pending {
+                // An index run beside it can still ask for a follow-up of its own paths.
+                if !self.semantic_followup.pending && !self.manifest_fast.active {
                     self.semantic_followup_paths.clear();
                 }
             }
@@ -293,7 +308,6 @@ impl RepositoryWatchState {
     }
 
     fn mark_failed(&mut self, class: WatchRefreshClass, now: Instant, retry: Duration) -> Duration {
-        self.active_class = self.active_class.filter(|active| *active != class);
         match class {
             WatchRefreshClass::ManifestFast => {
                 self.dirty_path_hints
@@ -301,12 +315,22 @@ impl RepositoryWatchState {
                 self.manifest_fast_inflight_paths.clear();
                 self.manifest_fast.mark_failed(now, retry)
             }
-            WatchRefreshClass::SemanticFollowup => self.semantic_followup.mark_failed(now, retry),
+            WatchRefreshClass::SemanticFollowup => {
+                self.semantic_followup_paths
+                    .append(&mut self.semantic_followup_inflight_paths);
+                self.semantic_followup.mark_failed(now, retry)
+            }
+        }
+    }
+
+    fn defer(&mut self, class: WatchRefreshClass, now: Instant, delay: Duration) -> bool {
+        match class {
+            WatchRefreshClass::ManifestFast => self.manifest_fast.defer(now, delay),
+            WatchRefreshClass::SemanticFollowup => self.semantic_followup.defer(now, delay),
         }
     }
 
     fn mark_blocked(&mut self, class: WatchRefreshClass) {
-        self.active_class = self.active_class.filter(|active| *active != class);
         match class {
             WatchRefreshClass::ManifestFast => {
                 self.manifest_fast_inflight_paths.clear();
@@ -315,17 +339,20 @@ impl RepositoryWatchState {
             WatchRefreshClass::SemanticFollowup => {
                 self.semantic_followup.mark_blocked();
                 self.semantic_followup_paths.clear();
+                self.semantic_followup_inflight_paths.clear();
             }
         }
     }
 
+    /// Embeddings can take minutes, so an edit is indexed beside them. They wait for the index.
     fn ready_at(&self, class: WatchRefreshClass) -> Option<Instant> {
-        if self.active_class.is_some() {
+        if self.manifest_fast.active {
             return None;
         }
 
         match class {
             WatchRefreshClass::ManifestFast => self.manifest_fast.ready_at(),
+            WatchRefreshClass::SemanticFollowup if self.semantic_followup.active => None,
             WatchRefreshClass::SemanticFollowup => self.semantic_followup.ready_at(),
         }
     }
@@ -383,13 +410,13 @@ impl WatchSchedulerState {
         self.repositories
             .entry(repository_id.to_owned())
             .or_insert_with(|| RepositoryWatchState {
-                active_class: None,
                 manifest_fast: RefreshQueueState::default(),
                 semantic_followup: RefreshQueueState::default(),
                 recent_paths: VecDeque::new(),
                 dirty_path_hints: BTreeSet::new(),
                 manifest_fast_inflight_paths: BTreeSet::new(),
                 semantic_followup_paths: BTreeSet::new(),
+                semantic_followup_inflight_paths: BTreeSet::new(),
             });
     }
 
@@ -528,6 +555,20 @@ impl WatchSchedulerState {
             .map(|state| state.mark_failed(class, now, retry))
     }
 
+    /// Tries a ready refresh again after `delay`, because another task holds its repository.
+    /// Returns whether it did not wait before.
+    pub(super) fn defer(
+        &mut self,
+        repository_id: &str,
+        class: WatchRefreshClass,
+        now: Instant,
+        delay: Duration,
+    ) -> bool {
+        self.repositories
+            .get_mut(repository_id)
+            .is_some_and(|state| state.defer(class, now, delay))
+    }
+
     pub(super) fn mark_blocked(
         &mut self,
         repository_id: impl Into<RepositorySelector>,
@@ -582,13 +623,14 @@ impl WatchSchedulerState {
         unique_dirty.extend(&state.dirty_path_hints);
         unique_dirty.extend(&state.manifest_fast_inflight_paths);
         unique_dirty.extend(&state.semantic_followup_paths);
+        unique_dirty.extend(&state.semantic_followup_inflight_paths);
         Some(WatchRepositoryQueueSnapshot {
             manifest_fast_pending: state.manifest_fast.pending,
             semantic_followup_pending: state.semantic_followup.pending,
             manifest_fast_in_flight: self.in_flight_manifest_fast.contains(repository_id)
-                || state.active_class == Some(WatchRefreshClass::ManifestFast),
+                || state.manifest_fast.active,
             semantic_followup_in_flight: self.in_flight_semantic_followup.contains(repository_id)
-                || state.active_class == Some(WatchRefreshClass::SemanticFollowup),
+                || state.semantic_followup.active,
             dirty_path_hint_count: unique_dirty.len(),
             oldest_first_pending_at: oldest,
         })

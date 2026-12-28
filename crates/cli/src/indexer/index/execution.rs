@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::Instant;
 
 use crate::domain::{FriggError, FriggResult};
@@ -30,7 +30,7 @@ use super::plan::{
     IndexMode, IndexPlan, IndexProgressEvent, IndexProgressPhase, IndexProgressStatus,
     ManifestSnapshotPlan, SemanticRefreshMode,
 };
-use super::semantic::execute_semantic_refresh_plan;
+use super::semantic::{build_semantic_refresh, store_semantic_refresh};
 
 /// Batches of parsed files that wait for SQLite before parsing waits for it.
 const PARSED_BATCHES_IN_QUEUE: usize = 4;
@@ -56,15 +56,52 @@ impl IndexExecutionPhase {
     }
 }
 
-/// Lock that index runs and projection rebuilds of one database hold in this process.
+/// Locks that index runs and projection rebuilds of one database hold in this process.
 ///
 /// SQLite only serializes single transactions. A run reads the newest snapshot first and writes
 /// several transactions later.
-pub(super) fn index_lock(db_path: &Path) -> Arc<Mutex<()>> {
-    static LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = LazyLock::new(Mutex::default);
-    let key = db_path
-        .canonicalize()
-        .unwrap_or_else(|_| db_path.to_path_buf());
+#[derive(Default)]
+pub(super) struct IndexLocks {
+    /// Held by every run, except while it computes embeddings.
+    index: Mutex<IndexRuns>,
+    /// Held by a run with embeddings until its end, and taken before `index`.
+    embeddings: Mutex<()>,
+}
+
+/// What runs tell each other about a database.
+#[derive(Default)]
+pub(super) struct IndexRuns {
+    /// How often a run took the index.
+    turns: u64,
+    /// The snapshot for which another run computes embeddings at the moment.
+    snapshot_to_embed: Option<String>,
+}
+
+impl IndexLocks {
+    pub(super) fn index(&self) -> MutexGuard<'_, IndexRuns> {
+        let mut runs = self.index.lock().unwrap_or_else(PoisonError::into_inner);
+        runs.turns += 1;
+        runs
+    }
+
+    pub(super) fn embeddings(&self) -> MutexGuard<'_, ()> {
+        self.embeddings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+pub(super) fn index_locks(db_path: &Path) -> Arc<IndexLocks> {
+    static LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<IndexLocks>>>> =
+        LazyLock::new(Mutex::default);
+    // The first run takes its lock before the database exists. Its directory exists already.
+    let key = match (
+        db_path.parent().map(Path::canonicalize),
+        db_path.file_name(),
+    ) {
+        (Some(Ok(directory)), Some(name)) => directory.join(name),
+        _ => db_path.to_path_buf(),
+    };
     let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
     Arc::clone(locks.entry(key).or_default())
 }
@@ -82,6 +119,8 @@ pub(super) fn execute_index_plan(
     semantic_runtime: &SemanticRuntimeConfig,
     credentials: &SemanticRuntimeCredentials,
     executor: &dyn crate::indexer::semantic::SemanticRuntimeEmbeddingExecutor,
+    locks: &IndexLocks,
+    runs: MutexGuard<'_, IndexRuns>,
     on_before_commit: impl FnOnce() -> FriggResult<()>,
     on_progress: &mut impl FnMut(IndexProgressEvent),
 ) -> FriggResult<Vec<ManifestBuildDiagnostic>> {
@@ -156,7 +195,7 @@ pub(super) fn execute_index_plan(
             IndexProgressStatus::Starting,
         );
     }
-    let mut diagnostics = execute_semantic_refresh_phase(
+    let (mut diagnostics, runs) = execute_semantic_refresh_phase(
         storage_session,
         repository_id,
         workspace_root,
@@ -164,6 +203,8 @@ pub(super) fn execute_index_plan(
         semantic_runtime,
         credentials,
         executor,
+        locks,
+        runs,
         &mut |files_completed, files_total| {
             on_progress(
                 index_execution_progress_event(
@@ -193,7 +234,7 @@ pub(super) fn execute_index_plan(
         IndexProgressStatus::Starting,
     );
     let retention_started_at = Instant::now();
-    let pruned_snapshots = execute_retention_phase(storage_session, repository_id, plan)?;
+    let pruned_snapshots = execute_retention_phase(storage_session, repository_id, plan, &runs)?;
     let retention_status = if pruned_snapshots == 0 {
         IndexProgressStatus::Skipped
     } else {
@@ -379,8 +420,8 @@ pub(crate) fn refresh_projections_after_scip_change(
     if !db_path.exists() {
         return Ok(false);
     }
-    let lock = index_lock(db_path);
-    let _index_guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let locks = index_locks(db_path);
+    let _index_guard = locks.index();
     let mut storage_session = Storage::new(db_path).open_session()?;
     let Some(snapshot_id) = storage_session.load_latest_manifest_snapshot_id(repository_id)? else {
         return Ok(false);
@@ -670,8 +711,10 @@ fn build_snapshot_projections(
     })
 }
 
+/// Gives the index back while it computes embeddings, which can take hours, so that edits are
+/// indexed meanwhile. The snapshot may not be the newest one afterwards.
 #[allow(clippy::too_many_arguments)]
-fn execute_semantic_refresh_phase(
+fn execute_semantic_refresh_phase<'a>(
     storage_session: &mut StorageSession,
     repository_id: &str,
     workspace_root: &Path,
@@ -679,16 +722,23 @@ fn execute_semantic_refresh_phase(
     semantic_runtime: &SemanticRuntimeConfig,
     credentials: &SemanticRuntimeCredentials,
     executor: &dyn crate::indexer::semantic::SemanticRuntimeEmbeddingExecutor,
+    locks: &'a IndexLocks,
+    mut runs: MutexGuard<'a, IndexRuns>,
     on_file_progress: &mut impl FnMut(usize, usize),
-) -> FriggResult<Vec<ManifestBuildDiagnostic>> {
-    if plan.semantic_refresh.mode == SemanticRefreshMode::Disabled {
-        return Ok(Vec::new());
+) -> FriggResult<(Vec<ManifestBuildDiagnostic>, MutexGuard<'a, IndexRuns>)> {
+    if matches!(
+        plan.semantic_refresh.mode,
+        SemanticRefreshMode::Disabled | SemanticRefreshMode::ReuseExisting
+    ) {
+        return Ok((Vec::new(), runs));
     }
 
-    execute_semantic_refresh_plan(
+    let turn = runs.turns;
+    runs.snapshot_to_embed = Some(plan.snapshot_plan.snapshot_id().to_owned());
+    drop(runs);
+    let build = build_semantic_refresh(
         repository_id,
         workspace_root,
-        plan.semantic_refresh.advance_from_snapshot_id.as_deref(),
         plan.snapshot_plan.snapshot_id(),
         &plan.semantic_refresh,
         semantic_runtime,
@@ -696,10 +746,25 @@ fn execute_semantic_refresh_phase(
         executor,
         storage_session,
         on_file_progress,
-    )
-    .map_err(|err| {
+    );
+    let mut runs = locks.index();
+    runs.snapshot_to_embed = None;
+    // Another run may have reported this snapshot as the current one.
+    let is_ours = runs.turns == turn + 1;
+    let stored = build.and_then(|build| {
+        store_semantic_refresh(
+            repository_id,
+            plan.snapshot_plan.snapshot_id(),
+            &plan.semantic_refresh,
+            &build.records,
+            storage_session,
+        )?;
+        Ok(build.skipped)
+    });
+    let skipped = stored.map_err(|err| {
         let semantic_error = wrap_index_phase_error(IndexExecutionPhase::SemanticRefresh, err);
-        if plan.snapshot_plan.rollback_on_semantic_failure()
+        if is_ours
+            && plan.snapshot_plan.rollback_on_semantic_failure()
             && let Err(rollback_err) =
                 execute_snapshot_rollback_phase(storage_session, plan.snapshot_plan.snapshot_id())
         {
@@ -709,7 +774,8 @@ fn execute_semantic_refresh_phase(
             ));
         }
         semantic_error
-    })
+    })?;
+    Ok((skipped, runs))
 }
 
 fn execute_snapshot_rollback_phase(
@@ -723,9 +789,14 @@ fn execute_retention_phase(
     storage_session: &mut StorageSession,
     repository_id: &str,
     plan: &IndexPlan,
+    runs: &IndexRuns,
 ) -> FriggResult<usize> {
     let deleted = storage_session
-        .prune_repository_snapshots(repository_id, plan.retained_manifest_snapshots)
+        .prune_repository_snapshots(
+            repository_id,
+            plan.retained_manifest_snapshots,
+            runs.snapshot_to_embed.as_deref(),
+        )
         .map_err(|err| wrap_index_phase_error(IndexExecutionPhase::PruneManifestSnapshots, err))?;
     Ok(deleted)
 }
