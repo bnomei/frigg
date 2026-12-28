@@ -418,7 +418,14 @@ struct PendingImport {
     is_unsure: bool,
     /// What a glob named the last time, and how many of the changes there are copied.
     copied: Option<(Res, usize)>,
+    /// The modules that decide what the import does, and the time when they were read. Nothing if
+    /// something else decides too.
+    read: Option<(u32, ModuleList)>,
+    /// Whether it led nowhere the last time.
+    is_empty: bool,
 }
+
+type ModuleList = smallvec::SmallVec<[ModuleId; 4]>;
 
 /// Code that a name is looked up for.
 pub(crate) struct Code<'w> {
@@ -445,6 +452,10 @@ struct Builder<'w> {
     unread_members: Vec<(DefId, Name, DefId)>,
     /// The names in every module whose meaning changed, in that order.
     changes: Vec<Vec<Name>>,
+    /// When something in the scope of every module changed the last time. Every change is a step of
+    /// this clock.
+    changed_at: Vec<u32>,
+    now: u32,
     work: &'w Work,
 }
 
@@ -502,6 +513,8 @@ impl Project {
             unread: Vec::new(),
             unread_members: Vec::new(),
             changes: Vec::new(),
+            changed_at: Vec::new(),
+            now: 0,
             work,
         };
         builder.add_file(NO_FILE, standard_library);
@@ -752,6 +765,24 @@ impl Project {
         }]
     }
 
+    /// All scopes that the first name of a path can be found in.
+    fn scopes_around(&self, from: ModuleId) -> ModuleList {
+        let mut scopes = ModuleList::new();
+        let mut scope = Some(from);
+        while let Some(at) = scope {
+            scopes.push(at);
+            let module = self.module(at);
+            scope = module.parent.filter(|_| module.is_block);
+        }
+        let krate = self.module(from).krate;
+        // Paths can start at the root of the crate there.
+        if krate == STD || self.crates[krate as usize].edition < 2018 {
+            scopes.push(self.crates[krate as usize].root);
+        }
+        scopes.extend(self.prelude(krate));
+        scopes
+    }
+
     /// What a crate name means in a crate.
     fn extern_crate(&self, krate: CrateId, name: Name) -> Option<Res> {
         match self.crates[krate as usize].dependency(name)? {
@@ -872,7 +903,7 @@ impl Project {
             // `use *` and `use ::*`.
             return (Meaning::ty(Res::Module(krate.root)), 0);
         };
-        let is_plain = !matches!(first.name, Name::CRATE | Name::SELF | Name::SUPER);
+        let is_plain = !first.name.is_keyword();
         // Before 2018 the paths of imports start at the root of the crate.
         let start = if krate.edition < 2018 && is_plain {
             krate.root
@@ -1304,6 +1335,7 @@ impl Builder<'_> {
         module.depth = around.map_or(0, |around| around.depth + 1);
         self.project.modules.push(module);
         self.changes.push(Vec::new());
+        self.changed_at.push(self.now);
         ModuleId(self.project.modules.len() as u32 - 1)
     }
 
@@ -1608,6 +1640,8 @@ impl Builder<'_> {
                         index,
                         is_unsure,
                         copied: None,
+                        read: None,
+                        is_empty: false,
                     }));
                     continue;
                 }
@@ -1758,8 +1792,24 @@ impl Builder<'_> {
         }
         if has_changed {
             self.changes[module.0 as usize].push(name);
+            self.touch(module);
         }
         has_changed
+    }
+
+    /// Remembers that something in the scope of a module changed now.
+    fn touch(&mut self, module: ModuleId) {
+        self.now += 1;
+        self.changed_at[module.0 as usize] = self.now;
+    }
+
+    /// Sets a flag of a module. Returns whether that changed anything.
+    fn mark(&mut self, id: ModuleId, flag: impl Fn(&mut Module) -> &mut bool) -> bool {
+        let is_new = !std::mem::replace(flag(&mut self.project.modules[id.0 as usize]), true);
+        if is_new {
+            self.touch(id);
+        }
+        is_new
     }
 
     fn fill_scopes(&mut self) {
@@ -1786,6 +1836,18 @@ impl Builder<'_> {
         // What is still open now stays open, and can make other names unknown.
         self.resolve_imports(true);
         while self.resolve_imports(false) {}
+        debug_assert!(
+            !self.has_missed_import(),
+            "an import was not resolved again"
+        );
+    }
+
+    /// Whether resolving all imports again would still change something.
+    fn has_missed_import(&mut self) -> bool {
+        for pending in &mut self.imports {
+            pending.read = None;
+        }
+        self.resolve_imports(false)
     }
 
     /// Nobody knows what a macro from outside declares, but the names are mostly in its call. There
@@ -1843,6 +1905,18 @@ impl Builder<'_> {
         let mut has_changed = false;
         let mut imports = std::mem::take(&mut self.imports);
         for pending in &mut imports {
+            if !self.work.spend(1) {
+                break;
+            }
+            // The same import into the same scope changes nothing.
+            if !(is_last && pending.is_empty)
+                && let Some((time, modules)) = &pending.read
+                && modules
+                    .iter()
+                    .all(|module| self.changed_at[module.0 as usize] <= *time)
+            {
+                continue;
+            }
             let item = self.project.item(pending.def);
             let ItemData::Use(list) = &item.data else {
                 continue;
@@ -1851,7 +1925,7 @@ impl Builder<'_> {
             let ast = self.project.ast(pending.def);
             let (name, is_glob) = (import.name, import.is_glob);
             let segments = ast.segments(import.path).len();
-            if !self.work.spend(1 + segments) {
+            if !self.work.spend(segments) {
                 break;
             }
             let removal = self.project.def(pending.def).removal;
@@ -1862,12 +1936,24 @@ impl Builder<'_> {
                 place: (pending.def, item.place.start),
                 work: self.work,
             };
+            let mut read = self.project.scopes_around(module);
             let (mut meaning, understood) =
                 self.project
-                    .resolve_import(module, ast, import, &code, |_, _| ());
+                    .resolve_import(module, ast, import, &code, |_, meaning| {
+                        if let Some(Res::Module(module)) = meaning.get(Space::Types) {
+                            read.push(module);
+                        }
+                    });
             if understood < segments {
                 meaning = Meaning::default();
             }
+            // A single name can be a macro by its place in the text, which has no time.
+            let can_be_macro =
+                matches!(ast.segments(import.path), [only] if !only.name.is_keyword());
+            let has_time = !can_be_macro && !matches!(item.visibility, Visibility::In(_));
+            pending.read = has_time.then_some((self.now, read));
+            // A name that leads nowhere gets another meaning in the end.
+            pending.is_empty = meaning.is_empty();
             self.work.spend(self.project.variants_read(meaning));
             if is_glob {
                 has_changed |= match meaning.get(Space::Types) {
@@ -1887,8 +1973,7 @@ impl Builder<'_> {
                         is_new && self.copy_variants(def, module, reach, removal)
                     }
                     Some(Res::External | Res::Unknown) => {
-                        let module = &mut self.project.modules[module.0 as usize];
-                        !std::mem::replace(&mut module.has_foreign_glob, true)
+                        self.mark(module, |module| &mut module.has_foreign_glob)
                     }
                     _ => false,
                 };
@@ -1905,7 +1990,9 @@ impl Builder<'_> {
                 let last = ast.segments(import.path).last();
                 let is_trait = name == Name::UNDERSCORE
                     || last.is_some_and(|last| self.project.names.text(last.name).ends_with("Ext"));
-                self.project.modules[module.0 as usize].has_foreign_trait |= is_trait;
+                if is_trait {
+                    self.mark(module, |module| &mut module.has_foreign_trait);
+                }
             }
             if name == Name::UNDERSCORE {
                 if let Some(Res::Def(def)) = res {
@@ -1913,6 +2000,7 @@ impl Builder<'_> {
                     self.work.spend(traits.len() / 4);
                     if !traits.contains(&def) {
                         traits.push(def);
+                        self.touch(module);
                         has_changed = true;
                     }
                 }
@@ -1946,12 +2034,10 @@ impl Builder<'_> {
         }
         let mut has_changed = false;
         if self.project.module(source).has_foreign_glob {
-            let target = &mut self.project.modules[target.0 as usize];
-            has_changed |= !std::mem::replace(&mut target.has_foreign_glob, true);
+            has_changed |= self.mark(target, |target| &mut target.has_foreign_glob);
         }
         if self.project.module(source).has_foreign_trait {
-            let target = &mut self.project.modules[target.0 as usize];
-            has_changed |= !std::mem::replace(&mut target.has_foreign_trait, true);
+            has_changed |= self.mark(target, |target| &mut target.has_foreign_trait);
         }
         let mut names = self.changes[source.0 as usize][copied..].to_vec();
         names.sort_unstable();
@@ -1985,6 +2071,7 @@ impl Builder<'_> {
             }
             if !own.contains(&def) {
                 own.push(def);
+                self.touch(target);
                 has_changed = true;
             }
         }

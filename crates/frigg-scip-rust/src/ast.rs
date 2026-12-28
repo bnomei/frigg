@@ -40,6 +40,13 @@ reserved_names! {
     TARGET = "Target",
 }
 
+impl Name {
+    /// Whether a path that starts with this name starts at a certain module.
+    pub(crate) fn is_keyword(self) -> bool {
+        matches!(self, Self::CRATE | Self::SELF | Self::SUPER)
+    }
+}
+
 /// Interned identifiers.
 #[derive(Debug, Clone)]
 pub(crate) struct Names {
