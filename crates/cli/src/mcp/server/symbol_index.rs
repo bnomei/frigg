@@ -870,20 +870,6 @@ impl FriggMcpServer {
         corpus
     }
 
-    pub(super) fn load_latest_manifest_snapshot(
-        root: &Path,
-        repository_id: &str,
-    ) -> Option<crate::storage::RepositoryManifestSnapshot> {
-        let db_path = resolve_provenance_db_path(root).ok()?;
-        if !db_path.exists() {
-            return None;
-        }
-        let storage = Storage::new(db_path);
-        storage
-            .load_latest_manifest_for_repository(repository_id)
-            .ok()?
-    }
-
     /// Runs `check` on the storage of `root`, or returns nothing when it has none yet.
     fn with_manifest_storage(
         root: &Path,

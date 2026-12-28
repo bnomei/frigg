@@ -244,7 +244,6 @@ impl FriggMcpServer {
                 } else {
                     RepositorySemanticFreshness::Disabled
                 },
-                validated_manifest_digests: None,
                 semantic_target: None,
             });
         }
@@ -262,7 +261,6 @@ impl FriggMcpServer {
                 } else {
                     RepositorySemanticFreshness::Disabled
                 },
-                validated_manifest_digests: None,
                 semantic_target: None,
             });
         }
@@ -482,29 +480,6 @@ impl FriggMcpServer {
         }
     }
 
-    pub(in crate::mcp::server) fn workspace_manifest_entry_count(
-        &self,
-        workspace: &AttachedWorkspace,
-    ) -> Option<usize> {
-        let db_path = resolve_provenance_db_path(&workspace.root).ok()?;
-        if db_path.exists() {
-            let storage = Storage::new(db_path.clone());
-            if let Ok(Some(snapshot)) =
-                crate::manifest_validation::latest_validated_manifest_snapshot(
-                    &storage,
-                    &workspace.runtime_repository_id,
-                    &workspace.root,
-                    &self.runtime_state.validated_manifest_candidate_cache,
-                )
-            {
-                return Some(snapshot.digests.len());
-            }
-        }
-
-        Self::load_latest_manifest_snapshot(&workspace.root, &workspace.runtime_repository_id)
-            .map(|snapshot| snapshot.entries.len())
-    }
-
     pub(in crate::mcp::server) fn workspace_lexical_index_summary(
         &self,
         workspace: &AttachedWorkspace,
@@ -531,7 +506,6 @@ impl FriggMcpServer {
                     };
                 }
             };
-        let manifest_entry_count = self.workspace_manifest_entry_count(workspace);
         let dirty_root = self.workspace_has_dirty_root(workspace);
         if dirty_root && freshness.snapshot_id.is_some() {
             return WorkspaceIndexComponentSummary {
@@ -541,12 +515,10 @@ impl FriggMcpServer {
                 compatible_snapshot_id: None,
                 provider: None,
                 model: None,
-                artifact_count: manifest_entry_count
-                    .or_else(|| freshness.validated_manifest_digests.as_ref().map(Vec::len)),
+                artifact_count: freshness.manifest_entry_count,
             };
         }
-        let manifest_state = freshness.manifest.clone();
-        let (state, reason) = match manifest_state {
+        let (state, reason) = match freshness.manifest {
             RepositoryManifestFreshness::MissingSnapshot => (
                 WorkspaceIndexComponentState::Missing,
                 Some("missing_manifest_snapshot".to_owned()),
@@ -564,12 +536,7 @@ impl FriggMcpServer {
             compatible_snapshot_id: None,
             provider: None,
             model: None,
-            artifact_count: match freshness.manifest {
-                RepositoryManifestFreshness::MissingSnapshot => None,
-                RepositoryManifestFreshness::StaleSnapshot => manifest_entry_count,
-                RepositoryManifestFreshness::Ready => manifest_entry_count
-                    .or_else(|| freshness.validated_manifest_digests.as_ref().map(Vec::len)),
-            },
+            artifact_count: freshness.manifest_entry_count,
         }
     }
 

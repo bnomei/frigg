@@ -556,7 +556,6 @@ pub(crate) struct RepositoryFreshnessStatus {
     pub manifest_entry_count: Option<usize>,
     pub manifest: RepositoryManifestFreshness,
     pub semantic: RepositorySemanticFreshness,
-    pub validated_manifest_digests: Option<Vec<FileMetadataDigest>>,
     pub semantic_target: Option<RepositorySemanticTarget>,
 }
 
@@ -634,15 +633,13 @@ where
             } else {
                 RepositorySemanticFreshness::Disabled
             },
-            validated_manifest_digests: None,
             semantic_target: None,
         });
     };
 
     let snapshot_id = snapshot.snapshot_id.clone();
     let manifest_entry_count = Some(snapshot.entries.len());
-    let Some(validated_manifest_digests) = validate_manifest_snapshot_for_root(root, &snapshot)
-    else {
+    if validate_manifest_snapshot_for_root(root, &snapshot).is_none() {
         return Ok(RepositoryFreshnessStatus {
             snapshot_id: Some(snapshot_id),
             manifest_entry_count,
@@ -652,10 +649,9 @@ where
             } else {
                 RepositorySemanticFreshness::Disabled
             },
-            validated_manifest_digests: None,
             semantic_target: None,
         });
-    };
+    }
 
     if !semantic_runtime.enabled {
         return Ok(RepositoryFreshnessStatus {
@@ -663,7 +659,6 @@ where
             manifest_entry_count,
             manifest: RepositoryManifestFreshness::Ready,
             semantic: RepositorySemanticFreshness::Disabled,
-            validated_manifest_digests: Some(validated_manifest_digests),
             semantic_target: None,
         });
     }
@@ -695,7 +690,6 @@ where
             manifest_entry_count,
             manifest: RepositoryManifestFreshness::Ready,
             semantic: RepositorySemanticFreshness::NoEligibleEntries,
-            validated_manifest_digests: Some(validated_manifest_digests),
             semantic_target: Some(semantic_target),
         });
     }
@@ -725,7 +719,6 @@ where
         manifest_entry_count,
         manifest: RepositoryManifestFreshness::Ready,
         semantic,
-        validated_manifest_digests: Some(validated_manifest_digests),
         semantic_target: Some(semantic_target),
     })
 }
