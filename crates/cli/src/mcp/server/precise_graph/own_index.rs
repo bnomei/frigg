@@ -35,8 +35,9 @@ const STATE: &str = "index.state";
 const SOURCES: &str = "index.sources";
 /// The sources with which the resolver panicked, and what it said.
 const PANIC: &str = "index.panic";
-/// Larger files are left out. This is not the limit of the command line, because all processes have
-/// to agree on which files belong to the index.
+/// Larger files are not read, like those that nobody may read. A resolver learns that they are there,
+/// because they could declare what it does not find. This is not the limit of the command line,
+/// because all processes have to agree on what the index is made from.
 const MAX_SOURCE_BYTES: u64 = DEFAULT_MAX_FILE_BYTES as u64;
 
 /// What requests found out about the indexes of a repository, by the name of the resolver.
@@ -495,7 +496,10 @@ impl<'a> OwnIndex<'a> {
     /// Whether there is anything to make an index of.
     pub(super) fn has_sources(&self, files: &RepositoryFiles<'_>) -> bool {
         let mut covered = self.covered(files);
-        covered.any(|(path, _)| self.resolver.role_of(&path) == Some(Role::Source))
+        covered.any(|(path, file)| {
+            file.size_bytes <= MAX_SOURCE_BYTES
+                && self.resolver.role_of(&path) == Some(Role::Source)
+        })
     }
 
     /// Whether the user switched the generator off, or there is another index of such files. One from
@@ -567,8 +571,7 @@ impl<'a> OwnIndex<'a> {
         files.all().filter_map(move |file| {
             let relative = file.path.strip_prefix(own.root).ok()?;
             let path = relative.to_string_lossy().replace('\\', "/");
-            let is_covered = file.size_bytes <= MAX_SOURCE_BYTES
-                && own.resolver.role_of(&path).is_some()
+            let is_covered = own.resolver.role_of(&path).is_some()
                 && !FriggMcpServer::workspace_precise_excludes_path(
                     own.root,
                     &file.path,
@@ -734,7 +737,11 @@ impl<'a> OwnIndex<'a> {
         let (state, summary) = self.resolver.update(
             threads,
             &files,
-            &|path| read_text(&self.root.join(path)),
+            &|path| {
+                let path = self.root.join(path);
+                let is_too_large = fs::metadata(&path).ok()?.len() > MAX_SOURCE_BYTES;
+                (!is_too_large).then(|| read_text(&path))?
+            },
             state.as_deref(),
             &mut |path, document| {
                 gone.remove(path);
@@ -1156,12 +1163,25 @@ mod tests {
         assert!(!repository.own().is_complete());
         assert_eq!(repository.run(), all);
 
-        // A file that is too large is not read, and names from it are open.
-        let large = "loose()\n".repeat(300_000);
-        repository.write("one.toy", &large);
-        let left = files - 1;
-        assert_eq!(repository.run(), format!("files={left} read=0 resolved=1"));
+        // A file that is too large is not read, but it is there. Of two files with the same name the
+        // last one counts, so nobody knows what is in the module.
+        let has_open_name = || {
+            let documents = repository.documents().expect("the index is intact");
+            let open = repository.own().resolver.open_symbol("One");
+            let mut places = documents["app.toy"].windows(open.len());
+            places.any(|place| place == open.as_bytes())
+        };
+        assert!(!has_open_name());
+        repository.write("other/one.toy", &"loose()\n".repeat(300_000));
+        let all = files + 1;
+        let detail = format!("files={all} read=0 resolved=3 unfinished=1");
+        assert_eq!(repository.run(), detail);
+        assert!(repository.is_current(), "another run would find nothing");
+        assert!(has_open_name());
         assert!(repository.has_same_documents_as_a_new_index());
+        fs::remove_file(repository.0.join("other/one.toy")).expect("the file exists");
+        repository.run();
+        assert!(!has_open_name());
     }
 
     #[test]
