@@ -59,6 +59,9 @@ const MIN_BYTES_TO_CHECK: usize = if cfg!(debug_assertions) {
 /// errors, each item of a list makes a new copy of the list before it, so that 12 KB need 600 MB. In
 /// other files, the lexer reads to the end of the file for each `/*`, because nothing closes it.
 const MAX_WORK: usize = 3 << 29;
+/// How many versions the parser compares in the time that one byte of [`MAX_WORK`] takes. After an
+/// error it can have hundreds, and it compares each with all others.
+const COMPARISONS_PER_BYTE: usize = 2;
 
 /// How often all versions may go on without one that gets further in the file. For some texts of a
 /// few bytes, C goes on without end. Others need many rounds: 800 classes after an open quote in Java
@@ -305,7 +308,7 @@ impl Parse<'_> {
         bytes < self.max_bytes / 8 * 7 && self.work < MAX_WORK
     }
 
-    fn count_read_bytes(&mut self, count: usize) {
+    fn count_work(&mut self, count: usize) {
         self.work += count;
         if self.work >= MAX_WORK {
             self.give_up();
@@ -504,7 +507,7 @@ impl Parse<'_> {
             position => position as usize,
         };
         let found = self.language.lexer.run(self.source, start, mode.lex_state);
-        self.count_read_bytes(found.position - start);
+        self.count_work(found.position - start);
         if found.is_token() {
             self.finish_token(found.symbol, state, (found.start, found.end))
         } else {
@@ -563,7 +566,7 @@ impl Parse<'_> {
         let length = scanner
             .scan(&mut self.lexer, valid)
             .then(|| scanner.serialize(&mut self.scratch.serialized));
-        self.count_read_bytes(self.lexer.read_since(position as usize));
+        self.count_work(self.lexer.read_since(position as usize));
         let bytes = &self.scratch.serialized[..length?];
         let is_new_state = self.arena.scanner_states.get(before) != bytes;
         let (start, end) = self.lexer.finish();
@@ -610,7 +613,7 @@ impl Parse<'_> {
                 position => position as usize,
             };
             let found = self.language.lexer.run(self.source, from, mode.lex_state);
-            self.count_read_bytes(found.position - from);
+            self.count_work(found.position - from);
             if found.is_token() {
                 return match skipped {
                     Some(span) => self.push_error_token(span),
@@ -884,6 +887,7 @@ impl Parse<'_> {
             for &extra in &self.scratch.extras {
                 self.stack.push(self.arena, new_version, extra, state);
             }
+            self.count_work(new_version / COMPARISONS_PER_BYTE);
             for other in 0..new_version {
                 if other != version && self.stack.merge(self.arena, other, new_version) {
                     removed += 1;
@@ -982,6 +986,7 @@ impl Parse<'_> {
         while version < self.stack.version_count() {
             let count = self.stack.version_count();
             iteration += 1;
+            self.count_work(version.saturating_sub(initial_count) / COMPARISONS_PER_BYTE);
             if (initial_count..version).any(|other| self.stack.merge(self.arena, other, version)) {
                 continue;
             }
