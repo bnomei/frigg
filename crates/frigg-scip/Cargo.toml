@@ -1,0 +1,17 @@
+[package]
+name = "frigg-scip"
+authors.workspace = true
+categories.workspace = true
+description = "What Frigg's own SCIP builders for programming languages share."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rayon.workspace = true
+rustc-hash.workspace = true
