@@ -36,14 +36,14 @@ frigg adopt --skill-provider claude
 frigg adopt --skill-provider copilot --skill-provider cursor
 ```
 
-| Provider | Preferred skills parent (must already exist) | Fallback |
+| Provider | Preferred skills parent | Fallback |
 | --- | --- | --- |
 | `claude` | `~/.claude/skills` | project `.claude/skills` |
 | `codex` | `~/.codex/skills` | — |
 | `cursor` | project `.cursor/skills` | `~/.cursor/skills` |
 | `copilot` | project `.github/skills` (CI-friendly) | `~/.copilot/skills` |
 
-**Never creates a missing parent `…/skills` directory.** If the parent is missing, adopt skips skill copy with `skills-parent-missing`. The skill is built into the `frigg` binary.
+**The parent `…/skills` directory must already exist.** If none does, adopt skips the skill with `skills-parent-missing`. Only for Claude it creates `~/.claude/skills`, when `~/.claude` exists. The skill is built into the `frigg` binary.
 
 `--skill-provider` is **additive** on normal adopt target selection (defaults/markers still run unless you pass explicit `--target`). Skill **removal** requires the same `--skill-provider` flags with `--uninstall` — plain uninstall does not delete host skill trees.
 

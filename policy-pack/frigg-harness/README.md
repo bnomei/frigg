@@ -50,7 +50,8 @@ Success = better Frigg paths when registered (`search_batch`, recovery), not she
 
 1. Use `frigg adopt` for managed directives / MCP / opt-in Claude hook.
 2. Optionally install the production skill into a host skills dir that **already exists**:
-   `frigg adopt --skill-provider claude|codex|cursor|copilot` (never creates the parent `…/skills` folder).
+   `frigg adopt --skill-provider claude|codex|cursor|copilot`. Only `~/.claude/skills` is created when
+   it is missing, if `~/.claude` exists.
 3. Optionally copy snippets from `templates/` into host policy files.
 4. Prefer the production skill as the single scenario-first policy home.
 

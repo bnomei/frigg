@@ -316,9 +316,9 @@ pub(crate) enum Command {
         policy: AdoptAgentsPolicy,
         /// Best-effort copy of `frigg-first-code-search` into a host skill directory.
         ///
-        /// Only writes when the provider's parent skills directory already exists;
-        /// never creates `…/skills` itself. Repeatable. The files are built into this
-        /// binary, so the skill always fits it.
+        /// Only writes when the provider's parent skills directory already exists. The one
+        /// that it creates is `~/.claude/skills`, when `~/.claude` exists. Repeatable. The
+        /// files are built into this binary, so the skill always fits it.
         #[arg(long = "skill-provider", value_enum)]
         skill_provider: Vec<SkillProvider>,
         /// How firmly the installed PreToolUse hook should steer tool calls.
@@ -556,7 +556,8 @@ impl AdoptTarget {
 /// Host skill directories that `frigg adopt --skill-provider` may target (best-effort).
 ///
 /// Paths are researched defaults (macOS/`~` style). Install only proceeds when the
-/// parent skills directory already exists — Frigg never creates that parent.
+/// parent skills directory already exists, except that Frigg creates `~/.claude/skills`
+/// when `~/.claude` exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum SkillProvider {
     /// Personal `~/.config/agents/skills`, legacy `~/.config/amp/skills`, else project `.agents/skills`.
