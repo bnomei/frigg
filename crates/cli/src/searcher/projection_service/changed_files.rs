@@ -109,7 +109,18 @@ impl ChangedFiles {
 
     /// Reads all changed files, on all threads.
     pub(super) fn read_all(&self) {
-        let files = self.files.iter().collect::<Vec<_>>();
+        let files = self
+            .files
+            .iter()
+            .filter(|(_, rows)| rows.get().is_none())
+            .collect::<Vec<_>>();
+        if files.is_empty() {
+            return;
+        }
+        // The anchors must be there before rayon gets the files. Whoever loads them holds a lock and
+        // needs rayon for it. If all workers waited for that lock in `read`, nobody could do that
+        // work, and every search in the process would hang.
+        self.scip_anchors();
         files
             .par_iter()
             .with_max_len(8)
@@ -124,14 +135,18 @@ impl ChangedFiles {
 
     fn read<'a>(&self, path: &str, rows: &'a OnceLock<Option<FileRows>>) -> Option<&'a FileRows> {
         rows.get_or_init(|| {
-            let scip_anchors = self.scip_anchors.get_or_init(|| {
-                let paths = self.files.keys().map(String::as_str);
-                scip_anchors_by_path(&self.repository_id, &self.root, paths)
-            });
-            let scip_anchors = scip_anchors.get(path).map_or(&[][..], Vec::as_slice);
+            let scip_anchors = self.scip_anchors().get(path);
+            let scip_anchors = scip_anchors.map_or(&[][..], Vec::as_slice);
             read_file_rows(&self.root, path, scip_anchors)
         })
         .as_ref()
+    }
+
+    fn scip_anchors(&self) -> &BTreeMap<String, Vec<PathAnchorSketchProjection>> {
+        self.scip_anchors.get_or_init(|| {
+            let paths = self.files.keys().map(String::as_str);
+            scip_anchors_by_path(&self.repository_id, &self.root, paths)
+        })
     }
 }
 
@@ -246,5 +261,64 @@ impl RowsByPath<Vec<PathAnchorSketchProjection>> {
             row_of_file: |rows| &rows.anchors,
             stored,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::io::{self, Write};
+    use std::sync::{Barrier, mpsc};
+    use std::thread;
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn questions_that_load_scip_anchors_at_once_do_not_wait_for_each_other_forever() {
+        let root = std::env::temp_dir().join(format!("frigg-scip-anchors-{}", std::process::id()));
+        fs::create_dir_all(root.join(".frigg/scip")).expect("the directory should be created");
+        // Loading takes a few milliseconds, so that all workers can arrive in the meantime.
+        let symbols = (0..4_000)
+            .map(|n| format!(r#"{{"symbol": "pkg step_{n}().", "display_name": "step_{n}"}}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        let index =
+            format!(r#"{{"documents": [{{"relative_path": "0.rs", "symbols": [{symbols}]}}]}}"#);
+        fs::write(root.join(".frigg/scip/index.json"), index).expect("the index should be written");
+        let changes = FileChanges {
+            changed: (0..rayon::current_num_threads() * 8)
+                .map(|n| (format!("{n}.rs"), String::new()))
+                .collect(),
+            ..FileChanges::default()
+        };
+
+        for _ in 0..20 {
+            let changed = Arc::new(ChangedFiles::new("repo-001", &root, changes.clone()));
+            let start = Arc::new(Barrier::new(4));
+            let (done, finished) = mpsc::channel();
+            for question in 0..4 {
+                let (changed, start, done) = (changed.clone(), start.clone(), done.clone());
+                thread::spawn(move || {
+                    start.wait();
+                    if question < 2 {
+                        let path = format!("{question}.rs");
+                        changed.read(&path, &changed.files[&path]);
+                    } else {
+                        changed.read_all();
+                    }
+                    let _ = done.send(());
+                });
+            }
+            for _ in 0..4 {
+                if finished.recv_timeout(Duration::from_secs(60)).is_err() {
+                    // The workers never come back, so every other test that needs them would hang.
+                    // The test runner holds back what `eprintln!` prints, and the abort drops it.
+                    let _ = writeln!(io::stderr(), "questions about changed files hang");
+                    std::process::abort();
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(root);
     }
 }
