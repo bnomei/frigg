@@ -357,15 +357,8 @@ fn generated_follow_up_structural_prefers_useful_ancestors_deterministically() -
         "repo-001",
     )?;
 
-    let second = generated_follow_up_structural_at_location_in_source(
-        SymbolLanguage::Rust,
-        path,
-        "src/lib.rs",
-        source,
-        2,
-        6,
-        "repo-001",
-    )?;
+    let second = StructuralFollowUpFile::parse(SymbolLanguage::Rust, path, source.to_owned())?
+        .suggestions_at("src/lib.rs", 2, 6, "repo-001");
 
     assert_eq!(first, second);
     assert_eq!(first.len(), 3);

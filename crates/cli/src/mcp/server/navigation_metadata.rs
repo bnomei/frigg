@@ -10,12 +10,6 @@ use crate::languages::{
 };
 use crate::mcp::types::NavigationResolutionSource;
 
-#[derive(Debug, Clone)]
-pub(in crate::mcp::server) struct StructuralFollowUpSourceFile {
-    language: SymbolLanguage,
-    source: String,
-}
-
 impl FriggMcpServer {
     pub(in crate::mcp::server) fn generated_follow_up_structural_for_anchor(
         root: &Path,
@@ -23,7 +17,7 @@ impl FriggMcpServer {
         display_path: &str,
         line: usize,
         column: usize,
-        file_cache: &mut BTreeMap<PathBuf, Option<StructuralFollowUpSourceFile>>,
+        file_cache: &mut BTreeMap<PathBuf, Option<StructuralFollowUpFile>>,
     ) -> Vec<GeneratedStructuralFollowUp> {
         let relative_path = PathBuf::from(display_path);
         let absolute_path = if relative_path.is_absolute() {
@@ -37,38 +31,27 @@ impl FriggMcpServer {
         }
 
         if !file_cache.contains_key(&absolute_path) {
-            let source_file =
+            let file =
                 supported_language_for_path(&absolute_path, LanguageCapability::StructuralSearch)
                     .and_then(|language| {
-                        fs::read_to_string(&absolute_path)
-                            .ok()
-                            .map(|source| StructuralFollowUpSourceFile { language, source })
+                        let source = fs::read_to_string(&absolute_path).ok()?;
+                        StructuralFollowUpFile::parse(language, &absolute_path, source).ok()
                     });
-            file_cache.insert(absolute_path.clone(), source_file);
+            file_cache.insert(absolute_path.clone(), file);
         }
 
-        let Some(source_file) = file_cache.get(&absolute_path).and_then(Option::as_ref) else {
-            return Vec::new();
-        };
-
-        generated_follow_up_structural_at_location_in_source(
-            source_file.language,
-            &absolute_path,
-            display_path,
-            &source_file.source,
-            line,
-            column,
-            repository_id,
-        )
-        .unwrap_or_default()
+        file_cache
+            .get(&absolute_path)
+            .and_then(Option::as_ref)
+            .map(|file| file.suggestions_at(display_path, line, column, repository_id))
+            .unwrap_or_default()
     }
 
     pub(in crate::mcp::server) fn populate_navigation_location_follow_up_structural(
         root: &Path,
         matches: &mut [NavigationLocation],
     ) {
-        let mut file_cache: BTreeMap<PathBuf, Option<StructuralFollowUpSourceFile>> =
-            BTreeMap::new();
+        let mut file_cache: BTreeMap<PathBuf, Option<StructuralFollowUpFile>> = BTreeMap::new();
         for navigation_match in matches {
             navigation_match.follow_up_structural = Self::generated_follow_up_structural_for_anchor(
                 root,
@@ -85,8 +68,7 @@ impl FriggMcpServer {
         root: &Path,
         matches: &mut [ReferenceMatch],
     ) {
-        let mut file_cache: BTreeMap<PathBuf, Option<StructuralFollowUpSourceFile>> =
-            BTreeMap::new();
+        let mut file_cache: BTreeMap<PathBuf, Option<StructuralFollowUpFile>> = BTreeMap::new();
         for reference_match in matches {
             reference_match.follow_up_structural = Self::generated_follow_up_structural_for_anchor(
                 root,
@@ -103,8 +85,7 @@ impl FriggMcpServer {
         root: &Path,
         matches: &mut [ImplementationMatch],
     ) {
-        let mut file_cache: BTreeMap<PathBuf, Option<StructuralFollowUpSourceFile>> =
-            BTreeMap::new();
+        let mut file_cache: BTreeMap<PathBuf, Option<StructuralFollowUpFile>> = BTreeMap::new();
         for implementation_match in matches {
             implementation_match.follow_up_structural =
                 Self::generated_follow_up_structural_for_anchor(
@@ -122,8 +103,7 @@ impl FriggMcpServer {
         root: &Path,
         matches: &mut [CallHierarchyMatch],
     ) {
-        let mut file_cache: BTreeMap<PathBuf, Option<StructuralFollowUpSourceFile>> =
-            BTreeMap::new();
+        let mut file_cache: BTreeMap<PathBuf, Option<StructuralFollowUpFile>> = BTreeMap::new();
         for call_match in matches {
             call_match.follow_up_structural = Self::generated_follow_up_structural_for_anchor(
                 root,

@@ -225,53 +225,45 @@ pub fn generated_follow_up_structural_for_focus(
     )
 }
 
-/// Test helper: build structural follow-ups for a line/column cursor inside an in-memory source buffer.
-#[cfg(test)]
-pub fn generated_follow_up_structural_for_location_in_source(
+/// A parsed file for which structural searches are suggested.
+pub(crate) struct StructuralFollowUpFile {
     language: SymbolLanguage,
-    path: &Path,
-    source: &str,
-    line: usize,
-    column: usize,
-    repository_id: &str,
-    display_path: &str,
-) -> FriggResult<Vec<GeneratedStructuralFollowUp>> {
-    generated_follow_up_structural_at_location_in_source(
-        language,
-        path,
-        display_path,
-        source,
-        line,
-        column,
-        repository_id,
-    )
+    source: String,
+    tree: SyntaxTree,
 }
 
-/// Generates follow-up structural query suggestions for one source location.
-pub fn generated_follow_up_structural_at_location_in_source(
-    language: SymbolLanguage,
-    path: &Path,
-    display_path: &str,
-    source: &str,
-    line: usize,
-    column: usize,
-    repository_id: &str,
-) -> FriggResult<Vec<GeneratedStructuralFollowUp>> {
-    let tree = SyntaxTree::parse(language, path, source, "structural follow-up synthesis")?;
-    let root = tree.root();
-    let offset = byte_offset_for_line_column(source, line, column).ok_or_else(|| {
-        FriggError::InvalidInput(format!(
-            "location {line}:{column} is outside file {}",
-            path.display()
-        ))
-    })?;
-    let focus_node = focus_node_for_offset(root, offset);
-    Ok(structural_follow_up_queries_for_node(
-        language,
-        display_path,
-        repository_id,
-        focus_node,
-    ))
+impl StructuralFollowUpFile {
+    pub(crate) fn parse(
+        language: SymbolLanguage,
+        path: &Path,
+        source: String,
+    ) -> FriggResult<Self> {
+        let tree = SyntaxTree::parse(language, path, &source, "structural follow-up synthesis")?;
+        Ok(Self {
+            language,
+            source,
+            tree,
+        })
+    }
+
+    /// The suggestions for one location, none if it is outside the file.
+    pub(crate) fn suggestions_at(
+        &self,
+        display_path: &str,
+        line: usize,
+        column: usize,
+        repository_id: &str,
+    ) -> Vec<GeneratedStructuralFollowUp> {
+        let Some(offset) = byte_offset_for_line_column(&self.source, line, column) else {
+            return Vec::new();
+        };
+        structural_follow_up_queries_for_node(
+            self.language,
+            display_path,
+            repository_id,
+            focus_node_for_offset(self.tree.root(), offset),
+        )
+    }
 }
 
 fn search_structural_matches_in_source(

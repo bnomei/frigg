@@ -55,6 +55,8 @@ pub(crate) use manifest::stream_file_blake3_digest;
 use semantic::{RuntimeSemanticEmbeddingExecutor, SemanticRuntimeEmbeddingExecutor};
 use semantic::{build_file_semantic_chunks, build_semantic_chunk_candidates};
 pub(crate) use source_facts::{SourceEvidence, SourceFacts, StoredSourceFacts, source_facts_key};
+#[cfg(test)]
+pub use symbols::generated_follow_up_structural_for_focus;
 pub use symbols::{
     HeuristicReference, HeuristicReferenceConfidence, HeuristicReferenceEvidence,
     HeuristicReferenceResolver, STABLE_SYMBOL_ID_ALGORITHM_VERSION, SourceSpan, StructuralQuery,
@@ -63,19 +65,15 @@ pub use symbols::{
     SymbolExtractionOutput, SymbolKind, SyntaxTreeInspection, SyntaxTreeInspectionNode,
     extract_symbols_for_paths, extract_symbols_for_paths_with_root, extract_symbols_from_file,
     extract_symbols_from_source, extract_symbols_from_source_with_identity_path,
-    generated_follow_up_structural_at_location_in_source, inspect_syntax_tree_in_source,
-    inspect_syntax_tree_with_follow_up_in_source, navigation_symbol_target_rank,
-    register_symbol_definitions, resolve_heuristic_references, search_structural_grouped_in_source,
-    search_structural_grouped_with_follow_up_in_source, search_structural_in_source,
-    search_structural_with_follow_up_in_source,
+    inspect_syntax_tree_in_source, inspect_syntax_tree_with_follow_up_in_source,
+    navigation_symbol_target_rank, register_symbol_definitions, resolve_heuristic_references,
+    search_structural_grouped_in_source, search_structural_grouped_with_follow_up_in_source,
+    search_structural_in_source, search_structural_with_follow_up_in_source,
 };
 pub(crate) use symbols::{
-    assign_symbol_identity_path, byte_offset_for_line_column, extract_symbols_and_tree,
-    line_column_for_offset, push_symbol_definition, source_span, source_span_from_offsets,
-};
-#[cfg(test)]
-pub use symbols::{
-    generated_follow_up_structural_for_focus, generated_follow_up_structural_for_location_in_source,
+    StructuralFollowUpFile, assign_symbol_identity_path, byte_offset_for_line_column,
+    extract_symbols_and_tree, line_column_for_offset, push_symbol_definition, source_span,
+    source_span_from_offsets,
 };
 
 const FRIGG_SEMANTIC_RUNTIME_ENABLED_ENV: &str = "FRIGG_SEMANTIC_RUNTIME_ENABLED";

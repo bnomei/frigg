@@ -126,15 +126,16 @@ impl FriggMcpServer {
                     Path::new(&display_path),
                 );
 
+                let follow_up_file = if params_for_blocking.include_follow_up_structural == Some(true) {
+                    StructuralFollowUpFile::parse(language, &absolute_path, source.clone()).ok()
+                } else {
+                    None
+                };
                 let outline = Self::build_document_symbol_tree(
                     &symbols,
                     &repository_id,
                     &display_path,
-                    if params_for_blocking.include_follow_up_structural == Some(true) {
-                        Some((language, &absolute_path, source.as_str()))
-                    } else {
-                        None
-                    },
+                    follow_up_file.as_ref(),
                 );
                 symbol_count = outline.len();
 
@@ -263,7 +264,7 @@ impl FriggMcpServer {
         symbols: &[SymbolDefinition],
         repository_id: &str,
         display_path: &str,
-        follow_up_source: Option<(SymbolLanguage, &Path, &str)>,
+        follow_up_file: Option<&StructuralFollowUpFile>,
     ) -> Vec<crate::mcp::types::DocumentSymbolItem> {
         #[derive(Clone)]
         struct PendingDocumentSymbolNode {
@@ -316,18 +317,14 @@ impl FriggMcpServer {
                     end_column: Some(symbol.span.end_column),
                     container,
                     signature: None,
-                    follow_up_structural: follow_up_source
-                        .map(|(language, absolute_path, source)| {
-                            generated_follow_up_structural_at_location_in_source(
-                                language,
-                                absolute_path,
+                    follow_up_structural: follow_up_file
+                        .map(|file| {
+                            file.suggestions_at(
                                 display_path,
-                                source,
                                 symbol.span.start_line,
                                 symbol.span.start_column,
                                 repository_id,
                             )
-                            .unwrap_or_default()
                         })
                         .unwrap_or_default(),
                     children: Vec::new(),

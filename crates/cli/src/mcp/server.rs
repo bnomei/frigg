@@ -26,9 +26,9 @@ use crate::graph::{
 use crate::indexer::{
     FileMetadataDigest, HeuristicReference, HeuristicReferenceConfidence,
     HeuristicReferenceEvidence, HeuristicReferenceResolver, IndexMode, ManifestBuilder,
-    ManifestDiagnosticKind, SourceSpan, SymbolDefinition, byte_offset_for_line_column,
-    extract_php_source_evidence_from_source, extract_symbols_from_source,
-    generated_follow_up_structural_at_location_in_source, index_repository_with_runtime_config,
+    ManifestDiagnosticKind, SourceSpan, StructuralFollowUpFile, SymbolDefinition,
+    byte_offset_for_line_column, extract_php_source_evidence_from_source,
+    extract_symbols_from_source, index_repository_with_runtime_config,
     inspect_syntax_tree_in_source, inspect_syntax_tree_with_follow_up_in_source,
     navigation_symbol_target_rank, php_declaration_relation_edges_for_relations,
     php_heuristic_implementation_candidates_for_target, register_symbol_definitions,
