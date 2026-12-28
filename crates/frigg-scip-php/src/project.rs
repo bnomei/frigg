@@ -185,6 +185,7 @@ pub struct Project {
     by_key: FxHashMap<Key, u32>,
     /// Second names of classes.
     aliases: FxHashMap<Name, SmallVec<[Name; 1]>>,
+    /// The members that classes of the project have.
     declared: FxHashSet<(Space, Name)>,
     /// The numbers of the classes that name a class as their parent, interface or trait.
     below: FxHashMap<Name, Vec<u32>>,
@@ -345,7 +346,9 @@ impl Project {
             };
             let entry = |member: Member| {
                 let name = member.space.name(&member.text);
-                self.declared.insert((member.space, name));
+                if !is_php {
+                    self.declared.insert((member.space, name));
+                }
                 let text = &*member.text;
                 let key = match member.space {
                     Space::Method => symbols.add(key, Suffix::Method, text),
