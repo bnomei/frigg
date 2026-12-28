@@ -7,8 +7,8 @@ use std::path::Path;
 
 use crate::domain::PathClass;
 use crate::languages::{
-    LanguageCapability, is_blood_manifest_path, is_blood_path, is_blood_test_path,
-    supported_language_for_path,
+    LanguageCapability, is_blood_manifest_path, is_blood_path, is_blood_test_path, is_goose_path,
+    is_goose_test_path, supported_language_for_path,
 };
 
 /// Classify a repository-relative path into runtime / project / support for ranking and witnesses.
@@ -32,6 +32,7 @@ pub(crate) fn classify_repository_path(relative_path: &str) -> PathClass {
         .is_some_and(|support_index| src_index.is_none_or(|src_index| support_index < src_index))
         || has_non_first_party_boundary
         || is_blood_test_path(Path::new(normalized))
+        || is_goose_test_path(Path::new(normalized))
     {
         PathClass::Support
     } else if is_blood_manifest_path(Path::new(normalized)) {
@@ -50,8 +51,9 @@ pub(crate) fn classify_repository_path(relative_path: &str) -> PathClass {
         PathClass::Support
     } else if src_index.is_some()
         || is_repo_root_supported_source_file(normalized)
-        // Blood packages keep source in any folder, so there is no `src/` to look for.
+        // Blood and Goose packages keep source in any folder, so there is no `src/` to look for.
         || is_blood_path(Path::new(normalized))
+        || is_goose_path(Path::new(normalized))
     {
         PathClass::Runtime
     } else {
@@ -135,6 +137,21 @@ mod tests {
             ("src/package.blood", PathClass::Project),
             ("workspace.blood", PathClass::Project),
             ("examples/shop/main.blood", PathClass::Support),
+        ] {
+            assert_eq!(classify_repository_path(path), class, "{path}");
+        }
+    }
+
+    #[test]
+    fn classify_repository_path_knows_goose_file_names() {
+        for (path, class) in [
+            ("bank/account.goose", PathClass::Runtime),
+            ("bank/latest.goose", PathClass::Runtime),
+            ("bank/testing.goose", PathClass::Runtime),
+            ("bank/account_test.goose", PathClass::Support),
+            ("bank/test_account.goose", PathClass::Support),
+            ("src/tests.goose", PathClass::Support),
+            ("examples/bank.goose", PathClass::Support),
         ] {
             assert_eq!(classify_repository_path(path), class, "{path}");
         }

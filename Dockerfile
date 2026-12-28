@@ -38,7 +38,7 @@ ENV HOME=/workspace \
 LABEL org.opencontainers.image.title="Frigg"
 LABEL org.opencontainers.image.description="Frigg gives AI agents local, source-backed code search and navigation without sending whole repositories through every prompt."
 LABEL org.opencontainers.image.source="https://github.com/bnomei/frigg"
-LABEL org.opencontainers.image.licenses="MIT AND MPL-2.0"
+LABEL org.opencontainers.image.licenses="MIT AND Apache-2.0 AND MPL-2.0"
 LABEL org.opencontainers.image.version="${FRIGG_VERSION}"
 
 COPY --from=fetch --chown=65532:65532 /tmp/frigg-dist/ /usr/local/bin/

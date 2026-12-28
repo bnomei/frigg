@@ -206,6 +206,7 @@ fn is_symbol_source_path(path: &Path) -> bool {
                 | "nim"
                 | "nims"
                 | "blood"
+                | "goose"
         )
     )
 }

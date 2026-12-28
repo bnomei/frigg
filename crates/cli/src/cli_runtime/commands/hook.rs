@@ -360,6 +360,7 @@ fn is_code_path(path: &str) -> bool {
                 | "fsi"
                 | "fsx"
                 | "go"
+                | "goose"
                 | "h"
                 | "hpp"
                 | "hrl"

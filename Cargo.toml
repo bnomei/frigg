@@ -23,7 +23,7 @@ documentation = "https://docs.rs/frigg"
 edition = "2024"
 homepage = "https://github.com/bnomei/frigg"
 keywords = ["mcp", "code-search", "code-navigation", "tree-sitter", "semantic-search"]
-license = "MIT AND MPL-2.0"
+license = "MIT AND Apache-2.0 AND MPL-2.0"
 readme = "README.md"
 repository = "https://github.com/bnomei/frigg"
 rust-version = "1.92"
@@ -38,6 +38,7 @@ clap = { version = "4.6.7", features = ["derive", "env"] }
 frigg-embed = { path = "crates/frigg-embed", version = "0.11.0" }
 frigg-grammar-blood = { path = "crates/grammars/blood", version = "0.11.0" }
 frigg-grammar-go = { path = "crates/grammars/go", version = "0.11.0" }
+frigg-grammar-goose = { path = "crates/grammars/goose", version = "0.11.0" }
 frigg-grammar-java = { path = "crates/grammars/java", version = "0.11.0" }
 frigg-grammar-kotlin = { path = "crates/grammars/kotlin", version = "0.11.0" }
 frigg-grammar-lua = { path = "crates/grammars/lua", version = "0.11.0" }

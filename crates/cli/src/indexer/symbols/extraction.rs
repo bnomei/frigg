@@ -200,6 +200,19 @@ fn collect_symbols_from_tree(
         }
         return;
     }
+    if language == SymbolLanguage::Goose {
+        let declarations = goose_declarations(source, tree.root_node()).into_iter();
+        symbols.extend(declarations.map(|(kind, name, span)| SymbolDefinition {
+            stable_id: stable_symbol_id(language, kind, path, &name, &span),
+            language,
+            kind,
+            name,
+            path: path.to_path_buf(),
+            line: span.start_line,
+            span,
+        }));
+        return;
+    }
     for node in tree.root_node().descendants() {
         if let Some((kind, name)) = symbol_from_node(language, source, node) {
             let span = source_span(node);

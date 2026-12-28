@@ -25,6 +25,7 @@ clap.workspace = true
 frigg-embed = { workspace = true, optional = true }
 frigg-grammar-blood.workspace = true
 frigg-grammar-go.workspace = true
+frigg-grammar-goose.workspace = true
 frigg-grammar-java.workspace = true
 frigg-grammar-kotlin.workspace = true
 frigg-grammar-lua.workspace = true

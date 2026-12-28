@@ -7,7 +7,7 @@
     "type": "git",
     "url": "git+https://github.com/bnomei/frigg.git"
   },
-  "license": "MIT AND MPL-2.0",
+  "license": "MIT AND Apache-2.0 AND MPL-2.0",
   "bin": {
     "frigg": "bin/frigg.js"
   },

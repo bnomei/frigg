@@ -450,6 +450,37 @@ fn symbols_blood_extracts_definition_metadata() -> FriggResult<()> {
 }
 
 #[test]
+fn symbols_goose_extracts_definition_metadata() -> FriggResult<()> {
+    let path = Path::new("fixtures/goose_symbols.goose");
+    let symbols =
+        extract_symbols_from_source(SymbolLanguage::Goose, path, goose_symbols_fixture())?;
+
+    let found = symbols
+        .iter()
+        .map(|symbol| (symbol.span.start_line, symbol.kind, symbol.name.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        found,
+        [
+            (1, SymbolKind::Module, "shop"),
+            (2, SymbolKind::Struct, "Line"),
+            (3, SymbolKind::Enum, "Status"),
+            (3, SymbolKind::EnumCase, "Open"),
+            (3, SymbolKind::EnumCase, "Paid"),
+            (4, SymbolKind::TypeAlias, "Lines"),
+            (5, SymbolKind::Const, "LIMIT"),
+            (6, SymbolKind::Static, "first"),
+            (7, SymbolKind::Function, "one"),
+            (9, SymbolKind::Function, "two"),
+            (13, SymbolKind::Function, "getpid"),
+            (15, SymbolKind::Function, "open"),
+        ]
+    );
+
+    Ok(())
+}
+
+#[test]
 fn symbols_nim_extracts_definition_metadata() -> FriggResult<()> {
     let path = Path::new("fixtures/nim_symbols.nim");
     let symbols = extract_symbols_from_source(SymbolLanguage::Nim, path, nim_symbols_fixture())?;

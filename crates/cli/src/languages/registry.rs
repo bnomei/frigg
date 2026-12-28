@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::domain::{FriggError, FriggResult};
 use crate::indexer::SymbolKind;
 
-use super::{blade, blood, go, java, kotlin, lua, nim, php, python, roc, rust, typescript};
+use super::{blade, blood, go, goose, java, kotlin, lua, nim, php, python, roc, rust, typescript};
 
 const DOCUMENT_SYMBOLS_LANGUAGES: &[SymbolLanguage] = &[
     SymbolLanguage::Rust,
@@ -30,6 +30,7 @@ const DOCUMENT_SYMBOLS_LANGUAGES: &[SymbolLanguage] = &[
     SymbolLanguage::Roc,
     SymbolLanguage::Nim,
     SymbolLanguage::Blood,
+    SymbolLanguage::Goose,
 ];
 const DOCUMENT_SYMBOLS_EXTENSIONS: &[&str] = &[
     ".rs",
@@ -47,6 +48,7 @@ const DOCUMENT_SYMBOLS_EXTENSIONS: &[&str] = &[
     ".nim",
     ".nims",
     ".blood",
+    ".goose",
 ];
 const STRUCTURAL_SEARCH_LANGUAGES: &[SymbolLanguage] = &[
     SymbolLanguage::Rust,
@@ -61,6 +63,7 @@ const STRUCTURAL_SEARCH_LANGUAGES: &[SymbolLanguage] = &[
     SymbolLanguage::Roc,
     SymbolLanguage::Nim,
     SymbolLanguage::Blood,
+    SymbolLanguage::Goose,
 ];
 const STRUCTURAL_SEARCH_EXTENSIONS: &[&str] = &[
     ".rs",
@@ -78,6 +81,7 @@ const STRUCTURAL_SEARCH_EXTENSIONS: &[&str] = &[
     ".nim",
     ".nims",
     ".blood",
+    ".goose",
 ];
 const SYMBOL_CORPUS_LANGUAGES: &[SymbolLanguage] = &[
     SymbolLanguage::Rust,
@@ -92,6 +96,7 @@ const SYMBOL_CORPUS_LANGUAGES: &[SymbolLanguage] = &[
     SymbolLanguage::Roc,
     SymbolLanguage::Nim,
     SymbolLanguage::Blood,
+    SymbolLanguage::Goose,
 ];
 const SYMBOL_CORPUS_EXTENSIONS: &[&str] = &[
     ".rs",
@@ -109,6 +114,7 @@ const SYMBOL_CORPUS_EXTENSIONS: &[&str] = &[
     ".nim",
     ".nims",
     ".blood",
+    ".goose",
 ];
 const SOURCE_FILTER_VALUES: &[&str] = &[
     "rust",
@@ -131,6 +137,7 @@ const SOURCE_FILTER_VALUES: &[&str] = &[
     "nim",
     "nims",
     "blood",
+    "goose",
 ];
 const CANONICAL_LANGUAGE_NAMES: &[&str] = &[
     "rust",
@@ -145,6 +152,7 @@ const CANONICAL_LANGUAGE_NAMES: &[&str] = &[
     "roc",
     "nim",
     "blood",
+    "goose",
 ];
 
 thread_local! {
@@ -167,6 +175,7 @@ enum ParserPoolKey {
     Roc,
     Nim,
     Blood,
+    Goose,
 }
 
 impl ParserPoolKey {
@@ -184,6 +193,7 @@ impl ParserPoolKey {
             SymbolLanguage::Roc => Self::Roc,
             SymbolLanguage::Nim => Self::Nim,
             SymbolLanguage::Blood => Self::Blood,
+            SymbolLanguage::Goose => Self::Goose,
             SymbolLanguage::Blade => {
                 return Err(FriggError::Internal(
                     "blade has no tree-sitter grammar".to_owned(),
@@ -213,6 +223,7 @@ impl ParserPoolKey {
             Self::Roc => frigg_grammar_roc::LANGUAGE.into(),
             Self::Nim => frigg_grammar_nim::LANGUAGE.into(),
             Self::Blood => frigg_grammar_blood::LANGUAGE.into(),
+            Self::Goose => frigg_grammar_goose::LANGUAGE.into(),
         }
     }
 }
@@ -372,10 +383,11 @@ pub enum SymbolLanguage {
     Roc,
     Nim,
     Blood,
+    Goose,
 }
 
 impl SymbolLanguage {
-    pub(crate) const ALL: [Self; 12] = [
+    pub(crate) const ALL: [Self; 13] = [
         Self::Rust,
         Self::Php,
         Self::Blade,
@@ -388,6 +400,7 @@ impl SymbolLanguage {
         Self::Roc,
         Self::Nim,
         Self::Blood,
+        Self::Goose,
     ];
 
     /// Resolves the language adapter key from a repository-relative file path.
@@ -422,6 +435,9 @@ impl SymbolLanguage {
         if blood::is_blood_path(path) {
             return Some(Self::Blood);
         }
+        if goose::is_goose_path(path) {
+            return Some(Self::Goose);
+        }
         match path.extension().and_then(|extension| extension.to_str()) {
             Some("rs") => Some(Self::Rust),
             Some("php") => Some(Self::Php),
@@ -444,6 +460,7 @@ impl SymbolLanguage {
             "roc" => Some(Self::Roc),
             "nim" | "nims" => Some(Self::Nim),
             "blood" => Some(Self::Blood),
+            "goose" => Some(Self::Goose),
             _ => None,
         }
     }
@@ -463,6 +480,7 @@ impl SymbolLanguage {
             Self::Roc => "roc",
             Self::Nim => "nim",
             Self::Blood => "blood",
+            Self::Goose => "goose",
         }
     }
 
@@ -480,6 +498,7 @@ impl SymbolLanguage {
             Self::Roc => "Roc",
             Self::Nim => "Nim",
             Self::Blood => "Blood",
+            Self::Goose => "Goose",
         }
     }
 
@@ -502,7 +521,10 @@ impl SymbolLanguage {
     }
 
     pub(crate) const fn supports_semantic_chunking(self) -> bool {
-        matches!(self, Self::Rust | Self::Php | Self::Blade | Self::Blood)
+        matches!(
+            self,
+            Self::Rust | Self::Php | Self::Blade | Self::Blood | Self::Goose
+        )
     }
 
     pub(crate) fn capability_tier(
@@ -610,6 +632,9 @@ pub(crate) fn semantic_chunk_language_for_path(path: &Path) -> Option<&'static s
     if blood::is_blood_path(path) {
         return Some(SymbolLanguage::Blood.as_str());
     }
+    if goose::is_goose_path(path) {
+        return Some(SymbolLanguage::Goose.as_str());
+    }
     if extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown") {
         return Some("markdown");
     }
@@ -652,7 +677,8 @@ pub(crate) fn heuristic_implementation_strategy(
         | SymbolLanguage::Java
         | SymbolLanguage::Lua
         | SymbolLanguage::Roc
-        | SymbolLanguage::Nim => None,
+        | SymbolLanguage::Nim
+        | SymbolLanguage::Goose => None,
     }
 }
 
@@ -698,8 +724,8 @@ pub(crate) fn symbol_from_node(
         SymbolLanguage::Lua => lua::symbol_from_node(source, node),
         SymbolLanguage::Roc => roc::symbol_from_node(source, node),
         SymbolLanguage::Nim => nim::symbol_from_node(source, node),
-        // Both collect whole files, because one node is not enough to name a declaration.
-        SymbolLanguage::Blade | SymbolLanguage::Blood => None,
+        // These collect whole files, because one node is not enough to name a declaration.
+        SymbolLanguage::Blade | SymbolLanguage::Blood | SymbolLanguage::Goose => None,
     }
 }
 

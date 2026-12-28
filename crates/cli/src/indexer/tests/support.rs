@@ -504,6 +504,26 @@ pub(super) fn blood_symbols_fixture() -> &'static str {
     )
 }
 
+pub(super) fn goose_symbols_fixture() -> &'static str {
+    concat!(
+        "namespace shop;\n",
+        "struct Line { sku: u8[..8], count: i64 = 1 }\n",
+        "enum Status { Open, Paid { at: i64 } }\n",
+        "type Lines = Line[>..];\n",
+        "const LIMIT: i64 = 5;\n",
+        "var first = one();\n",
+        "fn one() -> i64 {\n",
+        "    let local = 1;\n",
+        "    fn two() -> i64 { local }\n",
+        "    two()\n",
+        "}\n",
+        "extern \"c\" {\n",
+        "    fn getpid() -> i32;\n",
+        "}\n",
+        "fn bank::open<T>(t: T) {}\n",
+    )
+}
+
 pub(super) fn roc_symbols_fixture() -> &'static str {
     concat!(
         "UserId := U64\n",

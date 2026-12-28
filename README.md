@@ -34,7 +34,7 @@ The narrow promise is source-backed context for AI agents: repository-aware sear
 
 - One local MCP service that can serve multiple adopted repositories.
 - Local state in `.frigg/storage.sqlite3`.
-- Document symbols and structural search for Rust, PHP, Blade, TypeScript / TSX, Python, Go, Kotlin / KTS, Java, Lua, Roc, Nim, and Blood. Frigg parses Blade templates itself and uses Tree-sitter for the rest.
+- Document symbols and structural search for Rust, PHP, Blade, TypeScript / TSX, Python, Go, Kotlin / KTS, Java, Lua, Roc, Nim, Blood, and Goose. Frigg parses Blade templates itself and uses Tree-sitter for the rest.
 - Direct literal, safe-regex, and `rg`-shaped code scans with `search_text`.
 - Broad discovery with `search_hybrid`, blending lexical, path, graph, witness, optional semantic, and code-aware ranking signals.
 - Known-identifier lookup with `search_symbol`.
@@ -969,4 +969,4 @@ Non-loopback HTTP bind fails:
 
 ## License
 
-Frigg's crate metadata declares `MIT AND MPL-2.0`. The root [LICENSE](LICENSE) file contains the MIT license text. The MPL-2.0 text is bundled at [crates/cli/LICENSES/MPL-2.0.txt](crates/cli/LICENSES/MPL-2.0.txt).
+Frigg's crate metadata declares `MIT AND Apache-2.0 AND MPL-2.0`. The root [LICENSE](LICENSE) file contains the MIT license text. The Apache-2.0 and MPL-2.0 texts are bundled at [crates/cli/LICENSES/Apache-2.0.txt](crates/cli/LICENSES/Apache-2.0.txt) and [crates/cli/LICENSES/MPL-2.0.txt](crates/cli/LICENSES/MPL-2.0.txt).

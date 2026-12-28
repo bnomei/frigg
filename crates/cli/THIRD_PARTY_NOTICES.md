@@ -15,6 +15,7 @@ Grammars, in `crates/grammars`. The commit of each is in its `UPSTREAM` file:
 | --- | --- | --- | --- |
 | `frigg-grammar-blood` | <https://github.com/anomalyco/blood>, `editors/tree-sitter` | 2026 Anomaly | MIT |
 | `frigg-grammar-go` | <https://github.com/tree-sitter/tree-sitter-go> | 2014 Max Brunsfeld | MIT |
+| `frigg-grammar-goose` | <https://github.com/aardappel/goose>, `tree-sitter` | Wouter van Oortmerssen | Apache-2.0 |
 | `frigg-grammar-java` | <https://github.com/tree-sitter/tree-sitter-java> | 2017 Ayman Nadeem | MIT |
 | `frigg-grammar-kotlin` | <https://github.com/fwcd/tree-sitter-kotlin> | 2019 fwcd | MIT |
 | `frigg-grammar-lua` | <https://github.com/tree-sitter-grammars/tree-sitter-lua> | 2021 Munif Tanjim | MIT |
@@ -33,5 +34,6 @@ are the editable source, `src/tables.bin` is generated.
 
 License texts shipped with this crate:
 
+- `LICENSES/Apache-2.0.txt`
 - `LICENSES/MIT.txt`
 - `LICENSES/MPL-2.0.txt`

@@ -9,6 +9,7 @@ pub(crate) mod blade_query;
 pub(crate) mod blade_syntax;
 mod blood;
 mod go;
+mod goose;
 mod java;
 mod kotlin;
 mod lua;
@@ -33,6 +34,7 @@ pub(crate) use blood::{
     blood_symbol_names, blood_symbols_named, is_blood_manifest_path, is_blood_path,
     is_blood_test_path, parse_blood_declarations, path_prefix as blood_path_prefix,
 };
+pub(crate) use goose::{goose_declarations, is_goose_path, is_goose_test_path};
 #[allow(unused_imports)]
 pub(crate) use php::{
     PhpDeclarationRelation, PhpLiteralEvidence, PhpSourceEvidence, PhpSymbolLookup,
@@ -228,6 +230,10 @@ mod tests {
                 supported_language_for_path(Path::new("cart/line.blood"), capability),
                 Some(SymbolLanguage::Blood)
             );
+            assert_eq!(
+                supported_language_for_path(Path::new("cart/line.goose"), capability),
+                Some(SymbolLanguage::Goose)
+            );
         }
     }
 
@@ -298,6 +304,10 @@ mod tests {
             Some("blood")
         );
         assert_eq!(
+            semantic_chunk_language_for_path(Path::new("cart/line.goose")),
+            Some("goose")
+        );
+        assert_eq!(
             semantic_chunk_language_for_path(Path::new("guides/overview.md")),
             Some("markdown")
         );
@@ -337,6 +347,10 @@ mod tests {
         assert_eq!(heuristic_implementation_strategy(SymbolLanguage::Lua), None);
         assert_eq!(heuristic_implementation_strategy(SymbolLanguage::Roc), None);
         assert_eq!(heuristic_implementation_strategy(SymbolLanguage::Nim), None);
+        assert_eq!(
+            heuristic_implementation_strategy(SymbolLanguage::Goose),
+            None
+        );
         assert_eq!(
             heuristic_implementation_strategy(SymbolLanguage::Blood),
             Some(HeuristicImplementationStrategy::BloodImplsAndLayers)

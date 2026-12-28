@@ -478,7 +478,8 @@ async fn search_structural_rejects_unsupported_language_with_typed_error() {
             "lua",
             "roc",
             "nim",
-            "blood"
+            "blood",
+            "goose"
         ])
     );
 }
