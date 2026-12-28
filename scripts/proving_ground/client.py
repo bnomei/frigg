@@ -221,7 +221,7 @@ class HttpServer:
 class HttpSession(Session):
     def __init__(self, port: int):
         super().__init__()
-        self._connection = http.client.HTTPConnection("127.0.0.1", port, timeout=300)
+        self._connection = http.client.HTTPConnection("127.0.0.1", port)
         self._headers = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
@@ -229,12 +229,29 @@ class HttpSession(Session):
         self._handshake(300)
 
     def _post(self, payload: dict, timeout: float) -> bytes:
-        self._connection.timeout = timeout
-        if self._connection.sock is not None:
-            self._connection.sock.settimeout(timeout)
-        self._connection.request("POST", "/mcp", json.dumps(payload).encode(), self._headers)
-        response = self._connection.getresponse()
-        body = response.read()
+        if self._connection.sock is None:
+            self._connection.connect()
+        # The server sends events that keep a waiting connection open, and each one would restart a
+        # timeout of the socket. A server that hangs keeps sending them.
+        expired = threading.Event()
+        connection = self._connection.sock
+
+        def expire():
+            expired.set()
+            connection.shutdown(socket.SHUT_RDWR)
+
+        timer = threading.Timer(timeout, expire)
+        timer.start()
+        try:
+            self._connection.request("POST", "/mcp", json.dumps(payload).encode(), self._headers)
+            response = self._connection.getresponse()
+            body = response.read()
+        except (OSError, http.client.HTTPException) as error:
+            if expired.is_set():
+                raise ToolTimeout(f"{payload['method']} gave no answer within {timeout}s") from error
+            raise
+        finally:
+            timer.cancel()
         if response.status >= 400:
             raise RuntimeError(f"HTTP {response.status}: {body[:300]!r}")
         session = response.getheader("mcp-session-id")
@@ -249,10 +266,7 @@ class HttpSession(Session):
     def _request(self, method: str, params: dict, timeout: float) -> dict:
         self._next_id += 1
         payload = {"jsonrpc": "2.0", "id": self._next_id, "method": method, "params": params}
-        try:
-            body = self._post(payload, timeout)
-        except TimeoutError as error:
-            raise ToolTimeout(f"{method} gave no answer within {timeout}s") from error
+        body = self._post(payload, timeout)
         lines = body.split(b"\n")
         events = [line[5:] for line in lines if line.startswith(b"data:")] or [body]
         for event in events:
