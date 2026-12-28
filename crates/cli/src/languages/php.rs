@@ -4,7 +4,7 @@ use frigg_syntax::Node;
 
 use crate::indexer::SymbolKind;
 
-use super::registry::node_name_text;
+use super::registry::{SymbolReader, node_name_text};
 
 #[path = "php/declarations.rs"]
 mod declarations;
@@ -32,26 +32,45 @@ pub(crate) use resolution::{
     php_relation_targets_symbol_name, resolve_php_declaration_relation_indices,
 };
 
-pub(super) fn symbol_from_node(source: &str, node: Node<'_>) -> Option<(SymbolKind, String)> {
-    match node.kind() {
+/// The symbol that one node declares.
+fn symbol_from_node(source: &str, node: Node<'_>) -> Option<(SymbolKind, String)> {
+    symbol_reader(node.kind())?(source, node)
+}
+
+/// The reader for nodes of this kind, if they can declare a symbol.
+pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
+    let reader: SymbolReader = match kind {
         "namespace_definition" => {
-            node_name_text(node, source).map(|name| (SymbolKind::Module, name))
+            |source, node| node_name_text(node, source).map(|name| (SymbolKind::Module, name))
         }
         "function_definition" => {
-            node_name_text(node, source).map(|name| (SymbolKind::Function, name))
+            |source, node| node_name_text(node, source).map(|name| (SymbolKind::Function, name))
         }
-        "class_declaration" => node_name_text(node, source).map(|name| (SymbolKind::Class, name)),
+        "class_declaration" => {
+            |source, node| node_name_text(node, source).map(|name| (SymbolKind::Class, name))
+        }
         "interface_declaration" => {
-            node_name_text(node, source).map(|name| (SymbolKind::Interface, name))
+            |source, node| node_name_text(node, source).map(|name| (SymbolKind::Interface, name))
         }
         "trait_declaration" => {
-            node_name_text(node, source).map(|name| (SymbolKind::PhpTrait, name))
+            |source, node| node_name_text(node, source).map(|name| (SymbolKind::PhpTrait, name))
         }
-        "enum_declaration" => node_name_text(node, source).map(|name| (SymbolKind::PhpEnum, name)),
-        "enum_case" => node_name_text(node, source).map(|name| (SymbolKind::EnumCase, name)),
-        "method_declaration" => node_name_text(node, source).map(|name| (SymbolKind::Method, name)),
-        "property_element" => node_name_text(node, source).map(|name| (SymbolKind::Property, name)),
-        "const_element" => node_name_text(node, source).map(|name| (SymbolKind::Constant, name)),
-        _ => None,
-    }
+        "enum_declaration" => {
+            |source, node| node_name_text(node, source).map(|name| (SymbolKind::PhpEnum, name))
+        }
+        "enum_case" => {
+            |source, node| node_name_text(node, source).map(|name| (SymbolKind::EnumCase, name))
+        }
+        "method_declaration" => {
+            |source, node| node_name_text(node, source).map(|name| (SymbolKind::Method, name))
+        }
+        "property_element" => {
+            |source, node| node_name_text(node, source).map(|name| (SymbolKind::Property, name))
+        }
+        "const_element" => {
+            |source, node| node_name_text(node, source).map(|name| (SymbolKind::Constant, name))
+        }
+        _ => return None,
+    };
+    Some(reader)
 }

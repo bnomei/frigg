@@ -9,7 +9,7 @@ use frigg_syntax::Node;
 
 use crate::indexer::SymbolKind;
 
-use super::registry::node_name_text;
+use super::registry::{SymbolReader, node_name_text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VariableDeclarationKind {
@@ -32,35 +32,37 @@ pub(crate) fn is_tsx_path(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("tsx"))
 }
 
-pub(super) fn symbol_from_node(source: &str, node: Node<'_>) -> Option<(SymbolKind, String)> {
-    match node.kind() {
+/// The reader for nodes of this kind, if they can declare a symbol.
+pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
+    let reader: SymbolReader = match kind {
         "internal_module" | "module" => {
-            normalized_name_text(node, source).map(|name| (SymbolKind::Module, name))
+            |source, node| normalized_name_text(node, source).map(|name| (SymbolKind::Module, name))
         }
         "abstract_class_declaration" | "class_declaration" => {
-            normalized_name_text(node, source).map(|name| (SymbolKind::Class, name))
+            |source, node| normalized_name_text(node, source).map(|name| (SymbolKind::Class, name))
         }
-        "interface_declaration" => {
+        "interface_declaration" => |source, node| {
             normalized_name_text(node, source).map(|name| (SymbolKind::Interface, name))
-        }
+        },
         "enum_declaration" => {
-            normalized_name_text(node, source).map(|name| (SymbolKind::Enum, name))
+            |source, node| normalized_name_text(node, source).map(|name| (SymbolKind::Enum, name))
         }
-        "type_alias_declaration" => {
+        "type_alias_declaration" => |source, node| {
             normalized_name_text(node, source).map(|name| (SymbolKind::TypeAlias, name))
-        }
-        "function_declaration" | "generator_function_declaration" => {
+        },
+        "function_declaration" | "generator_function_declaration" => |source, node| {
             normalized_name_text(node, source).map(|name| (SymbolKind::Function, name))
-        }
+        },
         "method_definition" | "method_signature" | "abstract_method_signature" => {
-            normalized_name_text(node, source).map(|name| (SymbolKind::Method, name))
+            |source, node| normalized_name_text(node, source).map(|name| (SymbolKind::Method, name))
         }
-        "public_field_definition" | "property_signature" => {
+        "public_field_definition" | "property_signature" => |source, node| {
             normalized_name_text(node, source).map(|name| (SymbolKind::Property, name))
-        }
-        "variable_declarator" => variable_declarator_symbol(source, node),
-        _ => None,
-    }
+        },
+        "variable_declarator" => variable_declarator_symbol,
+        _ => return None,
+    };
+    Some(reader)
 }
 
 fn variable_declarator_symbol(source: &str, node: Node<'_>) -> Option<(SymbolKind, String)> {

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use frigg_syntax::{Language, Parser, Query};
+use frigg_syntax::{KindTable, Language, Parser, Query};
 use frigg_syntax_tables::LanguageFn;
 
 /// Each grammar with a file, and the kind of its first named node.
@@ -153,5 +153,32 @@ fn php_that_php_accepts_parses_without_errors() {
         let source = format!("<?php\n{source}\n");
         let tree = parser.parse(&source).unwrap();
         assert!(!tree.root_node().has_error(), "{source}");
+    }
+}
+
+#[test]
+fn a_kind_table_finds_every_kind_with_a_name() {
+    // The keyword `module` and the declaration have the same name, but not the same number.
+    let source = "module a { b( }\ndeclare module \"c\" {}\n";
+    for language in [
+        frigg_grammar_typescript::LANGUAGE_TYPESCRIPT,
+        frigg_grammar_typescript::LANGUAGE_TSX,
+    ] {
+        let tree = Parser::new(language.into()).parse(source).unwrap();
+        let entry_for = |kind: &str| matches!(kind, "module" | "ERROR").then(|| kind.len());
+        let table = KindTable::new(language.into(), entry_for);
+        let mut found = Vec::new();
+        for node in tree.root_node().descendants() {
+            assert_eq!(table.get(node), entry_for(node.kind()), "{node:?}");
+            if table.get(node).is_some() {
+                found.push((node.kind(), node.is_named()));
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        assert_eq!(
+            found,
+            [("ERROR", true), ("module", false), ("module", true)]
+        );
     }
 }

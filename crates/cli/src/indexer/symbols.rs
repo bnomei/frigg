@@ -12,7 +12,7 @@ use crate::graph::{HeuristicConfidence, SymbolGraph, SymbolNode};
 use crate::languages::{
     GooseReferences, SymbolLanguage, blood_declarations, blood_mention_can_mean,
     blood_namespace_at, collect_blade_symbols_from_source, goose_declarations, is_blood_path,
-    parse_blood_declarations, parser_for_path, symbol_from_node,
+    parse_blood_declarations, parser_for_path, symbol_readers,
 };
 use blake3::Hasher;
 use frigg_syntax::{Language, Node, Query, Tree};

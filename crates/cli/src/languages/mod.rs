@@ -55,7 +55,7 @@ pub(crate) use php::{
 pub(crate) use registry::{
     HeuristicImplementationStrategy, LanguageCapability, LanguageSupportCapability, SymbolLanguage,
     heuristic_implementation_strategy, parse_supported_language, parser_for_path,
-    semantic_chunk_language_for_path, supported_language_for_path, symbol_from_node,
+    semantic_chunk_language_for_path, supported_language_for_path, symbol_readers,
     tree_sitter_language_for_path,
 };
 pub(crate) use resolvers::{RESOLVERS, Resolver, resolver_for, resolver_named, resolver_of_symbol};

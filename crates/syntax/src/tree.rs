@@ -177,10 +177,7 @@ impl<'tree> Node<'tree> {
     #[inline]
     #[must_use]
     pub fn kind(&self) -> &'static str {
-        match self.info().kind() {
-            0 => "ERROR",
-            kind => self.tree.language.tables.symbol_names[kind],
-        }
+        kind_name(self.tree.language, self.info().kind())
     }
 
     #[inline]
@@ -362,6 +359,46 @@ impl<'tree> Node<'tree> {
     /// supertype comes from [`supertype_bit`].
     pub(crate) fn supertypes(&self) -> u32 {
         self.info().supertypes()
+    }
+}
+
+/// The name of a [`Info::kind`].
+#[inline]
+fn kind_name(language: Language, kind: usize) -> &'static str {
+    match kind {
+        0 => "ERROR",
+        _ => language.tables.symbol_names[kind],
+    }
+}
+
+/// What a caller wants to know about each kind of node in a grammar.
+///
+/// It goes through the names once, and then finds the entry of a node by a number. A walk over all
+/// nodes of a file that looks for a few kinds takes a third of the time or less.
+pub struct KindTable<T> {
+    language: Language,
+    entries: Box<[Option<T>]>,
+}
+
+impl<T: Copy> KindTable<T> {
+    /// Asks `entry_for` about the name of every kind. Several kinds can have the same name.
+    #[must_use]
+    pub fn new(language: Language, entry_for: impl Fn(&str) -> Option<T>) -> Self {
+        let kinds = 0..language.tables.symbol_names.len();
+        Self {
+            language,
+            entries: kinds
+                .map(|kind| entry_for(kind_name(language, kind)))
+                .collect(),
+        }
+    }
+
+    /// The entry for [`Node::kind`]. The node must come from a tree of the same grammar.
+    #[inline]
+    #[must_use]
+    pub fn get(&self, node: Node<'_>) -> Option<T> {
+        debug_assert_eq!(node.tree.language, self.language);
+        self.entries[node.info().kind()]
     }
 }
 

@@ -9,7 +9,7 @@ use frigg_syntax::Node;
 
 use crate::indexer::SymbolKind;
 
-use super::registry::{node_field_text, node_name_text};
+use super::registry::{SymbolReader, node_field_text, node_name_text};
 
 pub(crate) fn is_java_path(path: &Path) -> bool {
     path.extension()
@@ -17,36 +17,42 @@ pub(crate) fn is_java_path(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("java"))
 }
 
-pub(super) fn symbol_from_node(source: &str, node: Node<'_>) -> Option<(SymbolKind, String)> {
-    match node.kind() {
+/// The reader for nodes of this kind, if they can declare a symbol.
+pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
+    let reader: SymbolReader = match kind {
         "package_declaration" => {
-            package_name_text(node, source).map(|name| (SymbolKind::Module, name))
+            |source, node| package_name_text(node, source).map(|name| (SymbolKind::Module, name))
         }
         "class_declaration" | "record_declaration" => {
-            node_name_text(node, source).map(|name| (SymbolKind::Class, name))
+            |source, node| node_name_text(node, source).map(|name| (SymbolKind::Class, name))
         }
         "interface_declaration" | "annotation_type_declaration" => {
-            node_name_text(node, source).map(|name| (SymbolKind::Interface, name))
+            |source, node| node_name_text(node, source).map(|name| (SymbolKind::Interface, name))
         }
-        "enum_declaration" => node_name_text(node, source).map(|name| (SymbolKind::Enum, name)),
-        "enum_constant" => node_name_text(node, source).map(|name| (SymbolKind::EnumCase, name)),
+        "enum_declaration" => {
+            |source, node| node_name_text(node, source).map(|name| (SymbolKind::Enum, name))
+        }
+        "enum_constant" => {
+            |source, node| node_name_text(node, source).map(|name| (SymbolKind::EnumCase, name))
+        }
         "constructor_declaration" => {
-            node_name_text(node, source).map(|name| (SymbolKind::Method, name))
+            |source, node| node_name_text(node, source).map(|name| (SymbolKind::Method, name))
         }
         "compact_constructor_declaration" => {
-            enclosing_type_name(node, source).map(|name| (SymbolKind::Method, name))
+            |source, node| enclosing_type_name(node, source).map(|name| (SymbolKind::Method, name))
         }
         "method_declaration" | "annotation_type_element_declaration" => {
-            node_name_text(node, source).map(|name| (SymbolKind::Method, name))
+            |source, node| node_name_text(node, source).map(|name| (SymbolKind::Method, name))
         }
-        "field_declaration" => {
+        "field_declaration" => |source, node| {
             first_declarator_name(node, source).map(|name| (field_kind(node, source), name))
-        }
-        "constant_declaration" => {
+        },
+        "constant_declaration" => |source, node| {
             first_declarator_name(node, source).map(|name| (SymbolKind::Constant, name))
-        }
-        _ => None,
-    }
+        },
+        _ => return None,
+    };
+    Some(reader)
 }
 
 fn package_name_text(node: Node<'_>, source: &str) -> Option<String> {

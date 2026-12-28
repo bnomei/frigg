@@ -58,7 +58,7 @@ pub(crate) fn extract_symbols_and_tree(
                 ))
             })?
         };
-        collect_symbols_from_tree(language, path, source, &tree, &mut symbols);
+        collect_symbols_from_tree(language, path, source, &tree, &mut symbols)?;
         Some(tree)
     };
     if let Some(identity_path) = identity_path {
@@ -198,7 +198,7 @@ fn collect_symbols_from_tree(
     source: &str,
     tree: &Tree,
     symbols: &mut Vec<SymbolDefinition>,
-) {
+) -> FriggResult<()> {
     let mut push = |kind, name: String, span: SourceSpan| {
         symbols.push(SymbolDefinition {
             // The caller sets it from the path in the repository.
@@ -218,19 +218,23 @@ fn collect_symbols_from_tree(
                 push(kind, name.to_owned(), span);
             }
         }
-        return;
+        return Ok(());
     }
     if language == SymbolLanguage::Goose {
         for (kind, name, span) in goose_declarations(source, tree.root_node()) {
             push(kind, name, span);
         }
-        return;
+        return Ok(());
     }
+    let readers = symbol_readers(language, path)?;
     for node in tree.root_node().descendants() {
-        if let Some((kind, name)) = symbol_from_node(language, source, node) {
+        if let Some(read) = readers.get(node)
+            && let Some((kind, name)) = read(source, node)
+        {
             push(kind, name, source_span(node));
         }
     }
+    Ok(())
 }
 
 /// Appends a symbol definition when the name is non-empty and the stable id is not already present.

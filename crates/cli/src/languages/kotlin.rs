@@ -9,7 +9,7 @@ use frigg_syntax::Node;
 
 use crate::indexer::SymbolKind;
 
-use super::registry::node_name_text;
+use super::registry::{SymbolReader, node_name_text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KotlinScope {
@@ -26,21 +26,22 @@ pub(crate) fn is_kotlin_path(path: &Path) -> bool {
         })
 }
 
-pub(super) fn symbol_from_node(source: &str, node: Node<'_>) -> Option<(SymbolKind, String)> {
-    match node.kind() {
-        "package_header" => {
+/// The reader for nodes of this kind, if they can declare a symbol.
+pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
+    let reader: SymbolReader = match kind {
+        "package_header" => |source, node| {
             declaration_name_text(node, source).map(|name| (SymbolKind::Module, name))
-        }
-        "class_declaration" => {
+        },
+        "class_declaration" => |source, node| {
             declaration_name_text(node, source).map(|name| (class_kind(source, node), name))
-        }
-        "interface_declaration" => {
+        },
+        "interface_declaration" => |source, node| {
             declaration_name_text(node, source).map(|name| (SymbolKind::Interface, name))
-        }
+        },
         "object_declaration" | "companion_object" => {
-            declaration_name_text(node, source).map(|name| (SymbolKind::Class, name))
+            |source, node| declaration_name_text(node, source).map(|name| (SymbolKind::Class, name))
         }
-        "function_declaration" => match enclosing_kotlin_scope(node) {
+        "function_declaration" => |source, node| match enclosing_kotlin_scope(node) {
             KotlinScope::Module => {
                 declaration_name_text(node, source).map(|name| (SymbolKind::Function, name))
             }
@@ -49,17 +50,18 @@ pub(super) fn symbol_from_node(source: &str, node: Node<'_>) -> Option<(SymbolKi
             }
             KotlinScope::Function => None,
         },
-        "property_declaration" => match enclosing_kotlin_scope(node) {
+        "property_declaration" => |source, node| match enclosing_kotlin_scope(node) {
             KotlinScope::Function => None,
             KotlinScope::Module | KotlinScope::ClassLike => {
                 property_name_text(node, source).map(|name| (SymbolKind::Property, name))
             }
         },
-        "type_alias" => {
+        "type_alias" => |source, node| {
             declaration_name_text(node, source).map(|name| (SymbolKind::TypeAlias, name))
-        }
-        _ => None,
-    }
+        },
+        _ => return None,
+    };
+    Some(reader)
 }
 
 fn enclosing_kotlin_scope(node: Node<'_>) -> KotlinScope {

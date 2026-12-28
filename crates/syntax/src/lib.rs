@@ -14,4 +14,4 @@ pub use language::Language;
 pub use lines::Point;
 pub use parser::Parser;
 pub use query::{Capture, Captures, Matches, Query, QueryError};
-pub use tree::{Children, Node, Tree};
+pub use tree::{Children, KindTable, Node, Tree};

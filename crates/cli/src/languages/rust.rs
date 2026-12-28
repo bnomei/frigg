@@ -9,7 +9,9 @@ use frigg_syntax::Node;
 
 use crate::indexer::{SymbolDefinition, SymbolKind, byte_offset_for_line_column};
 
-use super::registry::{SymbolLanguage, node_field_text, node_name_text, parser_for_path};
+use super::registry::{
+    SymbolLanguage, SymbolReader, node_field_text, node_name_text, parser_for_path,
+};
 
 /// Candidate implementation relation found without SCIP precise coverage.
 #[derive(Debug, Clone)]
@@ -85,24 +87,39 @@ pub(crate) struct RustSourceAnalysis {
     pub(crate) implementation_facts: Vec<RustImplementationFact>,
 }
 
-pub(super) fn symbol_from_node(source: &str, node: Node<'_>) -> Option<(SymbolKind, String)> {
-    match node.kind() {
-        "mod_item" => node_name_text(node, source).map(|name| (SymbolKind::Module, name)),
-        "struct_item" => node_name_text(node, source).map(|name| (SymbolKind::Struct, name)),
-        "enum_item" => node_name_text(node, source).map(|name| (SymbolKind::Enum, name)),
-        "trait_item" => node_name_text(node, source).map(|name| (SymbolKind::Trait, name)),
-        "type_item" => node_name_text(node, source).map(|name| (SymbolKind::TypeAlias, name)),
-        "const_item" => node_name_text(node, source).map(|name| (SymbolKind::Const, name)),
-        "static_item" => node_name_text(node, source).map(|name| (SymbolKind::Static, name)),
-        "function_item" | "function_signature_item" => {
+/// The reader for nodes of this kind, if they can declare a symbol.
+pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
+    let reader: SymbolReader = match kind {
+        "mod_item" => {
+            |source, node| node_name_text(node, source).map(|name| (SymbolKind::Module, name))
+        }
+        "struct_item" => {
+            |source, node| node_name_text(node, source).map(|name| (SymbolKind::Struct, name))
+        }
+        "enum_item" => {
+            |source, node| node_name_text(node, source).map(|name| (SymbolKind::Enum, name))
+        }
+        "trait_item" => {
+            |source, node| node_name_text(node, source).map(|name| (SymbolKind::Trait, name))
+        }
+        "type_item" => {
+            |source, node| node_name_text(node, source).map(|name| (SymbolKind::TypeAlias, name))
+        }
+        "const_item" => {
+            |source, node| node_name_text(node, source).map(|name| (SymbolKind::Const, name))
+        }
+        "static_item" => {
+            |source, node| node_name_text(node, source).map(|name| (SymbolKind::Static, name))
+        }
+        "function_item" | "function_signature_item" => |source, node| {
             let kind = if rust_has_ancestor_kind(node, &["impl_item", "trait_item"]) {
                 SymbolKind::Method
             } else {
                 SymbolKind::Function
             };
             node_name_text(node, source).map(|name| (kind, name))
-        }
-        "impl_item" => {
+        },
+        "impl_item" => |source, node| {
             let implemented_type = node_field_text(node, source, "type");
             let implemented_trait = node_field_text(node, source, "trait");
             let name = match (implemented_trait, implemented_type) {
@@ -111,9 +128,10 @@ pub(super) fn symbol_from_node(source: &str, node: Node<'_>) -> Option<(SymbolKi
                 _ => "impl".to_string(),
             };
             Some((SymbolKind::Impl, name))
-        }
-        _ => None,
-    }
+        },
+        _ => return None,
+    };
+    Some(reader)
 }
 
 pub(crate) fn parse_impl_signature(symbol_name: &str) -> Option<(Option<&str>, &str)> {

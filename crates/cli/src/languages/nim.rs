@@ -9,7 +9,7 @@ use frigg_syntax::Node;
 
 use crate::indexer::SymbolKind;
 
-use super::registry::node_field_text;
+use super::registry::{SymbolReader, node_field_text};
 
 pub(crate) fn is_nim_path(path: &Path) -> bool {
     path.extension()
@@ -19,20 +19,24 @@ pub(crate) fn is_nim_path(path: &Path) -> bool {
         })
 }
 
-pub(super) fn symbol_from_node(source: &str, node: Node<'_>) -> Option<(SymbolKind, String)> {
-    match node.kind() {
+/// The reader for nodes of this kind, if they can declare a symbol.
+pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
+    let reader: SymbolReader = match kind {
         "proc_declaration"
         | "func_declaration"
         | "iterator_declaration"
         | "template_declaration"
         | "macro_declaration"
         | "converter_declaration" => {
-            declared_name(source, node).map(|name| (SymbolKind::Function, name))
+            |source, node| declared_name(source, node).map(|name| (SymbolKind::Function, name))
         }
-        "method_declaration" => declared_name(source, node).map(|name| (SymbolKind::Method, name)),
-        "type_declaration" => nim_type_symbol(source, node),
-        _ => None,
-    }
+        "method_declaration" => {
+            |source, node| declared_name(source, node).map(|name| (SymbolKind::Method, name))
+        }
+        "type_declaration" => nim_type_symbol,
+        _ => return None,
+    };
+    Some(reader)
 }
 
 /// The name without the `*` that exports it, as in `proc run*()`.

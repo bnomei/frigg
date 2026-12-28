@@ -8,8 +8,9 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
+use std::sync::OnceLock;
 
-use frigg_syntax::{Node, Parser};
+use frigg_syntax::{KindTable, Node, Parser};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{FriggError, FriggResult};
@@ -179,6 +180,9 @@ enum ParserPoolKey {
 }
 
 impl ParserPoolKey {
+    /// `Goose` is the last one.
+    const COUNT: usize = Self::Goose as usize + 1;
+
     /// Fails for Blade, which Frigg parses without Tree-sitter.
     fn for_language(language: SymbolLanguage) -> FriggResult<Self> {
         Ok(match language {
@@ -707,26 +711,35 @@ fn pooled_parser(key: ParserPoolKey) -> PooledParser {
     }
 }
 
-/// Extracts a normalized symbol kind and name from one Tree-sitter node when the adapter recognizes it.
-pub(crate) fn symbol_from_node(
+/// Reads the kind and name of the symbol that a node declares.
+pub(crate) type SymbolReader = fn(&str, Node<'_>) -> Option<(SymbolKind, String)>;
+
+/// The readers for the symbols of a file, by the kinds of its nodes.
+pub(crate) fn symbol_readers(
     language: SymbolLanguage,
-    source: &str,
-    node: Node<'_>,
-) -> Option<(SymbolKind, String)> {
-    match language {
-        SymbolLanguage::Rust => rust::symbol_from_node(source, node),
-        SymbolLanguage::Php => php::symbol_from_node(source, node),
-        SymbolLanguage::TypeScript => typescript::symbol_from_node(source, node),
-        SymbolLanguage::Python => python::symbol_from_node(source, node),
-        SymbolLanguage::Go => go::symbol_from_node(source, node),
-        SymbolLanguage::Kotlin => kotlin::symbol_from_node(source, node),
-        SymbolLanguage::Java => java::symbol_from_node(source, node),
-        SymbolLanguage::Lua => lua::symbol_from_node(source, node),
-        SymbolLanguage::Roc => roc::symbol_from_node(source, node),
-        SymbolLanguage::Nim => nim::symbol_from_node(source, node),
-        // These collect whole files, because one node is not enough to name a declaration.
-        SymbolLanguage::Blade | SymbolLanguage::Blood | SymbolLanguage::Goose => None,
-    }
+    path: &Path,
+) -> FriggResult<&'static KindTable<SymbolReader>> {
+    static READERS: [OnceLock<KindTable<SymbolReader>>; ParserPoolKey::COUNT] =
+        [const { OnceLock::new() }; ParserPoolKey::COUNT];
+
+    let key = ParserPoolKey::for_path(language, path)?;
+    Ok(READERS[key as usize].get_or_init(|| {
+        let reader_for_kind = match key {
+            ParserPoolKey::Rust => rust::symbol_reader,
+            ParserPoolKey::Php => php::symbol_reader,
+            ParserPoolKey::TypeScript | ParserPoolKey::Tsx => typescript::symbol_reader,
+            ParserPoolKey::Python => python::symbol_reader,
+            ParserPoolKey::Go => go::symbol_reader,
+            ParserPoolKey::Kotlin => kotlin::symbol_reader,
+            ParserPoolKey::Java => java::symbol_reader,
+            ParserPoolKey::Lua => lua::symbol_reader,
+            ParserPoolKey::Roc => roc::symbol_reader,
+            ParserPoolKey::Nim => nim::symbol_reader,
+            // These collect whole files, because one node is not enough to name a declaration.
+            ParserPoolKey::Blood | ParserPoolKey::Goose => |_: &str| None,
+        };
+        KindTable::new(key.tree_sitter_language(), reader_for_kind)
+    }))
 }
 
 pub(super) fn node_name_text(node: Node<'_>, source: &str) -> Option<String> {
