@@ -28,8 +28,9 @@ Grammars, in `crates/grammars`. The commit of each is in its `UPSTREAM` file:
 
 The scanners of the Python, Rust and TypeScript grammars are Mesquite's translations.
 
-Frigg changed the Kotlin, PHP, Roc and Rust grammars, to read more of the code that each language's own
-compiler accepts. The changes are in `grammar.js`, and for all but Rust also in `src/scanner.rs`.
+Frigg changed the Blood, Kotlin, PHP, Roc and Rust grammars, to read more of the code that each
+language's own compiler accepts. The changes are in `grammar.js`, and for Kotlin, PHP and Roc also in
+`src/scanner.rs`.
 
 The source of the Nim grammar under MPL-2.0 is
 <https://github.com/bnomei/frigg/tree/main/crates/grammars/nim>: `grammar.js` and `src/scanner.rs`

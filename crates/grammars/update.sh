@@ -41,7 +41,8 @@ update() {
   if [[ -n "$generator" ]]; then
     git -C "$source" checkout --quiet "$commit" -- "$directory"
     if [[ -n "$grammar" ]]; then
-      git -C "$source" checkout --quiet "$commit" -- tree-sitter.json
+      [[ -e "$source/$directory/tree-sitter.json" ]] ||
+        git -C "$source" checkout --quiet "$commit" -- tree-sitter.json
       cp "$crate/grammar.js" "$source/$directory/"
     fi
     (cd "$source/$directory" && npx --yes "$generator" generate --abi 15)

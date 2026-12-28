@@ -333,3 +333,50 @@ fn kotlin_finds_declarations_after_an_open_quote_or_comment() {
         assert_eq!(count("class_declaration"), 1, "{source}");
     }
 }
+
+/// The compiler of Blood 0.0.25 accepts these, and upstream's grammar does not read them.
+#[test]
+fn blood_strings_with_a_tag_catch_and_test_names() {
+    for (source, kind, expected) in [
+        (
+            "fn f(a: A) { match a { .X => sql\"SELECT 1\", .Y => c.d\"\"\"e\"\"\"? } }",
+            "tagged_string",
+            &["sql\"SELECT 1\"", "c.d\"\"\"e\"\"\""][..],
+        ),
+        (
+            "fn f() { html\"<d>${html\"<e></e>\"}</d>\" }",
+            "tagged_string",
+            &["html\"<d>${html\"<e></e>\"}</d>\"", "html\"<e></e>\""],
+        ),
+        // These are two statements.
+        ("fn f() { html\n\"<e></e>\" }", "tagged_string", &[]),
+        (
+            "fn f() { let g = { f()? } catch { e => 1 } }",
+            "catch_expr",
+            &["{ f()? } catch { e => 1 }"],
+        ),
+        (
+            "fn f() { a ?? b || c()? catch { e => 1 } }",
+            "catch_expr",
+            &["b || c()? catch { e => 1 }"],
+        ),
+        (
+            "test \"a ${...} $b ${\"c\"} ${ {\" { \"$d ${e}\" }",
+            "identifier",
+            &["e"],
+        ),
+        (
+            "prop \"$a ${...}\" (b: u8) where b > 1 { \"$c\" }",
+            "interpolation_name",
+            &["$c"],
+        ),
+    ] {
+        let mut parser = Parser::new(frigg_grammar_blood::LANGUAGE.into());
+        let tree = parser.parse(source).unwrap();
+        assert!(!tree.root_node().has_error(), "{source}");
+        let nodes = tree.root_node().descendants();
+        let nodes = nodes.filter(|node| node.kind() == kind);
+        let found = nodes.map(|node| &source[node.byte_range()]);
+        assert_eq!(found.collect::<Vec<_>>(), expected, "{source}");
+    }
+}
