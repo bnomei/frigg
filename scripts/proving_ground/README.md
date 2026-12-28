@@ -36,7 +36,8 @@ uv run $P compare ~/frigg-corpora/recordings/base ~/frigg-corpora/recordings/pat
 
 `gate --base <recording>...` runs rustfmt, clippy, the tests on stable and 1.92, the futura bench under
 a time limit, a release build, the stress check and one comparison per base recording, and prints one
-verdict.
+verdict. With an empty `target/` and the quick tier as base it takes about 20 minutes on 8 cores and
+26 GB of disk. When the disk is full, its steps fail like broken code, so look into their logs.
 
 ## What is compared
 

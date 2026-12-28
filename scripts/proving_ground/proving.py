@@ -436,7 +436,7 @@ def gate(args) -> int:
                 process.wait()
                 verdict = f"FAIL (no exit within {limit}s)"
         results.append((name, verdict, log))
-        print(f"{name:<16}{verdict:<8}{log}", flush=True)
+        print(f"{name:<20} {verdict:<5} {log}", flush=True)
     built = dict(result[:2] for result in results)["release build"] == "pass"
     for base in args.base:
         name, log = f"golden {base.name}", out / f"golden-{base.name}.log"
@@ -449,7 +449,7 @@ def gate(args) -> int:
                 code = compare_directories(base, answers, False)
             verdict = "pass" if code == 0 else "FAIL"
         results.append((name, verdict, log))
-        print(f"{name:<16}{verdict:<8}{log}", flush=True)
+        print(f"{name:<20} {verdict:<5} {log}", flush=True)
     passed = all(verdict == "pass" for _, verdict, _ in results)
     print("PASS" if passed else "FAIL")
     return 0 if passed else 1
