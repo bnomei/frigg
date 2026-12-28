@@ -119,10 +119,15 @@ fn sees(lexer: &Lexer<'_>, byte: u8) -> bool {
     lexer.lookahead() == i32::from(byte)
 }
 
-/// Reads or skips blank space without the line breaks, and returns whether there was any.
-fn blanks(lexer: &mut Lexer<'_>) -> bool {
+/// PHP indents the closing word of a heredoc with nothing else.
+fn is_indentation(c: i32) -> bool {
+    matches!(c, 0x09 | 0x20)
+}
+
+/// Reads the indentation of a line, and returns whether there was any.
+fn indentation(lexer: &mut Lexer<'_>) -> bool {
     let mut found = false;
-    while is_space(lexer.lookahead()) && !is_line_break(lexer.lookahead()) {
+    while is_indentation(lexer.lookahead()) {
         lexer.advance(false);
         found = true;
     }
@@ -164,7 +169,8 @@ fn is_escape(lexer: &mut Lexer<'_>) -> bool {
 
 /// How far a closing word was found at the start of a line.
 struct Closing {
-    /// It is all there, and what follows ends the heredoc.
+    /// It is all there, and no longer name starts with it. PHP then ends the heredoc whatever follows,
+    /// but C 0.24.2 only before `;`, `,`, `)` or a line break.
     found: bool,
     /// Something was read.
     advanced: bool,
@@ -182,12 +188,10 @@ fn closing_word(lexer: &mut Lexer<'_>, word: &[i32]) -> Closing {
         lexer.advance(false);
         advanced = true;
     }
-    let ends = |lexer: &Lexer<'_>| matches!(ascii(lexer.lookahead()), Some(b';' | b',' | b')'));
-    let found = !word.is_empty() && (is_space(lexer.lookahead()) || ends(lexer)) && {
-        advanced |= blanks(lexer);
-        ends(lexer) || is_line_break(lexer.lookahead())
-    };
-    Closing { found, advanced }
+    Closing {
+        found: !word.is_empty() && !is_name(lexer.lookahead()),
+        advanced,
+    }
 }
 
 impl Scanner {
@@ -210,8 +214,11 @@ impl Scanner {
             (ENCAPSED_STRING_CHARS_HEREDOC, false, Kind::Heredoc),
         ] {
             if valid(token) {
+                // The grammar allows the end of a heredoc after a variable or an escape, but not after
+                // a line break in the text. So a line starts here if the end is not valid.
+                let line_start = !valid(HEREDOC_END);
                 return self
-                    .string_text(lexer, after_variable, kind)
+                    .string_text(lexer, after_variable, line_start, kind)
                     .then_some(token);
             }
         }
@@ -252,7 +259,7 @@ impl Scanner {
         let Some(word) = self.words.last() else {
             return false;
         };
-        while is_space(lexer.lookahead()) {
+        while is_indentation(lexer.lookahead()) || is_line_break(lexer.lookahead()) {
             lexer.advance(true);
         }
         let mut length = 0;
@@ -276,7 +283,7 @@ impl Scanner {
             return false;
         };
         let mut has_text = false;
-        while is_space(lexer.lookahead()) {
+        while is_indentation(lexer.lookahead()) || is_line_break(lexer.lookahead()) {
             lexer.advance(false);
             has_text = true;
         }
@@ -300,14 +307,20 @@ impl Scanner {
     }
 
     /// Text up to the next variable, escape or end of the string.
-    fn string_text(&self, lexer: &mut Lexer<'_>, mut after_variable: bool, kind: Kind) -> bool {
+    fn string_text(
+        &self,
+        lexer: &mut Lexer<'_>,
+        mut after_variable: bool,
+        line_start: bool,
+        kind: Kind,
+    ) -> bool {
         let mut has_text = false;
         if kind == Kind::Heredoc
             && let Some(word) = self.words.last()
         {
-            has_text = blanks(lexer);
+            has_text = indentation(lexer);
             let closing = closing_word(lexer, word);
-            if closing.found {
+            if closing.found && line_start {
                 return false;
             }
             has_text |= closing.advanced;

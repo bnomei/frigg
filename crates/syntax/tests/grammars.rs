@@ -79,3 +79,37 @@ fn files_parse_without_errors() {
         assert_eq!(query.captures(&tree, source.as_bytes()).count(), 1);
     }
 }
+
+/// PHP ends a heredoc or nowdoc at the first line that starts with its word, unless a longer name
+/// starts with it.
+#[test]
+fn php_heredocs_end_where_php_ends_them() {
+    let heredocs = [
+        ("<<<'YAML'\na: 1\nYAML", ["]", " ]", ", 2]", " => 1]"]),
+        ("<<<YAML\n  a: $b\n  YAML", ["]", " ]", "\n]", "\n, 2]"]),
+        ("<<<A\nA", [".'b']", " . 'b']", "[0]]", "/* c */]"]),
+        ("<<<'A'\r\n\r\n\tx\r\n\tA", ["]", "?? 1]", "\t]", "// c\n]"]),
+        // The word inside a line, or as the start of a longer name.
+        (
+            "<<<A\nA1 Aé\nx A;\n$b A]\n{$b} A)\n\\n A\n$b[0] A.\nA",
+            ["]", ", 2]", " ]", "->b]"],
+        ),
+        (
+            "<<<'A'\nA1 Aé\nx A;\n$b A]\n\u{c}A\n.A\nA",
+            ["]", " ]", ", 2]", "\n]"],
+        ),
+    ];
+    let mut parser = Parser::new(frigg_grammar_php::LANGUAGE.into());
+    for (heredoc, rests) in heredocs {
+        for rest in rests {
+            let source = format!("<?php\nf(['a', {heredoc}{rest}); $c = 1;\n");
+            let tree = parser.parse(&source).unwrap();
+            assert!(!tree.root_node().has_error(), "{source}");
+            let found: Vec<_> = (tree.root_node().descendants())
+                .filter(|node| matches!(node.kind(), "heredoc" | "nowdoc"))
+                .map(|node| &source[node.byte_range()])
+                .collect();
+            assert_eq!(found, [heredoc], "{source}");
+        }
+    }
+}
