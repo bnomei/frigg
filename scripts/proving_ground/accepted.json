@@ -9199,5 +9199,59 @@
     "answer": "semantic:search_hybrid/zero",
     "reason": "Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
     "differences": "53e7acb7681a4d88"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "edited:impact_bundle/kotlin:symbol:TasksEmptyContent",
+    "reason": "The new Kotlin grammar reads classes and functions with annotations (5321242).",
+    "differences": "131b3aba09b479ab"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "edited:search_structural/kotlin:0",
+    "reason": "The new Kotlin grammar reads classes and functions with annotations (5321242).",
+    "differences": "97131c70925186fc"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "edited:search_structural/kotlin:1",
+    "reason": "The new Kotlin grammar reads classes and functions with annotations (5321242).",
+    "differences": "b40b30a7bb7e8af3"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "impact_bundle/kotlin:symbol:TasksEmptyContent",
+    "reason": "The new Kotlin grammar reads classes and functions with annotations (5321242).",
+    "differences": "131b3aba09b479ab"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "restored:impact_bundle/kotlin:symbol:TasksEmptyContent",
+    "reason": "The new Kotlin grammar reads classes and functions with annotations (5321242).",
+    "differences": "131b3aba09b479ab"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "restored:search_structural/kotlin:0",
+    "reason": "The new Kotlin grammar reads classes and functions with annotations (5321242).",
+    "differences": "b1279b8db33967b3"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "restored:search_structural/kotlin:1",
+    "reason": "The new Kotlin grammar reads classes and functions with annotations (5321242).",
+    "differences": "b40b30a7bb7e8af3"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "search_structural/kotlin:0",
+    "reason": "The new Kotlin grammar reads classes and functions with annotations (5321242).",
+    "differences": "b1279b8db33967b3"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "search_structural/kotlin:1",
+    "reason": "The new Kotlin grammar reads classes and functions with annotations (5321242).",
+    "differences": "b40b30a7bb7e8af3"
   }
 ]
