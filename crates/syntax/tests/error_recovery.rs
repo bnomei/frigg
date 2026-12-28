@@ -43,13 +43,24 @@ fn recovery_matches_c() {
     }
 }
 
-/// C goes on without end on these files.
+/// C goes on without end on these texts. They are not files, because `frigg index` of 0.11.0 and before
+/// would never finish on this repository.
 #[test]
 fn a_parse_without_an_end_gives_one_error() {
     for (language, source) in [
         (
             frigg_grammar_typescript::LANGUAGE_TSX,
-            include_str!("endless.tsx"),
+            concat!(
+                "({\n",
+                "rn (\n",
+                "     <ol  gap-1\">       {ap((fram) => (\n",
+                "        <>\n",
+                "      <TraceCoble>\n",
+                "    </Trace>\n",
+                "  )\n",
+                "}\n",
+                "x:15:23)(node_mot.js:14985:8)t o t ",
+            ),
         ),
         (
             frigg_grammar_kotlin::LANGUAGE,
