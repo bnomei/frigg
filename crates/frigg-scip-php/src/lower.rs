@@ -904,12 +904,17 @@ impl<'c> Lowering<'c> {
     fn modifiers(&self, node: Node<'_>) -> (Visibility, bool) {
         let visibility = node.part(Kind::VisibilityModifier);
         let visibility = visibility.or_else(|| node.field("visibility"));
-        let visibility = match visibility.map(|node| node.text(self.source)) {
-            Some(text) if text.eq_ignore_ascii_case("private") => Visibility::Private,
-            Some(text) if text.eq_ignore_ascii_case("protected") => Visibility::Protected,
+        let visibility = visibility.map(|word| self.visibility(word));
+        let is_static = node.part(Kind::StaticModifier).is_some();
+        (visibility.unwrap_or(Visibility::Public), is_static)
+    }
+
+    fn visibility(&self, word: Node<'_>) -> Visibility {
+        match &*word.text(self.source).to_ascii_lowercase() {
+            "private" => Visibility::Private,
+            "protected" => Visibility::Protected,
             _ => Visibility::Public,
-        };
-        (visibility, node.part(Kind::StaticModifier).is_some())
+        }
     }
 
     fn member(
@@ -1047,6 +1052,9 @@ impl<'c> Lowering<'c> {
                         true => None,
                         false => rest.clone().find(|node| node.k() == Kind::Name).map(name),
                     },
+                    visibility: rule
+                        .part(Kind::VisibilityModifier)
+                        .map(|word| self.visibility(word)),
                     instead_of: match is_instead {
                         true => rest.filter_map(class).collect(),
                         false => Vec::new(),

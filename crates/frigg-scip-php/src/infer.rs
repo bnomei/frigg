@@ -30,6 +30,15 @@ pub(crate) struct Targets<'v> {
     is_cut: bool,
 }
 
+impl Targets<'_> {
+    pub(crate) fn open() -> Self {
+        Self {
+            is_open: true,
+            ..Self::default()
+        }
+    }
+}
+
 /// Bounds of the type parameters around some code.
 pub(crate) type Bounds = Vec<((Scope, Name), Option<Ty>)>;
 

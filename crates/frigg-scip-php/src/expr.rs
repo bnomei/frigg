@@ -1210,6 +1210,29 @@ impl<'v> Body<'v, '_, '_> {
             .members(ty, space, space.name(name), self.from(), &self.frame.bounds)
     }
 
+    /// The members that a name behind `::` can mean. `self` in a trait is the class that uses it,
+    /// and that class can have something else than the trait.
+    fn scoped_members(
+        &self,
+        node: Option<Node<'_>>,
+        scope: &Ty,
+        space: Space,
+        name: &str,
+    ) -> Targets<'v> {
+        let targets = self.members(scope, space, name);
+        let is_self = node.is_some_and(|node| node.text(self.source).eq_ignore_ascii_case("self"));
+        let around = self.inside.as_ref().filter(|_| is_self);
+        let Some(inside) = around.filter(|inside| inside.info.around.is_trait) else {
+            return targets;
+        };
+        let own = inside.class.key;
+        let mut found = targets.found.iter();
+        match found.any(|(found, _)| self.view.is_replaced(own, found.member)) {
+            true => Targets::open(),
+            false => targets,
+        }
+    }
+
     /// Links a name to the members that it can mean, or marks it as open.
     fn link_members(&mut self, place: Span, targets: &Targets<'v>, space: Space, name: &str) {
         if self.is_dry() {
@@ -1271,7 +1294,8 @@ impl<'v> Body<'v, '_, '_> {
     }
 
     fn scoped_property(&mut self, node: Node<'_>) -> Ty {
-        let scope = self.scope(node.field("scope"));
+        let scope_node = node.field("scope");
+        let scope = self.scope(scope_node);
         let Some(name) = node.field("name") else {
             return Ty::Unknown;
         };
@@ -1279,7 +1303,7 @@ impl<'v> Body<'v, '_, '_> {
             self.expr(name);
             return Ty::Unknown;
         };
-        let targets = self.members(&scope, Space::Property, text);
+        let targets = self.scoped_members(scope_node, &scope, Space::Property, text);
         self.link_members(name.place(), &targets, Space::Property, text);
         self.known_or(&self.path(node), self.member_types(&targets))
     }
@@ -1458,7 +1482,7 @@ impl<'v> Body<'v, '_, '_> {
         }
         let text = name.text(self.source);
         self.view_facade(&scope, text, arguments);
-        let mut targets = self.members(&scope, Space::Method, text);
+        let mut targets = self.scoped_members(scope_node, &scope, Space::Method, text);
         self.link_members(name.place(), &targets, Space::Method, text);
         // `parent::create()` and `self::create()` keep the class that `static` stands for.
         if scope_node.is_some_and(|scope| scope.k() == Kind::RelativeScope)

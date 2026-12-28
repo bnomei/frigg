@@ -9,7 +9,8 @@ use crate::Php;
 use crate::facts::{ClassKind, Space, Visibility};
 use crate::inherit::{Bindings, FOUND, Fitting, Found, Inherited, MAX_USERS, Meaning, bind, work};
 use crate::project::{
-    Answer, ClassEntry, ConstantEntry, FunctionEntry, Global, Keys, MAX_ALIASES, Question,
+    Answer, ClassEntry, ConstantEntry, FunctionEntry, Global, Keys, MAX_ALIASES, MemberEntry,
+    Question,
 };
 use crate::types::{Ty, class_name};
 
@@ -298,8 +299,8 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         name: Name,
         from: Option<Name>,
     ) -> Lookup<'v> {
-        if let Some(found) = self.own_private(instance, space, name, from) {
-            return Lookup::Found(found);
+        if let Some(lookup) = self.own_private(instance, space, name, from) {
+            return lookup;
         }
         let Some(inherited) = self.inherited(instance, space, name) else {
             return Lookup::Open;
@@ -356,7 +357,7 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         space: Space,
         name: Name,
         from: Option<Name>,
-    ) -> Option<Found<'v>> {
+    ) -> Option<Lookup<'v>> {
         let from = from.filter(|from| *from != instance.meaning.own)?;
         // Classes have no private constants of their parents.
         if space == Space::Constant || self.is_a(instance.meaning.own, from) != Some(true) {
@@ -366,10 +367,12 @@ impl<'v, 'c> ProjectView<'v, 'c> {
             return None;
         };
         let inherited = self.inherited(&Instance::itself(class), space, name)?;
-        let found = inherited.found.as_ref();
-        let mut found = found
-            .filter(|found| found.visibility == Visibility::Private)?
-            .clone();
+        let Some(found) = &inherited.found else {
+            return inherited.is_itself_open.then_some(Lookup::Open);
+        };
+        if found.visibility != Visibility::Private {
+            return None;
+        }
         // Its type parameters are those of the class around, or of a trait that this one uses.
         let around = Instance {
             class,
@@ -378,8 +381,7 @@ impl<'v, 'c> ProjectView<'v, 'c> {
                 bindings: self.as_parent(instance, from).unwrap_or_default(),
             },
         };
-        found = self.seen_from(found, &around);
-        Some(found)
+        Some(Lookup::Found(self.seen_from(found.clone(), &around)))
     }
 
     /// Finds a member of the objects behind a class, which the comments name with `@mixin`.
@@ -437,43 +439,64 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         found.or(is_open.then_some(Lookup::Open))
     }
 
-    /// Finds a member that a trait expects from the classes that use it. All of them have to get it
-    /// from the same place. `None` if there are no such classes.
-    fn member_of_users(&self, of: &Instance<'v>, space: Space, name: Name) -> Option<Lookup<'v>> {
-        let mut waiting = vec![of.class.key];
+    /// The classes that use a trait, also through other traits. `None` if there are too many.
+    fn users(&self, of: Key) -> Option<Vec<Instance<'v>>> {
+        let mut waiting = vec![of];
         let mut visited = FxHashSet::default();
-        let mut common = None::<Found<'v>>;
+        let mut classes = Vec::new();
         while let Some(used) = waiting.pop() {
             let Some(Answer::Classes(users)) = self.ask(Question::Users(used)) else {
                 continue;
             };
             for user in &*users {
                 if !self.budget.spend(CLASS) {
-                    return Some(Lookup::Open);
+                    return None;
                 }
                 if !visited.insert(*user) {
                     continue;
                 }
                 if visited.len() > MAX_USERS {
-                    return Some(Lookup::Open);
+                    return None;
                 }
-                let Some(class) = self.class_at(*user) else {
-                    return Some(Lookup::Open);
-                };
-                if class.header.kind == ClassKind::Trait {
-                    waiting.push(*user);
-                    continue;
+                let class = self.class_at(*user)?;
+                match class.header.kind {
+                    ClassKind::Trait => waiting.push(*user),
+                    _ => classes.push(Instance::itself(class)),
                 }
-                let user = Instance::itself(class);
-                let inherited = self.inherited(&user, space, name)?;
-                let found = inherited.found.as_ref();
-                let known = common.as_ref().map(|known| known.member.key);
-                match found.filter(|_| !inherited.has_unknown_trait) {
-                    Some(found) if known.is_none_or(|known| known == found.member.key) => {
-                        common.get_or_insert_with(|| self.seen_from(found.clone(), &user));
-                    }
-                    _ => return Some(Lookup::Open),
+            }
+        }
+        Some(classes)
+    }
+
+    /// Whether a class that uses a trait has another member with the name of one in the trait.
+    pub(crate) fn is_replaced(&self, of: Key, member: &MemberEntry) -> bool {
+        let space = member.facts.space;
+        let Some(users) = self.users(of) else {
+            return true;
+        };
+        users.iter().any(|user| {
+            let inherited = self.inherited(user, space, member.name);
+            let found = inherited.as_ref().and_then(|all| all.found.as_ref());
+            found.is_some_and(|found| found.member.key != member.key)
+        })
+    }
+
+    /// Finds a member that a trait expects from the classes that use it. All of them have to get it
+    /// from the same place. `None` if there are no such classes.
+    fn member_of_users(&self, of: &Instance<'v>, space: Space, name: Name) -> Option<Lookup<'v>> {
+        let mut common = None::<Found<'v>>;
+        let Some(users) = self.users(of.class.key) else {
+            return Some(Lookup::Open);
+        };
+        for user in &users {
+            let inherited = self.inherited(user, space, name)?;
+            let found = inherited.found.as_ref();
+            let known = common.as_ref().map(|known| known.member.key);
+            match found.filter(|_| !inherited.has_unknown_trait) {
+                Some(found) if known.is_none_or(|known| known == found.member.key) => {
+                    common.get_or_insert_with(|| self.seen_from(found.clone(), user));
                 }
+                _ => return Some(Lookup::Open),
             }
         }
         let mut found = common?;

@@ -78,6 +78,9 @@ written! {
         /// Whether that is so only for a trait. It hardly has a member with the name of one that is
         /// known.
         pub has_unknown_trait: bool,
+        /// Whether the class itself or one of its traits cannot be read completely, so that it can
+        /// have something private that nobody sees.
+        pub is_itself_open: bool,
     }
 }
 
@@ -184,7 +187,9 @@ impl<'p> Fitting<'p> {
             self.0 = Some(found);
             return;
         };
-        known.is_unsure |= found.is_unsure || known.member.key != found.member.key;
+        known.is_unsure |= found.is_unsure
+            || known.member.key != found.member.key
+            || known.visibility != found.visibility;
         if known.of.bindings != found.of.bindings {
             // What is not bound is unknown.
             known.of.bindings.clear();
@@ -404,8 +409,9 @@ impl Project {
         let mut real = Fitting::default();
         let mut asked_for = Fitting::default();
         let mut visited = FxHashSet::default();
-        let mut waiting = vec![(Cow::Borrowed(user), wanted.name)];
-        while let Some((step, name)) = waiting.pop() {
+        // Each with who can use the method, if a class on the way changes that.
+        let mut waiting = vec![(Cow::Borrowed(user), wanted.name, None)];
+        while let Some((step, name, visibility)) = waiting.pop() {
             let traits = &self.made_from(step.class, budget)?.traits;
             result.has_unknown_trait |= !traits.is_complete && !wanted.is_doc;
             if traits.known.is_empty() {
@@ -421,31 +427,41 @@ impl Project {
             }
             for used in self.follow(&step, traits, Some(user.meaning.own), budget) {
                 let own_name = self.header(used.class).name;
-                let mut names = SmallVec::<[Name; 1]>::new();
+                let mut names = SmallVec::<[(Name, Option<Visibility>); 1]>::new();
                 let is_replaced =
                     |rule: &TraitRule| rule.method == name && rule.instead_of.contains(&own_name);
+                let is_about = |rule: &&TraitRule| rule.of.is_none_or(|of| of == own_name);
                 if !rules.iter().any(is_replaced) {
-                    names.push(name);
+                    let mut changes = rules.iter().filter(is_about);
+                    let change = changes.find(|rule| {
+                        rule.method == name && rule.alias.is_none() && rule.visibility.is_some()
+                    });
+                    names.push((name, change.and_then(|rule| rule.visibility)));
                 }
-                let aliases = rules.iter().filter(|rule| {
-                    rule.alias == Some(name) && rule.of.is_none_or(|of| of == own_name)
-                });
-                names.extend(aliases.map(|rule| rule.method));
-                for name in names {
+                let aliases = rules.iter().filter(is_about);
+                let aliases = aliases.filter(|rule| rule.alias == Some(name));
+                names.extend(aliases.map(|rule| (rule.method, rule.visibility)));
+                for (name, change) in names {
+                    let visibility = visibility.or(change);
                     if visited.len() >= MAX_ANCESTORS {
                         result.is_open = true;
                         return None;
                     }
                     match self.own_member(&used, Wanted { name, ..wanted }, budget) {
-                        Some(found) if !found.member.facts.is_abstract => real.add(found),
+                        Some(mut found) => {
+                            found.visibility = visibility.unwrap_or(found.visibility);
+                            match found.member.facts.is_abstract {
+                                true => asked_for.add(found),
+                                false => real.add(found),
+                            }
+                        }
                         None if !wanted.is_doc && self.is_broken(used.class) => {
                             result.is_open = true;
                             return None;
                         }
-                        found => {
-                            found.into_iter().for_each(|found| asked_for.add(found));
+                        None => {
                             if visited.insert((used.class, name)) {
-                                waiting.push((Cow::Owned(used.clone()), name));
+                                waiting.push((Cow::Owned(used.clone()), name, visibility));
                             }
                         }
                     }
@@ -549,12 +565,16 @@ impl Project {
             // What is private belongs only to the class that declares it.
             let is_visible =
                 |found: &Found<'_>| passed == 0 || found.visibility != Visibility::Private;
+            let mut has_own = false;
             if result.found.is_none() {
                 let own = self.own_member(&step, real, budget);
-                result.is_open |= own.is_none() && self.is_broken(step.class);
+                has_own = own.is_some();
+                result.is_open |= !has_own && self.is_broken(step.class);
                 result.found = own.filter(is_visible);
             }
+            // What a class has itself hides what its traits have, even if it is private.
             if result.found.is_none()
+                && !has_own
                 && !result.is_open
                 && let Some(found) = self.search_traits(&step, real, &mut result, budget)
                 && is_visible(&found)
@@ -564,6 +584,7 @@ impl Project {
                     false => result.found = Some(found),
                 }
             }
+            result.is_itself_open |= passed == 0 && result.is_open;
             let is_public = |found: &Found<'_>| found.visibility == Visibility::Public;
             if !result.found.as_ref().is_some_and(is_public) && space != Space::Constant {
                 let described = self.own_member(&step, doc, budget);

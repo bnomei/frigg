@@ -81,6 +81,8 @@ stored! {
         pub of: Option<Name>,
         pub method: Name,
         pub alias: Option<Name>,
+        /// Who can use the method, if the class changes that for the alias or for the method itself.
+        pub visibility: Option<Visibility>,
         /// The traits whose method is not used.
         pub instead_of: Vec<Name>,
     }

@@ -396,6 +396,32 @@ class B extends Base { use One, Two { g as h; Two::g insteadof One; } private fu
     ]);
 }
 
+/// Who can use a method depends on the class that uses the trait, and on what else that class has.
+#[test]
+fn classes_change_what_they_get_from_traits() {
+    expect(&[
+        (
+            "traits.php",
+            r"trait One { public function a() { self::b(); self::c(); } static function b() {} static function c() {} } //= One#b(). c?
+trait Inner { function d() {} }
+trait Two { use Inner; abstract function d(); } //= Inner#
+",
+        ),
+        (
+            "classes.php",
+            r"class Base { function d() {} function __call($name, $values) {} }
+class Hides extends Base { use One { a as private; b as protected e; } private static function c() {} } //= Base# One# One#a(). One#b().
+class Below extends Hides { function f() { $this->a(); $this->b(); $this->e(); } } //= Hides# a? One#b(). One#b().
+class Shows { use Hidden { a as public; } } //= Hidden# Hidden#a().
+trait Hidden { private function a() {} }
+class Asks extends Base { use Two; }         //= Base# Two#
+(new Hides)->a(); (new Hides)->b(); (new Below)->c(); //= Hides# a? Hides# One#b(). Below# c?
+(new Shows)->a(); (new Asks)->d();           //= Shows# Hidden#a(). Asks# Base#d().
+",
+        ),
+    ]);
+}
+
 /// A comment can say more about what a class has from its parent.
 #[test]
 fn comments_describe_what_a_parent_has() {
@@ -561,6 +587,13 @@ new Lost; (new Lost)->run(); late(); helper(); //= Lost# Lost# run? late? helper
     $base->stay();                           //= stay?
 }
 function g(Base $base) { $base->run(); }     //= Base# Base#run().
+",
+        ),
+        (
+            // The class of the code around can have a private one, which PHP takes first.
+            "above.php",
+            r"class Above { use Part; function f(Below $below) { $below->c(); } } //= Part# Below# c?
+class Below extends Above { function c() {} }                       //= Above#
 ",
         ),
     ]);
