@@ -120,6 +120,8 @@ pub(crate) enum Lookup {
 
 const MAX_DEPTH: u8 = 7;
 const MAX_TRIES: u8 = 12;
+/// What it costs to look at a member that a name could mean.
+const CANDIDATE_COST: usize = 16;
 
 struct Candidate {
     member: DefId,
@@ -150,6 +152,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         let mut around = owner;
         while let Some(def) = around {
             let types = view.types(def);
+            view.spend(types.predicates.len());
             infer.environment.extend(types.predicates.iter().cloned());
             if view.is_trait(def) {
                 let arguments = (1..types.parameters).map(Ty::Parameter).collect();
@@ -167,6 +170,9 @@ impl<'v, 'p> Infer<'v, 'p> {
         while at < infer.environment.len() && at < 200 {
             let (own, bound) = infer.environment[at].clone();
             for required in infer.required_by(&own, &bound) {
+                if !view.spend(infer.environment.len()) {
+                    return infer;
+                }
                 if !infer.environment.contains(&required) {
                     infer.environment.push(required);
                 }
@@ -182,6 +188,9 @@ impl<'v, 'p> Infer<'v, 'p> {
             return Vec::new();
         };
         let types = self.view.types(implemented);
+        if !self.view.spend(types.predicates.len()) {
+            return Vec::new();
+        }
         let mut arguments = vec![own.clone()];
         arguments.extend(bound.arguments.iter().cloned());
         types
@@ -411,9 +420,13 @@ impl<'v, 'p> Infer<'v, 'p> {
                 one == other && self.unify_within(own, others, budget)
             }
             (Ty::Array(_, Some(one)), Ty::Array(_, Some(other))) if one != other => false,
-            (Ty::Slice(own), Ty::Slice(others)) | (Ty::Array(own, _), Ty::Array(others, _)) => {
+            (Ty::Array(own, one), Ty::Array(others, other)) => {
+                if one.is_some() != other.is_some() {
+                    self.doubt = Doubt::Type;
+                }
                 self.unify_within(own, others, budget)
             }
+            (Ty::Slice(own), Ty::Slice(others)) => self.unify_within(own, others, budget),
             (Ty::Tuple(own), Ty::Tuple(others)) | (Ty::Function(own), Ty::Function(others)) => {
                 own.len() == others.len() && self.unify_all(own, others, budget)
             }
@@ -1220,6 +1233,9 @@ impl<'v, 'p> Infer<'v, 'p> {
     /// arguments of the function itself, if the code writes them.
     pub(crate) fn call(&mut self, id: DefId, mut arguments: Vec<Ty>, own: &[Ty]) -> Ty {
         let types = self.view.types(id);
+        if !self.view.spend(4 * types.parameters as usize) {
+            return Ty::Unknown;
+        }
         arguments.extend(own.iter().cloned());
         while arguments.len() < types.parameters as usize {
             arguments.push(self.fresh());
@@ -1729,6 +1745,7 @@ impl<'v, 'p> Infer<'v, 'p> {
         let mut is_foreign = false;
         if let Some(head) = ty.head() {
             let found = self.view.inherent(head, name).iter().copied();
+            self.view.spend(CANDIDATE_COST * found.len());
             let found = found.filter(|(container, member)| {
                 if matches!(self.view.item(*member).data, ItemData::MacroCall { .. }) {
                     is_foreign = true;
@@ -1772,6 +1789,7 @@ impl<'v, 'p> Infer<'v, 'p> {
 
     fn add_traits(&mut self, name: Name, scope: ModuleId, candidates: &mut Vec<Candidate>) {
         let traits = self.view.traits_with(name);
+        self.view.spend(CANDIDATE_COST * traits.len());
         for (implemented, member) in traits {
             if (self.traits_around.contains(implemented)
                 || self.view.is_trait_in_scope(scope, *implemented))
@@ -1850,7 +1868,8 @@ impl<'v, 'p> Infer<'v, 'p> {
         own: Option<&Ty>,
     ) -> (Truth, Option<Associated>) {
         let types = self.view.types(candidate.member);
-        self.view.spend(1 + types.parameters as usize);
+        self.view
+            .spend(4 * CANDIDATE_COST + types.parameters as usize);
         let first = |types: &DefTypes| match &types.signature {
             Signature::Function { parameters, .. } => parameters.first().cloned(),
             _ => None,

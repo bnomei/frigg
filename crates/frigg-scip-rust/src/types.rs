@@ -17,11 +17,12 @@ use crate::ast::{
 };
 use crate::cfg::Removal;
 use crate::project::{
-    Crate, Def, DefId, Head, ImplHeader, Lang, Meaning, ModuleId, Primitive, Project, Res, STD,
-    Space,
+    Code, Crate, Def, DefId, Head, ImplHeader, Lang, Meaning, ModuleId, Primitive, Project, Res,
+    STD, Space,
 };
 use crate::stable::Question;
 use crate::tokens::{Snippet, Token};
+use crate::work::Work;
 
 /// How many parts a type can have. The code decides how types grow, for example with
 /// `type A<T> = (T, T)`, so larger ones become unknown. That also limits recursion over types.
@@ -423,9 +424,7 @@ pub(crate) struct View<'p> {
     disputed_by: Rc<Cell<Removal>>,
     /// What the blocks of macro expansions around the code declare, the innermost last.
     made: RefCell<Vec<Made>>,
-    /// Work that can still be done. The code decides how much it takes to understand it, so there
-    /// has to be an end. What is not known by then stays open.
-    work: Rc<Cell<usize>>,
+    work: Rc<Work>,
 }
 
 /// What a statement in a macro expansion declares. The project does not know these items.
@@ -439,13 +438,14 @@ pub(crate) struct Made {
 
 /// The work for the types in the header of one definition, without reading the header itself.
 const MAX_HEADER_WORK: usize = 10_000;
+/// What one step of it costs the project, which keeps the types.
+const HEADER_COST: usize = 16;
 
 impl<'p> View<'p> {
-    /// `work` is how many steps can be done for the file.
-    pub(crate) fn new(project: &'p Project, work: usize) -> Self {
+    pub(crate) fn new(project: &'p Project, work: Work) -> Self {
         Self {
             asked: Some(RefCell::default()),
-            work: Rc::new(Cell::new(work)),
+            work: Rc::new(work),
             ..Self::silent(project)
         }
     }
@@ -461,18 +461,16 @@ impl<'p> View<'p> {
             has_skipped: Cell::new(false),
             disputed_by: Rc::default(),
             made: RefCell::default(),
-            work: Rc::new(Cell::new(MAX_HEADER_WORK)),
+            work: Rc::new(Work::new(MAX_HEADER_WORK)),
         }
     }
 
-    /// Counts steps that were done or will be done. Returns false if there is nothing left.
-    pub(crate) fn spend(&self, amount: usize) -> bool {
-        self.work.set(self.work.get().saturating_sub(amount));
-        !self.is_spent()
+    pub(crate) fn spend(&self, steps: usize) -> bool {
+        self.work.spend(steps)
     }
 
     pub(crate) fn is_spent(&self) -> bool {
-        self.work.get() == 0
+        self.work.is_spent()
     }
 
     pub(crate) fn removal(&self) -> Removal {
@@ -654,7 +652,7 @@ impl<'p> View<'p> {
 
     pub(crate) fn variant_number(&self, id: DefId, name: Name) -> Option<u16> {
         if let ItemData::Enum { variants, .. } = &self.item(id).data {
-            self.spend(variants.len() / 4);
+            self.spend(variants.len());
         }
         self.project.variant_number(id, name, self.removal())
     }
@@ -716,6 +714,7 @@ impl<'p> View<'p> {
     /// of a variable, if one is given by its position.
     fn made(&self, name: Name, variable: Option<usize>) -> Meaning {
         let made = self.made.borrow();
+        self.spend(made.len());
         let inside = made.iter().rev();
         let inside =
             inside.take_while(|made| variable.is_none_or(|variable| variable < made.variables));
@@ -779,7 +778,7 @@ impl<'p> View<'p> {
                     if let Some(Res::Variant(def, _)) = meaning.get(Space::Types)
                         && let ItemData::Enum { variants, .. } = &self.project.item(def).data
                     {
-                        self.spend(variants.len() / 4);
+                        self.spend(variants.len());
                     }
                     let meaning = self.seen(meaning);
                     self.ask_meaning(meaning);
@@ -797,15 +796,27 @@ impl<'p> View<'p> {
         mut visit: impl FnMut(usize, Meaning),
     ) -> (Meaning, usize) {
         self.ask_path(ast, import.path);
-        let code = self.removal();
-        let (meaning, understood) =
-            self.project
-                .resolve_import(from, ast, import, code, place, |index, meaning| {
-                    let meaning = self.seen(meaning);
-                    self.ask_meaning(meaning);
-                    visit(index, meaning);
-                });
+        let (meaning, understood) = self.project.resolve_import(
+            from,
+            ast,
+            import,
+            &self.code_at(place),
+            |index, meaning| {
+                let meaning = self.seen(meaning);
+                self.ask_meaning(meaning);
+                visit(index, meaning);
+            },
+        );
         (self.seen(meaning), understood)
+    }
+
+    /// The code that is read now, at an offset in the text around a definition.
+    fn code_at(&self, place: (DefId, u32)) -> Code<'_> {
+        Code {
+            removal: self.removal(),
+            place,
+            work: &self.work,
+        }
     }
 
     /// The trait that a path in the header of an item means.
@@ -838,9 +849,8 @@ impl<'p> View<'p> {
         {
             return Some(made);
         }
-        let found = self
-            .project
-            .find_macro(from, ast, path, self.removal(), place);
+        let code = self.code_at(place);
+        let found = self.project.find_macro(from, ast, path, &code);
         if let Some(Res::Def(def)) = found {
             self.ask_def(def);
         }
@@ -854,10 +864,8 @@ impl<'p> View<'p> {
         run: impl FnOnce(Vec<Token<'_>>),
     ) {
         self.ask_def(definition);
-        let mut work = self.work.get();
         self.project
-            .expand_macro(definition, arguments, &mut work, run);
-        self.work.set(work);
+            .expand_macro(definition, arguments, &self.work, run);
     }
 
     /// The items that a macro call of this file stands for, as text.
@@ -867,10 +875,7 @@ impl<'p> View<'p> {
         if let ItemData::MacroCall { path, .. } = &item.data {
             self.find_macro(scope, self.ast(call), *path, (call, item.place.start));
         }
-        let mut work = self.work.get();
-        let snippet = self.project.expand_call(scope, call, &mut work);
-        self.work.set(work);
-        snippet
+        self.project.expand_call(scope, call, &self.work)
     }
 
     /// Traits whose impl or declaration a definition is in.
@@ -928,6 +933,7 @@ impl<'p> View<'p> {
     pub(crate) fn is_trait_in_scope(&self, from: ModuleId, wanted: DefId) -> bool {
         self.ask(Question::Scope(self.project.item(wanted).name));
         let made = self.made.borrow();
+        self.spend(made.len());
         let mut made = made
             .iter()
             .filter_map(|made| made.meaning.get(Space::Types));
@@ -958,6 +964,9 @@ impl<'p> View<'p> {
 
     fn own_parameters(&self, id: DefId) -> Args {
         self.ask_def(id);
+        if !self.spend(self.project.parameter_count(id) as usize) {
+            return Args::default();
+        }
         self.project.own_parameters(id)
     }
 
@@ -1014,14 +1023,21 @@ pub(crate) struct DefTypes {
     /// Traits that types have to implement, without those that the trait or impl around the
     /// definition asks for.
     pub predicates: Box<[(Ty, Bound)]>,
+    /// The types that type parameters have by default, by the position of the parameter.
+    pub defaults: Box<[(u16, Ty)]>,
     pub signature: Signature,
     /// The same for code that `cfg` removes because of flags that choose between names in here.
     pub elsewhere: Option<(Removal, Box<DefTypes>)>,
 }
 
 impl DefTypes {
-    pub(crate) fn new(project: &Project, id: DefId) -> Self {
-        let view = View::silent(project);
+    /// Reads the types without reporting names.
+    pub(crate) fn new(project: &Project, id: DefId, work: &Work) -> Self {
+        let limit = MAX_HEADER_WORK.min(work.left());
+        let view = View {
+            work: Rc::new(Work::new(limit)),
+            ..View::silent(project)
+        };
         let removal = project.def(id).removal;
         view.set_removal(removal);
         let mut types = Self::read(&view, id, &mut |_, _| ());
@@ -1031,6 +1047,7 @@ impl DefTypes {
             let elsewhere = Self::read(&view, id, &mut |_, _| ());
             types.elsewhere = Some((disputed_by, Box::new(elsewhere)));
         }
+        work.spend(HEADER_COST * (1 + limit - view.work.left()));
         types
     }
 
@@ -1047,7 +1064,7 @@ impl DefTypes {
             depth: 0,
             infers: false,
         };
-        let mut predicates = Vec::new();
+        let (mut predicates, mut defaults) = (Vec::new(), Vec::new());
         let first = view.first_parameter(id);
         for (index, parameter) in (0..).zip(&item.generics.parameters) {
             let own = Ty::Parameter(first + index);
@@ -1055,7 +1072,7 @@ impl DefTypes {
                 predicates.push((own.clone(), bound.clone()));
             }
             if let Some(default) = parameter.default {
-                reader.ty(default);
+                defaults.push((index, reader.ty(default)));
             }
         }
         for (own, bounds) in &item.generics.predicates {
@@ -1068,6 +1085,7 @@ impl DefTypes {
         Self {
             parameters: first + item.generics.parameters.len() as u16,
             predicates: predicates.into(),
+            defaults: defaults.into(),
             signature,
             elsewhere: None,
         }
@@ -1091,27 +1109,6 @@ impl Project {
     fn own_parameters(&self, id: DefId) -> Args {
         (0..self.parameter_count(id)).map(Ty::Parameter).collect()
     }
-}
-
-/// The types that type parameters have by default, by the position of the parameter.
-pub(crate) fn defaults(project: &Project, id: DefId, removal: Removal) -> Vec<(u16, Ty)> {
-    let view = View::silent(project);
-    view.set_removal(removal);
-    let mut reader = Reader {
-        view: &view,
-        ast: project.ast(id),
-        scope: project.scope_of(id),
-        owner: Some(id),
-        link: &mut |_, _| (),
-        elide: &mut || Ty::Unknown,
-        depth: 0,
-        infers: false,
-    };
-    let parameters = (0..).zip(&project.item(id).generics.parameters);
-    let defaults = parameters.filter_map(|(at, parameter)| Some((at, parameter.default?)));
-    defaults
-        .map(|(at, default)| (at, reader.ty(default)))
-        .collect()
 }
 
 /// How a path starts, before the names of associated items.
@@ -1378,6 +1375,9 @@ impl Reader<'_, '_> {
     pub(crate) fn arguments(&mut self, def: DefId, segment: &Segment) -> Args {
         let first = self.view.first_parameter(def) as usize;
         let parameters = self.view.item(def).generics.parameters.len();
+        if !self.view.spend(4 * (first + parameters)) {
+            return Args::default();
+        }
         let mut known = vec![Ty::Unknown; first];
         if self.infers && !segment.has_arguments {
             known.extend((0..parameters).map(|_| (self.elide)()));

@@ -9,7 +9,7 @@ use rustc_hash::FxHashMap;
 use crate::ast::{Item, ItemData, Name, Visibility};
 use crate::cfg::Removal;
 use crate::project::{CrateId, DefId, Head, ModuleId, Project, Reach, Res, Space, TextPlace};
-use crate::types::{Bound, DefTypes, Signature, Ty, defaults};
+use crate::types::{Bound, DefTypes, Signature, Ty};
 
 /// Mixes values into 64 bits. The results are kept on disk, so they must not depend on the version
 /// of a library.
@@ -416,10 +416,10 @@ impl Prints<'_> {
             self.name(to, parameter.name);
             to.number(parameter.kind as u64);
         }
-        self.def_types(to, id, types, removal);
+        self.def_types(to, types);
         if let Some((removal, elsewhere)) = &types.elsewhere {
             to.removal(*removal);
-            self.def_types(to, id, elsewhere, *removal);
+            self.def_types(to, elsewhere);
         }
         match &item.data {
             ItemData::Struct { shape, fields, .. } => {
@@ -480,6 +480,9 @@ impl Prints<'_> {
             _ => {}
         }
         self.defs(to, project.members(id).iter().copied());
+        for member in project.members(id) {
+            to.removal(project.def(*member).removal);
+        }
         to.flag(project.derives_more(id));
         derived
             .iter()
@@ -487,10 +490,10 @@ impl Prints<'_> {
         mixer.finish()
     }
 
-    fn def_types(&self, mixer: &mut Mixer, id: DefId, types: &DefTypes, removal: Removal) {
-        for (number, default) in defaults(self.project, id, removal) {
-            mixer.number(u64::from(number));
-            self.ty(mixer, &default);
+    fn def_types(&self, mixer: &mut Mixer, types: &DefTypes) {
+        for (number, default) in &types.defaults {
+            mixer.number(u64::from(*number));
+            self.ty(mixer, default);
         }
         mixer.number(u64::from(types.parameters));
         mixer.number(types.predicates.len() as u64);
@@ -632,6 +635,9 @@ pub(crate) fn answers(project: &Project, ids: &Ids) -> FxHashMap<u64, u64> {
         for (name, defs) in module.macros() {
             let mut mixer = start(4);
             prints.defs(&mut mixer, defs.iter().copied());
+            for def in defs {
+                mixer.removal(project.def(*def).removal);
+            }
             let modules = inside.get(&id).map_or(&[][..], |modules| modules);
             for def in defs.iter().filter(|_| !modules.is_empty()) {
                 let place = project.place_of(*def);
@@ -668,10 +674,11 @@ pub(crate) fn answers(project: &Project, ids: &Ids) -> FxHashMap<u64, u64> {
     answers
 }
 
-/// What a file depends on without asking: the crate that it is in and its place there.
-pub(crate) fn surroundings(project: &Project, ids: &Ids, module: ModuleId) -> u64 {
+/// Mixes in what a file depends on without asking: the crate that it is in and its place there.
+pub(crate) fn surroundings(mixer: &mut Mixer, project: &Project, ids: &Ids, module: ModuleId) {
     let krate = project.crate_at(module);
-    let mut mixer = Mixer::new(ids.module(module));
+    mixer.number(ids.module(module));
+    mixer.flag(project.is_spent);
     mixer.number(u64::from(krate.edition));
     mixer.text(&krate.name);
     if let Some(package) = project.workspace.packages.get(krate.package) {
@@ -688,13 +695,13 @@ pub(crate) fn surroundings(project: &Project, ids: &Ids, module: ModuleId) -> u6
             .iter()
             .for_each(|feature| mixer.text(feature));
     }
+    let library = krate.library.map(|(name, library)| (name, Some(library)));
     let mut dependencies = 0u64;
-    for (name, found) in krate.dependencies() {
+    for (name, found) in krate.dependencies().chain(library) {
         let mut mixer = Mixer::new(0);
         mixer.text(project.names.text(name));
         mixer.number(found.map_or(0, |found| ids.module(project.crates[found as usize].root)));
         dependencies = dependencies.wrapping_add(mixer.finish());
     }
     mixer.number(dependencies);
-    mixer.finish()
 }

@@ -284,6 +284,26 @@ fn a_macro_sees_no_variables_of_the_macro_whose_arguments_it_is_in() {
 }
 
 #[test]
+fn a_macro_that_is_a_statement_declares_names_for_the_code_after_it() {
+    let found = links_of(
+        "mod inner { pub fn helper() -> super::B { super::B } }\n\
+         fn helper() -> A { A }\n\
+         macro_rules! variable { ($name:ident) => { let own = A; let $name = B; }; }\n\
+         macro_rules! outer { ($name:ident) => { variable!($name); $name.<<m>>(); }; }\n\
+         macro_rules! function { ($name:ident) => { fn $name() -> B { B } }; }\n\
+         macro_rules! import { () => { use inner::helper; }; }\n\
+         fn variables(one: A, own: B) { { variable!(one); one.<<m>>(); own.<<m>>(); } one.<<m>>(); }\n\
+         fn passed(one: A) { outer!(one); one.<<m>>(); }\n\
+         fn functions() { <<helper>>().<<m>>(); { function!(helper); helper().<<m>>(); } }\n\
+         fn imports() { import!(); <<helper>>().<<m>>(); }\n",
+    );
+    let outer = "lib/helper().";
+    let inner = "lib/inner/helper().";
+    let expected = ["open", B_M, B_M, A_M, B_M, outer, A_M, "open", inner, B_M];
+    assert_eq!(found, expected);
+}
+
+#[test]
 fn items_in_the_arguments_of_a_macro_belong_to_their_block() {
     let found = links_of(
         "fn pick() -> A { A }\n\
@@ -364,11 +384,15 @@ fn arrays_of_different_lengths_are_different_types() {
          impl T for [u8; 2] { fn t(&self) {} }\n\
          impl T for [u8] { fn t(&self) {} }\n\
          impl<const N: usize> T for [A; N] { fn t(&self) {} }\n\
-         fn run(two: [u8; 0x2]) { two.<<t>>(); [1u8, 2].<<t>>(); [0u8; 3].<<t>>(); [A, A].<<t>>(); }\n",
+         const N: usize = 4;\n\
+         fn run(two: [u8; 0x2]) {\n\
+             two.<<t>>(); [1u8, 2].<<t>>(); [0u8; 3].<<t>>(); [A, A].<<t>>(); [0u8; N].<<t>>();\n\
+         }\n",
     );
     let two = "lib/impl#[`[u8; 2]`][T]t().";
     let any = "lib/impl#[`[A; _]`][T]t().";
-    assert_eq!(found, [two, two, "lib/impl#[`[u8]`][T]t().", any]);
+    let expected = [two, two, "lib/impl#[`[u8]`][T]t().", any, "open"];
+    assert_eq!(found, expected);
 }
 
 #[test]
@@ -423,6 +447,9 @@ fn more_members_than_a_number_can_count_lead_to_no_wrong_one() {
     let source =
         format!("enum Many {{ {variants} }}\nfn run() {{ Many::<<V65536>>; Many::<<V7>>; }}\n");
     assert_eq!(links(&[("src/lib.rs", &source)]), ["open", "lib/Many#V7#"]);
+    // This number means that there is no variant.
+    let source = source.replace("<<V65536>>", "<<V65535>>");
+    assert_eq!(links(&[("src/lib.rs", &source)]), ["open", "lib/Many#V7#"]);
 }
 
 #[test]
@@ -444,6 +471,11 @@ fn code_that_asks_for_endless_work_ends_and_leaves_names_open() {
         );
     }
     source += "trait T400 {} trait T401 {}\n";
+    // A pattern whose repetitions look ahead from within each other.
+    let parts = (0..20_000).map(|number| format!("$($n{number}:ident)* a "));
+    let parts = parts.collect::<String>();
+    source += &format!("macro_rules! ahead {{ ({parts}) => {{}}; }}\n");
+    source += &format!("ahead!({});\n", "a ".repeat(20_000));
     // A chain of modules that is deeper than any stack.
     let path = |number: u32| format!("src/f{number}.rs");
     let chain = |number: u32| format!("#[path = \"f{}.rs\"] mod next;\n", number + 1);
@@ -455,6 +487,21 @@ fn code_that_asks_for_endless_work_ends_and_leaves_names_open() {
     let files = files.iter().map(|(path, text)| (&**path, &**text));
     let found = links(&files.collect::<Vec<_>>());
     assert_eq!(found, ["lib/last()."]);
+}
+
+#[test]
+fn small_projects_that_ask_for_too_much_leave_all_names_open() {
+    // Every module gets the names of all others.
+    let mut source = String::from("fn helper() {} fn run() { <<helper>>(); }\n");
+    for number in 0..1200 {
+        let names = (0..5).map(|name| format!("pub struct S{number}x{name};"));
+        source += &format!(
+            "pub mod m{number} {{ pub use super::m{}::*; {} }}\n",
+            (number + 1) % 1200,
+            names.collect::<String>()
+        );
+    }
+    assert_eq!(links(&[("src/lib.rs", &source)]), ["open"]);
 }
 
 #[test]

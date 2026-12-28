@@ -14,10 +14,17 @@
 //!   `#[derive(Getters)]` does. The link then goes to a method with this name that is further away.
 //! - An imported trait of another crate can add a method to `String` or `Box<T>` that has the name
 //!   of a method of `str` or `T` in the repository. The link then goes to the latter.
-//! - An array whose length is not written as a number can be taken for one with another length.
+//! - A glob import from another crate inside of a block can bring in a name that the module around
+//!   the block declares too. The link then goes to the declaration.
+//! - A module whose file is missing, too large or too costly to parse can add a method to a type of
+//!   another file. A call with the name of a method of a trait then goes to the trait.
 //!
-//! Nothing in the repository tells the first two, and to guard against either would open more than
-//! a thousand right links in ruff alone.
+//! Nothing in the code that can be read tells these cases, and to guard against either of the first
+//! two would open more than a thousand right links in ruff alone.
+//!
+//! The work for what all files share has a limit, and the work for each file too, so that no
+//! repository can occupy the machine. Real projects stay far below. After the first limit all names
+//! are open, and after the second those in the rest of the file.
 //!
 //! The returned state lets the next run continue. It then parses only the files that changed, and
 //! resolves only those whose text or whose view of the project is another one.
@@ -38,6 +45,7 @@ mod syntax;
 mod tokens;
 mod toml;
 mod types;
+mod work;
 
 pub use state::{File, Summary, update, version};
 pub use symbols::{

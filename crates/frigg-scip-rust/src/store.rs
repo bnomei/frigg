@@ -4,7 +4,7 @@
 //! then nothing can change outside of the file.
 //!
 //! The bytes come back from a file that anybody could have written. Reading them returns `None` for
-//! numbers that lead nowhere and for types that contain themselves.
+//! numbers that lead nowhere, and for types that contain themselves or share too many parts.
 
 use crate::ast::{
     Argument, Ast, Field, FileItems, GenericParameter, Generics, Import, Intern, Item, ItemData,
@@ -391,75 +391,189 @@ pub(crate) fn read_declarations(
     (is_complete && is_sound(&items)).then_some(items)
 }
 
-/// How deep the types and paths of a file are.
+/// How deep a type or path is, and how many parts it has.
+#[derive(Clone, Copy, Default)]
+struct Extent {
+    depth: u32,
+    size: usize,
+}
+
+impl Extent {
+    fn and(self, other: Self) -> Self {
+        Self {
+            depth: self.depth.max(other.depth),
+            size: self.size.saturating_add(other.size),
+        }
+    }
+}
+
+/// The extents of all types and paths of a file.
 ///
 /// Lowering adds the parts of a type or path before the whole, so they are looked at in that order.
 /// A part that was not looked at yet does not exist or contains the whole.
-struct Depths<'a> {
+struct Extents<'a> {
     ast: &'a Ast,
-    types: Vec<u32>,
-    paths: Vec<u32>,
+    types: Vec<Extent>,
+    paths: Vec<Extent>,
+    /// How many parts can still be looked at. In what lowering writes, nothing is a part of more
+    /// than one thing. In other files, a few types can share so many parts that reading them never
+    /// ends.
+    left: usize,
 }
 
-impl Depths<'_> {
-    fn ty(&self, ty: TypeId) -> Option<u32> {
+impl Extents<'_> {
+    fn look_at(&mut self, parts: usize) -> Option<()> {
+        self.left = self.left.checked_sub(parts)?;
+        Some(())
+    }
+
+    fn ty(&mut self, ty: TypeId) -> Option<Extent> {
+        self.look_at(1)?;
         self.types.get(ty as usize).copied()
     }
 
-    fn path(&self, path: PathId) -> Option<u32> {
+    fn path(&mut self, path: PathId) -> Option<Extent> {
+        self.look_at(1)?;
         self.paths.get(path as usize).copied()
     }
 
-    fn bounds(&self, bounds: List) -> Option<u32> {
-        let paths = part(&self.ast.bounds, bounds)?;
-        paths
-            .iter()
-            .try_fold(0, |depth, path| Some(depth.max(self.path(*path)?)))
+    fn bounds(&mut self, bounds: List) -> Option<Extent> {
+        let mut paths = part(&self.ast.bounds, bounds)?.iter();
+        paths.try_fold(Extent::default(), |all, path| {
+            Some(all.and(self.path(*path)?))
+        })
     }
 
     /// Looks at the types before this number.
     fn add_types(&mut self, end: usize) -> Option<()> {
         while self.types.len() < end {
-            let depth = match *self.ast.types.get(self.types.len())? {
-                Type::Unknown | Type::Never => 0,
+            let parts = match *self.ast.types.get(self.types.len())? {
+                Type::Unknown | Type::Never => Extent::default(),
                 Type::Ref(_, inner)
                 | Type::Pointer(_, inner)
                 | Type::Slice(inner)
                 | Type::Array(inner, _) => self.ty(inner)?,
                 Type::Tuple(parts) | Type::Function(parts) => {
-                    let parts = part(&self.ast.type_lists, parts)?.iter();
-                    let mut parts = parts.copied();
-                    parts.try_fold(0, |depth, ty| Some(depth.max(self.ty(ty)?)))?
+                    let mut parts = part(&self.ast.type_lists, parts)?.iter();
+                    parts.try_fold(Extent::default(), |all, ty| Some(all.and(self.ty(*ty)?)))?
                 }
                 Type::Path(path) => self.path(path)?,
                 Type::Dyn(bounds) | Type::Impl(bounds) => self.bounds(bounds)?,
             };
-            if depth >= MAX_DEPTH {
+            if parts.depth >= MAX_DEPTH {
                 return None;
             }
-            self.types.push(depth + 1);
+            self.types.push(Extent {
+                depth: parts.depth + 1,
+                size: parts.size.saturating_add(1),
+            });
         }
         Some(())
     }
 
     fn add_path(&mut self, path: &Path) -> Option<()> {
-        let mut depth = path.through.map_or(Some(0), |path| self.path(path))?;
+        let mut all = match path.through {
+            Some(path) => self.path(path)?,
+            None => Extent::default(),
+        };
         let mut types = path.own.into_iter().collect::<Vec<_>>();
         for segment in part(&self.ast.segments, path.segments)? {
+            self.look_at(1)?;
             for argument in part(&self.ast.arguments, segment.arguments)? {
+                self.look_at(1)?;
                 match *argument {
                     Argument::Type(ty) | Argument::Binding(_, _, ty) => types.push(ty),
-                    Argument::Bounded(_, _, bounds) => depth = depth.max(self.bounds(bounds)?),
+                    Argument::Bounded(_, _, bounds) => all = all.and(self.bounds(bounds)?),
                     Argument::Constant => {}
                 }
             }
         }
         for ty in types {
             self.add_types(ty as usize + 1)?;
-            depth = depth.max(self.ty(ty)?);
+            all = all.and(self.ty(ty)?);
         }
-        self.paths.push(depth);
+        all.size = all.size.saturating_add(1);
+        self.paths.push(all);
         Some(())
+    }
+
+    // What the items use.
+
+    fn uses(&mut self, extent: Option<Extent>) -> bool {
+        extent.is_some_and(|extent| self.look_at(extent.size).is_some())
+    }
+
+    fn uses_type(&mut self, ty: TypeId) -> bool {
+        let extent = self.ty(ty);
+        self.uses(extent)
+    }
+
+    fn uses_path(&mut self, path: PathId) -> bool {
+        let extent = self.path(path);
+        self.uses(extent)
+    }
+
+    fn uses_bounds(&mut self, bounds: List) -> bool {
+        let extent = self.bounds(bounds);
+        self.uses(extent)
+    }
+
+    fn uses_visibility(&mut self, visibility: &Visibility) -> bool {
+        match visibility {
+            Visibility::In(at) => self.uses_path(*at),
+            _ => true,
+        }
+    }
+
+    fn uses_fields(&mut self, fields: &[Field]) -> bool {
+        let mut fields = fields.iter();
+        fields.all(|field| self.uses_type(field.ty) && self.uses_visibility(&field.visibility))
+    }
+
+    fn uses_all(&mut self, item: &Item) -> bool {
+        let Generics {
+            parameters,
+            predicates,
+        } = &item.generics;
+        self.uses_visibility(&item.visibility)
+            && parameters.iter().all(|parameter| {
+                self.uses_bounds(parameter.bounds)
+                    && parameter.default.is_none_or(|ty| self.uses_type(ty))
+            })
+            && predicates
+                .iter()
+                .all(|(own, bounds)| self.uses_type(*own) && self.uses_bounds(*bounds))
+            && match &item.data {
+                ItemData::Struct {
+                    fields, derives, ..
+                } => self.uses_fields(fields) && derives.iter().all(|path| self.uses_path(*path)),
+                ItemData::Enum { variants, derives } => {
+                    variants
+                        .iter()
+                        .all(|variant| self.uses_fields(&variant.fields))
+                        && derives.iter().all(|path| self.uses_path(*path))
+                }
+                ItemData::Impl {
+                    implemented, ty, ..
+                } => implemented.is_none_or(|path| self.uses_path(path)) && self.uses_type(*ty),
+                ItemData::Function {
+                    parameters, result, ..
+                } => {
+                    parameters.iter().all(|ty| self.uses_type(*ty))
+                        && result.is_none_or(|ty| self.uses_type(ty))
+                }
+                ItemData::Const(ty) | ItemData::Static(ty) => self.uses_type(*ty),
+                ItemData::Alias { ty, bounds } => {
+                    ty.is_none_or(|ty| self.uses_type(ty)) && self.uses_bounds(*bounds)
+                }
+                ItemData::Use(imports) => imports.iter().all(|import| self.uses_path(import.path)),
+                ItemData::MacroCall { path, .. } => self.uses_path(*path),
+                ItemData::Module { .. }
+                | ItemData::Block
+                | ItemData::Trait
+                | ItemData::ExternCrate { .. }
+                | ItemData::MacroRules { .. } => true,
+            }
     }
 }
 
@@ -467,75 +581,64 @@ fn part<T>(all: &[T], list: List) -> Option<&[T]> {
     all.get(list.start as usize..)?.get(..list.length as usize)
 }
 
-/// Whether all numbers lead somewhere, and nothing contains itself.
+/// Whether all numbers lead somewhere, and nothing contains itself or has too many parts.
 fn is_sound(file: &FileItems) -> bool {
     let ast = &file.ast;
-    let mut depths = Depths {
+    let parts = ast.types.len()
+        + ast.type_lists.len()
+        + ast.paths.len()
+        + ast.segments.len()
+        + ast.arguments.len()
+        + ast.bounds.len();
+    let mut extents = Extents {
         ast,
         types: Vec::with_capacity(ast.types.len()),
         paths: Vec::with_capacity(ast.paths.len()),
+        left: MIN_PARTS + 8 * parts,
     };
-    let are_fine = ast.paths.iter().all(|path| depths.add_path(path).is_some())
-        && depths.add_types(ast.types.len()).is_some();
-    if !are_fine {
-        return false;
-    }
-    let ty = |ty: &TypeId| (*ty as usize) < ast.types.len();
-    let path = |path: &PathId| (*path as usize) < ast.paths.len();
-    let bounds = |list: &List| part(&ast.bounds, *list).is_some();
-    let visibility = |visibility: &Visibility| match visibility {
-        Visibility::In(at) => path(at),
-        _ => true,
-    };
-    let fields = |fields: &[Field]| {
-        fields
+    ast.paths
+        .iter()
+        .all(|path| extents.add_path(path).is_some())
+        && extents.add_types(ast.types.len()).is_some()
+        && ast
+            .bounds
             .iter()
-            .all(|field| ty(&field.ty) && visibility(&field.visibility))
-    };
-    ast.bounds.iter().all(path)
+            .all(|path| (*path as usize) < ast.paths.len())
         && file.items.iter().enumerate().all(|(number, item)| {
-            let is_before = |other: &u32| (*other as usize) < number;
-            item.parent.as_ref().is_none_or(is_before)
-                && item.owner.as_ref().is_none_or(is_before)
-                && visibility(&item.visibility)
-                && item.generics.parameters.iter().all(|parameter| {
-                    bounds(&parameter.bounds) && parameter.default.as_ref().is_none_or(ty)
-                })
-                && item
-                    .generics
-                    .predicates
-                    .iter()
-                    .all(|(own, list)| ty(own) && bounds(list))
-                && match &item.data {
-                    ItemData::Struct {
-                        fields: own,
-                        derives,
-                        ..
-                    } => fields(own) && derives.iter().all(path),
-                    ItemData::Enum { variants, derives } => {
-                        variants.iter().all(|variant| fields(&variant.fields))
-                            && derives.iter().all(path)
-                    }
-                    ItemData::Impl {
-                        implemented,
-                        ty: own,
-                        ..
-                    } => implemented.as_ref().is_none_or(path) && ty(own),
-                    ItemData::Function {
-                        parameters, result, ..
-                    } => parameters.iter().all(ty) && result.as_ref().is_none_or(ty),
-                    ItemData::Const(own) | ItemData::Static(own) => ty(own),
-                    ItemData::Alias {
-                        ty: own,
-                        bounds: list,
-                    } => own.as_ref().is_none_or(ty) && bounds(list),
-                    ItemData::Use(imports) => imports.iter().all(|import| path(&import.path)),
-                    ItemData::MacroCall { path: own, .. } => path(own),
-                    ItemData::Module { .. }
-                    | ItemData::Block
-                    | ItemData::Trait
-                    | ItemData::ExternCrate { .. }
-                    | ItemData::MacroRules { .. } => true,
-                }
+            let is_before = |other: u32| (other as usize) < number;
+            item.parent.is_none_or(is_before)
+                && item.owner.is_none_or(is_before)
+                && extents.uses_all(item)
         })
+}
+
+/// How many parts can be looked at in a small file. For others, it is a multiple of what they have.
+const MIN_PARTS: usize = 1000;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lower::read_items;
+    use crate::syntax::parse;
+
+    #[test]
+    fn types_that_share_too_many_parts_are_not_read() {
+        let text = "const ONE: u8 = 1;";
+        let tree = parse(text).expect("this is Rust");
+        let is_read = |shares: u32| {
+            let mut file = read_items(tree.root_node(), text, &Origin::Offset(0));
+            let first = file.ast.types.len() as u32;
+            file.ast.types.push(Type::Never);
+            for number in first..first + shares {
+                let parts = List::of(&mut file.ast.type_lists, [number, number]);
+                file.ast.types.push(Type::Tuple(parts));
+            }
+            file.items[0].data = ItemData::Const(first + shares);
+            let Declarations { facts, places } = Declarations::of(&file);
+            read_declarations(&facts, &places, &mut Names::default()).is_some()
+        };
+        assert!(is_read(2));
+        // As a tree, this has 2^40 parts.
+        assert!(!is_read(40));
+    }
 }

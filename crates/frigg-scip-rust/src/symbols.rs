@@ -90,6 +90,8 @@ pub enum SymbolKind {
 
 /// Longer types and names would make symbols that nobody can read. Many symbols can repeat them.
 const MAX_TYPE_TEXT: usize = 200;
+/// Longer symbols are left out. They come from modules that are nested very deep.
+const MAX_SYMBOL: usize = 1000;
 
 fn shortened(text: &str) -> &str {
     &text[..text.floor_char_boundary(MAX_TYPE_TEXT)]
@@ -387,7 +389,9 @@ impl<'a> Writer<'a> {
             return;
         };
         let (implements, implemented_for) = match target {
-            Target::Def(def) => (self.implemented(def), self.own_type(def)),
+            Target::Def(def) if !self.view.unrecorded().is_spent => {
+                (self.implemented(def), self.own_type(def))
+            }
             _ => (None, None),
         };
         let implements = implements.and_then(|def| self.number(Target::Def(def)));
@@ -487,6 +491,9 @@ impl<'a> Writer<'a> {
             return Some(*number);
         }
         let symbol = self.symbol(target)?;
+        if symbol.len() > MAX_SYMBOL {
+            return None;
+        }
         self.out.symbols.push(symbol);
         let number = self.out.symbols.len() as u32 - 1;
         self.numbers.insert(target, number);
@@ -577,7 +584,7 @@ impl<'a> Writer<'a> {
             Around::Module(module) => self.module_symbol(module),
         };
         // A block is not worth mentioning.
-        if !matches!(project.item(id).data, ItemData::Block) {
+        if symbol.len() <= MAX_SYMBOL && !matches!(project.item(id).data, ItemData::Block) {
             symbol.push_str(&project.numbered_descriptor(id, self.ids.position(id)));
         }
         symbol

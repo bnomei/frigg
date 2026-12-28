@@ -246,6 +246,11 @@ const FILES: &[(&str, &[&[&str]])] = &[
                 "#[macro_export] macro_rules! make { () => { $crate::make() }; }\n",
                 "macro_rules! make { () => { crate::shapes::Square::new() }; }\n",
             ],
+            &[
+                "#[macro_export] macro_rules! state { ($name:ident) => { let $name = $crate::make(); use $crate::shapes::Circle as Stated; }; }\n",
+                "#[macro_export] macro_rules! state { ($name:ident) => { fn $name() {} use $crate::shapes::{Kind, Square as Stated}; }; }\n",
+                "#[cfg(not(flag))] #[macro_export] macro_rules! state { ($name:ident) => { $crate::state!(@ $name); }; (@ $name:ident) => { let $name = $crate::shapes::Square::new(); }; }\n",
+            ],
         ],
     ),
     (
@@ -297,6 +302,9 @@ const FILES: &[(&str, &[&[&str]])] = &[
             &[
                 "#[cfg(flag)] mod removed { use base::shapes::{Holder, Twin}; fn run(twin: Twin, holder: Holder) { twin.grow(); holder.twin.grow().size; holder.other.size; } }\n",
                 "#[cfg(not(flag))] mod removed { use base::shapes::Twin; fn run(twin: Twin) { twin.grow(); } }\n",
+            ],
+            &[
+                "fn stated(one: Square) { one.grow(); base::state!(one); one.grow().size; Stated::new().grow(); }\n",
             ],
             &[
                 "fn inner() { struct Circle { size: Square } fn make() -> Circle { todo!() } make().size.label; }\n",
@@ -364,6 +372,43 @@ fn run(texts: &BTreeMap<&str, (String, u64)>, earlier: &Run) -> Run {
         state,
         documents,
         summary,
+    }
+}
+
+#[test]
+fn a_condition_counts_although_all_symbols_stay_the_same() {
+    let manifest = "[package]\nname = \"demo\"\nedition = \"2021\"\n";
+    let shapes = "pub struct One; pub struct Two;\n\
+                  impl One { pub fn grow(&self) {} } impl Two { pub fn grow(&self) {} }\n\
+                  pub trait Area { type Unit; fn area(&self) -> Self::Unit; }\n\
+                  macro_rules! make { () => { crate::One }; }\n";
+    let user = "fn run(one: crate::One) { make!().grow(); crate::Area::area(&one).grow(); }\n";
+    for (before, after) in [
+        (
+            "#[cfg(any())] macro_rules! make { () => { crate::Two }; }",
+            "#[cfg(all())] macro_rules! make { () => { crate::Two }; }",
+        ),
+        (
+            "impl Area for One { #[cfg(test)] type Unit = One; #[cfg(not(test))] type Unit = Two; }",
+            "impl Area for One { #[cfg(not(test))] type Unit = One; #[cfg(test)] type Unit = Two; }",
+        ),
+    ] {
+        let texts = |signature: u64, last: &str| {
+            let shapes = format!("{shapes}{last}\nmod user;\n");
+            BTreeMap::from([
+                ("Cargo.toml", (manifest.to_owned(), 0)),
+                ("src/lib.rs", (shapes, signature)),
+                ("src/user.rs", (user.to_owned(), 0)),
+            ])
+        };
+        let first = run(&texts(1, before), &Run::default());
+        let next = run(&texts(2, after), &first);
+        let fresh = run(&texts(2, after), &Run::default());
+        assert_ne!(
+            first.documents["src/user.rs"],
+            fresh.documents["src/user.rs"]
+        );
+        assert!(next.documents == fresh.documents, "{after}");
     }
 }
 

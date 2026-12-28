@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::cfg::{Flags, Removal};
 use crate::toml::{self, Table, Value, get};
+use crate::work::Work;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum TargetKind {
@@ -75,17 +76,25 @@ struct Manifest {
     table: Table,
 }
 
+/// A dependency in the manifest of a package.
 struct Edge {
     from: usize,
-    to: usize,
-    /// Key of the dependency in the manifest.
+    /// Its key in the manifest.
     key: String,
+    /// The package that it means, if that is in the repository.
+    to: Option<usize>,
+    /// What the manifests ask of that package.
     features: Vec<String>,
+    is_optional: bool,
 }
 
 /// Reads the workspace. `files` are all paths of the repository that matter, sorted, and `read`
 /// returns the text of one of them.
-pub(crate) fn read_workspace(files: &[String], read: impl Fn(&str) -> Option<String>) -> Workspace {
+pub(crate) fn read_workspace(
+    files: &[String],
+    read: impl Fn(&str) -> Option<String>,
+    work: &Work,
+) -> Workspace {
     let known = files.iter().map(String::as_str).collect::<HashSet<_>>();
     let manifests = files
         .iter()
@@ -100,7 +109,10 @@ pub(crate) fn read_workspace(files: &[String], read: impl Fn(&str) -> Option<Str
     let roots = manifests
         .iter()
         .filter(|manifest| manifest.table.contains_key("workspace"))
-        .map(|manifest| (manifest.directory.as_str(), &manifest.table))
+        .map(|manifest| {
+            let patches = patched_paths(&manifest.table);
+            (manifest.directory.as_str(), (&manifest.table, patches))
+        })
         .collect::<HashMap<_, _>>();
     let members = manifests
         .iter()
@@ -115,11 +127,11 @@ pub(crate) fn read_workspace(files: &[String], read: impl Fn(&str) -> Option<Str
     let mut workspace = Workspace::default();
     let mut edges = Vec::new();
     for (number, manifest) in members.iter().enumerate() {
-        let root = ancestors(&manifest.directory).find_map(|at| Some((at, *roots.get(at)?)));
+        let root = ancestors(&manifest.directory).find_map(|at| Some((at, roots.get(at)?)));
         let inherited = |section: &str, key: &str| {
             let own = get(&manifest.table, &[section, key])?;
             match own.as_table().and_then(|own| own.get("workspace")) {
-                Some(_) => get(root?.1, &["workspace", section, key]),
+                Some(_) => get(root?.1.0, &["workspace", section, key]),
                 None => Some(own),
             }
         };
@@ -131,6 +143,7 @@ pub(crate) fn read_workspace(files: &[String], read: impl Fn(&str) -> Option<Str
             edition: edition.and_then(|text| text.parse().ok()).unwrap_or(2015),
             ..Package::default()
         };
+        let first = workspace.targets.len();
         add_targets(
             manifest,
             number,
@@ -139,16 +152,13 @@ pub(crate) fn read_workspace(files: &[String], read: impl Fn(&str) -> Option<Str
             &known,
             &mut workspace.targets,
         );
-        let mut own_targets = workspace
-            .targets
-            .iter()
-            .filter(|target| target.package == number);
+        let mut own_targets = workspace.targets[first..].iter();
         package.flags.has_build_script = own_targets.any(|target| target.kind == TargetKind::Build);
         for (key, own) in dependency_entries(&manifest.table) {
             let own_table = own.as_table();
             let is_inherited = own_table.is_some_and(|own| own.contains_key("workspace"));
             let (base, entry) = match root {
-                Some((at, root)) if is_inherited => {
+                Some((at, (root, _))) if is_inherited => {
                     (at, get(root, &["workspace", "dependencies", key]))
                 }
                 _ => (manifest.directory.as_str(), Some(own)),
@@ -158,27 +168,31 @@ pub(crate) fn read_workspace(files: &[String], read: impl Fn(&str) -> Option<Str
             let package_name = field("package").and_then(Value::as_text);
             let path = field("path").and_then(Value::as_text);
             let directory = path.map(|path| join(base, path)).or_else(|| {
-                let (at, root) = root?;
-                patched_path(root, package_name.unwrap_or(key)).map(|path| join(at, path))
+                let (at, (_, patches)) = root?;
+                Some(join(at, patches.get(package_name.unwrap_or(key))?))
             });
             let to = directory.and_then(|at| number_by_directory.get(at.as_str()).copied());
             let mut ident = ident(key);
-            if let Some(to) = to {
-                if package_name.is_none() {
-                    ident = library_name(&members[to].table).unwrap_or(ident);
-                }
-                let features = [table, own_table].into_iter().flatten();
-                let features = features.filter_map(|table| table.get("features"));
-                let features = features
-                    .flat_map(Value::as_array)
-                    .filter_map(Value::as_text);
-                edges.push(Edge {
-                    from: number,
-                    to,
-                    key: key.to_owned(),
-                    features: features.map(str::to_owned).collect(),
-                });
+            if let Some(to) = to
+                && package_name.is_none()
+            {
+                ident = library_name(&members[to].table).unwrap_or(ident);
             }
+            let written = |name| {
+                let tables = [table, own_table].into_iter().flatten();
+                tables.filter_map(move |table| table.get(name))
+            };
+            let features = written("features").flat_map(Value::as_array);
+            edges.push(Edge {
+                from: number,
+                key: key.to_owned(),
+                to,
+                features: features
+                    .filter_map(Value::as_text)
+                    .map(str::to_owned)
+                    .collect(),
+                is_optional: written("optional").any(|value| *value == Value::Bool(true)),
+            });
             let dependency = to.map_or(Dependency::External, Dependency::Package);
             // The same key can be an ordinary and a development dependency.
             if dependency != Dependency::External || !package.dependencies.contains_key(&ident) {
@@ -187,9 +201,9 @@ pub(crate) fn read_workspace(files: &[String], read: impl Fn(&str) -> Option<Str
         }
         workspace.packages.push(package);
     }
-    let edges = Edges::new(edges);
-    turn_on_features(&mut workspace.packages, &members, &edges);
-    add_other_features(&mut workspace.packages, &members, &edges);
+    let features = Features::new(&members, &edges, work);
+    features.turn_on(&mut workspace.packages);
+    features.add_others(&mut workspace.packages);
     workspace
         .targets
         .sort_by_key(|target| (target.package, target.kind));
@@ -211,112 +225,210 @@ fn dependency_entries(table: &Table) -> impl Iterator<Item = (&str, &Value)> {
         .flat_map(|section| section.iter().map(|(key, value)| (key.as_str(), value)))
 }
 
-fn patched_path<'t>(root: &'t Table, package: &str) -> Option<&'t str> {
-    let sources = root.get("patch")?.as_table()?;
-    sources.values().find_map(|source| {
-        source.as_table()?.iter().find_map(|(key, entry)| {
-            let entry = entry.as_table()?;
-            let name = entry.get("package").and_then(Value::as_text);
-            (name.unwrap_or(key) == package).then(|| entry.get("path")?.as_text())?
-        })
-    })
-}
-
-/// Dependencies between packages of the repository.
-struct Edges {
-    all: Vec<Edge>,
-    /// Packages by the one that depends on them and the key in its manifest.
-    by_key: HashMap<(usize, String), Vec<usize>>,
-}
-
-impl Edges {
-    fn new(all: Vec<Edge>) -> Self {
-        let mut by_key = HashMap::<_, Vec<_>>::new();
-        for edge in &all {
-            let key = (edge.from, edge.key.clone());
-            by_key.entry(key).or_default().push(edge.to);
-        }
-        Self { all, by_key }
-    }
-
-    /// The features that `written` in a list of features of a package stands for.
-    fn features(&self, package: usize, written: &str) -> Vec<(usize, String)> {
-        match written.split_once('/') {
-            Some((key, feature)) => {
-                let key = (package, key.trim_end_matches('?').to_owned());
-                let asked = self.by_key.get(&key).into_iter().flatten();
-                asked.map(|to| (*to, feature.to_owned())).collect()
-            }
-            None => {
-                let name = written.strip_prefix("dep:").unwrap_or(written);
-                vec![(package, name.to_owned())]
+/// Paths of the packages that a workspace puts in the place of others, by their names.
+fn patched_paths(root: &Table) -> HashMap<&str, &str> {
+    let mut paths = HashMap::new();
+    let sources = root.get("patch").and_then(Value::as_table);
+    for source in sources.into_iter().flat_map(|sources| sources.values()) {
+        for (key, entry) in source.as_table().into_iter().flatten() {
+            let field = |name| entry.as_table()?.get(name)?.as_text();
+            if let Some(path) = field("path") {
+                let name = field("package").unwrap_or(key);
+                paths.entry(name).or_insert(path);
             }
         }
     }
+    paths
 }
 
-/// Collects the features that are not turned on, and what each of them turns on.
-fn add_other_features(packages: &mut [Package], members: &[&Manifest], edges: &Edges) {
-    let mut turned_on_by = HashMap::<(usize, String), Vec<(usize, String)>>::new();
-    let mut waiting = Vec::new();
-    for (number, manifest) in members.iter().enumerate() {
-        let table = manifest.table.get("features").and_then(Value::as_table);
-        for (name, implied) in table.into_iter().flatten() {
-            let flags = &mut packages[number].flags;
-            if flags.features.contains(name) {
+/// Something that features turn on: a feature of a package, or one of its dependencies by the key
+/// in the manifest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Switch<'a> {
+    Feature(usize, &'a str),
+    Dependency(usize, &'a str),
+}
+
+/// What the manifests say about features. The rules are those of the Cargo book. Where it says
+/// nothing, Cargo itself was asked.
+struct Features<'a> {
+    members: &'a [&'a Manifest],
+    edges: &'a [Edge],
+    /// Dependencies by the package that has them and their key.
+    by_key: HashMap<(usize, &'a str), Vec<&'a Edge>>,
+    /// Dependencies that a list of features names as `dep:key`. They are no features of their own.
+    hidden: HashSet<(usize, &'a str)>,
+    work: &'a Work,
+}
+
+impl<'a> Features<'a> {
+    fn new(members: &'a [&'a Manifest], edges: &'a [Edge], work: &'a Work) -> Self {
+        let mut features = Self {
+            members,
+            edges,
+            by_key: HashMap::new(),
+            hidden: HashSet::new(),
+            work,
+        };
+        for edge in edges {
+            let same = features.by_key.entry((edge.from, &edge.key));
+            same.or_default().push(edge);
+        }
+        for package in 0..members.len() {
+            for (_, list) in features.of_package(package) {
+                let written = list.as_array().iter().filter_map(Value::as_text);
+                let keys = written.filter_map(|written| written.strip_prefix("dep:"));
+                features.hidden.extend(keys.map(|key| (package, key)));
+            }
+        }
+        features
+    }
+
+    /// The features that a package lists.
+    fn of_package(
+        &self,
+        package: usize,
+    ) -> impl Iterator<Item = (&'a String, &'a Value)> + use<'a> {
+        let table = self.members[package].table.get("features");
+        table.and_then(Value::as_table).into_iter().flatten()
+    }
+
+    fn list(&self, package: usize, name: &str) -> Option<&'a [Value]> {
+        let list = get(&self.members[package].table, &["features", name])?;
+        Some(list.as_array())
+    }
+
+    fn edges(&self, package: usize, key: &'a str) -> &[&'a Edge] {
+        let same = self.by_key.get(&(package, key));
+        same.map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether an optional dependency is also a feature that no list mentions.
+    fn is_implicit(&self, package: usize, key: &'a str) -> bool {
+        let mut edges = self.edges(package, key).iter();
+        edges.any(|edge| edge.is_optional) && !self.hidden.contains(&(package, key))
+    }
+
+    /// Calls `add` with everything that one switch turns on directly. That can depend on a second
+    /// one, as in `key?/feature`.
+    fn follow(&self, switch: Switch<'a>, mut add: impl FnMut(Switch<'a>, Option<Switch<'a>>)) {
+        let mut add = |found: Switch<'a>, condition| {
+            let (Switch::Feature(_, name) | Switch::Dependency(_, name)) = found;
+            // A list can name the same feature of very many packages.
+            if self.work.spend(8 + name.len() / 8) {
+                add(found, condition);
+            }
+        };
+        let (package, name) = match switch {
+            Switch::Feature(package, name) => (package, name),
+            Switch::Dependency(package, key) => {
+                for edge in self.edges(package, key) {
+                    for name in edge.to.iter().flat_map(|_| &edge.features) {
+                        add(Switch::Feature(edge.to.unwrap_or(package), name), None);
+                    }
+                }
+                return;
+            }
+        };
+        let Some(list) = self.list(package, name) else {
+            if self.is_implicit(package, name) {
+                add(Switch::Dependency(package, name), None);
+            }
+            return;
+        };
+        for written in list.iter().filter_map(Value::as_text) {
+            if let Some(key) = written.strip_prefix("dep:") {
+                add(Switch::Dependency(package, key), None);
                 continue;
             }
-            let own = Removal::of_feature(&manifest.directory, name);
-            flags.other_features.insert(name.clone(), own);
-            waiting.push((number, name.clone()));
-            for implied in implied.as_array().iter().filter_map(Value::as_text) {
-                for feature in edges.features(number, implied) {
-                    let by = turned_on_by.entry(feature).or_default();
-                    by.push((number, name.clone()));
+            let Some((key, feature)) = written.split_once('/') else {
+                add(Switch::Feature(package, written), None);
+                continue;
+            };
+            let weak = key.strip_suffix('?');
+            let key = weak.unwrap_or(key);
+            let dependency = Switch::Dependency(package, key);
+            if weak.is_none() {
+                add(dependency, None);
+                // `gif/fast` also turns on a feature with the name `gif`.
+                let edges = self.edges(package, key);
+                if self.is_implicit(package, key)
+                    || self.list(package, key).is_some()
+                        && edges.iter().any(|edge| edge.is_optional)
+                {
+                    add(Switch::Feature(package, key), None);
+                }
+            }
+            for to in self.edges(package, key).iter().filter_map(|edge| edge.to) {
+                add(Switch::Feature(to, feature), weak.map(|_| dependency));
+            }
+        }
+    }
+
+    /// Turns on the default features of every package, and what they and the dependents ask for.
+    fn turn_on(&self, packages: &mut [Package]) {
+        let defaults = (0..packages.len()).map(|package| Switch::Feature(package, "default"));
+        let needed = self.edges.iter().filter(|edge| !edge.is_optional);
+        let needed = needed.map(|edge| Switch::Dependency(edge.from, &edge.key));
+        let mut waiting = defaults.chain(needed).collect::<Vec<_>>();
+        // Packages can ask each other in circles, and for the same feature in many ways.
+        let mut is_on = HashSet::new();
+        let mut on_condition = HashMap::<_, Vec<_>>::new();
+        while let Some(switch) = waiting.pop() {
+            if !is_on.insert(switch) {
+                continue;
+            }
+            if let Switch::Feature(package, name) = switch {
+                packages[package].flags.features.insert(name.to_owned());
+            }
+            waiting.extend(on_condition.remove(&switch).into_iter().flatten());
+            self.follow(switch, |found, condition| match condition {
+                Some(condition) if !is_on.contains(&condition) => {
+                    on_condition.entry(condition).or_default().push(found);
+                }
+                _ => waiting.push(found),
+            });
+        }
+    }
+
+    /// Collects the features that are not turned on, and what each of them turns on.
+    fn add_others(&self, packages: &mut [Package]) {
+        let mut turned_on_by = HashMap::<_, Vec<_>>::new();
+        let mut waiting = Vec::new();
+        for (package, member) in self.members.iter().enumerate() {
+            for (name, _) in self.of_package(package) {
+                let flags = &mut packages[package].flags;
+                if flags.features.contains(name) {
+                    continue;
+                }
+                let own = Removal::of_feature(&member.directory, name);
+                flags.other_features.insert(name.clone(), own);
+                let switch = Switch::Feature(package, name);
+                waiting.push((package, name.as_str()));
+                let mut add = |found| {
+                    let by = turned_on_by.entry(found).or_default();
+                    by.push((package, name.as_str()));
+                };
+                self.follow(switch, |found, _| match found {
+                    Switch::Feature(..) => add(found),
+                    Switch::Dependency(..) => self.follow(found, |found, _| add(found)),
+                });
+            }
+        }
+        // Every feature gets new bits a few times at most.
+        while let Some((package, name)) = waiting.pop() {
+            let own = packages[package].flags.other_features.get(name).copied();
+            let own = own.unwrap_or_default();
+            let by = turned_on_by.get(&Switch::Feature(package, name));
+            for (other, name) in by.into_iter().flatten() {
+                if let Some(all) = packages[*other].flags.other_features.get_mut(*name)
+                    && all.and(own) != *all
+                {
+                    *all = all.and(own);
+                    waiting.push((*other, *name));
                 }
             }
         }
-    }
-    // Every feature gets new bits a few times at most.
-    while let Some((number, name)) = waiting.pop() {
-        let own = packages[number].flags.other_features.get(&name).copied();
-        let own = own.unwrap_or_default();
-        for (other, name) in turned_on_by.get(&(number, name)).into_iter().flatten() {
-            if let Some(all) = packages[*other].flags.other_features.get_mut(name)
-                && all.and(own) != *all
-            {
-                *all = all.and(own);
-                waiting.push((*other, name.clone()));
-            }
-        }
-    }
-}
-
-/// Turns on the default features of every package and what they and the dependents ask for.
-fn turn_on_features(packages: &mut [Package], members: &[&Manifest], edges: &Edges) {
-    let mut waiting = Vec::new();
-    // Packages can ask each other in circles, and for the same feature in many ways.
-    let mut seen = HashSet::new();
-    for number in 0..packages.len() {
-        waiting.push((number, "default".to_owned()));
-    }
-    for edge in &edges.all {
-        waiting.extend(edge.features.iter().map(|name| (edge.to, name.clone())));
-    }
-    while let Some((number, feature)) = waiting.pop() {
-        if !seen.insert((number, feature.clone())) {
-            continue;
-        }
-        if feature.contains('/') || feature.starts_with("dep:") {
-            waiting.extend(edges.features(number, &feature));
-            continue;
-        }
-        if !packages[number].flags.features.insert(feature.clone()) {
-            continue;
-        }
-        let implied = get(&members[number].table, &["features", &feature]);
-        let implied = implied.into_iter().flat_map(Value::as_array);
-        waiting.extend(implied.filter_map(|name| Some((number, name.as_text()?.to_owned()))));
     }
 }
 
@@ -477,16 +589,18 @@ mod tests {
                 "app/Cargo.toml",
                 "[package]\nname = \"my-app\"\nedition.workspace = true\n[dependencies]\n\
                  shop-core.workspace = true\nold = { package = \"patched\", version = \"1\" }\nserde = \"1\"\n\
-                 [features]\ndefault = [\"fast\"]\nfast = [\"shop-core/simd\"]\nslow = []\n\
+                 weak = { package = \"patched\", version = \"1\", optional = true }\n\
+                 [features]\ndefault = [\"fast\"]\nfast = [\"shop-core/simd\", \"weak?/unwanted\"]\nslow = []\n\
                  [[bin]]\nname = \"tool\"\npath = \"cmd/tool.rs\"",
             ),
             (
                 "core/Cargo.toml",
-                "[package]\nname = \"shop-core\"\n[lib]\nname = \"shop\"\n[features]\nextra = [\"dep:x\"]\nsimd = []\nunused = []",
+                "[package]\nname = \"shop-core\"\n[lib]\nname = \"shop\"\n[dependencies]\nx = { path = \"../patched\", optional = true }\n\
+                 [features]\nextra = [\"dep:x\", \"x?/wanted\"]\nx = []\nsimd = []\nunused = []",
             ),
             (
                 "patched/Cargo.toml",
-                "[package]\nname = \"patched\"\nautotests = false",
+                "[package]\nname = \"patched\"\nautotests = false\n[features]\nwanted = []\nunwanted = []",
             ),
         ]);
         let mut files = [
@@ -506,9 +620,8 @@ mod tests {
         .to_vec();
         files.extend(texts.keys().map(|path| (*path).to_owned()));
         files.sort();
-        let workspace = read_workspace(&files, |path| {
-            texts.get(path).map(|text| (*text).to_owned())
-        });
+        let read = |path: &str| texts.get(path).map(|text| (*text).to_owned());
+        let workspace = read_workspace(&files, read, &Work::new(10_000));
 
         let targets = workspace.targets.iter();
         let targets = targets
@@ -543,7 +656,9 @@ mod tests {
                 .join(" ")
         };
         assert_eq!(on(app), "default fast");
-        assert_eq!(on(core), "default extra simd x");
-        assert_eq!(on(patched), "default");
+        // `dep:x` does not turn on the feature `x`.
+        assert_eq!(on(core), "default extra simd");
+        // `weak?/unwanted` counts only if something else turns on `weak`.
+        assert_eq!(on(patched), "default wanted");
     }
 }

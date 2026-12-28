@@ -5,7 +5,8 @@
 //! nothing changes. An import that leads nowhere keeps its name occupied, so that nothing weaker
 //! takes its place.
 
-use std::sync::OnceLock;
+use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -24,6 +25,7 @@ use crate::tokens::{
     tokenize, write_tokens,
 };
 use crate::types::{DefTypes, NO_VARIANT};
+use crate::work::Work;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct DefId(pub u32);
@@ -262,9 +264,13 @@ pub(crate) struct Crate {
     pub root: ModuleId,
     /// Stands for the crate in expansions. It is the same in every run.
     mark: u64,
-    /// Crates by the name that code uses. `None` is a crate outside the repository.
-    dependencies: FxHashMap<Name, Option<CrateId>>,
+    /// The library of the same package with its name, for the other crates of it.
+    pub library: Option<(Name, CrateId)>,
+    dependencies: Arc<Dependencies>,
 }
+
+/// Other crates by the name that the code of a package uses. `None` is one outside the repository.
+type Dependencies = FxHashMap<Name, Option<CrateId>>;
 
 /// Items that were read together: those of a file, or of a macro expansion.
 #[derive(Debug)]
@@ -359,6 +365,8 @@ pub(crate) struct Project {
     /// Types with a derive macro that is not understood. They can implement more than is known.
     derives_more: FxHashSet<DefId>,
     pub lang: Lang,
+    /// Whether there was too much to do. Then nothing is known for sure, and all names stay open.
+    pub is_spent: bool,
 }
 
 macro_rules! lang_items {
@@ -411,14 +419,28 @@ struct PendingImport {
     module: ModuleId,
     def: DefId,
     index: u32,
+    /// Whether a build script chooses if the import is there.
+    is_unsure: bool,
     /// What a glob named the last time, and how many of the changes there are copied.
     copied: Option<(Res, usize)>,
 }
 
-struct Builder {
+/// Code that a name is looked up for.
+pub(crate) struct Code<'w> {
+    /// Whether and why `cfg` removes it.
+    pub removal: Removal,
+    /// Where it is: an offset in the text around a definition.
+    pub place: (DefId, u32),
+    /// What the search can still cost.
+    pub work: &'w Work,
+}
+
+struct Builder<'w> {
     project: Project,
     /// Libraries by the number of their package.
     library_of: FxHashMap<usize, CrateId>,
+    /// What the crates of a package can use, by its number.
+    dependencies_of: FxHashMap<usize, Arc<Dependencies>>,
     file_numbers: FxHashMap<String, FileId>,
     imports: Vec<PendingImport>,
     calls: Vec<(ModuleId, DefId)>,
@@ -428,18 +450,14 @@ struct Builder {
     unread_members: Vec<(DefId, Name, DefId)>,
     /// The names in every module whose meaning changed, in that order.
     changes: Vec<Vec<Name>>,
-    /// Work that can still be done for macros and imports. The code decides how much there is to do,
-    /// and a few lines can ask for more than any machine can do.
-    work: usize,
+    work: &'w Work,
 }
 
 /// How a macro expansion writes `$crate`, followed by the mark of the crate.
 const CRATE_MARK: &str = "__frigg_crate_";
 const MAX_MACRO_DEPTH: u8 = 24;
-/// The work for macros and imports in a small project, and what every byte of its declarations adds.
-/// The projects that this was measured with need a tenth of it.
-const MIN_WORK: usize = 10_000_000;
-const WORK_PER_FACT: usize = 20;
+/// What it costs to copy a name into another scope. That takes about 300 bytes.
+const COPY_COST: usize = 100;
 /// How deep files are read as modules of each other. Others are read as files that no crate has.
 const MAX_MODULE_DEPTH: usize = 250;
 /// How many traits a trait can require. With more, only the trait itself counts.
@@ -450,6 +468,7 @@ impl Project {
         workspace: Workspace,
         standard_library: (&[u8], &[u8]),
         sources: impl ExactSizeIterator<Item = Source<'a>>,
+        work: &Work,
     ) -> Self {
         let project = Self {
             names: Names::default(),
@@ -475,22 +494,23 @@ impl Project {
             derives_more: FxHashSet::default(),
             no_flags: Flags::default(),
             lang: Lang::default(),
+            is_spent: false,
         };
         let mut builder = Builder {
             project,
             library_of: FxHashMap::default(),
+            dependencies_of: FxHashMap::default(),
             file_numbers: FxHashMap::default(),
             imports: Vec::new(),
             calls: Vec::new(),
             unread: Vec::new(),
             unread_members: Vec::new(),
             changes: Vec::new(),
-            work: MIN_WORK,
+            work,
         };
         let (facts, places) = standard_library;
         builder.add_file(NO_FILE, facts, places);
         for (number, source) in (0..).zip(sources) {
-            builder.work += WORK_PER_FACT * source.facts.len();
             builder.file_numbers.insert(source.path.clone(), number);
             builder.project.files.push(source.path);
             builder.add_file(number, source.facts, source.places);
@@ -499,7 +519,7 @@ impl Project {
         builder.fill_scopes();
         let mut project = builder.project;
         project.lang = Lang::new(|path| project.std_item(path));
-        project.index_impls();
+        project.index_impls(work);
         for (container, name, call) in builder.unread_members {
             let header = project.header(container);
             if let Some(head) = header.filter(|header| !header.is_trait)
@@ -509,6 +529,14 @@ impl Project {
                 same.push((container, call));
             }
         }
+        for number in 0..project.defs.len() as u32 {
+            // The types of the standard library are read when somebody asks for them.
+            if !project.is_std(DefId(number)) {
+                let types = DefTypes::new(&project, DefId(number), work);
+                let _ = project.defs[number as usize].types.set(Box::new(types));
+            }
+        }
+        project.is_spent = work.is_spent();
         project
     }
 
@@ -635,10 +663,9 @@ impl Project {
         self.module_of_def.get(&id).copied()
     }
 
-    /// The types of an item, which are computed when somebody asks for the first time.
     pub(crate) fn types(&self, id: DefId) -> &DefTypes {
         let types = &self.def(id).types;
-        types.get_or_init(|| Box::new(DefTypes::new(self, id)))
+        types.get_or_init(|| Box::new(DefTypes::new(self, id, &Work::new(usize::MAX))))
     }
 
     /// The scope that names in an item are looked up in.
@@ -732,10 +759,9 @@ impl Project {
 
     /// What a crate name means in a crate.
     fn extern_crate(&self, krate: CrateId, name: Name) -> Option<Res> {
-        match self.crates[krate as usize].dependencies.get(&name) {
-            Some(Some(found)) => Some(Res::Module(self.crates[*found as usize].root)),
-            Some(None) => Some(Res::External),
-            None => None,
+        match self.crates[krate as usize].dependency(name)? {
+            Some(found) => Some(Res::Module(self.crates[found as usize].root)),
+            None => Some(Res::External),
         }
     }
 
@@ -835,15 +861,14 @@ impl Project {
         (meaning, at)
     }
 
-    /// Resolves the path of an import. Unlike other paths, it does not see its own name. The import
-    /// is at an offset in the text around a definition, and `cfg` keeps or removes it.
+    /// Resolves the path of an import, which is `code`. Unlike other paths, it does not see its own
+    /// name.
     pub(crate) fn resolve_import(
         &self,
         from: ModuleId,
         ast: &Ast,
         import: &Import,
-        code: Removal,
-        place: (DefId, u32),
+        code: &Code<'_>,
         mut visit: impl FnMut(usize, Meaning),
     ) -> (Meaning, usize) {
         let krate = &self.crates[self.module(from).krate as usize];
@@ -869,7 +894,7 @@ impl Project {
                 self.resolve_path(start, ast, import.path, none, |_, _| ())
                     .0
             };
-            let earlier = self.earlier_macro(from, first.name, code, place);
+            let earlier = self.earlier_macro(from, first.name, code);
             let meaning = meaning.or(earlier.unwrap_or_default());
             visit(0, meaning);
             return (meaning, 1);
@@ -925,7 +950,8 @@ impl Project {
 
     /// Position of the variant that a name means to code that `cfg` keeps or removes.
     pub(crate) fn variant_number(&self, def: DefId, name: Name, code: Removal) -> Option<u16> {
-        u16::try_from(only_possible(self.variants(def, name), code)?).ok()
+        let number = u16::try_from(only_possible(self.variants(def, name), code)?).ok();
+        number.filter(|number| *number != NO_VARIANT)
     }
 
     /// Position of a field in a struct or in a variant of an enum.
@@ -944,7 +970,8 @@ impl Project {
         let same = (0_usize..).zip(fields);
         let same = same.filter(|(_, field)| field.name == name);
         let same = same.map(|(number, field)| (number, field.removal));
-        u16::try_from(only_possible(same, code)?).ok()
+        let number = u16::try_from(only_possible(same, code)?).ok();
+        number.filter(|number| *number != NO_VARIANT)
     }
 
     /// Whether code in a module can use a member of a type that `declared` declares.
@@ -1061,14 +1088,7 @@ impl Project {
     }
 
     /// The macro that a name means by its place in the text: the last one that is declared before.
-    /// `offset` is in the text around `user`.
-    fn earlier_macro(
-        &self,
-        from: ModuleId,
-        name: Name,
-        code: Removal,
-        (user, offset): (DefId, u32),
-    ) -> Option<Meaning> {
+    fn earlier_macro(&self, from: ModuleId, name: Name, code: &Code<'_>) -> Option<Meaning> {
         /// Of more macros with one name, only the last ones count.
         const MAX_SAME: usize = 64;
 
@@ -1079,10 +1099,17 @@ impl Project {
         while let Some(at) = scope {
             let module = self.module(at);
             scope = module.parent;
+            code.work.spend(1);
             let Some(defs) = module.macros.get(&name) else {
                 continue;
             };
-            let place = place.get_or_insert_with(|| self.place_in_text(user, offset));
+            let place = place.get_or_insert_with(|| self.place_in_text(code.place.0, code.place.1));
+            if !code
+                .work
+                .spend(place.len() * (2 + defs.len().ilog2() as usize))
+            {
+                return Some(Meaning::everywhere(Res::Unknown));
+            }
             let earlier = defs.partition_point(|id| self.place_of(*id) < *place);
             for id in defs[..earlier].iter().rev().take(MAX_SAME) {
                 match self.def(*id).removal {
@@ -1094,7 +1121,7 @@ impl Project {
         if kept.is_none() && removed.is_empty() {
             return None;
         }
-        let only = kept.or_else(|| only_possible(removed.iter().copied(), code));
+        let only = kept.or_else(|| only_possible(removed.iter().copied(), code.removal));
         let mut meaning = Meaning::from([None, None, Some(only.map_or(Res::Unknown, Res::Def))]);
         if kept.is_some() {
             let flags = removed.iter().map(|(_, removal)| *removal);
@@ -1103,25 +1130,23 @@ impl Project {
         Some(meaning)
     }
 
-    /// The macro that a call means, for code that `cfg` keeps or removes. The call is at an offset
-    /// in the text around a definition.
+    /// The macro that a call means, which is `code`.
     pub(crate) fn find_macro(
         &self,
         from: ModuleId,
         ast: &Ast,
         path: PathId,
-        code: Removal,
-        place: (DefId, u32),
+        code: &Code<'_>,
     ) -> Option<Res> {
         let earlier = match ast.segments(path) {
-            [only] => self.earlier_macro(from, only.name, code, place),
+            [only] => self.earlier_macro(from, only.name, code),
             _ => None,
         };
         let meaning = earlier.unwrap_or_else(|| {
             self.resolve_path(from, ast, path, Meaning::default(), |_, _| ())
                 .0
         });
-        meaning.seen_by(code).get(Space::Macros)
+        meaning.seen_by(code.removal).get(Space::Macros)
     }
 
     /// Whether a condition of `cfg` attributes holds or can hold in the crate of a module.
@@ -1142,12 +1167,21 @@ impl Project {
         package.map_or(&self.no_flags, |package| &package.flags)
     }
 
+    /// A macro call that stands for items, as code.
+    fn code_of_call<'w>(&self, call: DefId, work: &'w Work) -> Code<'w> {
+        Code {
+            removal: self.def(call).removal,
+            place: (call, self.item(call).place.start),
+            work,
+        }
+    }
+
     /// The items that a macro call stands for, as text. `work` is what can still be spent.
     pub(crate) fn expand_call(
         &self,
         module: ModuleId,
         call: DefId,
-        work: &mut usize,
+        work: &Work,
     ) -> Option<Snippet> {
         let ItemData::MacroCall { path, arguments } = &self.item(call).data else {
             return None;
@@ -1159,10 +1193,11 @@ impl Project {
         let arguments = tokenize(&arguments.text, &arguments.origin);
         let arguments = inside(&arguments);
         // Even an expansion without tokens is a part of the project that takes time and memory.
-        *work = work.checked_sub((arguments.len() + 20) * PARSE_COST)?;
-        let removal = self.def(call).removal;
-        let place = (call, self.item(call).place.start);
-        if let Some(Res::Def(definition)) = self.find_macro(module, ast, *path, removal, place) {
+        if !work.spend((arguments.len() + 20) * PARSE_COST) {
+            return None;
+        }
+        let code = self.code_of_call(call, work);
+        if let Some(Res::Def(definition)) = self.find_macro(module, ast, *path, &code) {
             let mut snippet = None;
             self.expand_macro(definition, arguments, work, |tokens| {
                 snippet = Some(write_tokens(&tokens, "", ""));
@@ -1199,7 +1234,7 @@ impl Project {
         &self,
         definition: DefId,
         arguments: &[Token<'a>],
-        work: &mut usize,
+        work: &Work,
         run: impl FnOnce(Vec<Token<'_>>),
     ) {
         let ItemData::MacroRules { rules, .. } = &self.item(definition).data else {
@@ -1207,6 +1242,9 @@ impl Project {
         };
         let mark = self.crate_at(self.def(definition).module).mark;
         let mark = format!("{CRATE_MARK}{mark}");
+        if !work.spend(rules.text.len() / 4) {
+            return;
+        }
         let rules = tokenize(&rules.text, &rules.origin);
         if let Some(tokens) = expand(inside(&rules), arguments, &mark, work) {
             run(tokens);
@@ -1216,7 +1254,7 @@ impl Project {
 
 // Building
 
-impl Builder {
+impl Builder<'_> {
     fn add_file(&mut self, file: FileId, facts: &[u8], places: &[u8]) {
         let items = read_declarations(facts, places, &mut self.project.names);
         self.add_unit(file, items.unwrap_or_default(), 0, None);
@@ -1247,12 +1285,6 @@ impl Builder {
         unit
     }
 
-    /// Returns false if there is no work left.
-    fn spend(&mut self, amount: usize) -> bool {
-        self.work = self.work.saturating_sub(amount);
-        self.work > 0
-    }
-
     fn add_module(&mut self, mut module: Module) -> ModuleId {
         let around = module.parent.map(|parent| self.project.module(parent));
         module.depth = around.map_or(0, |around| around.depth + 1);
@@ -1274,9 +1306,10 @@ impl Builder {
             edition: 2021,
             root,
             mark: 0,
-            dependencies: FxHashMap::default(),
+            library: None,
+            dependencies: Arc::default(),
         });
-        self.collect(0, root, "", None, Removal::KEPT);
+        self.collect(0, root, "".into(), None, Removal::KEPT);
 
         let targets = self.project.workspace.targets.clone();
         let mut library_of = FxHashMap::default();
@@ -1286,9 +1319,10 @@ impl Builder {
                 library_of.insert(target.package, number);
             }
         }
+        self.library_of = library_of;
         let crates = self.project.crates.len();
         for number in 1..crates {
-            self.link_dependencies(number, &library_of);
+            self.link_dependencies(number);
         }
         for krate in &self.project.crates[1..] {
             if let Some(name) = self.project.names.get(&krate.name) {
@@ -1304,7 +1338,6 @@ impl Builder {
                 self.load_file(file, root, Removal::KEPT);
             }
         }
-        self.library_of = library_of;
     }
 
     fn add_crate(&mut self, target: &Target) -> CrateId {
@@ -1316,6 +1349,8 @@ impl Builder {
         mark.text(&target.root);
         let mark = mark.finish();
         self.project.marks.insert(mark, number);
+        // Bodies cannot add names that the project looks up.
+        self.project.names.intern(&format!("{CRATE_MARK}{mark}"));
         self.project.crates.push(Crate {
             name: target.name.clone(),
             package: target.package,
@@ -1323,42 +1358,46 @@ impl Builder {
             edition: package.map_or(2021, |package| package.edition),
             root,
             mark,
-            dependencies: FxHashMap::default(),
+            library: None,
+            dependencies: Arc::default(),
         });
         number
     }
 
-    fn link_dependencies(&mut self, number: usize, library_of: &FxHashMap<usize, CrateId>) {
-        let project = &mut self.project;
-        let mut linked = FxHashMap::default();
-        for name in [Name::STD, Name::CORE, Name::ALLOC] {
-            linked.insert(name, Some(STD));
-        }
-        for name in ["proc_macro", "test"] {
-            linked.insert(project.names.intern(name), None);
-        }
-        let krate = &project.crates[number];
-        if let Some(package) = project.workspace.packages.get(krate.package) {
-            for (name, dependency) in &package.dependencies {
+    fn link_dependencies(&mut self, number: usize) {
+        let (project, library_of) = (&mut self.project, &self.library_of);
+        let (package, kind) = (project.crates[number].package, project.crates[number].kind);
+        let same = self.dependencies_of.entry(package);
+        let linked = same.or_insert_with(|| {
+            let mut linked = Dependencies::default();
+            for name in [Name::STD, Name::CORE, Name::ALLOC] {
+                linked.insert(name, Some(STD));
+            }
+            for name in ["proc_macro", "test"] {
+                linked.insert(project.names.intern(name), None);
+            }
+            let package = project.workspace.packages.get(package);
+            for (name, dependency) in package.into_iter().flat_map(|own| &own.dependencies) {
                 let found = match dependency {
                     Dependency::Package(package) => library_of.get(package).copied(),
                     Dependency::External => None,
                 };
                 linked.insert(project.names.intern(name), found);
             }
-            if krate.kind != TargetKind::Lib
-                && let Some(library) = library_of.get(&krate.package)
-            {
-                let name = project.crates[*library as usize].name.clone();
-                linked.insert(project.names.intern(&name), Some(*library));
-            }
+            linked.into()
+        });
+        project.crates[number].dependencies = Arc::clone(linked);
+        if kind != TargetKind::Lib
+            && let Some(library) = library_of.get(&package).copied()
+        {
+            let name = &project.crates[library as usize].name;
+            let name = project.names.intern(name);
+            project.crates[number].library = Some((name, library));
         }
-        project.crates[number].dependencies = linked;
     }
 
     /// Files that no crate includes are read as crates of their own.
     fn add_loose_files(&mut self) {
-        let library_of = std::mem::take(&mut self.library_of);
         for file in 0..self.project.files.len() as FileId {
             if self.project.module_of_file[file as usize].is_some() {
                 continue;
@@ -1381,7 +1420,7 @@ impl Builder {
                 package: around.map_or(usize::MAX, |(number, _)| number),
             };
             let number = self.add_crate(&target);
-            self.link_dependencies(number as usize, &library_of);
+            self.link_dependencies(number as usize);
             let root = self.project.crates[number as usize].root;
             self.load_file(file, root, Removal::KEPT);
         }
@@ -1403,7 +1442,7 @@ impl Builder {
         self.project.modules[module.0 as usize].directory = directory.as_str().into();
         let condition = self.project.units[file as usize + 1].items.cfg.as_deref();
         let removal = removal.and(self.project.removal(module, condition));
-        self.collect(file + 1, module, &directory, None, removal);
+        self.collect(file + 1, module, directory.into(), None, removal);
     }
 
     fn apply_conditions(&mut self, id: DefId, scope: ModuleId) {
@@ -1423,7 +1462,7 @@ impl Builder {
         &mut self,
         unit: u32,
         module: ModuleId,
-        directory: &str,
+        directory: Rc<str>,
         outer: Option<DefId>,
         removal: Removal,
     ) {
@@ -1431,15 +1470,15 @@ impl Builder {
         let count = self.project.units[unit as usize].items.items.len() as u32;
         // Scope and directory for the items inside each item.
         let mut inner =
-            FxHashMap::<ItemIndex, (ModuleId, String, Option<DefId>, Removal)>::default();
+            FxHashMap::<ItemIndex, (ModuleId, Rc<str>, Option<DefId>, Removal)>::default();
         for index in 0..count {
             let id = DefId(first + index);
             let item = &self.project.units[unit as usize].items.items[index as usize];
             let around = item.parent.and_then(|parent| inner.get(&parent));
             let (scope, directory, container, removal) = match around {
                 Some(around) => around.clone(),
-                None if item.parent.is_none() => (module, directory.to_owned(), outer, removal),
-                None => (module, directory.to_owned(), None, removal),
+                None if item.parent.is_none() => (module, directory.clone(), outer, removal),
+                None => (module, directory.clone(), None, removal),
             };
             let removal = removal.and(self.project.removal(scope, item.cfg.as_deref()));
             if !item.conditions.is_empty() {
@@ -1493,7 +1532,7 @@ impl Builder {
                         };
                         let module = &mut self.project.modules[target.0 as usize];
                         module.directory = directory.as_str().into();
-                        inner.insert(index, (target, directory, None, removal));
+                        inner.insert(index, (target, directory.into(), None, removal));
                     }
                     self.project.module_of_def.insert(id, target);
                     Meaning::ty(Res::Module(target))
@@ -1545,10 +1584,15 @@ impl Builder {
                 ItemData::Function { .. } | ItemData::Const(_) | ItemData::Static(_) => only_value,
                 ItemData::Use(imports) => {
                     let count = imports.len() as u32;
+                    let flags = self.project.flags(scope);
+                    let mut conditions = item.cfg.as_deref().into_iter().flat_map(str::lines);
+                    let is_unsure =
+                        conditions.any(|condition| cfg::holds(condition, flags).is_none());
                     self.imports.extend((0..count).map(|index| PendingImport {
                         module: scope,
                         def: id,
                         index,
+                        is_unsure,
                         copied: None,
                     }));
                     continue;
@@ -1564,6 +1608,10 @@ impl Builder {
                     let mut around = Some(scope);
                     while let Some(at) = around {
                         let defs = self.project.module(at).macros.get(&name);
+                        let steps = 2 + defs.map_or(0, |defs| defs.len().ilog2() as usize);
+                        if !self.work.spend(place.len() * steps) {
+                            break;
+                        }
                         let earlier = defs.map_or(0, |defs| {
                             defs.partition_point(|other| self.project.place_of(*other) < place)
                         });
@@ -1607,10 +1655,9 @@ impl Builder {
             is_macro_use,
             ..Module::new(krate, Some(scope), Some(def), name, file)
         };
-        if is_inline {
-            return self.add_module(new(None));
-        }
-        if self.project.module(scope).depth >= MAX_MODULE_DEPTH {
+        // Every module keeps its directory.
+        self.work.spend(directory.len());
+        if is_inline || self.project.module(scope).depth >= MAX_MODULE_DEPTH {
             return self.add_module(new(None));
         }
         let candidates = match path {
@@ -1725,13 +1772,6 @@ impl Builder {
         // What is still open now stays open, and can make other names unknown.
         self.resolve_imports(true);
         while self.resolve_imports(false) {}
-        if self.work == 0 {
-            // Globs could bring in more than was found out.
-            for pending in &self.imports {
-                let module = &mut self.project.modules[pending.module.0 as usize];
-                module.has_foreign_glob = true;
-            }
-        }
     }
 
     /// Nobody knows what a macro from outside declares, but the names are mostly in its call. There
@@ -1788,7 +1828,6 @@ impl Builder {
     fn resolve_imports(&mut self, is_last: bool) -> bool {
         let mut has_changed = false;
         let mut imports = std::mem::take(&mut self.imports);
-        self.spend(imports.len());
         for pending in &mut imports {
             let item = self.project.item(pending.def);
             let ItemData::Use(list) = &item.data else {
@@ -1798,13 +1837,20 @@ impl Builder {
             let ast = self.project.ast(pending.def);
             let (name, is_glob) = (import.name, import.is_glob);
             let segments = ast.segments(import.path).len();
+            if !self.work.spend(1 + segments) {
+                break;
+            }
             let removal = self.project.def(pending.def).removal;
             let module = pending.module;
             let reach = self.project.reach(pending.def, module);
-            let place = (pending.def, item.place.start);
+            let code = Code {
+                removal,
+                place: (pending.def, item.place.start),
+                work: self.work,
+            };
             let (mut meaning, understood) =
                 self.project
-                    .resolve_import(module, ast, import, removal, place, |_, _| ());
+                    .resolve_import(module, ast, import, &code, |_, _| ());
             if understood < segments {
                 meaning = Meaning::default();
             }
@@ -1849,6 +1895,7 @@ impl Builder {
             if name == Name::UNDERSCORE {
                 if let Some(Res::Def(def)) = res {
                     let traits = &mut self.project.modules[module.0 as usize].unnamed_traits;
+                    self.work.spend(traits.len() / 4);
                     if !traits.contains(&def) {
                         traits.push(def);
                         has_changed = true;
@@ -1857,11 +1904,8 @@ impl Builder {
                 continue;
             }
             // Where a build script chooses, the import can take the place of the declaration.
-            let conditions = self.project.item(pending.def).cfg.as_deref();
-            let mut conditions = conditions.into_iter().flat_map(str::lines);
-            let flags = self.project.flags(module);
-            let is_outside = matches!(res, Some(Res::External | Res::Unknown))
-                && conditions.all(|condition| cfg::holds(condition, flags).is_some());
+            let is_outside =
+                matches!(res, Some(Res::External | Res::Unknown)) && !pending.is_unsure;
             let rank = if is_outside {
                 RANK_OUTSIDE
             } else {
@@ -1870,7 +1914,7 @@ impl Builder {
             has_changed |= self.declare(module, name, meaning, reach, removal, rank);
         }
         self.imports = imports;
-        has_changed && self.work > 0
+        has_changed && !self.work.is_spent()
     }
 
     /// Copies what changed in a scope after the first `copied` changes.
@@ -1897,7 +1941,9 @@ impl Builder {
         let mut names = self.changes[source.0 as usize][copied..].to_vec();
         names.sort_unstable();
         names.dedup();
-        self.spend(4 * names.len());
+        if !self.work.spend(COPY_COST * names.len()) {
+            return false;
+        }
         for name in names {
             let entries = self.project.module(source).scope[&name];
             for space in SPACES {
@@ -1919,6 +1965,9 @@ impl Builder {
         let traits = self.project.module(source).unnamed_traits.clone();
         for def in traits {
             let own = &mut self.project.modules[target.0 as usize].unnamed_traits;
+            if !self.work.spend(1 + own.len() / 4) {
+                return false;
+            }
             if !own.contains(&def) {
                 own.push(def);
                 has_changed = true;
@@ -1937,6 +1986,9 @@ impl Builder {
         let ItemData::Enum { variants, .. } = &self.project.item(def).data else {
             return false;
         };
+        if !self.work.spend(COPY_COST * variants.len()) {
+            return false;
+        }
         let names = variants
             .iter()
             .map(|variant| (variant.name, removal.and(variant.removal)))
@@ -1953,23 +2005,22 @@ impl Builder {
     /// Expands calls whose macro the project declares, or all that are left.
     fn expand_items(&mut self, only_known: bool) -> bool {
         let calls = std::mem::take(&mut self.calls);
-        self.spend(calls.len());
+        self.work.spend(calls.len());
         let mut has_changed = false;
         for (module, def) in calls {
             let item = self.project.item(def);
             if let ItemData::MacroCall { path, .. } = &item.data
                 && only_known
-                && let removal = self.project.def(def).removal
                 && let ast = self.project.ast(def)
-                && let place = (def, item.place.start)
-                && let found = self.project.find_macro(module, ast, *path, removal, place)
+                && let code = self.project.code_of_call(def, self.work)
+                && let found = self.project.find_macro(module, ast, *path, &code)
                 && !matches!(found, Some(Res::Def(_)))
             {
                 self.calls.push((module, def));
                 continue;
             }
             let depth = self.project.unit_of(def).depth;
-            let snippet = self.project.expand_call(module, def, &mut self.work);
+            let snippet = self.project.expand_call(module, def, self.work);
             let items = snippet.and_then(|snippet| {
                 let tree = parse(&snippet.text)?;
                 Some(read_items(tree.root_node(), &snippet.text, &snippet.origin))
@@ -1981,7 +2032,7 @@ impl Builder {
             items.rename(&mut self.project.names);
             let file = self.project.file_of(def);
             let removal = self.project.def(def).removal;
-            let directory = self.project.module(module).directory.to_string();
+            let directory = self.project.module(module).directory.as_ref().into();
             let unit = self.add_unit(file, items, depth + 1, Some(def));
             self.project
                 .expanded_units
@@ -1989,7 +2040,7 @@ impl Builder {
                 .or_default()
                 .push(unit);
             let container = self.project.def(def).container;
-            self.collect(unit, module, &directory, container, removal);
+            self.collect(unit, module, directory, container, removal);
             has_changed = true;
         }
         has_changed
@@ -2255,7 +2306,7 @@ fn wrap_statics(arguments: &[Token<'_>], wrapper: &str) -> Snippet {
 // Impls
 
 impl Project {
-    fn index_impls(&mut self) {
+    fn index_impls(&mut self, work: &Work) {
         let mut headers = Vec::new();
         for number in 0..self.defs.len() as u32 {
             let id = DefId(number);
@@ -2294,7 +2345,7 @@ impl Project {
                     let mut supers = vec![id];
                     let mut at = 0;
                     while let Some(next) = supers.get(at).copied() {
-                        for required in self.required_traits(next) {
+                        for required in self.required_traits(next, work) {
                             if supers.len() <= MAX_SUPERS && !supers.contains(&required) {
                                 supers.push(required);
                             }
@@ -2333,16 +2384,18 @@ impl Project {
     }
 
     /// Traits that a trait requires directly.
-    fn required_traits(&self, id: DefId) -> Vec<DefId> {
+    fn required_traits(&self, id: DefId, work: &Work) -> Vec<DefId> {
         let ast = self.ast(id);
         let mut required = Vec::new();
         for (own, bounds) in &self.item(id).generics.predicates {
-            if let Type::Path(path) = ast.types[*own as usize]
+            if work.spend(1)
+                && let Type::Path(path) = ast.types[*own as usize]
                 && ast
                     .single_name(path)
                     .is_some_and(|name| name.name == Name::SELF_TYPE)
             {
                 let bounds = ast.bounds[bounds.range()].iter();
+                let bounds = bounds.take_while(|_| work.spend(16));
                 required.extend(bounds.filter_map(|path| self.trait_at(id, *path)));
             }
         }
@@ -2496,6 +2549,16 @@ impl Project {
 }
 
 impl Crate {
+    /// What a crate name means in the code of this one. The inner `None` is a crate outside the
+    /// repository.
+    fn dependency(&self, name: Name) -> Option<Option<CrateId>> {
+        match self.library {
+            Some((own, library)) if own == name => Some(Some(library)),
+            _ => self.dependencies.get(&name).copied(),
+        }
+    }
+
+    /// The other crates that all crates of the package can use.
     pub(crate) fn dependencies(&self) -> impl Iterator<Item = (Name, Option<CrateId>)> + '_ {
         self.dependencies
             .iter()

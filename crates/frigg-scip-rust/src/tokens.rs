@@ -10,6 +10,7 @@ use std::rc::Rc;
 use smallvec::SmallVec;
 
 use crate::ast::Span;
+use crate::work::Work;
 
 /// Where a piece of text comes from.
 #[derive(Debug, Clone)]
@@ -412,20 +413,27 @@ enum Binding<'t, 'a> {
 type Bindings<'t, 'a> = SmallVec<[(&'a str, Binding<'t, 'a>); 2]>;
 
 /// Limits the work for one expansion, because the code decides how much there is.
-struct Fuel(usize);
+struct Fuel {
+    left: usize,
+    /// How many calls of [`match_all`] are inside of each other.
+    depth: usize,
+}
 
 /// What it costs to parse a token, compared with one step of anything else that work is counted for.
-pub(crate) const PARSE_COST: usize = 8;
+pub(crate) const PARSE_COST: usize = 16;
 
 const MAX_FUEL: usize = 1_000_000;
 const MAX_TOKENS: usize = 200_000;
 /// How deep delimiters can be nested.
 pub(crate) const MAX_NESTING: usize = 200;
+/// How deep a match can look ahead from within another one. Nobody writes that many repetitions in
+/// a row.
+const MAX_MATCHES: usize = 500;
 
 impl Fuel {
     fn burn(&mut self, amount: usize) -> Option<()> {
-        let left = self.0.checked_sub(amount);
-        self.0 = left.unwrap_or(0);
+        let left = self.left.checked_sub(amount);
+        self.left = left.unwrap_or(0);
         left.map(|_| ())
     }
 }
@@ -451,16 +459,19 @@ pub(crate) fn expand<'a>(
     rules: &[Token<'a>],
     arguments: &[Token<'a>],
     macro_crate: &'a str,
-    work: &mut usize,
+    work: &Work,
 ) -> Option<Vec<Token<'a>>> {
     // Looking at a token is much faster than other steps.
-    let limit = MAX_FUEL.min(work.saturating_mul(4));
-    let mut fuel = Fuel(limit);
+    let limit = MAX_FUEL.min(work.left().saturating_mul(4));
+    let mut fuel = Fuel {
+        left: limit,
+        depth: 0,
+    };
     let expanded = expand_within(rules, arguments, macro_crate, &mut fuel);
     let parsed = expanded
         .as_ref()
         .map_or(0, |tokens| tokens.len() * PARSE_COST);
-    *work = work.saturating_sub((limit - fuel.0) / 4 + parsed);
+    work.spend((limit - fuel.left) / 4 + parsed);
     expanded
 }
 
@@ -496,7 +507,7 @@ fn expand_within<'a>(
             return Some(with_lengths(out));
         }
         // Another rule must not be taken because this one was too much work.
-        if fuel.0 == 0 {
+        if fuel.left == 0 {
             return None;
         }
         at = body_end;
@@ -587,12 +598,25 @@ fn match_all<'t, 'a>(
     bindings: &mut Bindings<'t, 'a>,
     fuel: &mut Fuel,
 ) -> Option<usize> {
+    if fuel.depth == MAX_MATCHES {
+        fuel.left = 0;
+        return None;
+    }
+    fuel.depth += 1;
+    let matched = match_each(matchers, tokens, bindings, fuel);
+    fuel.depth -= 1;
+    matched
+}
+
+fn match_each<'t, 'a>(
+    matchers: &[Matcher<'a>],
+    tokens: &'t [Token<'a>],
+    bindings: &mut Bindings<'t, 'a>,
+    fuel: &mut Fuel,
+) -> Option<usize> {
     let mut at = 0;
     for (index, matcher) in matchers.iter().enumerate() {
-        if fuel.burn(1).is_none() {
-            fuel.0 = 0;
-            return None;
-        }
+        fuel.burn(1)?;
         match matcher {
             Matcher::Token(expected) => {
                 if tokens.get(at)?.text != expected.text {
@@ -663,7 +687,8 @@ fn match_all<'t, 'a>(
                         _ => break,
                     }
                 }
-                if fuel.0 == 0 || rounds.is_empty() && *operator == "+" {
+                fuel.burn(names.len())?;
+                if fuel.left == 0 || rounds.is_empty() && *operator == "+" {
                     return None;
                 }
                 let rounds = Rc::<[_]>::from(rounds);
@@ -1013,6 +1038,12 @@ struct Scope<'s, 't, 'a> {
 }
 
 impl<'s, 't, 'a> Scope<'s, 't, 'a> {
+    /// How many variables there are.
+    fn len(&self) -> usize {
+        let own = self.own.iter().map(|bindings| bindings.len());
+        own.sum::<usize>() + self.outer.map_or(0, Self::len)
+    }
+
     fn get(&self, name: &str) -> Option<&'s Binding<'t, 'a>> {
         let mut scope = Some(self);
         while let Some(at) = scope {
@@ -1092,6 +1123,8 @@ fn transcribe<'t, 'a>(
                 at = end;
                 continue;
             }
+            // This is much faster than other steps.
+            fuel.burn(scope.len() / 16)?;
             if let Some(bound) = scope.get(next.text) {
                 let Binding::Tokens(fragment, tokens) = bound else {
                     return None;
@@ -1140,7 +1173,7 @@ mod tests {
         let origin = Origin::Offset(0);
         let rules = tokenize(rules, &origin);
         let call = tokenize(call, &origin);
-        match expand(&rules, &call, "$crate", &mut { MAX_FUEL }) {
+        match expand(&rules, &call, "$crate", &Work::new(MAX_FUEL)) {
             Some(tokens) => {
                 let texts = tokens.iter().map(|token| token.text);
                 texts.collect::<Vec<_>>().join(" ")
@@ -1254,7 +1287,7 @@ mod tests {
     fn arguments_keep_their_place_and_the_body_has_none() {
         let rules = tokenize("($f:ident) => { helper($f) }", &Origin::Offset(0));
         let call = tokenize("name", &Origin::Offset(100));
-        let tokens = expand(&rules, &call, "", &mut { MAX_FUEL });
+        let tokens = expand(&rules, &call, "", &Work::new(MAX_FUEL));
         let tokens = tokens.expect("the rule should match");
         let snippet = write_tokens(&tokens, "fn f() { ", "}");
         let at = |name| {

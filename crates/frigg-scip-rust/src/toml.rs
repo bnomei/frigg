@@ -123,6 +123,7 @@ fn insert(table: &mut Table, key: &[String], value: Value) {
 
 /// Longer keys and deeper values are skipped. No manifest comes close.
 const MAX_DEPTH: usize = 32;
+const MAX_KEY: usize = 1000;
 
 struct Parser<'a> {
     rest: &'a str,
@@ -167,7 +168,7 @@ impl Parser<'_> {
             } else {
                 self.take_while(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
             };
-            if part.is_empty() || parts.len() == MAX_DEPTH {
+            if part.is_empty() || part.len() > MAX_KEY || parts.len() == MAX_DEPTH {
                 return None;
             }
             parts.push(part);

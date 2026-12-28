@@ -335,6 +335,7 @@ impl<'v, 'p> FileResolver<'v, 'p> {
     /// Sorts what was found, and marks the names that nothing was said about.
     fn finish(mut self, text: &str, root: Node<'_>) -> FileLinks {
         let view = self.view;
+        let is_spent = view.unrecorded().is_spent;
         let mut definitions = std::mem::take(&mut self.definitions);
         definitions.sort_unstable();
         definitions.dedup();
@@ -348,7 +349,10 @@ impl<'v, 'p> FileResolver<'v, 'p> {
         for group in links.chunk_by(|one, other| one.0 == other.0) {
             let span = group[0].0;
             let is_new = seen.insert(span);
-            let targets = group.iter().map(|(_, target)| *target);
+            let targets = group.iter().map(|(_, target)| match is_spent {
+                true => Target::Open,
+                false => *target,
+            });
             let targets = targets.filter(|target| match target {
                 Target::Def(def) | Target::Variant(def, _) | Target::Field(def, ..) => {
                     !view.is_std(*def)
@@ -357,7 +361,8 @@ impl<'v, 'p> FileResolver<'v, 'p> {
                 Target::Outside => false,
                 _ => true,
             });
-            let targets = targets.collect::<Vec<_>>();
+            let mut targets = targets.collect::<Vec<_>>();
+            targets.dedup();
             let has_open = targets.contains(&Target::Open);
             for target in targets {
                 match target {

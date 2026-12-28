@@ -257,6 +257,8 @@ impl<'a> Parser<'a> {
             "target_pointer_width" => value == usize::BITS.to_string(),
             "target_has_atomic" => matches!(value, "8" | "16" | "32" | "64" | "ptr"),
             "panic" => value == "unwind",
+            // Compiler options and attributes can turn them on.
+            "target_feature" => return None,
             _ if key.starts_with("target_") => false,
             _ => return self.unknown(),
         })
@@ -288,7 +290,12 @@ mod tests {
         ] {
             assert_eq!(holds(condition, &flags), Some(expected), "{condition}");
         }
-        for condition in ["nonsense(((", "version(\"1.80\")", &"not(".repeat(100_000)] {
+        for condition in [
+            "nonsense(((",
+            "version(\"1.80\")",
+            "target_feature = \"sse2\"",
+            &"not(".repeat(100_000),
+        ] {
             assert_eq!(holds(condition, &flags), None);
         }
 

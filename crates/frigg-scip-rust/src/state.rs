@@ -19,14 +19,23 @@ use crate::symbols::{Document, document};
 use crate::syntax::parse;
 use crate::tokens::Origin;
 use crate::types::View;
+use crate::work::Work;
 
 /// Raise this when the same sources give other results or another state than before.
-const VERSION: u64 = 3;
+const VERSION: u64 = 4;
 
-/// How many steps can be done for a small file, and how many every byte of it adds. Files of real
-/// projects need a third of it at most.
-const MIN_WORK: usize = 2_000_000;
-const WORK_PER_BYTE: usize = 100;
+/// How many steps can be done for everything that the files share, and how many every byte of their
+/// declarations adds. The projects that this was tried with need two fifths of it at most.
+const MIN_SHARED_WORK: usize = 100_000_000;
+const SHARED_WORK_PER_BYTE: usize = 20;
+const MAX_SHARED_WORK: usize = 1_000_000_000;
+/// How many steps can be done for a small file, and how many every byte of it adds. The files that
+/// this was tried with need half of it at most.
+const MIN_WORK: usize = 20_000_000;
+const WORK_PER_BYTE: usize = 200;
+/// From twice as many files on, the steps for a small one become fewer, so that all of them together
+/// have a limit too.
+const MANY_FILES: usize = 1024;
 
 const STANDARD_LIBRARY: &str = include_str!("../std/std.rs");
 
@@ -209,7 +218,6 @@ pub fn update<'a, T: Send>(
         .iter()
         .map(|file| file.path.clone())
         .collect::<Vec<_>>();
-    let workspace = cargo::read_workspace(&paths, &read);
     let sources = files.par_iter().filter(|file| file.path.ends_with(".rs"));
     let sources = sources.filter_map(|file| {
         let record = earlier_file(&file.path);
@@ -248,21 +256,33 @@ pub fn update<'a, T: Send>(
             (Cow::Owned(facts), Cow::Owned(places))
         }
     };
+    let facts = sources
+        .iter()
+        .map(|(_, current)| current.declarations.0.len());
+    let shared = MIN_SHARED_WORK + SHARED_WORK_PER_BYTE * facts.sum::<usize>();
+    let shared = Work::new(shared.min(MAX_SHARED_WORK));
     let project = Project::new(
-        workspace,
+        cargo::read_workspace(&paths, &read, &shared),
         (&standard_library.0, &standard_library.1),
         sources.iter().map(|(file, current)| Source {
             path: file.path.clone(),
             facts: &current.declarations.0,
             places: &current.declarations.1,
         }),
+        &shared,
     );
     let ids = Ids::new(&project);
     let answers = answers(&project, &ids);
 
-    let surroundings = (0..sources.len()).map(|file| match project.module_of_file[file] {
-        Some(module) => surroundings(&project, &ids, module),
-        None => 0,
+    // A file can need more than one of these allows, so another one can lead to other results.
+    let halvings = (sources.len() / MANY_FILES).checked_ilog2().unwrap_or(0);
+    let min_work = MIN_WORK.checked_shr(halvings).unwrap_or(0);
+    let surroundings = (0..sources.len()).map(|file| {
+        let mut mixer = Mixer::new(min_work as u64);
+        if let Some(module) = project.module_of_file[file] {
+            surroundings(&mut mixer, &project, &ids, module);
+        }
+        mixer.finish()
     });
     let surroundings = surroundings.collect::<Vec<_>>();
     let answer = |question: u64| answers.get(&question).copied().unwrap_or(0);
@@ -311,8 +331,11 @@ pub fn update<'a, T: Send>(
             };
             return (Some(encode(document)), resolved);
         }
-        let work = MIN_WORK + WORK_PER_BYTE * text.len();
-        let view = View::new(&project, work);
+        let work = match project.is_spent {
+            true => 0,
+            false => min_work + WORK_PER_BYTE * text.len(),
+        };
+        let view = View::new(&project, Work::new(work));
         let mut names = LocalNames::new(&project.names);
         let links = resolve_file(&view, &mut names, number as FileId, &text);
         let module = project.module_of_file[number];

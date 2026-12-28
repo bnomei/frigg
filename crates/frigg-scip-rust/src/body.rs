@@ -162,6 +162,9 @@ pub(crate) struct Body<'b, 'p> {
     expansions: u8,
     /// Whether `cfg` removes the code that is read now from what a macro stands for.
     is_left_out: bool,
+    /// Whether the macro call that is read next is a statement. What it declares counts for the
+    /// code after it.
+    is_statement: bool,
     /// How deep the expressions and patterns are nested that are read now, through all macros.
     depth: usize,
 }
@@ -195,6 +198,7 @@ impl<'b, 'p> Body<'b, 'p> {
             macro_place: (owner, view.item(owner).place.start),
             expansions: 0,
             is_left_out: false,
+            is_statement: false,
             depth: 0,
         }
     }
@@ -382,13 +386,14 @@ impl<'b, 'p> Body<'b, 'p> {
         let passed = found?;
         let found = self.variables.len() - 1 - passed;
         let is_hidden =
-            |call: &Call| found < call.variables && !is_placed && !call.passed.contains(&name);
+            |call: &Call| !is_placed && (found < call.variables) != call.passed.contains(&name);
         (!self.calls.iter().any(is_hidden)).then_some(found)
     }
 
     /// Code that `cfg` removes can also mean a variable that it removes for the same reason.
     fn with_removed<'v>(&'v self, name: Name, found: Found<'v>) -> Found<'v> {
         let code = self.view.removal();
+        self.view.spend(self.removed_variables.len() / 4);
         let mut found = found;
         for (removal, variable) in &self.removed_variables {
             if variable.name == name && removal.shares_flag(code) {
@@ -980,6 +985,17 @@ impl<'b, 'p> Body<'b, 'p> {
         let start = self.variables.len();
         let removed = self.removed_variables.len();
         let outer = self.scope;
+        let made = self.view.add_made(Vec::new());
+        let result = self.statements(s, node, expected);
+        self.variables.truncate(start);
+        self.removed_variables.truncate(removed);
+        self.scope = outer;
+        self.view.forget_made(made);
+        result
+    }
+
+    /// Reads a block and leaves what it declares.
+    fn statements(&mut self, s: Text<'_>, node: Node<'_>, expected: &Ty) -> Ty {
         let start_byte = node.start_byte() as u32;
         let declared = self.items.and_then(|items| items.get(&start_byte).copied());
         if let Some(def) = declared
@@ -992,7 +1008,7 @@ impl<'b, 'p> Body<'b, 'p> {
             Some(_) => Vec::new(),
             None => self.declare(s, &parts),
         };
-        let made = self.view.add_made(made);
+        self.view.add_made(made);
         let mut result = Ty::unit();
         let mut is_diverging = false;
         let mut removal = Removal::KEPT;
@@ -1032,14 +1048,16 @@ impl<'b, 'p> Body<'b, 'p> {
             let is_last = index + 1 == count || !is_statement;
             let is_value = is_last && !is_statement;
             let wanted = if is_value { expected } else { &Ty::Unknown };
+            let inner = match kind {
+                Kind::ExpressionStatement => part.parts().first().copied(),
+                _ => Some(part),
+            };
+            self.is_statement = inner.is_some_and(|inner| inner.k() == Kind::MacroInvocation);
             let found = self.expr(s, part, wanted);
+            self.is_statement = false;
             is_diverging |= matches!(found, Ty::Never);
             result = if is_value { found } else { Ty::unit() };
         }
-        self.variables.truncate(start);
-        self.removed_variables.truncate(removed);
-        self.scope = outer;
-        self.view.forget_made(made);
         if is_diverging && result.is_unit() {
             return Ty::Never;
         }
@@ -2130,6 +2148,7 @@ impl<'b, 'p> Body<'b, 'p> {
     }
 
     fn macro_call(&mut self, s: Text<'_>, node: Node<'_>, expected: &Ty) -> Ty {
+        let is_statement = std::mem::take(&mut self.is_statement);
         let Some((arguments, ast, path)) = self.macro_snippet(s, node) else {
             return Ty::Unknown;
         };
@@ -2172,19 +2191,41 @@ impl<'b, 'p> Body<'b, 'p> {
                     _ => {}
                 }
             }
+            let start = self.variables.len();
             self.calls.push(Call {
-                variables: self.variables.len(),
+                variables: start,
                 passed: names,
             });
-            let ty = self.snippet(&snippet, expected, false);
-            self.calls.pop();
+            let read = match is_statement {
+                true => Self::statements,
+                false => Self::block,
+            };
+            let ty = self.snippet(&snippet, expected, false, read);
+            let call = self.calls.pop();
+            for mut variable in self.variables.split_off(start) {
+                let is_passed = |call: &Call| call.passed.contains(&variable.name);
+                if !variable.is_placed {
+                    if !call.as_ref().is_some_and(is_passed) {
+                        continue;
+                    }
+                    // The macro can have a variable of its own with this name.
+                    variable.ty = Ty::Unknown;
+                }
+                self.variables.push(variable);
+            }
             return ty.unwrap_or(Ty::Unknown);
         }
         self.known_macro(&name, tokens, expected)
     }
 
     /// Reads a text like the body of a function. Returns nothing if it has syntax errors.
-    fn snippet(&mut self, snippet: &Snippet, expected: &Ty, is_strict: bool) -> Option<Ty> {
+    fn snippet(
+        &mut self,
+        snippet: &Snippet,
+        expected: &Ty,
+        is_strict: bool,
+        read: fn(&mut Self, Text<'_>, Node<'_>, &Ty) -> Ty,
+    ) -> Option<Ty> {
         let tree = parse(&snippet.text)?;
         let root = tree.root_node();
         if is_strict && root.has_error() {
@@ -2197,7 +2238,7 @@ impl<'b, 'p> Body<'b, 'p> {
         };
         let items = self.items.take();
         self.expansions += 1;
-        let ty = self.block(s, body, expected);
+        let ty = read(self, s, body, expected);
         self.expansions -= 1;
         self.items = items;
         Some(ty)
@@ -2211,7 +2252,7 @@ impl<'b, 'p> Body<'b, 'p> {
             return None;
         }
         let snippet = write_tokens(tokens, "fn f() { ", "}");
-        self.snippet(&snippet, expected, true)
+        self.snippet(&snippet, expected, true, Self::block)
     }
 
     /// Reads the arguments of a macro as expressions, where they look like some.
@@ -2316,11 +2357,11 @@ impl<'b, 'p> Body<'b, 'p> {
             [name, equals, ..] if equals.text == "=" => Some(name.text),
             _ => None,
         });
-        let given = given.collect::<Vec<_>>();
+        let given = given.collect::<FxHashSet<_>>();
         let text = part[0];
         for (start, end) in captured_names(text.text) {
             let name = &text.text[start..end];
-            if text.span.is_none() || given.contains(&name) {
+            if text.span.is_none() || given.contains(name) {
                 continue;
             }
             let span = Span {
@@ -2419,7 +2460,7 @@ impl<'b, 'p> Body<'b, 'p> {
                     }
                     _ => Ty::Unknown,
                 };
-                let element = match self.snippet(&snippet, &wanted, true) {
+                let element = match self.snippet(&snippet, &wanted, true, Self::block) {
                     Some(Ty::Array(element, _)) => element.ty(),
                     _ => Ty::Unknown,
                 };
