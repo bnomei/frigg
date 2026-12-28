@@ -187,6 +187,64 @@ fn index_quiet_suppresses_success_chatter() {
     cleanup_workspace(&root);
 }
 
+/// The fake generator waits for the file `finish`, or ten seconds, so the first line comes before
+/// its result only when `frigg index` prints it before the generator ends.
+#[cfg(unix)]
+#[test]
+fn index_reports_the_lexical_index_before_a_generator_ends() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+
+    let root = temp_workspace_root("index-lexical-ready");
+    create_simple_workspace(&root);
+    fs::write(root.join("pyproject.toml"), "[project]\nname = \"demo\"\n").expect("manifest");
+    fs::write(root.join("app.py"), "def alpha():\n    return 1\n").expect("python source");
+    let tools = root.join("node_modules/.bin");
+    fs::create_dir_all(&tools).expect("tool directory");
+    let finish = root.join("node_modules/finish");
+    let generator = tools.join("scip-python");
+    let body = format!(
+        "#!/bin/sh\n\
+         case \"$1 $2\" in --version*) echo 'scip-python 0.6.6'; exit;; *--help) exit;; esac\n\
+         for i in $(seq 100); do [ -e '{}' ] && break; sleep 0.1; done\n\
+         : > \"$6\"\n",
+        finish.display()
+    );
+    fs::write(&generator, body).expect("fake generator");
+    fs::set_permissions(&generator, fs::Permissions::from_mode(0o755)).expect("executable");
+
+    let mut index = frigg_command()
+        .arg("--workspace-root")
+        .arg(&root)
+        .arg("index")
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("run frigg index");
+    let mut lines = BufReader::new(index.stdout.take().expect("piped stdout")).lines();
+    let mut line = || lines.next().map(|line| line.expect("text"));
+
+    let lexical = line().expect("the first line");
+    assert!(
+        lexical.starts_with("ok index: lexical status=ready repo=repo-001 "),
+        "{lexical}"
+    );
+    let artifact = root.join(".frigg/scip/python.scip");
+    assert!(!artifact.exists(), "the line waited for the generator");
+    fs::write(&finish, "").expect("let the generator finish");
+    let complete = line().expect("the last line");
+    assert!(
+        complete.starts_with("ok index: complete status=ok mode=full "),
+        "{complete}"
+    );
+    // The other one is Frigg's own, for the Rust file.
+    assert!(complete.contains("precise_succeeded=2"), "{complete}");
+    assert!(artifact.exists());
+    assert_eq!(line(), None);
+    assert!(index.wait().expect("frigg ends").success());
+    cleanup_workspace(&root);
+}
+
 #[test]
 fn index_verbose_emits_progress_on_stderr() {
     let root = temp_workspace_root("index-verbose");

@@ -100,8 +100,12 @@ Expected successful output includes:
 
 ```text
 ok init: complete status=ok
+ok index: lexical status=ready
 ok index: complete status=ok
 ```
+
+From the `lexical` line on, a server can search the repository. Precise generators, when some are
+installed, run until `complete`; `workspace` shows a `precise_hint` while a server runs them.
 
 From outside the repository, pass an explicit root:
 

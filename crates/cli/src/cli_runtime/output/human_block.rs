@@ -595,6 +595,7 @@ pub(crate) fn human_field_value(key: &str, value: &str) -> String {
 pub(crate) fn human_event_title(area: &str, event: &str) -> String {
     match (area, event) {
         ("index", "plan") => "Index plan".to_owned(),
+        ("index", "lexical") => "Lexical index ready".to_owned(),
         ("index", "semantic") => "Semantic refresh".to_owned(),
         ("index", "fallback") => "Index fallback".to_owned(),
         ("index", "repo") => "Index repository".to_owned(),

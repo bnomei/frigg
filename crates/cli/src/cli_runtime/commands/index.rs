@@ -258,6 +258,19 @@ pub(crate) fn run_index_command_with_output(
             )?;
         }
 
+        // A server can answer from this index now. The generators below can take much longer.
+        output.result_event(
+            OutputLevel::Ok,
+            "index",
+            "lexical",
+            &[
+                field("status", "ready"),
+                field("repo", &repository_id),
+                field("duration_ms", summary.duration_ms),
+            ],
+            Some(&root.display().to_string()),
+        )?;
+
         let precise_counters = run_cli_precise_generation(
             &precise_server,
             *output,

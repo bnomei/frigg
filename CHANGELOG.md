@@ -116,6 +116,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - `workspace` no longer waits up to 10 seconds for a precise generator when semantic search is off.
   It answers once the lexical index is ready. While a generator runs, the answer has a
   `precise_hint`, because navigation can be heuristic until it ends.
+- `frigg index` prints `ok index: lexical status=ready` for each repository before the precise
+  generators start. A server can search the repository from then on. `ok index: complete` is still
+  the last line.
 - The index no longer depends on how the root is written. After `frigg index` inside a repository, a
   server or a command with the full path or a symlink took every unchanged file for a new one.
 - On Linux, the watcher no longer hears of files that are only read, so searches cost less CPU time.
