@@ -159,7 +159,7 @@ fn deep_nesting_does_not_overflow_the_stack() {
         let tree = json::parse(&source);
         assert_eq!(tree.clone().root_node().descendants().len(), 300_002);
         let tree = json::parse("[1]");
-        for (open, close, count) in [("(", ")", 1), ("[", "]", 1), ("(_ ", ")", 0)] {
+        for (open, close, count) in [("(", ")", 1), ("[", "]", 1), ("(_", ")", 0)] {
             let query = nested(open, 4_080 / (open.len() + 1), "(number)", close) + " @a";
             let query = Query::new(json::language(), &query).unwrap();
             assert_eq!(query.captures(&tree, b"[1]").count(), count);

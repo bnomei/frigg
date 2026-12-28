@@ -384,6 +384,13 @@ impl Compiler<'_> {
         &mut self.patterns.steps
     }
 
+    /// Not a part of [`Compiler::pattern`], which calls itself: in a debug build, each step that a
+    /// function creates takes more of the stack.
+    fn add_step(&mut self, symbol: Symbol, place: Place) {
+        let step = Step::new(symbol, place.depth, place.is_immediate);
+        self.steps().push(step);
+    }
+
     fn top_level_pattern(&mut self) -> Result<(), PatternError> {
         let offset = self.text.at;
         let (first, first_argument) = (self.steps().len(), self.patterns.arguments.len());
@@ -439,13 +446,11 @@ impl Compiler<'_> {
             '_' => {
                 self.text.advance();
                 self.text.skip_space();
-                let step = Step::new(WILDCARD, place.depth, place.is_immediate);
-                self.steps().push(step);
+                self.add_step(WILDCARD, place);
             }
             '"' => {
                 let symbol = self.anonymous_symbol()?;
-                let step = Step::new(symbol, place.depth, place.is_immediate);
-                self.steps().push(step);
+                self.add_step(symbol, place);
             }
             _ if self.text.is_in_name() => self.field(place, first)?,
             _ => return self.error(ErrorKind::Syntax),
@@ -475,9 +480,21 @@ impl Compiler<'_> {
             }
             branches.push(start);
             // A place for the jump from the end of this branch to the end of the alternation.
-            self.steps().push(Step::new(0, place.depth, false));
+            self.add_step(
+                0,
+                Place {
+                    is_immediate: false,
+                    ..place
+                },
+            );
         }
         self.steps().pop();
+        self.join_branches(&branches);
+        Ok(())
+    }
+
+    /// Lets each branch of an alternation go on after the last one, or to the next branch.
+    fn join_branches(&mut self, branches: &[usize]) {
         let end = self.steps().len() as u16;
         for pair in branches.windows(2) {
             let (branch, next) = (pair[0], pair[1]);
@@ -486,7 +503,6 @@ impl Compiler<'_> {
             jump.alternative = end;
             jump.is_dead_end = true;
         }
-        Ok(())
     }
 
     /// `((...) (...))`, after the first parenthesis.
@@ -515,6 +531,14 @@ impl Compiler<'_> {
 
     /// `(name ...)`, `(_ ...)` or `(MISSING ...)`, after the parenthesis.
     fn node(&mut self, place: Place) -> Result<(), PatternError> {
+        let index = self.steps().len();
+        self.add_node_step(place)?;
+        self.text.skip_space();
+        self.children(place, index)
+    }
+
+    /// The name of a node, or two for a supertype and its subtype.
+    fn add_node_step(&mut self, place: Place) -> Result<(), PatternError> {
         let language = self.patterns.language;
         if !self.text.is_in_name() {
             return self.error(ErrorKind::Syntax);
@@ -573,10 +597,8 @@ impl Compiler<'_> {
                 return wrong_structure;
             }
         }
-        let index = self.steps().len();
         self.steps().push(step);
-        self.text.skip_space();
-        self.children(place, index)
+        Ok(())
     }
 
     /// The children of the node of a step, its negated fields and the closing parenthesis.
@@ -590,18 +612,7 @@ impl Compiler<'_> {
         let mut negated_fields: Vec<FieldId> = Vec::new();
         loop {
             if self.text.next == '!' {
-                self.text.advance();
-                self.text.skip_space();
-                if !self.text.is_in_name() {
-                    return self.error(ErrorKind::Syntax);
-                }
-                let offset = self.text.at;
-                let name = self.text.name();
-                self.text.skip_space();
-                let field = field_id_for_name(self.patterns.language, name.as_bytes());
-                if field == 0 {
-                    return Self::error_at(ErrorKind::Field, offset);
-                }
+                let field = self.negated_field()?;
                 if negated_fields.len() < MAX_NEGATED_FIELD_COUNT {
                     negated_fields.push(field);
                 }
@@ -636,6 +647,22 @@ impl Compiler<'_> {
         }
         self.text.advance();
         Ok(())
+    }
+
+    /// `!name`
+    fn negated_field(&mut self) -> Result<FieldId, PatternError> {
+        self.text.advance();
+        self.text.skip_space();
+        if !self.text.is_in_name() {
+            return self.error(ErrorKind::Syntax);
+        }
+        let offset = self.text.at;
+        let name = self.text.name();
+        self.text.skip_space();
+        match field_id_for_name(self.patterns.language, name.as_bytes()) {
+            0 => Self::error_at(ErrorKind::Field, offset),
+            field => Ok(field),
+        }
     }
 
     /// `name: ...`
