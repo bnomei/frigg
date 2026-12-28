@@ -3,7 +3,7 @@
 
 mod json;
 
-use frigg_syntax::{Node, Parser, Point, Tree};
+use frigg_syntax::{Node, Parser, Point, Query, Tree};
 use frigg_syntax_tables::LanguageFn;
 
 const SOURCE: &str = "[\n  {\"é\": 1}, // one\n  null]";
@@ -145,4 +145,26 @@ fn a_parser_forgets_the_last_file() {
     assert!(first.root_node().has_error() && !second.root_node().has_error());
     assert_eq!(second.root_node().descendants().len(), 5);
     assert_eq!(first.root_node().end_byte(), long.len());
+}
+
+/// Frigg parses and searches on threads with the usual 2 MiB of stack, also in debug builds. Its
+/// queries have at most 4,096 characters.
+#[test]
+fn deep_nesting_does_not_overflow_the_stack() {
+    let nested = |open: &str, count: usize, inner: &str, close: &str| {
+        open.repeat(count) + inner + &close.repeat(count)
+    };
+    let work = move || {
+        let source = nested("[", 100_000, "1", "]");
+        let tree = json::parse(&source);
+        assert_eq!(tree.clone().root_node().descendants().len(), 300_002);
+        let tree = json::parse("[1]");
+        for (open, close, count) in [("(", ")", 1), ("[", "]", 1), ("(_ ", ")", 0)] {
+            let query = nested(open, 4_080 / (open.len() + 1), "(number)", close) + " @a";
+            let query = Query::new(json::language(), &query).unwrap();
+            assert_eq!(query.captures(&tree, b"[1]").count(), count);
+        }
+    };
+    let thread = std::thread::Builder::new().stack_size(2 << 20);
+    thread.spawn(work).unwrap().join().unwrap();
 }
