@@ -547,20 +547,20 @@ impl FriggMcpServer {
             .unwrap_or((None, None))
     }
 
-    /// Rank one corpus symbol for navigation/search. `column` is set only for real 1-based spans
-    /// (`start_column > 0`); never invents column 1 as a dense-line disambiguator.
-    pub(in crate::mcp::server) fn build_ranked_symbol_match(
-        corpus: &RepositorySymbolCorpus,
+    /// Rank one corpus symbol for navigation/search.
+    pub(in crate::mcp::server) fn build_ranked_symbol_match<'a>(
+        corpus: &'a RepositorySymbolCorpus,
         symbol_index: usize,
         rank: u8,
         path_class_filter: Option<SearchSymbolPathClass>,
         path_regex: Option<&regex::Regex>,
-    ) -> Option<RankedSymbolMatch> {
+    ) -> Option<RankedSymbolMatch<'a>> {
         let symbol = &corpus.symbols[symbol_index];
         let path = Self::relative_display_path(&corpus.root, &symbol.path);
+        let path_class = Self::navigation_path_class(&path);
         if let Some(path_class_filter) = path_class_filter
             && path_class_filter.is_concrete_filter()
-            && Self::navigation_path_class(&path) != path_class_filter.as_str()
+            && path_class != path_class_filter.as_str()
         {
             return None;
         }
@@ -578,12 +578,6 @@ impl FriggMcpServer {
         {
             return None;
         }
-        let path_class = Self::navigation_path_class(&path);
-        let (container, signature) = Self::symbol_context_for_index(corpus, symbol_index);
-        let column = (symbol.span.start_column > 0).then_some(symbol.span.start_column);
-        let excerpt = signature
-            .clone()
-            .or_else(|| Some(format!("{} {}", symbol.kind.as_str(), symbol.name)));
         Some(RankedSymbolMatch {
             rank,
             path_class_rank: Self::navigation_path_class_rank(path_class),
@@ -594,32 +588,46 @@ impl FriggMcpServer {
             } else {
                 0
             },
-            matched: SymbolMatch {
-                match_id: None,
-                target_ref: None,
-                stable_symbol_id: Some(symbol.stable_id.clone()),
-                repository_id: corpus.repository_id.clone(),
-                symbol: symbol.name.clone(),
-                kind: symbol.kind.as_str().to_owned(),
-                path,
-                line: symbol.line,
-                column,
-                excerpt,
-                path_class: Some(path_class.to_owned()),
-                container,
-                signature,
-            },
+            corpus,
+            symbol_index,
+            path,
+            path_class,
         })
+    }
+
+    /// `column` is set only for real 1-based spans (`start_column > 0`); never invents column 1 as a
+    /// dense-line disambiguator.
+    pub(in crate::mcp::server) fn symbol_match(ranked: RankedSymbolMatch<'_>) -> SymbolMatch {
+        let corpus = ranked.corpus;
+        let symbol = &corpus.symbols[ranked.symbol_index];
+        let (container, signature) = Self::symbol_context_for_index(corpus, ranked.symbol_index);
+        SymbolMatch {
+            match_id: None,
+            target_ref: None,
+            stable_symbol_id: Some(symbol.stable_id.clone()),
+            repository_id: corpus.repository_id.clone(),
+            symbol: symbol.name.clone(),
+            kind: symbol.kind.as_str().to_owned(),
+            path: ranked.path,
+            line: symbol.line,
+            column: (symbol.span.start_column > 0).then_some(symbol.span.start_column),
+            excerpt: signature
+                .clone()
+                .or_else(|| Some(format!("{} {}", symbol.kind.as_str(), symbol.name))),
+            path_class: Some(ranked.path_class.to_owned()),
+            container,
+            signature,
+        }
     }
 
     /// Blood and Goose symbols that a query such as `View.spring` or `image::blur` names, best fit
     /// first.
-    pub(in crate::mcp::server) fn ranked_full_name_matches(
-        corpus: &RepositorySymbolCorpus,
+    pub(in crate::mcp::server) fn ranked_full_name_matches<'a>(
+        corpus: &'a RepositorySymbolCorpus,
         query: &str,
         path_class_filter: Option<SearchSymbolPathClass>,
         path_regex: Option<&regex::Regex>,
-    ) -> Vec<RankedSymbolMatch> {
+    ) -> Vec<RankedSymbolMatch<'a>> {
         blood_symbols_named(
             query,
             &corpus.symbols,
@@ -646,31 +654,21 @@ impl FriggMcpServer {
     }
 
     pub(in crate::mcp::server) fn sort_ranked_symbol_matches(
-        ranked_matches: &mut [RankedSymbolMatch],
+        ranked_matches: &mut [RankedSymbolMatch<'_>],
     ) {
         ranked_matches.sort_by(|left, right| {
             left.rank
                 .cmp(&right.rank)
                 .then(left.path_class_rank.cmp(&right.path_class_rank))
                 .then(left.context_rank.cmp(&right.context_rank))
-                .then(left.matched.repository_id.cmp(&right.matched.repository_id))
-                .then(left.matched.path.cmp(&right.matched.path))
-                .then(left.matched.line.cmp(&right.matched.line))
-                .then(left.matched.kind.cmp(&right.matched.kind))
-                .then(left.matched.symbol.cmp(&right.matched.symbol))
+                .then_with(|| left.row_key().cmp(&right.row_key()))
         });
     }
 
     pub(in crate::mcp::server) fn dedup_ranked_symbol_matches(
-        ranked_matches: &mut Vec<RankedSymbolMatch>,
+        ranked_matches: &mut Vec<RankedSymbolMatch<'_>>,
     ) {
-        ranked_matches.dedup_by(|left, right| {
-            left.matched.repository_id == right.matched.repository_id
-                && left.matched.path == right.matched.path
-                && left.matched.line == right.matched.line
-                && left.matched.kind == right.matched.kind
-                && left.matched.symbol == right.matched.symbol
-        });
+        ranked_matches.dedup_by(|left, right| left.row_key() == right.row_key());
     }
 
     fn resolve_navigation_symbol_target(

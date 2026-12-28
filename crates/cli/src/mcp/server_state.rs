@@ -8,7 +8,6 @@ use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::domain::ChannelHealthStatus;
-use crate::domain::model::SymbolMatch;
 use crate::graph::SymbolGraph;
 use crate::indexer::SymbolDefinition;
 use crate::languages::{
@@ -680,13 +679,31 @@ pub(crate) struct SearchSymbolExecution {
     pub effective_limit: Option<usize>,
 }
 
-/// Symbol match after navigation-aware rank, path-class rank, and context rank are assigned.
-#[derive(Debug, Clone)]
-pub(crate) struct RankedSymbolMatch {
+/// Symbol of a corpus after navigation-aware rank, path-class rank, and context rank are assigned.
+///
+/// A short name can match thousands of symbols, so only those on the page become a `SymbolMatch`.
+pub(crate) struct RankedSymbolMatch<'a> {
     pub rank: u8,
     pub path_class_rank: u8,
     pub context_rank: u8,
-    pub matched: SymbolMatch,
+    pub corpus: &'a RepositorySymbolCorpus,
+    pub symbol_index: usize,
+    pub path: String,
+    pub path_class: &'static str,
+}
+
+impl RankedSymbolMatch<'_> {
+    /// What tells two rows of an answer apart, in the order that sorts equally ranked ones.
+    pub(crate) fn row_key(&self) -> (&str, &str, usize, &'static str, &str) {
+        let symbol = &self.corpus.symbols[self.symbol_index];
+        (
+            &self.corpus.repository_id,
+            &self.path,
+            symbol.line,
+            symbol.kind.as_str(),
+            &symbol.name,
+        )
+    }
 }
 
 /// Execution summary for `find_references`, including precise and source fallback budgets.

@@ -140,7 +140,7 @@ impl FriggMcpServer {
                         .into_iter()
                         .skip(resume_offset)
                         .take(limit)
-                        .map(|ranked| ranked.matched)
+                        .map(Self::symbol_match)
                         .collect::<Vec<_>>();
                     let rows_omitted = resume_offset.saturating_add(matches.len()) < total_symbols;
                     let coverage_is_exact = diagnostics_count == 0;
@@ -264,17 +264,17 @@ impl FriggMcpServer {
     }
 
     /// The symbols that a query names, best fit first.
-    fn ranked_symbol_matches(
-        corpora: &[Arc<RepositorySymbolCorpus>],
+    fn ranked_symbol_matches<'a>(
+        corpora: &'a [Arc<RepositorySymbolCorpus>],
         query: &str,
         path_class_filter: SearchSymbolPathClass,
         path_regex: Option<&regex::Regex>,
-    ) -> Result<Vec<RankedSymbolMatch>, ErrorData> {
+    ) -> Result<Vec<RankedSymbolMatch<'a>>, ErrorData> {
         let path_class_filter = Some(path_class_filter);
         let query_lower = query.to_ascii_lowercase();
         let query_looks_canonical =
             query.contains('\\') || query.contains("::") || query.contains('$');
-        let mut ranked_matches: Vec<RankedSymbolMatch> = Vec::new();
+        let mut ranked_matches: Vec<RankedSymbolMatch<'a>> = Vec::new();
         for corpus in corpora {
             if crate::mcp::search_work_should_stop() {
                 return Err(Self::timeout(
