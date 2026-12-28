@@ -1,0 +1,93 @@
+{
+  "schema": "frigg.repo_showcase.v1",
+  "repo_slug": "hollandar/goose-game",
+  "repo_url": "https://github.com/hollandar/goose-game",
+  "language_family": "goose-game-engine",
+  "source_profile": "goose-game-engine",
+  "notes": [
+    "This file is a public showcase catalog, not a full replay packet.",
+    "A good answer can be a ranked file list or a source-backed summary that cites matching paths.",
+    "Expected paths were chosen by reading commit d1ec697336f19979446bca76010ad89168e226c7."
+  ],
+  "cases": [
+    {
+      "case_id": "sample-game-entrypoint",
+      "question": "Where does the playable sample game start, layer its configuration from file and command line, and enter the frame loop?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "examples/05_game/game.goose"
+      ],
+      "expected_paths_should": [
+        "engine.goose",
+        "scene.goose",
+        "physics.goose"
+      ],
+      "expected_kinds": [
+        "entrypoints",
+        "examples"
+      ]
+    },
+    {
+      "case_id": "animation-state-machine",
+      "question": "How are animation state machine transitions and crossfades between clips evaluated each frame?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "anim.goose"
+      ],
+      "expected_paths_should": [
+        "examples/03_anim/game.goose",
+        "assets.goose"
+      ],
+      "expected_kinds": [
+        "animation"
+      ]
+    },
+    {
+      "case_id": "scene-serialization",
+      "question": "Where is the entity scene written to bytes and loaded back, keeping entity handles stable?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "scene.goose"
+      ],
+      "expected_paths_should": [
+        "examples/05_game/game.goose",
+        "editor.goose"
+      ],
+      "expected_kinds": [
+        "scene",
+        "serialization"
+      ]
+    },
+    {
+      "case_id": "input-actions-and-rebinding",
+      "question": "Where are input actions bound to keys, grouped into contexts, and custom key bindings saved to and loaded from disk?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "input.goose"
+      ],
+      "expected_paths_should": [
+        "editor.goose",
+        "examples/05_game/game.goose"
+      ],
+      "expected_kinds": [
+        "input"
+      ]
+    },
+    {
+      "case_id": "editor-picking-and-gizmos",
+      "question": "How does the editor pick the entity under the mouse cursor and apply translate, rotate and scale gizmo drags?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "editor.goose"
+      ],
+      "expected_paths_should": [
+        "geometry.goose",
+        "camera.goose"
+      ],
+      "expected_kinds": [
+        "editor",
+        "picking"
+      ]
+    }
+  ]
+}

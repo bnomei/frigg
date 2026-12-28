@@ -1,0 +1,91 @@
+{
+  "schema": "frigg.repo_showcase.v1",
+  "repo_slug": "kokizzu/gripgrep",
+  "repo_url": "https://github.com/kokizzu/gripgrep",
+  "language_family": "goose-cli",
+  "source_profile": "goose-cli",
+  "notes": [
+    "This file is a public showcase catalog, not a full replay packet.",
+    "A good answer can be a ranked file list or a source-backed summary that cites matching paths.",
+    "Expected paths were chosen by reading commit cea90923068cdcfcd06e35ebb7282374693cc01f."
+  ],
+  "cases": [
+    {
+      "case_id": "cli-entrypoint",
+      "question": "Where does the search tool start, read the configuration file named by an environment variable, and parse its command line flags?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/gripgrep.goose"
+      ],
+      "expected_paths_should": [
+        "src/process.goose"
+      ],
+      "expected_kinds": [
+        "entrypoints",
+        "cli"
+      ]
+    },
+    {
+      "case_id": "child-processes",
+      "question": "Where are child processes forked and their output pipes drained, for example to run a decompressor?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/process.goose"
+      ],
+      "expected_paths_should": [
+        "src/gripgrep.goose"
+      ],
+      "expected_kinds": [
+        "processes"
+      ]
+    },
+    {
+      "case_id": "text-encodings",
+      "question": "Where are files in UTF-16 or legacy encodings such as EUC-JP and GB18030 decoded before they are searched?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/gripgrep.goose"
+      ],
+      "expected_paths_should": [
+        "src/encoding_tables.goose"
+      ],
+      "expected_kinds": [
+        "encoding"
+      ]
+    },
+    {
+      "case_id": "pcre2-binding",
+      "question": "Where is the PCRE2 library loaded at runtime and its compile and match functions called?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/pcre2.goose"
+      ],
+      "expected_paths_should": [
+        "src/pcre2_goose.goose",
+        "tests/pcre2_ffi_probe.goose",
+        "src/gripgrep.goose"
+      ],
+      "expected_kinds": [
+        "regex",
+        "ffi"
+      ]
+    },
+    {
+      "case_id": "regex-literal-parity-tests",
+      "question": "Where is ripgrep's extraction of literal strings from a regex ported and checked against the upstream test cases?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/regex_literals.goose",
+        "src/internal_tests.goose"
+      ],
+      "expected_paths_should": [
+        "src/regex_matcher_internals.goose",
+        "src/line_buffer_internals.goose"
+      ],
+      "expected_kinds": [
+        "regex",
+        "tests"
+      ]
+    }
+  ]
+}

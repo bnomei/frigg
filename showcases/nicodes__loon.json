@@ -1,0 +1,102 @@
+{
+  "schema": "frigg.repo_showcase.v1",
+  "repo_slug": "nicodes/loon",
+  "repo_url": "https://github.com/nicodes/loon",
+  "language_family": "goose-library",
+  "source_profile": "goose-library",
+  "notes": [
+    "This file is a public showcase catalog, not a full replay packet.",
+    "A good answer can be a ranked file list or a source-backed summary that cites matching paths.",
+    "Expected paths were chosen by reading commit d2e08117bc86eb2a52b001301e03bb9469c1be4b."
+  ],
+  "cases": [
+    {
+      "case_id": "grapheme-width",
+      "question": "Where is text split into grapheme clusters and its display width in terminal cells measured?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/core/text.goose"
+      ],
+      "expected_paths_should": [
+        "src/core/unicode_table.goose",
+        "src/core/unicode_data.goose",
+        "tools/generate_unicode.goose",
+        "tests/unicode.goose"
+      ],
+      "expected_kinds": [
+        "unicode",
+        "text"
+      ]
+    },
+    {
+      "case_id": "input-decoding",
+      "question": "Where are keyboard and mouse escape sequences from the terminal decoded into events?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/terminal/events.goose"
+      ],
+      "expected_paths_should": [
+        "src/terminal/keys.goose",
+        "src/terminal/capabilities.goose",
+        "tests/events.goose"
+      ],
+      "expected_kinds": [
+        "events",
+        "input"
+      ]
+    },
+    {
+      "case_id": "code-editor-undo",
+      "question": "How does the code editor widget record edits so they can be undone and redone?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/widgets/code_editor.goose"
+      ],
+      "expected_paths_should": [
+        "tests/code_editor.goose",
+        "src/widgets/editor.goose",
+        "examples/code_editor.goose"
+      ],
+      "expected_kinds": [
+        "widgets",
+        "editor"
+      ]
+    },
+    {
+      "case_id": "posix-raw-mode-signals",
+      "question": "Where does the POSIX backend put the terminal into raw mode and hold interrupt and hangup signals pending?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/terminal/posix.goose"
+      ],
+      "expected_paths_should": [
+        "src/terminal/interrupt_state.goose",
+        "src/terminal/windows.goose",
+        "src/terminal/session.goose"
+      ],
+      "expected_kinds": [
+        "terminal",
+        "backend"
+      ]
+    },
+    {
+      "case_id": "examples-entrypoint",
+      "question": "Where does the example program start and choose which demo to run or preview?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "tools/examples/main.goose",
+        "tools/examples/native.goose"
+      ],
+      "expected_paths_should": [
+        "tools/examples/preview.goose",
+        "examples/operations_dashboard.goose",
+        "examples/widget_tour.goose",
+        "loon.goose"
+      ],
+      "expected_kinds": [
+        "entrypoints",
+        "examples"
+      ]
+    }
+  ]
+}

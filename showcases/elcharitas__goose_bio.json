@@ -1,0 +1,99 @@
+{
+  "schema": "frigg.repo_showcase.v1",
+  "repo_slug": "elcharitas/goose_bio",
+  "repo_url": "https://github.com/elcharitas/goose_bio",
+  "language_family": "goose-library",
+  "source_profile": "goose-library",
+  "notes": [
+    "This file is a public showcase catalog, not a full replay packet.",
+    "A good answer can be a ranked file list or a source-backed summary that cites matching paths.",
+    "Expected paths were chosen by reading commit 0214a8afd89862d85a102c2c03573e6a5b805e68."
+  ],
+  "cases": [
+    {
+      "case_id": "library-entry-and-example",
+      "question": "What is the library's root module that brings in all the sequence, alignment and search code, and is there a small example program showing how to use it?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "bio.goose",
+        "examples/analyze.goose"
+      ],
+      "expected_paths_should": [
+        "examples/package_consumer.goose",
+        "hts.goose"
+      ],
+      "expected_kinds": [
+        "entrypoints",
+        "examples"
+      ]
+    },
+    {
+      "case_id": "affine-gap-alignment",
+      "question": "Where are two sequences aligned with affine gap open and extend penalties, a substitution matrix and configurable free end gaps?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "alignment/matrix_affine.goose",
+        "alignment/pairwise.goose"
+      ],
+      "expected_paths_should": [
+        "alignment/substitution.goose",
+        "tests/test_matrix_affine.goose"
+      ],
+      "expected_kinds": [
+        "alignment"
+      ]
+    },
+    {
+      "case_id": "fm-index-search",
+      "question": "Where is the Burrows-Wheeler full-text index built from a suffix array and queried by backward search to locate pattern occurrences?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "search/fmindex.goose",
+        "search/compact_fm.goose"
+      ],
+      "expected_paths_should": [
+        "search/fmd.goose",
+        "tests/test_fmindex_motifs.goose"
+      ],
+      "expected_kinds": [
+        "search",
+        "index"
+      ]
+    },
+    {
+      "case_id": "tree-parsing",
+      "question": "How are phylogenetic trees parsed from parenthesized text with labels and branch lengths?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "phylo/newick.goose"
+      ],
+      "expected_paths_should": [
+        "phylo/tree_formats.goose",
+        "phylo/reconstruction.goose",
+        "tests/test_phylogeny.goose"
+      ],
+      "expected_kinds": [
+        "phylogenetics",
+        "parsing"
+      ]
+    },
+    {
+      "case_id": "codon-translation",
+      "question": "How is a DNA or RNA sequence translated into protein using the different NCBI codon tables, and how is the reverse complement computed?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "sequence/sequence.goose",
+        "sequence/genetic_codes.goose"
+      ],
+      "expected_paths_should": [
+        "sequence/analysis.goose",
+        "tests/test_genetic_codes.goose",
+        "tests/test_sequence.goose"
+      ],
+      "expected_kinds": [
+        "sequence",
+        "translation"
+      ]
+    }
+  ]
+}

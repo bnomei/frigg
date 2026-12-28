@@ -1,0 +1,99 @@
+{
+  "schema": "frigg.repo_showcase.v1",
+  "repo_slug": "glarceny/LlamaDb",
+  "repo_url": "https://github.com/glarceny/LlamaDb",
+  "language_family": "goose-database",
+  "source_profile": "goose-database",
+  "notes": [
+    "This file is a public showcase catalog, not a full replay packet.",
+    "A good answer can be a ranked file list or a source-backed summary that cites matching paths.",
+    "Expected paths were chosen by reading commit d9bbe63ff9580d01460d499d00b7fafc96f7a935."
+  ],
+  "cases": [
+    {
+      "case_id": "server-entrypoint",
+      "question": "Where does the database server process start, read its port, TLS and password options, and begin accepting connections?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/cli/llamad.goose"
+      ],
+      "expected_paths_should": [
+        "src/server/pgwire.goose",
+        "src/cli/llamasql.goose",
+        "llamadb.goose"
+      ],
+      "expected_kinds": [
+        "entrypoints",
+        "cli"
+      ]
+    },
+    {
+      "case_id": "client-authentication",
+      "question": "How are client passwords verified with a salted challenge-response handshake when a PostgreSQL client connects?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/server/pgwire.goose"
+      ],
+      "expected_paths_should": [
+        "pal/crypto/crypto.goose",
+        "pal/net/net.goose",
+        "src/cli/llamad.goose"
+      ],
+      "expected_kinds": [
+        "server",
+        "authentication"
+      ]
+    },
+    {
+      "case_id": "write-ahead-log-recovery",
+      "question": "How are log records checksummed, and how are torn or corrupt trailing records trimmed when the log is reopened after a crash?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/storage/wal/wal.goose"
+      ],
+      "expected_paths_should": [
+        "src/common/crc32c.goose",
+        "src/tx/tx.goose",
+        "src/sql/executor/executor.goose"
+      ],
+      "expected_kinds": [
+        "storage",
+        "recovery"
+      ]
+    },
+    {
+      "case_id": "page-cache-eviction",
+      "question": "Which cached page is chosen for eviction when all in-memory page frames are in use, and when are dirty pages written back?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/storage/buffer/buffer.goose"
+      ],
+      "expected_paths_should": [
+        "src/storage/disk/disk.goose",
+        "src/storage/page/page.goose",
+        "tests/unit/test_storage.goose"
+      ],
+      "expected_kinds": [
+        "storage",
+        "cache"
+      ]
+    },
+    {
+      "case_id": "storage-tests",
+      "question": "Which tests check the checksum test vector, page corruption detection and that pages persist after closing and reopening the database file?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "tests/unit/test_storage.goose"
+      ],
+      "expected_paths_should": [
+        "src/storage/page/page.goose",
+        "src/common/crc32c.goose",
+        "src/storage/disk/disk.goose"
+      ],
+      "expected_kinds": [
+        "tests",
+        "storage"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,98 @@
+{
+  "schema": "frigg.repo_showcase.v1",
+  "repo_slug": "aardappel/goose",
+  "repo_url": "https://github.com/aardappel/goose",
+  "language_family": "goose-compiler",
+  "source_profile": "goose-compiler",
+  "notes": [
+    "This file is a public showcase catalog, not a full replay packet.",
+    "A good answer can be a ranked file list or a source-backed summary that cites matching paths.",
+    "Expected paths were chosen by reading commit 55c1b442f617f9d57e5a05b0d0d897b94e636b23."
+  ],
+  "cases": [
+    {
+      "case_id": "stdlib-regex-engine",
+      "question": "How does the standard library compile regular expressions into automata and search text with them?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "stdlib/regex.goose"
+      ],
+      "expected_paths_should": [
+        "test/stdlib/stdlib_regex.goose",
+        "docs/stdlib.md"
+      ],
+      "expected_kinds": [
+        "stdlib",
+        "regex"
+      ]
+    },
+    {
+      "case_id": "stdlib-json",
+      "question": "Where is JSON written out, parsed into a document tree, or read directly into a program's own types?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "stdlib/json.goose"
+      ],
+      "expected_paths_should": [
+        "test/stdlib/stdlib_json.goose",
+        "test/stdlib/stdlib_json_writer.goose",
+        "samples/18_json.goose"
+      ],
+      "expected_kinds": [
+        "stdlib",
+        "serialization"
+      ]
+    },
+    {
+      "case_id": "self-hosted-generics",
+      "question": "In the compiler that is written in Goose itself, how are generic functions specialized for concrete type arguments?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "test/goose_in_goose/generics.goose"
+      ],
+      "expected_paths_should": [
+        "test/goose_in_goose/checker.goose",
+        "test/goose_in_goose/types.goose",
+        "test/goose_in_goose/context.goose"
+      ],
+      "expected_kinds": [
+        "self-hosted-compiler",
+        "generics"
+      ]
+    },
+    {
+      "case_id": "linear-values",
+      "question": "How does the type checker make sure a linear value is consumed exactly once on every path?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/typecheck_linear.h"
+      ],
+      "expected_paths_should": [
+        "src/typecheck_flow.h",
+        "samples/33_linear_handles.goose",
+        "docs/design/ownership.md"
+      ],
+      "expected_kinds": [
+        "typechecker",
+        "ownership"
+      ]
+    },
+    {
+      "case_id": "compiler-entrypoint",
+      "question": "Where does the compiler executable start and dispatch commands such as run, build, check and the language server?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/main.cpp"
+      ],
+      "expected_paths_should": [
+        "src/build.h",
+        "src/lsp.h",
+        "docs/command_line.md"
+      ],
+      "expected_kinds": [
+        "entrypoints",
+        "cli"
+      ]
+    }
+  ]
+}

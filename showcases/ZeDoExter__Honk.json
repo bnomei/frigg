@@ -1,0 +1,95 @@
+{
+  "schema": "frigg.repo_showcase.v1",
+  "repo_slug": "ZeDoExter/Honk",
+  "repo_url": "https://github.com/ZeDoExter/Honk",
+  "language_family": "goose-web",
+  "source_profile": "goose-web",
+  "notes": [
+    "This file is a public showcase catalog, not a full replay packet.",
+    "A good answer can be a ranked file list or a source-backed summary that cites matching paths.",
+    "Expected paths were chosen by reading commit 426bfabea7167ed51b83325282658618bb2e0f31."
+  ],
+  "cases": [
+    {
+      "case_id": "quickstart-entrypoint",
+      "question": "What is the smallest application that starts a server on a port and registers its first routes?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "examples/quickstart/app.goose",
+        "honk.goose"
+      ],
+      "expected_paths_should": [
+        "src/honk_app/honk_app.goose",
+        "src/honk_serve/honk_serve.goose"
+      ],
+      "expected_kinds": [
+        "entrypoints",
+        "examples"
+      ]
+    },
+    {
+      "case_id": "jwt-and-signed-cookies",
+      "question": "Where are JSON web tokens signed and verified, and how are tamper-proof cookies produced?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/honk_auth/honk_auth.goose"
+      ],
+      "expected_paths_should": [
+        "jwks/honk_jwks.goose",
+        "src/honk_pw/honk_pw.goose"
+      ],
+      "expected_kinds": [
+        "auth",
+        "crypto"
+      ]
+    },
+    {
+      "case_id": "static-files-etag",
+      "question": "How are files from a directory served with ETag headers and 304 Not Modified responses?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/honk_static/honk_static.goose"
+      ],
+      "expected_paths_should": [
+        "src/honk_ctx/honk_ctx.goose",
+        "src/honk_app/honk_app.goose"
+      ],
+      "expected_kinds": [
+        "static-files",
+        "http"
+      ]
+    },
+    {
+      "case_id": "postgres-client",
+      "question": "Where does the PostgreSQL client speak the wire protocol and authenticate with SCRAM?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "postgres/honk_pg.goose"
+      ],
+      "expected_paths_should": [
+        "src/honk_auth/honk_auth.goose",
+        "test/test_pg.goose"
+      ],
+      "expected_kinds": [
+        "database",
+        "client"
+      ]
+    },
+    {
+      "case_id": "in-memory-route-tests",
+      "question": "How can route handlers be unit tested in memory without opening a network socket?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "src/honk_test/honk_test.goose",
+        "test/test_unit_app.goose"
+      ],
+      "expected_paths_should": [
+        "test/test_unit_extras.goose",
+        "src/honk_app/honk_app.goose"
+      ],
+      "expected_kinds": [
+        "tests"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,99 @@
+{
+  "schema": "frigg.repo_showcase.v1",
+  "repo_slug": "kaitk/goose-http",
+  "repo_url": "https://github.com/kaitk/goose-http",
+  "language_family": "goose-library",
+  "source_profile": "goose-library",
+  "notes": [
+    "This file is a public showcase catalog, not a full replay packet.",
+    "A good answer can be a ranked file list or a source-backed summary that cites matching paths.",
+    "Expected paths were chosen by reading commit 2ea046f0697d37abc45678d2144db97d7cb4673d."
+  ],
+  "cases": [
+    {
+      "case_id": "http2-header-compression",
+      "question": "Where are HTTP/2 header blocks compressed and decompressed with the dynamic table and Huffman coding?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "hpack.goose"
+      ],
+      "expected_paths_should": [
+        "h2.goose",
+        "qpack.goose",
+        "test/h2/hpack.goose"
+      ],
+      "expected_kinds": [
+        "http2",
+        "compression"
+      ]
+    },
+    {
+      "case_id": "request-parsing-limits",
+      "question": "Where is an HTTP/1.1 request head parsed, and where are overlong request lines or too many header fields refused?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "message.goose"
+      ],
+      "expected_paths_should": [
+        "http.goose",
+        "test/http/parse.goose",
+        "bench/parse/wrk.goose"
+      ],
+      "expected_kinds": [
+        "parser",
+        "http1"
+      ]
+    },
+    {
+      "case_id": "routing",
+      "question": "How are request paths matched against method and path patterns with parameters, answering 405 or 404 when nothing fits?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "router.goose"
+      ],
+      "expected_paths_should": [
+        "test/http/router.goose",
+        "examples/routes/routes.goose"
+      ],
+      "expected_kinds": [
+        "routing"
+      ]
+    },
+    {
+      "case_id": "readiness-event-loop",
+      "question": "Where is the per-worker edge-triggered readiness loop that accepts connections and reads and writes their sockets?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "epoll.goose"
+      ],
+      "expected_paths_should": [
+        "uring.goose",
+        "http.goose",
+        "sys.goose"
+      ],
+      "expected_kinds": [
+        "event-loop",
+        "networking"
+      ]
+    },
+    {
+      "case_id": "server-entrypoint",
+      "question": "Where does the benchmark server start and decide which event loop it serves with?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "server/server.goose",
+        "server/server_epoll.goose",
+        "server/app.goose"
+      ],
+      "expected_paths_should": [
+        "server/routes.goose",
+        "server/server_tls.goose",
+        "examples/hello/hello.goose"
+      ],
+      "expected_kinds": [
+        "entrypoints",
+        "server"
+      ]
+    }
+  ]
+}

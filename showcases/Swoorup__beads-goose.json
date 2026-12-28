@@ -1,0 +1,99 @@
+{
+  "schema": "frigg.repo_showcase.v1",
+  "repo_slug": "Swoorup/beads-goose",
+  "repo_url": "https://github.com/Swoorup/beads-goose",
+  "language_family": "goose-cli",
+  "source_profile": "goose-cli",
+  "notes": [
+    "This file is a public showcase catalog, not a full replay packet.",
+    "A good answer can be a ranked file list or a source-backed summary that cites matching paths.",
+    "Expected paths were chosen by reading commit aa6a93301c0df5be5a954490d6a5c5a7357bda0d."
+  ],
+  "cases": [
+    {
+      "case_id": "process-entrypoint",
+      "question": "Where does the issue tracker executable start, locate the workspace directory from the environment, and carry out the effects a command returns?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "bd.goose"
+      ],
+      "expected_paths_should": [
+        "beads/cli.goose",
+        "beads/dispatch.goose",
+        "edge/sys.goose"
+      ],
+      "expected_kinds": [
+        "entrypoints",
+        "cli"
+      ]
+    },
+    {
+      "case_id": "dependency-graph-readiness",
+      "question": "How does it decide which issues are blocked or ready to work on, and refuse a dependency edge that would create a cycle?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "beads/graph.goose"
+      ],
+      "expected_paths_should": [
+        "beads/cmd_ready.goose",
+        "beads/cmd_dep.goose",
+        "tests/graph_cases.goose"
+      ],
+      "expected_kinds": [
+        "graph",
+        "dependencies"
+      ]
+    },
+    {
+      "case_id": "hash-id-generation",
+      "question": "How are short hash-based issue identifiers minted, and how does the identifier length grow to keep collisions unlikely?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "beads/idgen.goose"
+      ],
+      "expected_paths_should": [
+        "beads/sha256.goose",
+        "beads/cmd_create.goose",
+        "beads/rowid.goose"
+      ],
+      "expected_kinds": [
+        "identifiers",
+        "hashing"
+      ]
+    },
+    {
+      "case_id": "append-only-store",
+      "question": "How are issues, config and events persisted on disk as an append-only log of JSON lines and loaded back into memory?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "beads/store.goose"
+      ],
+      "expected_paths_should": [
+        "bd.goose",
+        "beads/issue_json.goose",
+        "beads/types.goose"
+      ],
+      "expected_kinds": [
+        "storage",
+        "persistence"
+      ]
+    },
+    {
+      "case_id": "lifecycle-tests",
+      "question": "Which tests cover claiming, updating, closing and reopening issues and editing their metadata?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "tests/lifecycle_cases.goose"
+      ],
+      "expected_paths_should": [
+        "beads/lifecycle.goose",
+        "beads/metadata.goose",
+        "tests/unit.goose"
+      ],
+      "expected_kinds": [
+        "tests",
+        "lifecycle"
+      ]
+    }
+  ]
+}

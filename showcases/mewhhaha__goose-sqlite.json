@@ -1,0 +1,96 @@
+{
+  "schema": "frigg.repo_showcase.v1",
+  "repo_slug": "mewhhaha/goose-sqlite",
+  "repo_url": "https://github.com/mewhhaha/goose-sqlite",
+  "language_family": "goose-library",
+  "source_profile": "goose-library",
+  "notes": [
+    "This file is a public showcase catalog, not a full replay packet.",
+    "A good answer can be a ranked file list or a source-backed summary that cites matching paths.",
+    "Expected paths were chosen by reading commit 1f8ca8447d70ede16943fb01db3efb192590db60."
+  ],
+  "cases": [
+    {
+      "case_id": "cli-entrypoint",
+      "question": "Where does the command line tool choose between printing the schema, dumping table rows and creating a new database image?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "main.goose"
+      ],
+      "expected_paths_should": [
+        "sqlite.goose",
+        "sqlite/create.goose",
+        "example.goose"
+      ],
+      "expected_kinds": [
+        "entrypoints",
+        "cli"
+      ]
+    },
+    {
+      "case_id": "record-decoding",
+      "question": "How are record payloads and variable-length integers decoded into typed column values?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "sqlite/record.goose"
+      ],
+      "expected_paths_should": [
+        "sqlite.goose",
+        "sqlite/leaf.goose"
+      ],
+      "expected_kinds": [
+        "file-format",
+        "decoding"
+      ]
+    },
+    {
+      "case_id": "wal-scanning",
+      "question": "Where is the write-ahead log scanned for committed frames and its running checksums verified?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "sqlite/wal.goose"
+      ],
+      "expected_paths_should": [
+        "sqlite/wal_append.goose",
+        "sqlite/wal_index.goose",
+        "sqlite/live_wal.goose"
+      ],
+      "expected_kinds": [
+        "wal"
+      ]
+    },
+    {
+      "case_id": "rollback-journal-transactions",
+      "question": "How does a write transaction produce a rollback journal before changing pages, and recover from a hot journal?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "sqlite/journal.goose",
+        "sqlite/transaction.goose"
+      ],
+      "expected_paths_should": [
+        "sqlite/pager.goose",
+        "sqlite/kv.goose"
+      ],
+      "expected_kinds": [
+        "transactions",
+        "journal"
+      ]
+    },
+    {
+      "case_id": "index-btree",
+      "question": "Where are secondary index keys compared and inserted into index b-tree pages?",
+      "expected_answer_shape": "ranked_paths_or_source_backed_summary",
+      "expected_paths_any": [
+        "sqlite/index.goose"
+      ],
+      "expected_paths_should": [
+        "sqlite/leaf.goose",
+        "sqlite/window_edit.goose"
+      ],
+      "expected_kinds": [
+        "index",
+        "btree"
+      ]
+    }
+  ]
+}
