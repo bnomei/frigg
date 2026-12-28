@@ -18,7 +18,7 @@ const MAX_UNCLOSED_ARGUMENTS: usize = 64;
 const SHORT_ARGUMENTS: usize = 4096;
 
 /// Every node type a tree can have, so a query can name an unknown one instead of finding nothing.
-pub(crate) const NAMED_KINDS: &[&str] = &[
+pub const NAMED_KINDS: &[&str] = &[
     "ERROR",
     "attribute",
     "attribute_name",
@@ -61,7 +61,7 @@ pub(crate) const NAMED_KINDS: &[&str] = &[
 ];
 
 /// Every token without a node type of its own.
-pub(crate) const ANONYMOUS_KINDS: &[&str] = &[
+pub const ANONYMOUS_KINDS: &[&str] = &[
     "!!}", "\"", "'", "(", ")", ",", "/>", "<", "<!", "</", "=", ">", "doctype", "{!!", "{{", "}}",
 ];
 
@@ -248,22 +248,22 @@ fn starts_of(end: &str) -> Vec<String> {
 /// One node. Children follow their parent in [`Tree::nodes`], and `next` is the index after the
 /// last descendant.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Node {
-    pub(crate) kind: &'static str,
-    pub(crate) named: bool,
-    pub(crate) range: Range<usize>,
-    pub(crate) parent: Option<usize>,
-    pub(crate) next: usize,
+pub struct Node {
+    pub kind: &'static str,
+    pub named: bool,
+    pub range: Range<usize>,
+    pub parent: Option<usize>,
+    pub next: usize,
 }
 
 /// A parsed template. Node 0 is the `document`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Tree {
-    pub(crate) nodes: Vec<Node>,
+pub struct Tree {
+    pub nodes: Vec<Node>,
 }
 
 impl Tree {
-    pub(crate) fn children(&self, node: usize) -> impl Iterator<Item = usize> + '_ {
+    pub fn children(&self, node: usize) -> impl Iterator<Item = usize> + '_ {
         let end = self.nodes[node].next;
         let mut child = node + 1;
         std::iter::from_fn(move || {
@@ -277,7 +277,7 @@ impl Tree {
 }
 
 /// Parses a template. Broken syntax becomes `ERROR` nodes around the smallest part it affects.
-pub(crate) fn parse(source: &str) -> Tree {
+pub fn parse(source: &str) -> Tree {
     let mut lexer = Lexer {
         source,
         bytes: source.as_bytes(),

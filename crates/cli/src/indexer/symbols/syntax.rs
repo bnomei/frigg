@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::*;
-use crate::languages::{blade_query, blade_syntax, tree_sitter_language_for_path};
+use crate::languages::{blade_query, tree_sitter_language_for_path};
 
 pub(super) enum SyntaxTree {
     TreeSitter(Tree),
@@ -17,7 +17,7 @@ pub(super) enum SyntaxTree {
 }
 
 pub(super) struct BladeTree {
-    tree: blade_syntax::Tree,
+    tree: frigg_blade_syntax::Tree,
     /// Byte offset of every line, to find the line of a node without reading the source again.
     line_starts: Vec<usize>,
 }
@@ -104,7 +104,7 @@ impl SyntaxTree {
                 .chain(source.match_indices('\n').map(|(at, _)| at + 1))
                 .collect();
             return Ok(Self::Blade(BladeTree {
-                tree: blade_syntax::parse(source),
+                tree: frigg_blade_syntax::parse(source),
                 line_starts,
             }));
         }

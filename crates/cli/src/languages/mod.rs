@@ -6,7 +6,6 @@
 
 mod blade;
 pub(crate) mod blade_query;
-pub(crate) mod blade_syntax;
 mod blood;
 mod go;
 mod goose;

@@ -22,6 +22,7 @@ axum.workspace = true
 blake3.workspace = true
 chrono.workspace = true
 clap.workspace = true
+frigg-blade-syntax.workspace = true
 frigg-embed = { workspace = true, optional = true }
 frigg-grammar-blood.workspace = true
 frigg-grammar-go.workspace = true

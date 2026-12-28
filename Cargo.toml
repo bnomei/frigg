@@ -4,12 +4,14 @@ members = [
   "crates/frigg-embed",
   "crates/grammar-convert",
   "crates/grammars/*",
+  "crates/blade-syntax",
   "crates/syntax",
   "crates/syntax-tables",
 ]
 default-members = [
   "crates/cli",
   "crates/grammars/*",
+  "crates/blade-syntax",
   "crates/syntax",
   "crates/syntax-tables",
 ]
@@ -35,6 +37,7 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "json
 blake3 = { version = "1.8.7", default-features = false }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "serde"] }
 clap = { version = "4.6.7", features = ["derive", "env"] }
+frigg-blade-syntax = { path = "crates/blade-syntax", version = "0.11.0" }
 frigg-embed = { path = "crates/frigg-embed", version = "0.11.0" }
 frigg-grammar-blood = { path = "crates/grammars/blood", version = "0.11.0" }
 frigg-grammar-go = { path = "crates/grammars/go", version = "0.11.0" }

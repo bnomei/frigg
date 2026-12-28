@@ -1,4 +1,4 @@
-//! Structural queries over a [`blade_syntax::Tree`](super::blade_syntax::Tree).
+//! Structural queries over a [`Tree`](frigg_blade_syntax::Tree) of a Blade template.
 //!
 //! Accepts the part of the documented Tree-sitter query syntax that Blade callers can use: nested
 //! node patterns, sibling groups, alternations, quantifiers, anchors, captures, wildcards, and the
@@ -7,9 +7,8 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use frigg_blade_syntax::{ANONYMOUS_KINDS, NAMED_KINDS, Tree};
 use regex::Regex;
-
-use super::blade_syntax::{ANONYMOUS_KINDS, NAMED_KINDS, Tree};
 
 /// Bounds the work of one query on one template. Patterns with several unrelated siblings can match
 /// in as many ways as there are combinations of siblings.
@@ -847,13 +846,12 @@ impl<'a> Parser<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::blade_syntax;
     use super::*;
 
     /// The captured texts of every match, such as `a=x b=y`.
     fn run(query: &str, source: &str) -> Vec<String> {
         let query = Query::parse(query).expect("query should parse");
-        let tree = blade_syntax::parse(source);
+        let tree = frigg_blade_syntax::parse(source);
         query
             .matches(&tree, source)
             .expect("query should run")
@@ -948,7 +946,7 @@ mod tests {
     #[test]
     fn long_templates_neither_overflow_the_stack_nor_run_forever() {
         let source = "<b>x</b>".repeat(20_000);
-        let tree = blade_syntax::parse(&source);
+        let tree = frigg_blade_syntax::parse(&source);
         let all = Query::parse("(document (element)+ @e)").expect("query should parse");
         let matches = all.matches(&tree, &source).expect("query should run");
         assert_eq!(matches.iter().map(Vec::len).collect::<Vec<_>>(), [20_000]);

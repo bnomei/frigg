@@ -1,0 +1,12 @@
+[package]
+name = "frigg-blade-syntax"
+description = "Frigg's syntax tree for Blade templates."
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license = "MIT"
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
