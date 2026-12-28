@@ -67,6 +67,10 @@ impl Language for Lua {
         is_manifest.then_some(Role::Manifest)
     }
 
+    fn can_guess(&self, name: &str, _before: &str) -> bool {
+        !library::tables().any(|(_, names)| names.contains(&name))
+    }
+
     fn declare(&self, path: &str, text: &str, budget: &Budget) -> Option<Facts> {
         if path.ends_with(".rockspec") {
             return lower::read_manifest(text, budget);

@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::graph::{PreciseRange, is_symbol_of_own_index};
-use crate::languages::lua_is_called;
+use crate::languages::{lua_is_called, resolver_of_symbol};
 use crate::mcp::types::{PRECISE_DATA_HINT, ResultUnit};
 
 pub(in crate::mcp::server) struct DirectPreciseNavigationTarget {
@@ -1130,19 +1130,17 @@ impl FriggMcpServer {
     }
 
     pub(in crate::mcp::server) fn precise_incoming_matches_from_occurrences(
-        graph: &SymbolGraph,
         target_corpus: &RepositorySymbolCorpus,
         root: &Path,
         target_symbol_name: &str,
-        coverage_mode: PreciseCoverageMode,
+        precision: &str,
         precise_target: &crate::graph::PreciseSymbolRecord,
+        occurrences: Vec<crate::graph::PreciseOccurrenceRecord>,
         exclude_symbol_id: &str,
     ) -> Vec<CallHierarchyMatch> {
-        let precision = Self::precise_match_precision(coverage_mode).to_owned();
         let mut sources = OccurrenceSources::default();
         let mut symbols_of_files = SymbolsOfFiles::new();
-        let mut matches = graph
-            .precise_references_for_symbol(&target_corpus.repository_id, &precise_target.symbol)
+        let mut matches = occurrences
             .into_iter()
             .filter_map(|occurrence| {
                 let enclosing_symbol = Self::precise_enclosing_symbol_for_occurrence(
@@ -1182,7 +1180,7 @@ impl FriggMcpServer {
                     target_container: None,
                     source_signature,
                     target_signature: None,
-                    precision: Some(precision.clone()),
+                    precision: Some(precision.to_owned()),
                     call_path,
                     call_line,
                     call_column,
@@ -1257,6 +1255,28 @@ impl FriggMcpServer {
 
     fn precise_target_call_name(precise_target: &crate::graph::PreciseSymbolRecord) -> String {
         Self::precise_symbol_label(precise_target)
+    }
+
+    /// Places that Frigg's own index leaves open, but that most likely refer to a symbol.
+    pub(in crate::mcp::server) fn guessed_references(
+        graph: &SymbolGraph,
+        repository_id: &str,
+        root: &Path,
+        target: &crate::graph::PreciseSymbolRecord,
+    ) -> Vec<crate::graph::PreciseOccurrenceRecord> {
+        let Some(resolver) = resolver_of_symbol(&target.symbol) else {
+            return Vec::new();
+        };
+        let mut sources = OccurrenceSources::default();
+        let mut places = graph.open_places_near(repository_id, target);
+        places.retain(|place| {
+            let before = sources.of(root, place).and_then(|source| {
+                let line = source.line(place.range.start_line.saturating_sub(1))?;
+                line.get(..place.range.start_column.saturating_sub(1))
+            });
+            before.is_some_and(|before| resolver.can_guess(&target.display_name, before))
+        });
+        places
     }
 
     /// How many calls in a symbol Frigg's own index leaves open. Its outgoing calls lack them.

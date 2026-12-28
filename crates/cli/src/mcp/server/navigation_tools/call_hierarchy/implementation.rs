@@ -516,12 +516,15 @@ impl FriggMcpServer {
                 if precise_matches.is_empty() {
                     for precise_target in &precise_targets {
                         let matches = Self::precise_incoming_matches_from_occurrences(
-                            graph.as_ref(),
                             target_corpus.as_ref(),
                             &target.root,
                             &target.symbol.name,
-                            precise_coverage,
+                            Self::precise_match_precision(precise_coverage),
                             precise_target,
+                            graph.precise_references_for_symbol(
+                                &target_corpus.repository_id,
+                                &precise_target.symbol,
+                            ),
                             &target.symbol.stable_id,
                         );
                         if !matches.is_empty() {
@@ -530,6 +533,22 @@ impl FriggMcpServer {
                             break;
                         }
                     }
+                }
+                if let Some(precise_target) = precise_targets.first() {
+                    precise_matches.extend(Self::precise_incoming_matches_from_occurrences(
+                        target_corpus.as_ref(),
+                        &target.root,
+                        &target.symbol.name,
+                        "heuristic",
+                        precise_target,
+                        Self::guessed_references(
+                            graph.as_ref(),
+                            &target_corpus.repository_id,
+                            &target.root,
+                            precise_target,
+                        ),
+                        &target.symbol.stable_id,
+                    ));
                 }
 
                 if !precise_matches.is_empty() {

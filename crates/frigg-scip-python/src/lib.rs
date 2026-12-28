@@ -66,6 +66,25 @@ library! {
     "weakref.pyi",
 }
 
+/// The attributes of what code has without an import: values of the built-in types, open files,
+/// generators and exceptions.
+const COMMON_ATTRIBUTES: &str = "\
+    aclose add add_note append args as_integer_ratio asend athrow bit_count bit_length buffer \
+    c_contiguous capitalize casefold cast center characters_written clear close closed conjugate \
+    contiguous copy count decode denominator detach difference difference_update discard encode \
+    encoding endswith errno errors expandtabs extend f_contiguous filename filename2 fileno find \
+    flush format format_map from_bytes fromhex fromkeys get hex imag index indices insert \
+    intersection intersection_update is_integer isalnum isalpha isascii isatty isdecimal isdigit \
+    isdisjoint isidentifier islower isnumeric isprintable isspace issubset issuperset istitle \
+    isupper items itemsize join keys line_buffering ljust lower lstrip maketrans mode name \
+    nbytes ndim newlines numerator obj partition peek pop popitem raw read read1 readable \
+    readinto readinto1 readline readlines readonly real reconfigure release remove removeprefix \
+    removesuffix replace reverse rfind rindex rjust rpartition rsplit rstrip seek seekable send \
+    setdefault shape sort split splitlines start startswith step stop strerror strides strip \
+    suboffsets swapcase symmetric_difference symmetric_difference_update tell throw title \
+    to_bytes tobytes tolist toreadonly translate truncate union update upper values \
+    with_traceback writable write write_through writelines zfill";
+
 impl Language for Python {
     const NAME: &'static str = "python";
     const VERSION: u64 = 1;
@@ -85,6 +104,11 @@ impl Language for Python {
 
     fn library(&self) -> &[(&str, &str)] {
         LIBRARY
+    }
+
+    fn can_guess(&self, name: &str, before: &str) -> bool {
+        let is_attribute = before.ends_with('.') && !before.trim_start().starts_with("from ");
+        is_attribute && !COMMON_ATTRIBUTES.split(' ').any(|common| common == name)
     }
 
     fn declare(&self, path: &str, text: &str, budget: &Budget) -> Option<code::FileCode> {

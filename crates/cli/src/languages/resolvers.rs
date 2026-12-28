@@ -49,6 +49,8 @@ pub(crate) trait Resolver: Sync {
     fn role_of(&self, path: &str) -> Option<Role>;
     /// The symbol of all places where a name is left open.
     fn open_symbol(&self, name: &str) -> String;
+    /// See [`Language::can_guess`].
+    fn can_guess(&self, name: &str, before: &str) -> bool;
     /// Does what [`frigg_scip::update`] does, with documents as a SCIP file has them.
     fn update(
         &self,
@@ -75,6 +77,10 @@ impl<L: Language> Resolver for L {
 
     fn open_symbol(&self, name: &str) -> String {
         frigg_scip::open_symbol(self, name)
+    }
+
+    fn can_guess(&self, name: &str, before: &str) -> bool {
+        Language::can_guess(self, name, before)
     }
 
     fn update(

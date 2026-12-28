@@ -32,11 +32,14 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   overloads, structural search, and ranking of entry points and tests.
 - Navigation in Rust, PHP, Python, Lua and Goose code is precise without an external tool, also from
   Blade templates to PHP code. Frigg links definitions, references, implementations and calls from
-  the sources alone, and after an edit it resolves only the files that the edit can affect. Meanwhile
-  answers do not wait, but say that the same call finds more shortly. A name that the sources do not
-  settle keeps its heuristic answer. An index of the same language in `.frigg/scip/` wins, and the
-  order of `search_hybrid` answers stays as it was. To switch it off, list the languages in
-  `.frigg/precise.json`, as in `"disabled_generators": ["rust", "php", "python", "lua", "goose"]`.
+  the sources alone, and after an edit it resolves only the files that the edit can affect.
+  Meanwhile answers do not wait, but say that the same call finds more shortly. A name that the
+  sources do not settle keeps its heuristic answer. In Python and Lua, `find_references` and
+  `incoming_calls` also list uses whose type is not known, if only one symbol has the name and the
+  files have to do with each other. These rows are marked `heuristic`. An index of the same language
+  in `.frigg/scip/` wins, and the order of `search_hybrid` answers stays as it was. To switch it
+  off, list the languages in `.frigg/precise.json`, as in `"disabled_generators": ["rust", "php",
+  "python", "lua", "goose"]`.
 - Roc files are read in the syntax of Roc 0.1.0. Methods in `.{ … }`, names from patterns, and
   functions that the platform or the compiler provides are symbols now, functions have the kind
   `function`, and `$n = …` no longer counts as a declaration. Names of nodes for `search_structural`

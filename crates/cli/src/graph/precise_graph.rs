@@ -216,6 +216,40 @@ impl SymbolGraph {
         Some(self.occurrences_of(repository_id, &open, |_| true).count())
     }
 
+    /// The places that [`Self::open_places_with_name_of`] counts, as far as their file has to do with
+    /// that of the symbol. None if something else in this index has the same name.
+    pub(crate) fn open_places_near(
+        &self,
+        repository_id: &str,
+        target: &PreciseSymbolRecord,
+    ) -> Vec<PreciseOccurrenceRecord> {
+        let Some(resolver) = resolver_of_symbol(&target.symbol) else {
+            return Vec::new();
+        };
+        let Some(precise) = self.part_with_symbol(repository_id, &target.symbol) else {
+            return Vec::new();
+        };
+        let open = resolver.open_symbol(&target.display_name);
+        let open = precise.positions_of(&open);
+        let has_same_name = |symbol| {
+            precise
+                .symbol_record(repository_id, symbol)
+                .is_some_and(|other| {
+                    other.display_name == target.display_name
+                        && other.symbol != target.symbol
+                        && !is_local_symbol(&other.symbol)
+                })
+        };
+        let mut same_names = precise.symbols_maybe_named(&target.display_name);
+        if open.is_empty() || same_names.any(has_same_name) {
+            return Vec::new();
+        }
+        let mut is_near = precise.files_near(&target.symbol);
+        let open = open.iter().filter(|position| is_near(**position));
+        open.map(|position| precise.occurrence_record(repository_id, *position))
+            .collect()
+    }
+
     /// Outgoing precise relationships from a SCIP symbol (definition/reference/implementation/…).
     pub fn precise_relationships_from_symbol(
         &self,
@@ -307,7 +341,7 @@ pub(crate) fn is_open_in_own_index(symbol: &str) -> bool {
     symbol.starts_with(frigg_scip::OPEN_PREFIX)
 }
 
-fn is_definition(roles: u32) -> bool {
+pub(super) fn is_definition(roles: u32) -> bool {
     roles & SCIP_SYMBOL_ROLE_DEFINITION != 0
 }
 

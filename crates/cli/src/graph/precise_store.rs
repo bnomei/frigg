@@ -6,6 +6,7 @@
 
 use rayon::prelude::*;
 
+use super::precise_graph::is_definition;
 use super::string_table::StringTable;
 use super::*;
 
@@ -225,6 +226,47 @@ impl PreciseRepository {
         self.symbols.find(symbol).map_or(&[], |symbol| {
             &self.symbol_index[self.symbol_index_by_symbol.range(symbol)]
         })
+    }
+
+    /// Tells whether the file of an occurrence is that of a symbol, or uses it directly or over one
+    /// other file. A file uses another one if it refers to something that is defined there.
+    pub(super) fn files_near(&self, symbol: &str) -> impl FnMut(u32) -> bool {
+        let in_file = |file| self.occurrences_by_path.range(file);
+        let defined_in = move |file| {
+            let occurrences = self.occurrences[in_file(file)].iter();
+            let defined = occurrences.filter(|place| is_definition(place.roles));
+            defined.map(|place| place.symbol)
+        };
+        let places_of = |symbol| {
+            let positions = &self.symbol_index[self.symbol_index_by_symbol.range(symbol)];
+            positions.iter().copied()
+        };
+
+        let mut users = vec![false; self.paths.len()];
+        let own = self.positions_of(symbol).iter();
+        let mut own = own.filter(|place| is_definition(self.occurrences[**place as usize].roles));
+        if let Some(own) = own.next() {
+            let own = self.occurrences_by_path.owner(*own);
+            users[own as usize] = true;
+            for place in defined_in(own).flat_map(places_of) {
+                users[self.occurrences_by_path.owner(place) as usize] = true;
+            }
+        }
+        let mut is_defined_by_user = vec![false; self.symbols.len()];
+        for file in (0..users.len() as u32).filter(|file| users[*file as usize]) {
+            for symbol in defined_in(file) {
+                is_defined_by_user[symbol as usize] = true;
+            }
+        }
+        let mut seen = BTreeMap::new();
+        move |position| {
+            let file = self.occurrences_by_path.owner(position);
+            *seen.entry(file).or_insert_with(|| {
+                let mut places = self.occurrences[in_file(file)].iter();
+                users[file as usize]
+                    || places.any(|place| is_defined_by_user[place.symbol as usize])
+            })
+        }
     }
 
     pub(super) fn occurrence_record(

@@ -2966,6 +2966,107 @@ fn lua_and_goose_navigation_is_precise_without_a_tool() {
     let _ = fs::remove_dir_all(workspace_root);
 }
 
+/// Functions that do not say what their parameters are.
+#[test]
+fn python_calls_without_a_type_count_as_guesses_for_the_only_symbol_with_the_name() {
+    let workspace_root = temp_workspace_root("own-python-index");
+    let bin_dir = temp_workspace_root("own-python-index-bin");
+    fs::create_dir_all(&bin_dir).expect("failed to create fake bin dir");
+    for (path, contents) in [
+        (
+            "cache.py",
+            "class Cache:\n    def fetch_mask(self):\n        return 1\n\n\
+             class Fast(Cache):\n    def close(self):\n        pass\n\n\
+             class Other:\n    def close(self):\n        pass\n    \
+             def split(self):\n        pass\n",
+        ),
+        (
+            "app.py",
+            "from cache import Cache\n\ndef run(first, second):\n    first.fetch_mask()\n    \
+             second.close()\n    second.split()\n    first.show(fetch_mask=1)\n\n\
+             def typed(cache: Cache):\n    cache.fetch_mask()\n",
+        ),
+        // Has to do with `cache.py` only because it uses `app.py`.
+        (
+            "tool.py",
+            "from app import run\n\ndef check(value):\n    run(value, value)\n    \
+             value.fetch_mask()\n",
+        ),
+        ("elsewhere.py", "def look(value):\n    value.fetch_mask()\n"),
+    ] {
+        fs::write(workspace_root.join(path), contents).expect("failed to write fixture");
+    }
+    with_fake_precise_generator_path(&bin_dir, || {
+        let server = FriggMcpServer::new(
+            FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
+                .expect("workspace root must produce valid config"),
+        );
+        let workspace = server.known_workspaces().remove(0);
+        server
+            .adopt_workspace(&workspace, true)
+            .expect("server should adopt known workspace");
+        generate_for_command_line(&server, &workspace.repository_id, &[]);
+
+        let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
+        macro_rules! ask {
+            ($tool:ident, $params:ident, $line:expr, $column:expr) => {{
+                let params = $params {
+                    path: Some("cache.py".to_owned()),
+                    line: Some($line),
+                    column: Some($column),
+                    ..Default::default()
+                };
+                let response = runtime.block_on(server.$tool(Parameters(params)));
+                response.expect("there should be an answer").0
+            }};
+        }
+        let references = |line: usize, column: usize| {
+            let response = ask!(find_references, FindReferencesParams, line, column);
+            assert_eq!(response.mode, NavigationMode::PrecisePartial);
+            assert_eq!(response.total_matches, response.matches.len());
+            let places = response.matches.into_iter();
+            let places = places.map(|found| {
+                let precision = found.precision.unwrap_or_default();
+                format!("{}:{} {precision}", found.path, found.line)
+            });
+            places.collect::<Vec<_>>()
+        };
+        assert_eq!(
+            references(2, 9),
+            [
+                "app.py:10 precise",
+                "cache.py:2 precise",
+                "app.py:4 heuristic",
+                "tool.py:5 heuristic"
+            ]
+        );
+        // `second.close()` could mean either, and `second.split()` also the method of a text.
+        assert_eq!(references(6, 9), ["cache.py:6 precise"]);
+        assert_eq!(references(12, 9), ["cache.py:12 precise"]);
+
+        let callers = ask!(incoming_calls, IncomingCallsParams, 2, 9);
+        assert_eq!(callers.mode, NavigationMode::PrecisePartial);
+        let callers = callers.matches.into_iter();
+        let callers = callers.map(|call| (call.source_symbol, call.precision.unwrap_or_default()));
+        assert_eq!(
+            callers.collect::<Vec<_>>(),
+            [
+                ("typed", "precise"),
+                ("run", "heuristic"),
+                ("check", "heuristic")
+            ]
+            .map(|(name, precision)| (name.to_owned(), precision.to_owned()))
+        );
+
+        // A parameter with this type does not implement it.
+        let implementations = ask!(find_implementations, FindImplementationsParams, 1, 7).matches;
+        let names = implementations.into_iter().map(|found| found.symbol);
+        assert_eq!(names.collect::<Vec<_>>(), ["Fast"]);
+    });
+    let _ = fs::remove_dir_all(workspace_root);
+    let _ = fs::remove_dir_all(bin_dir);
+}
+
 #[test]
 fn rust_navigation_is_precise_without_rust_analyzer() {
     let workspace_root = temp_workspace_root("own-rust-index");

@@ -691,6 +691,32 @@ impl FriggMcpServer {
                             follow_up_structural: Vec::new(),
                         })
                         .collect::<Vec<_>>();
+                    let guesses = Self::guessed_references(
+                        &direct_precise_target.graph,
+                        &direct_precise_target.repository_id,
+                        &direct_precise_target.root,
+                        &direct_precise_target.precise_target,
+                    );
+                    total_matches += guesses.len();
+                    matches.extend(guesses.into_iter().map(|place| ReferenceMatch {
+                        match_id: None,
+                        target_ref: None,
+                        stable_symbol_id: None,
+                        repository_id: direct_precise_target.repository_id.clone(),
+                        symbol: display_symbol.clone(),
+                        path: Self::canonicalize_navigation_path(
+                            &direct_precise_target.root,
+                            &place.path,
+                        ),
+                        line: place.range.start_line,
+                        column: place.range.start_column,
+                        match_kind: ReferenceMatchKind::Reference,
+                        precision: Some("heuristic".to_owned()),
+                        fallback_reason: Some("precise_supplemented".to_owned()),
+                        container: None,
+                        signature: None,
+                        follow_up_structural: Vec::new(),
+                    }));
                     if params_for_blocking.include_follow_up_structural == Some(true) {
                         Self::populate_reference_match_follow_up_structural(
                             &direct_precise_target.root,
@@ -907,8 +933,7 @@ impl FriggMcpServer {
                 precise_reference_count = precise_references.len();
 
                 // Frigg's own index marks the places that it leaves open. Its answer is complete
-                // everywhere else, also when there are no references. Open places are only counted:
-                // on real repositories few of them refer to the symbol whose name they share.
+                // everywhere else, also when there are no references.
                 let open_places = precise_target.as_ref().and_then(|target| {
                     graph.open_places_with_name_of(&target_corpus.repository_id, target)
                 });
@@ -955,10 +980,39 @@ impl FriggMcpServer {
                             )
                         })
                         .collect::<Vec<_>>();
-                    let should_supplement_php_method_references =
-                        target.symbol.language == SymbolLanguage::Php
-                            && target.symbol.kind.as_str() == "method";
-                    let mut heuristic_supplement_match_count = 0usize;
+                    // Frigg's own index knows which names mean something else.
+                    let should_supplement_php_method_references = open_places.is_none()
+                        && target.symbol.language == SymbolLanguage::Php
+                        && target.symbol.kind.as_str() == "method";
+                    let guesses = precise_target.as_ref().map(|precise_target| {
+                        Self::guessed_references(
+                            graph.as_ref(),
+                            &target_corpus.repository_id,
+                            &target.root,
+                            precise_target,
+                        )
+                    });
+                    let guesses = guesses.unwrap_or_default();
+                    let mut heuristic_supplement_match_count = guesses.len();
+                    matches.extend(guesses.into_iter().map(|place| {
+                        Self::selected_target_reference_match(
+                            target_corpus.as_ref(),
+                            &target.root,
+                            &target.symbol,
+                            SelectedReferenceMatchArgs {
+                                display_symbol: target.symbol.name.clone(),
+                                path: Self::canonicalize_navigation_path(
+                                    &target.root,
+                                    &place.path,
+                                ),
+                                line: place.range.start_line,
+                                column: place.range.start_column,
+                                match_kind: ReferenceMatchKind::Reference,
+                                precision: Some("heuristic".to_owned()),
+                                fallback_reason: Some("precise_supplemented".to_owned()),
+                            },
+                        )
+                    }));
                     let mut heuristic_supplement_error: Option<Value> = None;
                     if should_supplement_php_method_references {
                         match server.load_heuristic_references(
@@ -1113,7 +1167,9 @@ impl FriggMcpServer {
                                 "bytes_loaded": source_bytes_loaded,
                             },
                         },
-                        "heuristic_supplement": if should_supplement_php_method_references {
+                        "heuristic_supplement": if should_supplement_php_method_references
+                            || heuristic_supplement_match_count > 0
+                        {
                             Some(json!({
                                 "eligible": true,
                                 "applied": heuristic_supplement_match_count > 0,
