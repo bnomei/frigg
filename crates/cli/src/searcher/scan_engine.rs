@@ -18,8 +18,10 @@ use crate::domain::{FriggError, FriggResult};
 use super::{
     FileMatchSummary, SearchCandidateUniverse, SearchDiagnostic, SearchDiagnosticKind,
     SearchExecutionOutput, SearchLexicalBackend, SearchTextQuery,
-    content_scrub::scrub_search_content, regex_support::LinePattern,
-    sort_search_diagnostics_deterministically, types::FileMatch,
+    content_scrub::{scrub_search_content, should_scrub_leading_markdown_comment},
+    regex_support::LinePattern,
+    sort_search_diagnostics_deterministically,
+    types::FileMatch,
 };
 
 /// Files that one thread searches with the same read buffer, at least.
@@ -124,7 +126,10 @@ fn search_file(
 ) -> FileMatchSummary {
     let mut found = FileMatchSummary::default();
     let content = content.strip_prefix(b"\xef\xbb\xbf").unwrap_or(content);
-    if content.is_empty() {
+    // Most files have no match, and many of them are images or other data that is slow to decode.
+    // Scrubbing adds spaces to Markdown files, so those are decoded first.
+    let is_scrubbed = should_scrub_leading_markdown_comment(path);
+    if content.is_empty() || !is_scrubbed && pattern.is_missing_in(content) {
         return found;
     }
     // Text that is not UTF-8 is searched and shown with replacement characters. Checking first is

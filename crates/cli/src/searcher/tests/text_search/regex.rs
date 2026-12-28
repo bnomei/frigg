@@ -139,6 +139,36 @@ fn regex_search_of_whole_files_matches_within_lines() -> FriggResult<()> {
 }
 
 #[test]
+fn text_search_finds_text_that_is_not_in_the_bytes_of_a_file() -> FriggResult<()> {
+    let root = temp_workspace_root("text-search-decoded");
+    // The comment becomes spaces, and the invalid byte a replacement character.
+    prepare_workspace(&root, &[("notes.md", "<!-- x -->needle\n")])?;
+    fs::write(root.join("latin.txt"), b"caf\xe9 needle\n").map_err(FriggError::Io)?;
+    let searcher = TextSearcher::new(FriggConfig::from_workspace_roots(vec![root.clone()])?);
+
+    for (query, path, column) in [
+        ("   needle", "notes.md", 8),
+        ("caf\u{fffd}", "latin.txt", 1),
+    ] {
+        let query = SearchTextQuery {
+            query: query.to_owned(),
+            path_regex: None,
+            limit: 10,
+        };
+        for found in [
+            searcher.search_literal(query.clone(), None)?,
+            searcher.search_regex(query.clone(), None)?,
+        ] {
+            let places = found.iter().map(|row| (row.path.as_str(), row.column));
+            assert!(places.eq([(path, column)]), "{}: {found:?}", query.query);
+        }
+    }
+
+    cleanup_workspace(&root);
+    Ok(())
+}
+
+#[test]
 fn regex_search_keeps_repeated_literal_quantifier_matches() -> FriggResult<()> {
     let root = temp_workspace_root("regex-repeated-quantifier");
     prepare_workspace(

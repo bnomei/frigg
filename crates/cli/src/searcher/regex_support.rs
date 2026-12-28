@@ -52,6 +52,20 @@ impl LinePattern {
         })
     }
 
+    /// Whether the bytes of a file already show that its text has no match.
+    ///
+    /// Decoding only adds the replacement character, so any other text is in the bytes as well.
+    pub(super) fn is_missing_in(&self, content: &[u8]) -> bool {
+        let required = match self {
+            Self::Literal(finder) => Some(finder),
+            Self::Regex { required, .. } => required.as_ref(),
+        };
+        required.is_some_and(|required| {
+            memmem::find(required.needle(), "\u{fffd}".as_bytes()).is_none()
+                && required.find(content).is_none()
+        })
+    }
+
     /// `$` has to match in front of either kind of line end.
     pub(super) fn prepare<'a>(&self, text: Cow<'a, str>) -> Cow<'a, str> {
         if matches!(self, Self::Regex { .. }) && text.contains("\r\n") {
