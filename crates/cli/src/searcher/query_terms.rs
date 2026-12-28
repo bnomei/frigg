@@ -392,6 +392,12 @@ fn push_known_compound_query_terms(
 }
 
 fn hybrid_terms_overlap(left: &str, right: &str) -> bool {
+    // A query compares its terms with those of every file. Equal terms, plurals and aliases start with
+    // the same letter, and hardly any other two terms do.
+    match (left.as_bytes().first(), right.as_bytes().first()) {
+        (Some(left), Some(right)) if left.eq_ignore_ascii_case(right) => {}
+        _ => return left == right,
+    }
     if left == right {
         return true;
     }
