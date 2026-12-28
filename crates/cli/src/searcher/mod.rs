@@ -163,36 +163,29 @@ fn rank_hybrid_evidence_for_query(
     )
 }
 
-fn rank_hybrid_anchor_evidence_for_query_with_witness(
+fn rank_hybrid_anchor_evidence_with_witness(
     lexical_hits: &[HybridChannelHit],
     witness_hits: &[HybridChannelHit],
     graph_hits: &[HybridChannelHit],
     semantic_hits: &[HybridChannelHit],
     weights: HybridChannelWeights,
-    limit: usize,
-    _query_text: &str,
 ) -> FriggResult<Vec<HybridRankedEvidence>> {
-    if limit == 0 {
-        return Ok(Vec::new());
-    }
-
     let mut lexical_and_witness_hits = lexical_hits.to_vec();
     lexical_and_witness_hits.extend_from_slice(witness_hits);
-    let ranked = blend_hybrid_evidence(
+    blend_hybrid_evidence(
         &lexical_and_witness_hits,
         graph_hits,
         semantic_hits,
         weights,
-    )?;
-    Ok(bounded_ranked_anchor_pool(ranked, limit))
+    )
 }
 
 fn bounded_ranked_anchor_pool(
-    ranked: Vec<HybridRankedEvidence>,
+    ranked: &[HybridRankedEvidence],
     limit: usize,
 ) -> Vec<HybridRankedEvidence> {
     if ranked.len() <= limit {
-        return ranked;
+        return ranked.to_vec();
     }
 
     let exemplar_reserve = usize::min(8, usize::max(2, limit / 4)).min(limit);
@@ -224,7 +217,7 @@ fn bounded_ranked_anchor_pool(
         }
     }
 
-    for anchor in &ranked {
+    for anchor in ranked {
         if selected_anchor_keys.len() >= limit {
             break;
         }
@@ -232,10 +225,11 @@ fn bounded_ranked_anchor_pool(
     }
 
     let mut pool = ranked
-        .into_iter()
+        .iter()
         .filter(|anchor| {
             selected_anchor_keys.contains(&(anchor.document.clone(), anchor.anchor.clone()))
         })
+        .cloned()
         .collect::<Vec<_>>();
     pool.truncate(limit);
     pool
@@ -251,15 +245,14 @@ fn rank_hybrid_evidence_for_query_with_witness(
     limit: usize,
     query_text: &str,
 ) -> FriggResult<Vec<HybridRankedEvidence>> {
-    let ranked_anchors = rank_hybrid_anchor_evidence_for_query_with_witness(
+    let all_anchors = rank_hybrid_anchor_evidence_with_witness(
         lexical_hits,
         witness_hits,
         graph_hits,
         semantic_hits,
         weights,
-        limit.saturating_mul(4).max(32),
-        query_text,
     )?;
+    let ranked_anchors = bounded_ranked_anchor_pool(&all_anchors, limit.saturating_mul(4).max(32));
     let grouped =
         group_hybrid_ranked_evidence(&ranked_anchors, weights, limit.saturating_mul(4).max(32));
     Ok(diversify_hybrid_ranked_evidence(

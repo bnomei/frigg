@@ -70,6 +70,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   listener, stay as they were until the file is indexed.
 - `search_hybrid` keeps using embeddings after an edit. It ran without them until the changes were
   indexed. A passage of a changed file counts while the file still contains it, at its new line.
+- `search_hybrid` no longer leaves rows empty when it found more files. Ranking looks at four matches
+  per row, and a few files with many matches could take up all of them. The best match of each other
+  file now fills the empty rows. Files that were in the answer before stay in it.
 - `frigg index --changed` and the watcher parse only the files whose content changed. Per-file
   parse results are stored in SQLite, and the first symbol request reads them too.
 - `frigg serve` keeps up with a branch switch that changes thousands of files. It took up to 30

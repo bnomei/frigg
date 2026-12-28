@@ -465,6 +465,7 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
         .projection_store_service
         .coverage_hint_keys_for_repositories(&candidate_universe.repositories, &found_files);
     let fusion_result = run_hybrid_fusion(
+        &lexical_hits,
         &ranking_lexical_hits,
         &witness_hits,
         &graph_hits,

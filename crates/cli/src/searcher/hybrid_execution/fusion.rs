@@ -10,15 +10,17 @@ use crate::domain::{
     ChannelHealth, ChannelHealthStatus, ChannelResult, ChannelStats, EvidenceChannel, FriggResult,
     model::TextMatch,
 };
-use crate::searcher::ranker::{group_all_hybrid_ranked_evidence, rank_lexical_hybrid_hits};
+use crate::searcher::ranker::{
+    blend_hybrid_evidence, group_all_hybrid_ranked_evidence, rank_lexical_hybrid_hits,
+};
 use crate::searcher::reranker::{
     CoverageProjectionHintMap, build_coverage_grouped_pool, diversify_hybrid_ranked_evidence,
 };
 use crate::searcher::{
     HybridChannelWeights, HybridRankedEvidence, HybridRankingIntent, SearchExecutionDiagnostics,
-    SearchExecutionOutput, SearchStageSample, empty_channel_result, match_count_for_hits,
-    rank_hybrid_anchor_evidence_for_query_with_witness, search_diagnostics_to_channel_diagnostics,
-    sort_search_diagnostics_deterministically,
+    SearchExecutionOutput, SearchStageSample, bounded_ranked_anchor_pool, empty_channel_result,
+    match_count_for_hits, rank_hybrid_anchor_evidence_with_witness,
+    search_diagnostics_to_channel_diagnostics, sort_search_diagnostics_deterministically,
 };
 
 pub(super) struct HybridFusionOutput {
@@ -30,8 +32,14 @@ pub(super) struct HybridFusionOutput {
     pub(super) final_diversification_sample: SearchStageSample,
 }
 
+fn file_key(evidence: &HybridRankedEvidence) -> (String, String) {
+    let document = &evidence.document;
+    (document.repository_id.clone(), document.path.clone())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_hybrid_fusion(
+    lexical_hits: &[crate::domain::EvidenceHit],
     ranking_lexical_hits: &[crate::domain::EvidenceHit],
     witness_hits: &[crate::domain::EvidenceHit],
     graph_hits: &[crate::domain::EvidenceHit],
@@ -92,15 +100,14 @@ pub(super) fn run_hybrid_fusion(
 
     let rank_limit = limit.saturating_mul(4).max(32);
     let blend_started_at = Instant::now();
-    let ranked_anchors = rank_hybrid_anchor_evidence_for_query_with_witness(
+    let all_anchors = rank_hybrid_anchor_evidence_with_witness(
         ranking_lexical_hits,
         witness_hits,
         graph_hits,
         semantic_hits,
         weights,
-        rank_limit,
-        query_text,
     )?;
+    let ranked_anchors = bounded_ranked_anchor_pool(&all_anchors, rank_limit);
     let anchor_blending_sample = SearchStageSample::new(
         blend_started_at
             .elapsed()
@@ -124,7 +131,19 @@ pub(super) fn run_hybrid_fusion(
     let coverage_grouped_pool =
         build_coverage_grouped_pool(&grouped_matches, limit, rank_limit, coverage_hints);
     let diversification_started_at = Instant::now();
-    let matches = diversify_hybrid_ranked_evidence(&coverage_grouped_pool, limit, query_text);
+    let mut matches = diversify_hybrid_ranked_evidence(&coverage_grouped_pool, limit, query_text);
+    if matches.len() < limit {
+        // A few files with many matches can take up the bounded pool. The other files that the
+        // search found fill the empty rows, first those that took part in the ranking.
+        let found_text = blend_hybrid_evidence(lexical_hits, &[], &[], weights)?;
+        let mut listed = matches.iter().map(file_key).collect::<BTreeSet<_>>();
+        for anchors in [&all_anchors, &found_text] {
+            let mut unlisted = group_all_hybrid_ranked_evidence(anchors, weights);
+            unlisted.retain(|entry| listed.insert(file_key(entry)));
+            matches.extend(unlisted);
+        }
+        matches.truncate(limit);
+    }
     let final_diversification_sample = SearchStageSample::new(
         diversification_started_at
             .elapsed()

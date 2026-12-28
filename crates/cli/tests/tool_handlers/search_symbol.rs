@@ -353,6 +353,56 @@ async fn search_hybrid_declares_ranked_discovery_incompleteness_and_top_k() {
     cleanup_workspace_root(&workspace_root);
 }
 
+/// Ranking looks at four matches per row, and the matches of one file take up most of them. A
+/// question about configuration also searches by path, which leaves less room for text matches.
+#[tokio::test]
+async fn search_hybrid_fills_empty_rows_with_the_other_files_it_found() {
+    let workspace_root = temp_workspace_root("search-hybrid-empty-rows");
+    let src_root = workspace_root.join("src");
+    fs::create_dir_all(&src_root).expect("failed to create temporary fixture");
+    let client = "<?php\nclass Client {}\n".to_owned() + &"// session\n".repeat(80);
+    fs::write(src_root.join("Client.php"), client)
+        .expect("failed to seed the file with many matches");
+    fs::write(workspace_root.join("composer.json"), "{}\n")
+        .expect("failed to seed a file that only its path finds");
+    for part in 0..30 {
+        fs::write(
+            src_root.join(format!("Part{part}.php")),
+            format!("<?php\nclass Part{part} extends Client {{}} // session\n"),
+        )
+        .expect("failed to seed a file with one match");
+    }
+    let server = server_for_workspace_root(&workspace_root).await;
+
+    for (query, first_file) in [
+        ("session handling", "src/Client.php"),
+        ("session build configuration", "composer.json"),
+    ] {
+        let response = server
+            .search_hybrid(Parameters(SearchHybridParams {
+                query: query.to_owned(),
+                repository_id: Some("repo-001".to_owned()),
+                language: None,
+                limit: Some(20),
+                weights: None,
+                semantic: Some(false),
+                response_mode: Some(ResponseMode::Compact),
+                include_context_efficiency: None,
+            }))
+            .await
+            .expect("hybrid lookup should succeed")
+            .0;
+        let files = response.matches.iter().map(|found| found.path.as_str());
+        let mut files = files.collect::<Vec<_>>();
+        assert_eq!(files[0], first_file, "{query}");
+        files.sort_unstable();
+        files.dedup();
+        assert_eq!(files.len(), 20, "{query}");
+    }
+
+    cleanup_workspace_root(&workspace_root);
+}
+
 #[tokio::test]
 async fn search_symbol_returns_blade_symbols_from_runtime_corpus() {
     let workspace_root = temp_workspace_root("search-symbol-blade");
