@@ -196,13 +196,6 @@ fn delete_retrieval_projection_family(
         (repository_id, snapshot_id, family),
     )
     .expect("retrieval projection head should delete for test setup");
-    if family == "path_relation" {
-        conn.execute(
-            "DELETE FROM path_relation_projection WHERE repository_id = ?1 AND snapshot_id = ?2",
-            (repository_id, snapshot_id),
-        )
-        .expect("path relation rows should delete for test setup");
-    }
 }
 
 async fn wait_for_retrieval_projection_family(

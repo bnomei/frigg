@@ -329,10 +329,13 @@ impl ProjectionStoreService {
             }
         }
 
-        let path_witness = self.load_read_only_path_witness_projections_for_repository(repository, snapshot_id)?;
-        let test_subject = self.load_read_only_test_subject_projections_for_repository(repository, snapshot_id)
+        let path_witness =
+            self.load_read_only_path_witness_projections_for_repository(repository, snapshot_id)?;
+        let test_subject = self
+            .load_read_only_test_subject_projections_for_repository(repository, snapshot_id)
             .unwrap_or_else(|| Arc::new(Vec::new()));
-        let entrypoint_surface = self.load_read_only_entrypoint_surface_projections_for_repository(repository, snapshot_id)
+        let entrypoint_surface = self
+            .load_read_only_entrypoint_surface_projections_for_repository(repository, snapshot_id)
             .unwrap_or_else(|| Arc::new(Vec::new()));
         let source_paths = repository
             .candidates
@@ -423,7 +426,8 @@ impl ProjectionStoreService {
             }
         }
 
-        let path_witness = self.load_read_only_path_witness_projections_for_repository(repository, snapshot_id)?;
+        let path_witness =
+            self.load_read_only_path_witness_projections_for_repository(repository, snapshot_id)?;
         let projections = Arc::new(build_subtree_coverage_projection_records(
             path_witness.as_ref(),
         ));
@@ -492,8 +496,10 @@ impl ProjectionStoreService {
             }
         }
 
-        let path_witness = self.load_read_only_path_witness_projections_for_repository(repository, snapshot_id)?;
-        let entrypoint_surface = self.load_read_only_entrypoint_surface_projections_for_repository(repository, snapshot_id)
+        let path_witness =
+            self.load_read_only_path_witness_projections_for_repository(repository, snapshot_id)?;
+        let entrypoint_surface = self
+            .load_read_only_entrypoint_surface_projections_for_repository(repository, snapshot_id)
             .unwrap_or_else(|| Arc::new(Vec::new()));
         let projections = Arc::new(
             build_path_surface_term_projection_records(
@@ -565,8 +571,10 @@ impl ProjectionStoreService {
             }
         }
 
-        let path_witness = self.load_read_only_path_witness_projections_for_repository(repository, snapshot_id)?;
-        let path_surface_terms = self.load_read_only_path_surface_term_projections_for_repository(repository, snapshot_id)?;
+        let path_witness =
+            self.load_read_only_path_witness_projections_for_repository(repository, snapshot_id)?;
+        let path_surface_terms = self
+            .load_read_only_path_surface_term_projections_for_repository(repository, snapshot_id)?;
         let path_surface_terms = path_surface_terms.values().cloned().collect::<Vec<_>>();
         let projections = Arc::new(group_anchor_sketches_by_path(
             build_path_anchor_sketch_projection_records(

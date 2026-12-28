@@ -5,7 +5,7 @@
 //! again instead of running migrations. A newer version is rejected.
 
 /// Latest durable storage schema version written to empty SQLite databases.
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 14;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 15;
 
 /// Full SQLite DDL for the current durable storage schema.
 pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
@@ -103,45 +103,10 @@ pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
       PRIMARY KEY (repository_id, provider, model, chunk_id)
     );
 
-    CREATE TABLE IF NOT EXISTS path_witness_projection (
-      repository_id TEXT NOT NULL REFERENCES repository(repository_id) ON DELETE CASCADE,
-      snapshot_id TEXT NOT NULL REFERENCES snapshot(snapshot_id) ON DELETE CASCADE,
-      path TEXT NOT NULL,
-      path_class TEXT NOT NULL,
-      source_class TEXT NOT NULL,
-      path_terms_json TEXT NOT NULL,
-      flags_json TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      file_stem TEXT NOT NULL DEFAULT '',
-      subtree_root TEXT,
-      family_bits INTEGER NOT NULL DEFAULT 0,
-      heuristic_version INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY (snapshot_id, path)
-    );
-
-    CREATE TABLE IF NOT EXISTS test_subject_projection (
-      repository_id TEXT NOT NULL REFERENCES repository(repository_id) ON DELETE CASCADE,
-      snapshot_id TEXT NOT NULL REFERENCES snapshot(snapshot_id) ON DELETE CASCADE,
-      test_path TEXT NOT NULL,
-      subject_path TEXT NOT NULL,
-      shared_terms_json TEXT NOT NULL,
-      score_hint INTEGER NOT NULL,
-      flags_json TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (snapshot_id, test_path, subject_path)
-    );
-
-    CREATE TABLE IF NOT EXISTS entrypoint_surface_projection (
-      repository_id TEXT NOT NULL REFERENCES repository(repository_id) ON DELETE CASCADE,
-      snapshot_id TEXT NOT NULL REFERENCES snapshot(snapshot_id) ON DELETE CASCADE,
-      path TEXT NOT NULL,
-      path_class TEXT NOT NULL,
-      source_class TEXT NOT NULL,
-      path_terms_json TEXT NOT NULL,
-      surface_terms_json TEXT NOT NULL,
-      flags_json TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (snapshot_id, path)
+    CREATE TABLE IF NOT EXISTS projection_block (
+      id INTEGER PRIMARY KEY,
+      hash BLOB NOT NULL UNIQUE,
+      rows TEXT NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS retrieval_projection_head (
@@ -152,64 +117,12 @@ pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
       input_modes_json TEXT NOT NULL,
       row_count INTEGER NOT NULL,
       scip_key TEXT NOT NULL,
+      blocks TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (snapshot_id, family)
     );
 
-    CREATE TABLE IF NOT EXISTS path_relation_projection (
-      repository_id TEXT NOT NULL REFERENCES repository(repository_id) ON DELETE CASCADE,
-      snapshot_id TEXT NOT NULL REFERENCES snapshot(snapshot_id) ON DELETE CASCADE,
-      ordinal INTEGER NOT NULL,
-      src_path TEXT NOT NULL,
-      dst_path TEXT NOT NULL,
-      relation_kind TEXT NOT NULL,
-      evidence_source TEXT NOT NULL,
-      src_symbol_id TEXT,
-      dst_symbol_id TEXT,
-      src_family_bits INTEGER NOT NULL DEFAULT 0,
-      dst_family_bits INTEGER NOT NULL DEFAULT 0,
-      shared_terms_json TEXT NOT NULL,
-      score_hint INTEGER NOT NULL,
-      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (snapshot_id, ordinal)
-    );
-
-    CREATE TABLE IF NOT EXISTS subtree_coverage_projection (
-      repository_id TEXT NOT NULL REFERENCES repository(repository_id) ON DELETE CASCADE,
-      snapshot_id TEXT NOT NULL REFERENCES snapshot(snapshot_id) ON DELETE CASCADE,
-      subtree_root TEXT NOT NULL,
-      family TEXT NOT NULL,
-      path_count INTEGER NOT NULL,
-      exemplar_path TEXT NOT NULL,
-      exemplar_score_hint INTEGER NOT NULL,
-      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (snapshot_id, subtree_root, family)
-    );
-
-    CREATE TABLE IF NOT EXISTS path_surface_term_projection (
-      repository_id TEXT NOT NULL REFERENCES repository(repository_id) ON DELETE CASCADE,
-      snapshot_id TEXT NOT NULL REFERENCES snapshot(snapshot_id) ON DELETE CASCADE,
-      path TEXT NOT NULL,
-      term_weights_json TEXT NOT NULL,
-      exact_terms_json TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (snapshot_id, path)
-    );
-
-    CREATE TABLE IF NOT EXISTS path_anchor_sketch_projection (
-      repository_id TEXT NOT NULL REFERENCES repository(repository_id) ON DELETE CASCADE,
-      snapshot_id TEXT NOT NULL REFERENCES snapshot(snapshot_id) ON DELETE CASCADE,
-      path TEXT NOT NULL,
-      anchor_rank INTEGER NOT NULL,
-      line INTEGER NOT NULL,
-      anchor_kind TEXT NOT NULL,
-      excerpt TEXT NOT NULL,
-      terms_json TEXT NOT NULL,
-      score_hint INTEGER NOT NULL,
-      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (snapshot_id, path, anchor_rank)
-    );
 "#;
 
 /// Tables that must exist before storage accepts an existing database file.
@@ -222,12 +135,6 @@ pub(crate) const REQUIRED_TABLES: &[&str] = &[
     "semantic_head",
     "semantic_chunk",
     "semantic_chunk_embedding",
-    "path_witness_projection",
-    "test_subject_projection",
-    "entrypoint_surface_projection",
+    "projection_block",
     "retrieval_projection_head",
-    "path_relation_projection",
-    "subtree_coverage_projection",
-    "path_surface_term_projection",
-    "path_anchor_sketch_projection",
 ];

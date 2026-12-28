@@ -1069,15 +1069,6 @@ fn index_changed_only_repairs_missing_retrieval_projection_family_on_reused_snap
             "failed to delete path_relation head for reused snapshot repair test: {err}"
         ))
     })?;
-    conn.execute(
-        "DELETE FROM path_relation_projection WHERE repository_id = ?1 AND snapshot_id = ?2",
-        ("repo-001", initial_summary.snapshot_id.as_str()),
-    )
-    .map_err(|err| {
-        FriggError::Internal(format!(
-            "failed to delete path_relation rows for reused snapshot repair test: {err}"
-        ))
-    })?;
 
     assert_eq!(
         storage.missing_retrieval_projection_families_for_repository_snapshot(
@@ -1186,6 +1177,61 @@ fn changed_only_index_returns_to_the_snapshot_of_an_earlier_file_state() -> Frig
     assert_eq!(newest.map(|snapshot| snapshot.snapshot_id), Some(original));
     let unchanged = index()?;
     assert_eq!((unchanged.files_changed, unchanged.files_deleted), (0, 0));
+
+    cleanup_workspace(&workspace_root);
+    cleanup_db(&db_path);
+    Ok(())
+}
+
+#[test]
+fn switching_branches_back_and_forth_leaves_no_unused_projection_rows() -> FriggResult<()> {
+    let db_path = temp_db_path("index-branch-switches");
+    let workspace_root = temp_workspace_root("index-branch-switches");
+    prepare_workspace(&workspace_root, &[("src/lib.rs", "pub struct Shared;\n")])?;
+    let main_only = workspace_root.join("src/ledger.rs");
+    let branch_only = workspace_root.join("src/invoice.rs");
+
+    for switch in 0..DEFAULT_RETAINED_MANIFEST_SNAPSHOTS + 4 {
+        let (arrives, leaves) = if switch % 2 == 0 {
+            (&main_only, &branch_only)
+        } else {
+            (&branch_only, &main_only)
+        };
+        if leaves.exists() {
+            fs::remove_file(leaves).map_err(FriggError::Io)?;
+        }
+        // Each checkout carries a new commit, so no switch returns to a stored snapshot.
+        fs::write(arrives, format!("pub fn commit_{switch}() {{}}\n")).map_err(FriggError::Io)?;
+        index_repository_without_semantic(
+            "repo-001",
+            &workspace_root,
+            &db_path,
+            IndexMode::ChangedOnly,
+        )?;
+
+        let conn = rusqlite::Connection::open(&db_path).expect("open index database");
+        let ids = |sql: &str| {
+            conn.prepare(sql)
+                .and_then(|mut query| {
+                    query
+                        .query_map([], |row| row.get(0))?
+                        .collect::<rusqlite::Result<Vec<i64>>>()
+                })
+                .expect("read projection block ids")
+        };
+        let snapshots = ids("SELECT COUNT(*) FROM snapshot")[0];
+        assert_eq!(
+            snapshots,
+            (switch + 1).min(DEFAULT_RETAINED_MANIFEST_SNAPSHOTS) as i64
+        );
+        assert_eq!(
+            ids("SELECT id FROM projection_block ORDER BY id"),
+            ids("SELECT DISTINCT block.value
+                 FROM retrieval_projection_head AS head, json_each(head.blocks) AS block
+                 ORDER BY block.value"),
+            "stored and used rows after switch {switch}"
+        );
+    }
 
     cleanup_workspace(&workspace_root);
     cleanup_db(&db_path);

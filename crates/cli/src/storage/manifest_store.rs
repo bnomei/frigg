@@ -9,6 +9,7 @@ use crate::context_efficiency::{
 };
 use rusqlite::Transaction;
 
+use super::projection_store::delete_unused_blocks;
 use super::*;
 
 impl Storage {
@@ -338,28 +339,9 @@ pub(super) fn delete_snapshot_rows_in_transaction(
     }
 
     for (table, description) in [
-        ("path_witness_projection", "path witness projection rows"),
-        ("test_subject_projection", "test subject projection rows"),
-        (
-            "entrypoint_surface_projection",
-            "entrypoint surface projection rows",
-        ),
         (
             "retrieval_projection_head",
             "retrieval projection head rows",
-        ),
-        ("path_relation_projection", "path relation projection rows"),
-        (
-            "subtree_coverage_projection",
-            "subtree coverage projection rows",
-        ),
-        (
-            "path_surface_term_projection",
-            "path surface-term projection rows",
-        ),
-        (
-            "path_anchor_sketch_projection",
-            "path anchor sketch projection rows",
         ),
         ("file_manifest", "manifest rows"),
     ] {
@@ -373,6 +355,12 @@ pub(super) fn delete_snapshot_rows_in_transaction(
             ))
         })?;
     }
+
+    delete_unused_blocks(tx).map_err(|err| {
+        FriggError::Internal(format!(
+            "failed to delete the projection blocks only snapshot '{snapshot_id}' used: {err}"
+        ))
+    })?;
 
     tx.execute("DELETE FROM snapshot WHERE snapshot_id = ?1", [snapshot_id])
         .map_err(|err| {

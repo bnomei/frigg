@@ -559,8 +559,10 @@ fn retrieval_projection_bundle_replace_and_load_roundtrip() -> FriggResult<()> {
         ]
     );
     assert_eq!(
-        storage
-            .load_entrypoint_surface_projections_for_repository_snapshot("repo-1", "snapshot-001")?,
+        storage.load_entrypoint_surface_projections_for_repository_snapshot(
+            "repo-1",
+            "snapshot-001"
+        )?,
         bundle.entrypoint_surface
     );
     assert_eq!(
@@ -574,8 +576,10 @@ fn retrieval_projection_bundle_replace_and_load_roundtrip() -> FriggResult<()> {
         bundle.path_surface_terms
     );
     assert_eq!(
-        storage
-            .load_path_anchor_sketch_projections_for_repository_snapshot("repo-1", "snapshot-001")?,
+        storage.load_path_anchor_sketch_projections_for_repository_snapshot(
+            "repo-1",
+            "snapshot-001"
+        )?,
         bundle.path_anchor_sketches
     );
 
@@ -819,6 +823,71 @@ fn stale_or_missing_retrieval_projection_families_flags_version_mismatch() -> Fr
             searchable
         );
     }
+
+    cleanup_db(&db_path);
+    Ok(())
+}
+
+#[test]
+fn snapshots_share_projection_blocks_until_the_last_one_is_deleted() -> FriggResult<()> {
+    let db_path = temp_db_path("projection-blocks-shared");
+    let storage = Storage::new(&db_path);
+    storage.initialize()?;
+    let sketches = |edited: Option<usize>| {
+        (0..2_000)
+            .map(|file| PathAnchorSketchProjection {
+                path: format!("src/file_{file:04}.rs"),
+                anchor_rank: 0,
+                line: if edited == Some(file) { 2 } else { 1 },
+                anchor_kind: "line_excerpt".to_owned(),
+                excerpt: format!("fn file_{file}() {{}}"),
+                terms: vec!["file".to_owned()],
+                score_hint: 18,
+            })
+            .collect::<Vec<_>>()
+    };
+    let store = |snapshot_id: &str, rows: &[PathAnchorSketchProjection]| {
+        storage.upsert_manifest("repo-1", snapshot_id, &[])?;
+        storage.replace_retrieval_projection_bundle_for_repository_snapshot(
+            "repo-1",
+            snapshot_id,
+            RetrievalProjectionBundle {
+                heads: vec![RetrievalProjectionHeadRecord {
+                    family: "path_anchor_sketch".to_owned(),
+                    heuristic_version: 1,
+                    input_modes: vec!["path".to_owned()],
+                    row_count: rows.len(),
+                }],
+                path_anchor_sketches: rows.to_vec(),
+                ..Default::default()
+            },
+        )
+    };
+    let load = |snapshot_id: &str| {
+        storage.load_path_anchor_sketch_projections_for_repository_snapshot("repo-1", snapshot_id)
+    };
+    let blocks = || count_rows(&open_test_connection(&db_path)?, "projection_block");
+
+    let (first, second) = (sketches(None), sketches(Some(1_234)));
+    store("snapshot-001", &first)?;
+    let first_blocks = blocks()?;
+    assert!(first_blocks > 5, "rows should be cut into several blocks");
+    store("snapshot-002", &second)?;
+    assert_eq!(blocks()?, first_blocks + 1);
+    assert_eq!(load("snapshot-001")?, first);
+    assert_eq!(load("snapshot-002")?, second);
+
+    storage.delete_snapshot("snapshot-001")?;
+    assert_eq!(blocks()?, first_blocks);
+    assert_eq!(load("snapshot-002")?, second);
+
+    // Rows can be rebuilt under the same snapshot.
+    store("snapshot-002", &first)?;
+    assert_eq!(blocks()?, first_blocks);
+    assert_eq!(load("snapshot-002")?, first);
+
+    storage.delete_snapshot("snapshot-002")?;
+    assert_eq!(blocks()?, 0);
 
     cleanup_db(&db_path);
     Ok(())

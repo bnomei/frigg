@@ -72,14 +72,10 @@ fn runtime_text_searchers_share_projection_store_service_across_requests() {
     .expect("failed to write workflow fixture");
     let db_path = crate::storage::ensure_provenance_db_parent_dir(&workspace_root)
         .expect("index storage path should work");
-    let snapshot_id = crate::indexer::index_repository(
-        "repo-001",
-        &workspace_root,
-        &db_path,
-        IndexMode::Full,
-    )
-    .expect("workspace should index")
-    .snapshot_id;
+    let snapshot_id =
+        crate::indexer::index_repository("repo-001", &workspace_root, &db_path, IndexMode::Full)
+            .expect("workspace should index")
+            .snapshot_id;
 
     let server = FriggMcpServer::new_with_runtime_options(
         FriggConfig::from_workspace_roots(vec![workspace_root.clone()])

@@ -598,14 +598,7 @@ fn rebase_repository_partition(
         "semantic_head",
         "semantic_chunk",
         "semantic_chunk_embedding",
-        "path_witness_projection",
-        "test_subject_projection",
-        "entrypoint_surface_projection",
         "retrieval_projection_head",
-        "path_relation_projection",
-        "subtree_coverage_projection",
-        "path_surface_term_projection",
-        "path_anchor_sketch_projection",
     ] {
         transaction.execute(
             &format!("UPDATE {table} SET repository_id = ?1 WHERE repository_id = ?2"),

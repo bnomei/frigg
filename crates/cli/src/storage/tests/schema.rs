@@ -426,10 +426,7 @@ fn initialize_creates_hotpath_indexes_for_snapshot_and_projection_queries() -> F
     storage.initialize()?;
 
     let conn = open_test_connection(&db_path)?;
-    for table in REQUIRED_TABLES
-        .iter()
-        .filter(|table| table.contains("projection"))
-    {
+    for table in ["file_manifest", "retrieval_projection_head"] {
         let prune_plan = explain_query_plan(
             &conn,
             &format!("DELETE FROM {table} WHERE snapshot_id = 'snapshot-001'"),

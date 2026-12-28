@@ -125,6 +125,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   new symbol counts once its file is indexed.
 - `frigg index --changed` and the watcher parse only the files whose content changed. Per-file
   parse results are stored in SQLite, and the first symbol request reads them too.
+- An index run stores only the search rows that changed. It used to copy the rows of all files for
+  every snapshot. After one edit in Symfony, `frigg index --changed` takes 2.6 seconds instead of
+  4.4, and with eight snapshots the database takes 160 MB instead of 1.2 GB.
 - `frigg serve` keeps up with a branch switch that changes thousands of files, and indexes once
   after it, not twice. In Kubernetes, with 18,000 changed files, the index is current after 10
   seconds.
