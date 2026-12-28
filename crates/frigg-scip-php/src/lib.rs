@@ -15,6 +15,7 @@
 
 mod blade;
 mod body;
+mod call;
 mod composer;
 mod definitions;
 mod directives;

@@ -2,15 +2,15 @@
 
 use std::borrow::Cow;
 
-use frigg_scip::{Budget, Name};
+use frigg_scip::Name;
 use frigg_syntax::Node;
 use smallvec::SmallVec;
 
 use crate::body::Body;
-use crate::facts::{Declares, Parameter, Space};
+use crate::call::{Argument, Callee, add_own};
+use crate::facts::{Declares, Space};
 use crate::flow::{ANY_PROPERTY, Flow};
-use crate::infer::{Bounds, Others, Passed, Solution, Targets, has_object};
-use crate::inherit::Found;
+use crate::infer::{Others, Passed, Solution, Targets, has_object};
 use crate::lower::{literal, literal_place, variable};
 use crate::names::{last_part, name_text};
 use crate::syntax::{Kind, NodeExt, Span};
@@ -50,49 +50,6 @@ impl Path {
         }
         self.text.push_str(step);
         Ok(())
-    }
-}
-
-/// What a call goes to.
-pub(crate) struct Callee<'v> {
-    parameters: &'v [Parameter],
-    types: Vec<Ty>,
-    result: Ty,
-    /// What `static` means in the result.
-    receiver: Ty,
-    bounds: Bounds,
-    /// Whether PHP itself declares it.
-    is_php: bool,
-    /// Whether it ends the program or throws something, whatever extends its class.
-    is_never: bool,
-    /// Whether an array that it gets as a reference has nothing new inside afterwards.
-    keeps_elements: bool,
-}
-
-pub(crate) struct Argument {
-    name: Option<Name>,
-    ty: Ty,
-    /// Whether it is `...$values`, which can be any number of arguments.
-    is_unpacked: bool,
-}
-
-impl<'v> Callee<'v> {
-    /// The parameter that an argument is for.
-    fn parameter(&self, position: usize, name: Option<Name>, budget: &Budget) -> Option<usize> {
-        if let Some(name) = name {
-            budget.spend(1 + self.parameters.len() / 8).then_some(())?;
-            return self
-                .parameters
-                .iter()
-                .position(|parameter| parameter.name == name);
-        }
-        match self.parameters.get(position) {
-            Some(_) => Some(position),
-            None => {
-                let last = self.parameters.len().checked_sub(1)?;
-                self.parameters[last].is_variadic.then_some(last)
-            }
-        }
     }
 }
 
@@ -1314,15 +1271,6 @@ impl<'v> Body<'v, '_, '_> {
         bounds.map(|(key, _)| (*key, Ty::Parameter(*key))).collect()
     }
 
-    /// The type parameters of the class around stand for themselves, if a call says nothing else.
-    fn add_own(&self, solution: &mut Solution) {
-        for (key, ty) in self.own_solution() {
-            if key.0 == Scope::Class && !solution.iter().any(|(known, _)| *known == key) {
-                solution.push((key, ty));
-            }
-        }
-    }
-
     fn member_access(&mut self, node: Node<'_>, object: Ty) -> Ty {
         let Some(name) = node.field("name") else {
             return Ty::Unknown;
@@ -1407,36 +1355,11 @@ impl<'v> Body<'v, '_, '_> {
         }
     }
 
-    fn method_callee(&self, found: &Found<'v>, receiver: &Ty, is_exact: bool) -> Callee<'v> {
-        let signature = &found.member.facts.signature;
-        let templates = signature.templates.iter();
-        let bounds = templates.map(|template| {
-            let bound = template.bound.as_ref();
-            let bound = bound.map(|bound| self.view.fill(bound, &found.of));
-            ((Scope::Function, template.name), bound)
-        });
-        Callee {
-            parameters: &signature.parameters,
-            types: self.infer.method_parameters(found),
-            result: self
-                .infer
-                .type_through(found, receiver, is_exact)
-                .unwrap_or(Ty::Unknown),
-            receiver: receiver.clone(),
-            bounds: bounds.collect(),
-            is_php: found.is_php,
-            // Of comments, a class that extends this one can say something else.
-            is_never: signature.native == Some(Ty::Never)
-                || signature.doc == Some(Ty::Never) && found.member.facts.is_private(),
-            keeps_elements: false,
-        }
-    }
-
     /// Walks through the arguments of a call to one of several methods.
     fn call_members(&mut self, targets: &Targets<'v>, arguments: Option<Node<'_>>) -> Ty {
         let callees = targets.found.iter();
-        let callees =
-            callees.map(|(found, receiver)| self.method_callee(found, receiver, targets.is_exact));
+        let callees = callees
+            .map(|(found, receiver)| self.infer.method_callee(found, receiver, targets.is_exact));
         let callees = callees.collect::<Vec<_>>();
         let is_placeholder = is_placeholder(arguments);
         let arguments = self.arguments(arguments, &callees);
@@ -1453,7 +1376,9 @@ impl<'v> Body<'v, '_, '_> {
         arguments: &[Argument],
         is_placeholder: bool,
     ) -> Ty {
-        let types = callees.iter().map(|callee| self.result(callee, arguments));
+        let own = self.own_solution();
+        let types = callees.iter();
+        let types = types.map(|callee| self.infer.result(callee, arguments, &own));
         let ty = Ty::union(types);
         if is_placeholder {
             return Ty::Callable((Vec::new(), Box::new(ty))).limited();
@@ -1631,7 +1556,7 @@ impl<'v> Body<'v, '_, '_> {
             self.link_member(place, found);
         }
         let callee = match &targets.found[..] {
-            [(found, receiver)] => Some(self.method_callee(found, receiver, true)),
+            [(found, receiver)] => Some(self.infer.method_callee(found, receiver, true)),
             _ => None,
         };
         let arguments = self.arguments(arguments, callee.as_slice());
@@ -1639,7 +1564,7 @@ impl<'v> Body<'v, '_, '_> {
             return ty.clone();
         }
         let solution = match &callee {
-            Some(callee) => self.solution(callee, &arguments),
+            Some(callee) => self.infer.solution(callee, &arguments),
             None => Vec::new(),
         };
         self.infer
@@ -1916,9 +1841,10 @@ impl<'v> Body<'v, '_, '_> {
         all: &mut [Argument],
         callees: &[Callee<'v>],
     ) {
+        let own = self.own_solution();
         let solutions = callees.iter().map(|callee| {
-            let mut solution = self.solution(callee, all);
-            self.add_own(&mut solution);
+            let mut solution = self.infer.solution(callee, all);
+            add_own(&mut solution, &own);
             solution
         });
         let solutions = solutions.collect::<Vec<_>>();
@@ -2024,88 +1950,6 @@ impl<'v> Body<'v, '_, '_> {
         let length = name.rsplit('\\').next().map_or(0, str::len) as u32;
         let start = end.saturating_sub(length);
         self.link_function(Span { start, end }, full);
-    }
-
-    /// What the type parameters of a function stand for in a call.
-    fn solution(&self, callee: &Callee<'v>, arguments: &[Argument]) -> Solution {
-        let mut solution = Vec::new();
-        for (position, argument) in arguments.iter().enumerate() {
-            if let Some(at) = callee.parameter(position, argument.name, self.view.budget)
-                && let Some(parameter) = callee.types.get(at)
-                && parameter.has(&mut |ty| matches!(ty, Ty::Parameter(_)))
-            {
-                self.infer.solve(parameter, &argument.ty, &mut solution, 0);
-            }
-        }
-        if arguments.iter().any(|argument| argument.is_unpacked) {
-            return solution;
-        }
-        let missing = callee.parameters.iter().zip(&callee.types).enumerate();
-        for (at, (parameter, ty)) in missing {
-            if let Some(default) = &parameter.default
-                && ty.has(&mut |ty| matches!(ty, Ty::Parameter(_)))
-                && self.argument_for(callee, arguments, at).is_none()
-            {
-                self.infer.solve(ty, default, &mut solution, 0);
-            }
-        }
-        solution
-    }
-
-    /// The argument that a call has for a parameter.
-    fn argument_for<'a>(
-        &self,
-        callee: &Callee<'v>,
-        arguments: &'a [Argument],
-        at: usize,
-    ) -> Option<&'a Argument> {
-        self.view
-            .budget
-            .spend(1 + arguments.len() / 8)
-            .then_some(())?;
-        let mut arguments = arguments.iter().enumerate();
-        let found = arguments.find(|(position, argument)| {
-            callee.parameter(*position, argument.name, self.view.budget) == Some(at)
-        });
-        found.map(|(_, argument)| argument)
-    }
-
-    fn result(&self, callee: &Callee<'v>, arguments: &[Argument]) -> Ty {
-        let is_plain = !callee
-            .result
-            .has(&mut |ty| matches!(ty, Ty::Parameter(..) | Ty::Static(_) | Ty::Conditional(_)));
-        if is_plain {
-            return callee.result.clone();
-        }
-        let mut solution = self.solution(callee, arguments);
-        self.add_own(&mut solution);
-        let argument = |name: Name| {
-            let is_unpacked = arguments.iter().any(|argument| argument.is_unpacked);
-            let mut parameters = callee.parameters.iter();
-            let at = parameters.position(|parameter| parameter.name == name);
-            let Some(at) = at.filter(|_| !is_unpacked) else {
-                return Passed::Unknown;
-            };
-            match (
-                self.argument_for(callee, arguments, at),
-                &callee.parameters[at],
-            ) {
-                (Some(argument), _) => Passed::Value(argument.ty.clone()),
-                (None, parameter) if parameter.is_null => Passed::Null,
-                (None, parameter) => match &parameter.default {
-                    Some(ty) => Passed::Default(ty.clone()),
-                    None => Passed::Unknown,
-                },
-            }
-        };
-        let result = &callee.result;
-        self.infer.settle(
-            result,
-            &callee.receiver,
-            &solution,
-            &callee.bounds,
-            &argument,
-        )
     }
 }
 
