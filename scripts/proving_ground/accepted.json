@@ -44,8 +44,8 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "precise:search_hybrid/showcase:cli-pager-and-diagnostics-flow",
-    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "f745f30c86f788d9"
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "a62f5ce75e300370"
   },
   {
     "corpus": "sharkdp/bat",
@@ -104,8 +104,8 @@
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "precise:search_hybrid/showcase:core-engine-and-node-packages",
-    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "9479ff9daea6026a"
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "32c4edb81fedca8c"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
@@ -179,8 +179,8 @@
   {
     "corpus": "wagoodman/dive",
     "answer": "precise:search_hybrid/entrypoint:go",
-    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
-    "differences": "0cf4efc48ca69e6d"
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "a1d12b558c6da38b"
   },
   {
     "corpus": "wagoodman/dive",
@@ -215,14 +215,14 @@
   {
     "corpus": "wagoodman/dive",
     "answer": "precise:search_hybrid/showcase:cli-bus-and-logging",
-    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
-    "differences": "0b4244622453885d"
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "573430b0ba3f5b52"
   },
   {
     "corpus": "wagoodman/dive",
     "answer": "precise:search_hybrid/showcase:image-layers-and-filetree",
-    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
-    "differences": "0b4244622453885d"
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "4ea383a1e9bea275"
   },
   {
     "corpus": "wagoodman/dive",
@@ -251,8 +251,8 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "edited:search_hybrid/entrypoint:python",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "a6b3708326b5a0a4"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
@@ -269,14 +269,14 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "edited:search_hybrid/showcase:blueprints-and-api-nodes",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "acb11333e0a3cdc3"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "native:search_hybrid/entrypoint:python",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "a6b3708326b5a0a4"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
@@ -293,14 +293,14 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "native:search_hybrid/showcase:blueprints-and-api-nodes",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "acb11333e0a3cdc3"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "restored:search_hybrid/entrypoint:python",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "a6b3708326b5a0a4"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
@@ -317,8 +317,8 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "restored:search_hybrid/showcase:blueprints-and-api-nodes",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "acb11333e0a3cdc3"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
@@ -329,8 +329,8 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "search_hybrid/entrypoint:python",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "a6b3708326b5a0a4"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
@@ -371,8 +371,8 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "search_hybrid/showcase:blueprints-and-api-nodes",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "acb11333e0a3cdc3"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
@@ -407,8 +407,8 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "search_hybrid/weights",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "7732e3c7eac5f1fe"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "5d79f36a600cd47b"
   },
   {
     "corpus": "agu-z/roc-pg",
@@ -671,8 +671,8 @@
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "search_hybrid/entrypoint:php",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "f05d9c56429e3d98"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "e0585b2d61189a32"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
@@ -713,14 +713,14 @@
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "search_hybrid/showcase:document-components-and-preview-views",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "f9a5a638534ce345"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "81ff945218f95a30"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "search_hybrid/showcase:filament-report-and-page-views",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "cf3adf53db51d0ad"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "2f7a64a2bce662d2"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
@@ -779,8 +779,8 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "edited:search_hybrid/showcase:debug-resources-and-mock-data",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "234d2c5ed4bf58d8"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "7b714533b6f1cf04"
   },
   {
     "corpus": "android/architecture-samples",
@@ -821,8 +821,8 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "native:search_hybrid/showcase:debug-resources-and-mock-data",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "234d2c5ed4bf58d8"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "7b714533b6f1cf04"
   },
   {
     "corpus": "android/architecture-samples",
@@ -863,8 +863,8 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "restored:search_hybrid/showcase:debug-resources-and-mock-data",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "234d2c5ed4bf58d8"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "7b714533b6f1cf04"
   },
   {
     "corpus": "android/architecture-samples",
@@ -881,8 +881,8 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "search_hybrid/entrypoint:kotlin",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "377f17a49f4990bd"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "fe96f18b48f27cc1"
   },
   {
     "corpus": "android/architecture-samples",
@@ -917,8 +917,8 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "search_hybrid/showcase:debug-resources-and-mock-data",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "234d2c5ed4bf58d8"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "7b714533b6f1cf04"
   },
   {
     "corpus": "android/architecture-samples",
@@ -977,8 +977,8 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "edited:search_hybrid/showcase:config-env-and-help",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "60c81575a52eb1b1"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "af12e173b5ba3dbd"
   },
   {
     "corpus": "c-blake/cligen",
@@ -1007,8 +1007,8 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "native:search_hybrid/showcase:config-env-and-help",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "60c81575a52eb1b1"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "af12e173b5ba3dbd"
   },
   {
     "corpus": "c-blake/cligen",
@@ -1037,8 +1037,8 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "restored:search_hybrid/showcase:config-env-and-help",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "60c81575a52eb1b1"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "af12e173b5ba3dbd"
   },
   {
     "corpus": "c-blake/cligen",
@@ -1097,14 +1097,14 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "search_hybrid/showcase:config-env-and-help",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "60c81575a52eb1b1"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "af12e173b5ba3dbd"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "search_hybrid/showcase:dispatch-argparse-and-conversion",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "60c81575a52eb1b1"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "0aa9ee5a70780db6"
   },
   {
     "corpus": "c-blake/cligen",
@@ -1265,14 +1265,14 @@
   {
     "corpus": "cachethq/cachet",
     "answer": "search_hybrid/showcase:route-shell-and-http-entry",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "8a7326085a811c88"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "a6ee877877cb831d"
   },
   {
     "corpus": "cachethq/cachet",
     "answer": "search_hybrid/showcase:view-scaffold-and-config",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "20c7069eb27dfd59"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "41a58a0c78f0518d"
   },
   {
     "corpus": "cachethq/cachet",
@@ -1295,8 +1295,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "edited:search_hybrid/entrypoint:go",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "7ad724fa0b3cfe01"
   },
   {
     "corpus": "fatedier/frp",
@@ -1331,8 +1331,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "native:search_hybrid/entrypoint:go",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "7ad724fa0b3cfe01"
   },
   {
     "corpus": "fatedier/frp",
@@ -1367,8 +1367,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "restored:search_hybrid/entrypoint:go",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "7ad724fa0b3cfe01"
   },
   {
     "corpus": "fatedier/frp",
@@ -1403,8 +1403,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "search_hybrid/entrypoint:go",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "7ad724fa0b3cfe01"
   },
   {
     "corpus": "fatedier/frp",
@@ -1481,8 +1481,8 @@
   {
     "corpus": "google/gson",
     "answer": "edited:search_hybrid/entrypoint:java",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "0db6bda8b7b6c943"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "952aa4c6372ff30d"
   },
   {
     "corpus": "google/gson",
@@ -1499,8 +1499,8 @@
   {
     "corpus": "google/gson",
     "answer": "native:search_hybrid/entrypoint:java",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "0db6bda8b7b6c943"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "952aa4c6372ff30d"
   },
   {
     "corpus": "google/gson",
@@ -1517,8 +1517,8 @@
   {
     "corpus": "google/gson",
     "answer": "restored:search_hybrid/entrypoint:java",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "0db6bda8b7b6c943"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "952aa4c6372ff30d"
   },
   {
     "corpus": "google/gson",
@@ -1535,8 +1535,8 @@
   {
     "corpus": "google/gson",
     "answer": "search_hybrid/entrypoint:java",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "0db6bda8b7b6c943"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "952aa4c6372ff30d"
   },
   {
     "corpus": "google/gson",
@@ -1577,8 +1577,8 @@
   {
     "corpus": "mpeterv/luacheck",
     "answer": "search_hybrid/entrypoint:lua",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1eb3ccc9470d6869"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "564814fdd8a7c916"
   },
   {
     "corpus": "mpeterv/luacheck",
@@ -1601,14 +1601,14 @@
   {
     "corpus": "mpeterv/luacheck",
     "answer": "search_hybrid/showcase:checker-cli-and-standards",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "a06f0a5d90021df7"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "9c0045ef96beae40"
   },
   {
     "corpus": "mpeterv/luacheck",
     "answer": "search_hybrid/showcase:docsrc-rock-and-build",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "4bee5290323e8957"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "0afb45c1fb8fa7fd"
   },
   {
     "corpus": "mpeterv/luacheck",
@@ -1619,8 +1619,8 @@
   {
     "corpus": "mpeterv/luacheck",
     "answer": "search_hybrid/tests:lua",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "5a944245378e24ef"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "450755c76f97c4a5"
   },
   {
     "corpus": "mpeterv/luacheck",
@@ -1649,8 +1649,8 @@
   {
     "corpus": "roc-lang/basic-cli",
     "answer": "edited:search_hybrid/showcase:network-sqlite-and-terminal-capabilities",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "32ed7fe2295abcfd"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "1c4b3242468bbf7d"
   },
   {
     "corpus": "roc-lang/basic-cli",
@@ -1679,8 +1679,8 @@
   {
     "corpus": "roc-lang/basic-cli",
     "answer": "native:search_hybrid/showcase:network-sqlite-and-terminal-capabilities",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "32ed7fe2295abcfd"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "1c4b3242468bbf7d"
   },
   {
     "corpus": "roc-lang/basic-cli",
@@ -1709,8 +1709,8 @@
   {
     "corpus": "roc-lang/basic-cli",
     "answer": "restored:search_hybrid/showcase:network-sqlite-and-terminal-capabilities",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "32ed7fe2295abcfd"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "1c4b3242468bbf7d"
   },
   {
     "corpus": "roc-lang/basic-cli",
@@ -1721,8 +1721,8 @@
   {
     "corpus": "roc-lang/basic-cli",
     "answer": "search_batch/python:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "c573c832128e7e59"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "d1344b7cd18969b7"
   },
   {
     "corpus": "roc-lang/basic-cli",
@@ -1739,8 +1739,8 @@
   {
     "corpus": "roc-lang/basic-cli",
     "answer": "search_hybrid/entrypoint:roc",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "83209bf005c3dd07"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "f5a416d5af7986db"
   },
   {
     "corpus": "roc-lang/basic-cli",
@@ -1781,14 +1781,14 @@
   {
     "corpus": "roc-lang/basic-cli",
     "answer": "search_hybrid/showcase:network-sqlite-and-terminal-capabilities",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "32ed7fe2295abcfd"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "1c4b3242468bbf7d"
   },
   {
     "corpus": "roc-lang/basic-cli",
     "answer": "search_hybrid/showcase:platform-host-and-cli-bridge",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "2d219b760e54e90d"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "e4d3c9f9a8654dbd"
   },
   {
     "corpus": "roc-lang/basic-cli",
@@ -2003,14 +2003,14 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "search_hybrid/showcase:config-completions-and-manual-flow",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "703d18e70ea2e93d"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "6577f675edea9577"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "search_hybrid/showcase:syntax-assets-and-mapping-flow",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "a8bfaea25fcc5715"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "d4e6bf9a903e5d7f"
   },
   {
     "corpus": "sharkdp/bat",
@@ -2231,8 +2231,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "precise:search_hybrid/entrypoint:go",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "7ad724fa0b3cfe01"
   },
   {
     "corpus": "fatedier/frp",
@@ -2579,8 +2579,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-edited:search_hybrid/entrypoint:go",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "7ad724fa0b3cfe01"
   },
   {
     "corpus": "fatedier/frp",
@@ -2663,8 +2663,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-restored:search_hybrid/entrypoint:go",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "7ad724fa0b3cfe01"
   },
   {
     "corpus": "fatedier/frp",
@@ -2747,8 +2747,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "semantic:search_hybrid/entrypoint:go",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "7ad724fa0b3cfe01"
   },
   {
     "corpus": "fatedier/frp",
@@ -2825,8 +2825,8 @@
   {
     "corpus": "google/gson",
     "answer": "semantic-edited:search_hybrid/entrypoint:java",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "0db6bda8b7b6c943"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "952aa4c6372ff30d"
   },
   {
     "corpus": "google/gson",
@@ -2849,8 +2849,8 @@
   {
     "corpus": "google/gson",
     "answer": "semantic-restored:search_hybrid/entrypoint:java",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "0db6bda8b7b6c943"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "952aa4c6372ff30d"
   },
   {
     "corpus": "google/gson",
@@ -2873,8 +2873,8 @@
   {
     "corpus": "google/gson",
     "answer": "semantic:search_hybrid/entrypoint:java",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "0db6bda8b7b6c943"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "952aa4c6372ff30d"
   },
   {
     "corpus": "google/gson",
@@ -2893,5 +2893,59 @@
     "answer": "semantic:search_hybrid/weights",
     "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
     "differences": "4b1fc2cd44974152"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "edited:search_hybrid/entrypoint:go",
+    "reason": "Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "ce8ffe3892b4cb7a"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "edited:search_hybrid/showcase:cli-bus-and-logging",
+    "reason": "Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "d0498fc96a268524"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "native:search_hybrid/entrypoint:go",
+    "reason": "Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "ce8ffe3892b4cb7a"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "native:search_hybrid/showcase:cli-bus-and-logging",
+    "reason": "Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "d0498fc96a268524"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "restored:search_hybrid/entrypoint:go",
+    "reason": "Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "ce8ffe3892b4cb7a"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "restored:search_hybrid/showcase:cli-bus-and-logging",
+    "reason": "Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "d0498fc96a268524"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "search_hybrid/entrypoint:go",
+    "reason": "Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "ce8ffe3892b4cb7a"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "search_hybrid/showcase:cli-bus-and-logging",
+    "reason": "Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "d0498fc96a268524"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "search_hybrid/showcase:image-layers-and-filetree",
+    "reason": "Files that the search found fill rows that stayed empty. bnomei approved this on December 28, 2026.",
+    "differences": "461b298253de57dc"
   }
 ]
