@@ -276,6 +276,9 @@ fn search_structural_matches_in_source(
     follow_up_context: Option<StructuralFollowUpContext<'_>>,
 ) -> FriggResult<Vec<StructuralQueryMatch>> {
     let compiled_query = query.compiled_for(language, path)?;
+    if !compiled_query.can_match(source) {
+        return Ok(Vec::new());
+    }
     let tree = SyntaxTree::parse(language, path, source, "structural search")?;
     let mut matches = Vec::new();
     match result_mode {

@@ -6,6 +6,7 @@
 mod analysis;
 mod pattern;
 mod search;
+mod texts;
 
 use std::fmt;
 use std::ops::Range;
@@ -16,6 +17,7 @@ use regex::bytes::Regex;
 
 use self::pattern::{Argument, ErrorKind, Names, PatternError, Patterns};
 use self::search::{Captured, Search, State};
+use self::texts::NeededTexts;
 use crate::language::{Language, symbol_count};
 use crate::tree::{Node, Tree};
 
@@ -28,6 +30,7 @@ pub struct Query {
     /// The kinds of nodes that a match can begin with.
     start_kinds: Box<[bool]>,
     stop: Arc<AtomicBool>,
+    needed_texts: NeededTexts,
 }
 
 /// A node that a query found. `index` is the place of its name in [`Query::capture_names`].
@@ -96,7 +99,7 @@ impl Query {
                 ))
             })
         });
-        let predicates = predicates.collect::<Result<_, _>>()?;
+        let predicates = predicates.collect::<Result<Box<[_]>, _>>()?;
         let mut start_kinds =
             vec![patterns.wildcard_start_count > 0; symbol_count(language.tables)];
         // An error has the kind 0, and does not match a wildcard.
@@ -111,6 +114,7 @@ impl Query {
             start_kinds[kind] = true;
         }
         Ok(Self {
+            needed_texts: NeededTexts::new(&patterns, &predicates),
             patterns,
             predicates,
             start_kinds: start_kinds.into(),
@@ -122,6 +126,14 @@ impl Query {
     #[must_use]
     pub fn capture_names(&self) -> &[Box<str>] {
         &self.patterns.captures.0
+    }
+
+    /// Whether a source can have a match. If not, then you need not parse it.
+    ///
+    /// The answer comes from the texts that the predicates ask for, and says yes too often.
+    #[must_use]
+    pub fn can_match(&self, source: &[u8]) -> bool {
+        self.needed_texts.are_in(source)
     }
 
     /// The captures of each match, in the order in which the matches end. Read them with

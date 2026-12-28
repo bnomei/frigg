@@ -226,3 +226,60 @@ fn a_flag_stops_a_query() {
         stop.store(true, Ordering::Relaxed);
     });
 }
+
+#[test]
+fn a_source_without_a_needed_text_cannot_match() {
+    for (query, source) in [
+        (r#"((string) @s (#eq? @s "\"a\""))"#, r#"["b"]"#),
+        (r#"((number) @n (#any-of? @n "7" "8"))"#, "[1]"),
+        (r#"((string) @s (#match? @s "^.(ab|cd)"))"#, r#"["ac"]"#),
+        (r#"((string) @s (#match? @s "a+(b|cd)?e"))"#, r#"["abc"]"#),
+        // Both branches have the capture.
+        (r#"([(number) (string)] @v (#eq? @v "7"))"#, r#"["a"]"#),
+        (r#"((array (number)+ @n) (#eq? @n "7"))"#, "[1]"),
+        // Neither pattern can match.
+        (
+            r#"((number) @n (#eq? @n "7")) ((null) @z (#eq? @z "nil"))"#,
+            "[1, null]",
+        ),
+        // The second predicate does not help the first.
+        (r#"((number) @n (#eq? @n "7") (#not-eq? @n "8"))"#, "[1]"),
+    ] {
+        assert!(!can_match(query, source), "{query}");
+        assert_eq!(run(query, source), Ok(Default::default()), "{query}");
+    }
+}
+
+#[test]
+fn a_source_with_a_match_can_match() {
+    for (query, source) in [
+        (r#"((number) @n (#any-of? @n "7" "8"))"#, "[8]"),
+        (r#"((string) @s (#match? @s "(?i)^.AB"))"#, r#"["ab"]"#),
+        (r#"((string) @s (#match? @s "x*b|c"))"#, r#"["b"]"#),
+        // A predicate accepts a match without its capture.
+        (
+            r#"((array (number)? @n (string) @s) (#eq? @n "7"))"#,
+            r#"["a"]"#,
+        ),
+        (r#"([(number) @n (string) @s] (#eq? @n "7"))"#, r#"["a"]"#),
+        (r#"((array (number)* @n) @a (#any-of? @n "7"))"#, r#"["a"]"#),
+        // The other pattern matches.
+        (r#"((number) @n (#eq? @n "7")) (null) @z"#, "[1, null]"),
+        // These refuse no node because a text is missing.
+        (r#"((number) @n (#not-eq? @n "7"))"#, "[1]"),
+        (r#"((number) @n (#not-match? @n "7"))"#, "[1]"),
+        (r#"((number) @n (#any-eq? @n "7"))"#, "[1]"),
+        (
+            r#"((array (number) @a (number) @b) (#eq? @a @b))"#,
+            "[1, 1]",
+        ),
+    ] {
+        assert!(can_match(query, source), "{query}");
+        assert_ne!(run(query, source), Ok(Default::default()), "{query}");
+    }
+}
+
+fn can_match(query: &str, source: &str) -> bool {
+    let query = Query::new(json::language(), query, Arc::default()).unwrap();
+    query.can_match(source.as_bytes())
+}

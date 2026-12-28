@@ -853,6 +853,7 @@ dependencies = [
  "frigg-syntax-tables",
  "memchr",
  "regex",
+ "regex-syntax",
 ]
 
 [[package]]

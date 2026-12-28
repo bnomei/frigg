@@ -29,7 +29,7 @@ pub(super) enum SyntaxNode<'t> {
 }
 
 pub(super) enum SyntaxQuery {
-    TreeSitter(Query),
+    TreeSitter(Box<Query>),
     Blade(blade_query::Query),
 }
 
@@ -80,7 +80,7 @@ impl StructuralQuery {
                 .map(SyntaxQuery::Blade)
                 .map_err(|error| invalid_query(language, error))?,
             Some(grammar) => Query::new(grammar, &self.text, Arc::clone(&self.stop))
-                .map(SyntaxQuery::TreeSitter)
+                .map(|query| SyntaxQuery::TreeSitter(Box::new(query)))
                 .map_err(|error| invalid_query(language, error))?,
         };
         let query = Arc::new(query);
@@ -195,6 +195,14 @@ impl<'t> SyntaxNode<'t> {
 }
 
 impl SyntaxQuery {
+    /// Whether the source can have a match. If not, then nobody has to parse it.
+    pub(super) fn can_match(&self, source: &str) -> bool {
+        match self {
+            Self::TreeSitter(query) => query.can_match(source.as_bytes()),
+            Self::Blade(_) => true,
+        }
+    }
+
     /// The captured nodes of every match.
     pub(super) fn matches<'q, 't>(
         &'q self,
