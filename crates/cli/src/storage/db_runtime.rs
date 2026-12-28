@@ -10,9 +10,7 @@ use std::time::Duration;
 use crate::domain::{FriggError, FriggResult};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction};
 
-use super::{
-    ManifestEntry, ManifestMetadataEntry, RepositoryManifestSnapshot, SNAPSHOT_KIND_MANIFEST,
-};
+use super::SNAPSHOT_KIND_MANIFEST;
 
 /// Environment variable override for SQLite `busy_timeout` in milliseconds.
 pub(crate) const SQLITE_BUSY_TIMEOUT_ENV: &str = "FRIGG_SQLITE_BUSY_TIMEOUT_MS";
@@ -275,92 +273,6 @@ pub(crate) fn sqlite_busy_timeout_ms_from_raw(raw: Option<&str>) -> FriggResult<
     Ok(timeout_ms)
 }
 
-pub(super) fn load_manifest_entries_for_snapshot(
-    conn: &Connection,
-    snapshot_id: &str,
-) -> FriggResult<Vec<ManifestEntry>> {
-    let mut statement = conn
-        .prepare(
-            r#"
-            SELECT path, sha256, size_bytes, mtime_ns
-            FROM file_manifest
-            WHERE snapshot_id = ?1
-            ORDER BY path ASC
-            "#,
-        )
-        .map_err(|err| {
-            FriggError::Internal(format!(
-                "failed to prepare manifest load query for snapshot '{snapshot_id}': {err}"
-            ))
-        })?;
-
-    let rows = statement
-        .query_map([snapshot_id], |row| {
-            let size_bytes_raw: i64 = row.get(2)?;
-            let mtime_ns_raw: Option<i64> = row.get(3)?;
-            Ok(ManifestEntry {
-                path: row.get(0)?,
-                sha256: row.get(1)?,
-                size_bytes: i64_to_u64(size_bytes_raw, "size_bytes")?,
-                mtime_ns: option_i64_to_option_u64(mtime_ns_raw, "mtime_ns")?,
-            })
-        })
-        .map_err(|err| {
-            FriggError::Internal(format!(
-                "failed to query manifest rows for snapshot '{snapshot_id}': {err}"
-            ))
-        })?;
-
-    rows.collect::<Result<Vec<_>, _>>().map_err(|err| {
-        FriggError::Internal(format!(
-            "failed to decode manifest rows for snapshot '{snapshot_id}': {err}"
-        ))
-    })
-}
-
-#[allow(dead_code)]
-pub(super) fn load_manifest_metadata_entries_for_snapshot(
-    conn: &Connection,
-    snapshot_id: &str,
-) -> FriggResult<Vec<ManifestMetadataEntry>> {
-    let mut statement = conn
-        .prepare(
-            r#"
-            SELECT path, size_bytes, mtime_ns
-            FROM file_manifest
-            WHERE snapshot_id = ?1
-            ORDER BY path ASC
-            "#,
-        )
-        .map_err(|err| {
-            FriggError::Internal(format!(
-                "failed to prepare manifest metadata load query for snapshot '{snapshot_id}': {err}"
-            ))
-        })?;
-
-    let rows = statement
-        .query_map([snapshot_id], |row| {
-            let size_bytes_raw: i64 = row.get(1)?;
-            let mtime_ns_raw: Option<i64> = row.get(2)?;
-            Ok(ManifestMetadataEntry {
-                path: row.get(0)?,
-                size_bytes: i64_to_u64(size_bytes_raw, "size_bytes")?,
-                mtime_ns: option_i64_to_option_u64(mtime_ns_raw, "mtime_ns")?,
-            })
-        })
-        .map_err(|err| {
-            FriggError::Internal(format!(
-                "failed to query manifest metadata rows for snapshot '{snapshot_id}': {err}"
-            ))
-        })?;
-
-    rows.collect::<Result<Vec<_>, _>>().map_err(|err| {
-        FriggError::Internal(format!(
-            "failed to decode manifest metadata rows for snapshot '{snapshot_id}': {err}"
-        ))
-    })
-}
-
 pub(super) fn load_latest_manifest_snapshot_id_for_repository(
     conn: &Connection,
     repository_id: &str,
@@ -392,118 +304,12 @@ pub(super) fn load_latest_snapshot_id_for_repository_and_kind(
     })
 }
 
-pub(super) fn load_latest_manifest_snapshot_for_repository(
-    conn: &Connection,
-    repository_id: &str,
-) -> FriggResult<Option<RepositoryManifestSnapshot>> {
-    load_latest_snapshot_for_repository_and_kind(conn, repository_id, SNAPSHOT_KIND_MANIFEST)
-}
-
-pub(super) fn load_latest_snapshot_for_repository_and_kind(
-    conn: &Connection,
-    repository_id: &str,
-    kind: &str,
-) -> FriggResult<Option<RepositoryManifestSnapshot>> {
-    let mut statement = conn
-        .prepare(
-            r#"
-            WITH latest AS (
-                SELECT snapshot_id
-                FROM snapshot
-                WHERE repository_id = ?1 AND kind = ?2
-                ORDER BY created_at DESC, rowid DESC
-                LIMIT 1
-            )
-            SELECT latest.snapshot_id, file_manifest.path, file_manifest.sha256, file_manifest.size_bytes, file_manifest.mtime_ns
-            FROM latest
-            LEFT JOIN file_manifest ON file_manifest.snapshot_id = latest.snapshot_id
-            ORDER BY file_manifest.path ASC
-            "#,
-        )
-        .map_err(|err| {
-            FriggError::Internal(format!(
-                "failed to prepare latest manifest query for repository '{repository_id}': {err}"
-            ))
-        })?;
-
-    let rows = statement
-        .query_map((repository_id, kind), |row| {
-            let snapshot_id: String = row.get(0)?;
-            let path: Option<String> = row.get(1)?;
-            let sha256: Option<String> = row.get(2)?;
-            let size_bytes_raw: Option<i64> = row.get(3)?;
-            let mtime_ns_raw: Option<i64> = row.get(4)?;
-            Ok((snapshot_id, path, sha256, size_bytes_raw, mtime_ns_raw))
-        })
-        .map_err(|err| {
-            FriggError::Internal(format!(
-                "failed to query latest manifest rows for repository '{repository_id}': {err}"
-            ))
-        })?;
-
-    let mut snapshot_id = None;
-    let mut entries = Vec::new();
-    for row in rows {
-        let (row_snapshot_id, path, sha256, size_bytes_raw, mtime_ns_raw) = row.map_err(|err| {
-            FriggError::Internal(format!(
-                "failed to decode latest manifest rows for repository '{repository_id}' and kind '{kind}': {err}"
-            ))
-        })?;
-        snapshot_id.get_or_insert(row_snapshot_id);
-        let Some(path) = path else {
-            continue;
-        };
-        let size_bytes_raw = size_bytes_raw.ok_or_else(|| {
-            FriggError::Internal(format!(
-                "latest manifest row for repository '{repository_id}' missing size_bytes"
-            ))
-        })?;
-        entries.push(ManifestEntry {
-            path,
-            sha256: sha256.unwrap_or_default(),
-            size_bytes: i64_to_u64(size_bytes_raw, "size_bytes").map_err(|err| {
-                FriggError::Internal(format!(
-                    "failed to decode latest manifest size for repository '{repository_id}': {err}"
-                ))
-            })?,
-            mtime_ns: option_i64_to_option_u64(mtime_ns_raw, "mtime_ns").map_err(|err| {
-                FriggError::Internal(format!(
-                    "failed to decode latest manifest mtime for repository '{repository_id}': {err}"
-                ))
-            })?,
-        });
-    }
-
-    Ok(snapshot_id.map(|snapshot_id| RepositoryManifestSnapshot {
-        repository_id: repository_id.to_owned(),
-        snapshot_id,
-        entries,
-    }))
-}
-
-pub(super) fn u64_to_i64(value: u64, field_name: &str) -> FriggResult<i64> {
-    i64::try_from(value).map_err(|_| {
-        FriggError::Internal(format!(
-            "failed to persist manifest field '{field_name}': value {value} exceeds sqlite INTEGER range"
-        ))
-    })
-}
-
 pub(super) fn usize_to_i64(value: usize, field_name: &str) -> FriggResult<i64> {
     i64::try_from(value).map_err(|_| {
         FriggError::Internal(format!(
             "failed to persist field '{field_name}': value {value} exceeds sqlite INTEGER range"
         ))
     })
-}
-
-pub(super) fn option_u64_to_option_i64(
-    value: Option<u64>,
-    field_name: &str,
-) -> FriggResult<Option<i64>> {
-    value
-        .map(|current| u64_to_i64(current, field_name))
-        .transpose()
 }
 
 pub(super) fn i64_to_u64(value: i64, field_name: &str) -> rusqlite::Result<u64> {
@@ -517,15 +323,6 @@ pub(super) fn i64_to_u64(value: i64, field_name: &str) -> rusqlite::Result<u64> 
             )),
         )
     })
-}
-
-pub(super) fn option_i64_to_option_u64(
-    value: Option<i64>,
-    field_name: &str,
-) -> rusqlite::Result<Option<u64>> {
-    value
-        .map(|current| i64_to_u64(current, field_name))
-        .transpose()
 }
 
 pub(super) fn read_schema_version(conn: &Connection) -> FriggResult<i64> {
@@ -652,101 +449,16 @@ mod tests {
         env::temp_dir().join(format!("frigg-db-runtime-{test_name}-{nonce}.sqlite3"))
     }
 
-    fn ensure_core_storage_tables(conn: &Connection) -> FriggResult<()> {
-        conn.execute_batch(
-            r#"
-            CREATE TABLE IF NOT EXISTS snapshot (
-              snapshot_id TEXT PRIMARY KEY,
-              repository_id TEXT NOT NULL,
-              kind TEXT NOT NULL,
-              revision TEXT,
-              created_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS file_manifest (
-              snapshot_id TEXT NOT NULL,
-              path TEXT NOT NULL,
-              sha256 TEXT NOT NULL,
-              size_bytes INTEGER NOT NULL,
-              mtime_ns INTEGER
-            );
-
-            "#,
-        )
-        .map_err(|err| {
-            FriggError::Internal(format!("failed to create db-runtime test tables: {err}"))
-        })
-    }
-
-    #[test]
-    fn load_latest_manifest_snapshot_prefers_latest_timestamp_and_handles_empty_rows()
-    -> FriggResult<()> {
-        let db_path = temp_db_path("latest-manifest");
-        let conn = Connection::open(&db_path).map_err(|err| {
-            FriggError::Internal(format!(
-                "failed to open db for latest manifest helper test: {err}"
-            ))
-        })?;
-        ensure_core_storage_tables(&conn)?;
-
-        conn.execute(
-            "INSERT INTO snapshot (snapshot_id, repository_id, kind, revision, created_at) VALUES ('snapshot-old', 'repo-1', 'manifest', NULL, '2026-01-01T00:00:00Z')",
-            [],
-        )
-        .map_err(|err| FriggError::Internal(format!("failed to seed old snapshot: {err}")))?;
-        conn.execute(
-            "INSERT INTO snapshot (snapshot_id, repository_id, kind, revision, created_at) VALUES ('snapshot-new', 'repo-1', 'manifest', NULL, '2026-01-02T00:00:00Z')",
-            [],
-        )
-        .map_err(|err| FriggError::Internal(format!("failed to seed new snapshot: {err}")))?;
-
-        let no_match = load_latest_manifest_snapshot_for_repository(&conn, "repo-missing");
-        assert!(no_match.is_ok());
-        assert!(no_match?.is_none());
-
-        let loaded = load_latest_manifest_snapshot_for_repository(&conn, "repo-1")?.expect(
-            "latest manifest snapshot should be materialized even when file rows are absent",
-        );
-        assert_eq!(loaded.repository_id, "repo-1");
-        assert_eq!(loaded.snapshot_id, "snapshot-new");
-        assert!(loaded.entries.is_empty());
-
-        let _ = std::fs::remove_file(&db_path);
-        Ok(())
-    }
-
     #[test]
     fn number_conversion_helpers_cover_bounds_and_negatives() {
         assert_eq!(
-            u64_to_i64(10, "test").expect("u64_to_i64 should support small values"),
-            10
-        );
-        let overflow = u64_to_i64(u64::MAX, "test-overflow");
-        assert!(
-            overflow.is_err(),
-            "u64_to_i64 should fail when value cannot fit i64"
-        );
-        assert_eq!(
             usize_to_i64(12, "test").expect("usize_to_i64 should support small values"),
             12
-        );
-        let opt = option_u64_to_option_i64(Some(99), "test-option");
-        assert_eq!(opt.expect("option conversion should work"), Some(99));
-        assert_eq!(
-            option_u64_to_option_i64(None, "test-option-none").expect("none option conversion"),
-            None
         );
 
         let positive = i64_to_u64(17, "size_bytes").expect("positive conversion should work");
         assert_eq!(positive, 17);
         assert!(i64_to_u64(-5, "size_bytes").is_err());
-        let optional = option_i64_to_option_u64(Some(33), "size_bytes")
-            .expect("option conversion for some value should work");
-        assert_eq!(optional, Some(33));
-        assert_eq!(
-            option_i64_to_option_u64(None, "size_bytes").expect("option conversion none"),
-            None
-        );
     }
 
     #[test]

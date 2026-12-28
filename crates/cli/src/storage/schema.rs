@@ -5,7 +5,7 @@
 //! again instead of running migrations. A newer version is rejected.
 
 /// Latest durable storage schema version written to empty SQLite databases.
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 15;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 16;
 
 /// Full SQLite DDL for the current durable storage schema.
 pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
@@ -27,20 +27,13 @@ pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
       repository_id TEXT NOT NULL REFERENCES repository(repository_id) ON DELETE CASCADE,
       kind TEXT NOT NULL,
       revision TEXT,
-      created_at TEXT NOT NULL
+      created_at TEXT NOT NULL,
+      files TEXT NOT NULL DEFAULT '[]',
+      files_hash BLOB NOT NULL DEFAULT x''
     );
 
     CREATE INDEX IF NOT EXISTS idx_snapshot_repository_created_snapshot
     ON snapshot (repository_id, created_at DESC, snapshot_id DESC);
-
-    CREATE TABLE IF NOT EXISTS file_manifest (
-      snapshot_id TEXT NOT NULL REFERENCES snapshot(snapshot_id) ON DELETE CASCADE,
-      path TEXT NOT NULL,
-      sha256 TEXT NOT NULL,
-      size_bytes INTEGER NOT NULL,
-      mtime_ns INTEGER,
-      PRIMARY KEY (snapshot_id, path)
-    );
 
     CREATE TABLE IF NOT EXISTS source_facts (
       repository_id TEXT NOT NULL REFERENCES repository(repository_id) ON DELETE CASCADE,
@@ -103,7 +96,7 @@ pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
       PRIMARY KEY (repository_id, provider, model, chunk_id)
     );
 
-    CREATE TABLE IF NOT EXISTS projection_block (
+    CREATE TABLE IF NOT EXISTS row_block (
       id INTEGER PRIMARY KEY,
       hash BLOB NOT NULL UNIQUE,
       rows TEXT NOT NULL
@@ -118,6 +111,7 @@ pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
       row_count INTEGER NOT NULL,
       scip_key TEXT NOT NULL,
       blocks TEXT NOT NULL,
+      blocks_hash BLOB NOT NULL,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (snapshot_id, family)
@@ -130,11 +124,10 @@ pub(crate) const REQUIRED_TABLES: &[&str] = &[
     "schema_version",
     "repository",
     "snapshot",
-    "file_manifest",
     "source_facts",
     "semantic_head",
     "semantic_chunk",
     "semantic_chunk_embedding",
-    "projection_block",
+    "row_block",
     "retrieval_projection_head",
 ];

@@ -1908,7 +1908,7 @@ fn index_plan_changed_only_with_dirty_hint_advances_after_manifest_fast_pass() -
         &db_path,
         IndexMode::ChangedOnly,
         &semantic_runtime,
-        &[dirty_hint],
+        std::slice::from_ref(&dirty_hint),
     )?;
 
     assert_eq!(
@@ -1933,6 +1933,26 @@ fn index_plan_changed_only_with_dirty_hint_advances_after_manifest_fast_pass() -
         vec!["src/main.rs".to_owned()]
     );
     assert!(plan.semantic_refresh.deleted_paths.is_empty());
+
+    // Without the files of the older snapshot nobody knows which ones were deleted since then.
+    let conn = rusqlite::Connection::open(&db_path).expect("open index database");
+    conn.execute(
+        "UPDATE snapshot SET files = '[]' WHERE snapshot_id = ?1",
+        [&semantic_summary.snapshot_id],
+    )
+    .expect("damage the older file list");
+    let plan = build_index_plan_for_tests(
+        "repo-001",
+        &workspace_root,
+        &db_path,
+        IndexMode::ChangedOnly,
+        &semantic_runtime,
+        &[dirty_hint],
+    )?;
+    assert_eq!(
+        plan.semantic_refresh.mode,
+        SemanticRefreshMode::FullRebuildFromChangedOnly
+    );
 
     cleanup_workspace(&workspace_root);
     cleanup_db(&db_path);

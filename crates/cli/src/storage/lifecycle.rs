@@ -377,9 +377,8 @@ impl Storage {
             .query_row(
                 r#"
                 SELECT COUNT(*)
-                FROM file_manifest AS manifest
-                INNER JOIN snapshot ON snapshot.snapshot_id = manifest.snapshot_id
-                WHERE snapshot.kind != ?1
+                FROM snapshot
+                WHERE kind != ?1 AND files != '[]'
                 "#,
                 [SNAPSHOT_KIND_MANIFEST],
                 |row| row.get(0),

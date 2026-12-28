@@ -394,8 +394,10 @@ pub(crate) fn refresh_projections_after_scip_change(
         return Ok(false);
     }
 
-    let manifest = storage_session
-        .load_manifest_for_snapshot(&snapshot_id)?
+    let Some(manifest) = storage_session.load_manifest_for_snapshot(&snapshot_id)? else {
+        return Ok(false);
+    };
+    let manifest = manifest
         .into_iter()
         .map(manifest_entry_to_file_digest)
         .collect::<Vec<_>>();

@@ -10,7 +10,9 @@ use crate::storage::{
 };
 use rusqlite::{OptionalExtension, TransactionBehavior};
 
-use super::blocks::{EncodedBlock, delete_unused_blocks, encode_family, store_blocks};
+use super::blocks::{
+    EncodedBlock, delete_unused_blocks, encode_family, hash_of_list, load_heads, store_blocks,
+};
 use super::common::normalize_repository_snapshot_ids;
 
 const REQUIRED_RETRIEVAL_PROJECTION_FAMILIES: &[&str] = &[
@@ -186,8 +188,8 @@ impl Storage {
             .collect())
     }
 
-    /// Returns projection families that are absent, behind the requested heuristic epoch, or built
-    /// from other SCIP files.
+    /// Returns projection families that are absent, behind the requested heuristic epoch, built from
+    /// other SCIP files, or whose list of blocks is damaged.
     pub fn stale_or_missing_retrieval_projection_families_for_repository_snapshot(
         &self,
         repository_id: &str,
@@ -295,44 +297,19 @@ fn stale_or_missing_retrieval_projection_families_on_connection(
     let (repository_id, snapshot_id) =
         normalize_repository_snapshot_ids(repository_id, snapshot_id)?;
 
-    let mut stmt = conn
-        .prepare(
-            r#"
-            SELECT family, heuristic_version, scip_key
-            FROM retrieval_projection_head
-            WHERE repository_id = ?1 AND snapshot_id = ?2
-            "#,
-        )
-        .map_err(|err| {
-            FriggError::Internal(format!(
-                "failed to prepare retrieval projection version query for repository '{repository_id}' snapshot '{snapshot_id}': {err}"
-            ))
-        })?;
-    let present_versions = stmt
-        .query_map((repository_id.as_str(), snapshot_id.as_str()), |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                (row.get::<_, i64>(1)?, row.get::<_, String>(2)?),
-            ))
-        })
-        .map_err(|err| {
-            FriggError::Internal(format!(
-                "failed to query retrieval projection versions for repository '{repository_id}' snapshot '{snapshot_id}': {err}"
-            ))
-        })?
-        .collect::<Result<std::collections::BTreeMap<String, (i64, String)>, _>>()
-        .map_err(|err| {
-            FriggError::Internal(format!(
-                "failed to decode retrieval projection versions for repository '{repository_id}' snapshot '{snapshot_id}': {err}"
-            ))
-        })?;
-
+    let heads = load_heads(conn, &repository_id, &snapshot_id, None).map_err(|err| {
+        FriggError::Internal(format!(
+            "failed to check the retrieval projections of repository '{repository_id}' snapshot '{snapshot_id}': {err}"
+        ))
+    })?;
     Ok(expected_versions
         .iter()
-        .filter(|(family, expected_version)| {
-            present_versions
-                .get(*family)
-                .is_none_or(|(version, key)| version != expected_version || key != scip_key)
+        .filter(|(family, version)| {
+            heads.get(*family).is_none_or(|head| {
+                head.heuristic_version != *version
+                    || head.scip_key != scip_key
+                    || head.blocks.is_none()
+            })
         })
         .map(|(family, _)| (*family).to_owned())
         .collect())
@@ -383,11 +360,12 @@ fn write_bundle(
         .prepare(
             "INSERT INTO retrieval_projection_head (
                repository_id, snapshot_id, family, heuristic_version, input_modes_json, row_count,
-               scip_key, blocks
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+               scip_key, blocks, blocks_hash
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )
         .map_err(failed)?;
     for (head, blocks) in &bundle.families {
+        let list_hash = hash_of_list(blocks.iter().map(|block| block.hash));
         let blocks = store_blocks(tx, blocks).map_err(failed)?;
         insert_head
             .execute((
@@ -399,6 +377,7 @@ fn write_bundle(
                 usize_to_i64(head.row_count, "row_count")?,
                 &bundle.scip_key,
                 blocks,
+                list_hash,
             ))
             .map_err(failed)?;
     }

@@ -1,19 +1,25 @@
-//! Projection rows, stored as blocks that snapshots share.
+//! Projection rows and file lists, stored as blocks that snapshots share.
 //!
 //! The rows of a family are cut into blocks, and each block is stored once under the hash of its
 //! text. A head lists the blocks of its snapshot. An edit changes the rows of few files, so an index
-//! run writes only the blocks around them and refers to the stored ones for the rest.
+//! run writes only the blocks around them and refers to the stored ones for the rest. The files of
+//! a snapshot are stored in the same way, and the snapshot lists their blocks.
+//!
+//! Next to each list is the hash of its blocks. Rows that do not fit the hashes are damaged. They
+//! count as missing, so no question and no index run works with them or stops at them.
 
 use crate::domain::{FriggError, FriggResult};
 use crate::storage::{
-    EntrypointSurfaceProjection, PathAnchorSketchProjection, PathRelationProjection,
+    EntrypointSurfaceProjection, ManifestEntry, PathAnchorSketchProjection, PathRelationProjection,
     PathSurfaceTermProjection, PathWitnessProjection, RetrievalProjectionBundle, Storage,
     SubtreeCoverageProjection, TestSubjectProjection,
 };
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::sync::Arc;
 
 use rayon::prelude::*;
-use rusqlite::{OptionalExtension, Transaction};
+use rusqlite::{Connection, OptionalExtension, Params, Transaction};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -24,7 +30,8 @@ use super::rows::{ProjectionRows, RowBlock};
 /// make the lists longer that every head stores.
 const PATHS_PER_BLOCK: u8 = 64;
 
-/// A row of one projection family. Rows are stored as JSON arrays of their columns.
+/// A row of one projection family, or a file of a snapshot. Rows are stored as JSON arrays of their
+/// columns.
 pub(crate) trait ProjectionRow: Serialize + DeserializeOwned + Send + Sync {
     const FAMILY: &'static str;
 
@@ -73,10 +80,45 @@ projection_row!(PathSurfaceTermProjection, "path_surface_term",
     path, term_weights, exact_terms; path);
 projection_row!(PathAnchorSketchProjection, "path_anchor_sketch",
     path, anchor_rank, line, anchor_kind, excerpt, terms, score_hint; path);
+projection_row!(ManifestEntry, "file_manifest",
+    path, sha256, size_bytes, mtime_ns; path);
+
+/// A column with a list of blocks. The column `<column>_hash` next to it has the hash of the list.
+pub(in crate::storage) struct BlockList {
+    pub(in crate::storage) table: &'static str,
+    pub(in crate::storage) column: &'static str,
+}
+
+pub(in crate::storage) const FILES_OF_SNAPSHOT: BlockList = BlockList {
+    table: "snapshot",
+    column: "files",
+};
+pub(in crate::storage) const ROWS_OF_HEAD: BlockList = BlockList {
+    table: "retrieval_projection_head",
+    column: "blocks",
+};
+
+impl BlockList {
+    /// SQL that joins each row of the table, as `owner`, with the ids that it lists, as `entry`.
+    ///
+    /// A list that is no JSON array any more has no ids, because an error would stop every index run
+    /// until somebody deletes the database.
+    pub(in crate::storage) fn entries(&self) -> String {
+        let Self { table, column } = self;
+        format!(
+            "{table} AS owner
+             LEFT JOIN json_each(CASE
+                 WHEN NOT json_valid(owner.{column}) THEN '[]'
+                 WHEN json_type(owner.{column}) = 'array' THEN owner.{column}
+                 ELSE '[]'
+             END) AS entry"
+        )
+    }
+}
 
 /// Text of one block and the hash that names it.
-pub(super) struct EncodedBlock {
-    hash: [u8; 32],
+pub(in crate::storage) struct EncodedBlock {
+    pub(in crate::storage) hash: [u8; 32],
     rows: String,
 }
 
@@ -150,7 +192,9 @@ pub(super) fn encode_family(
 
 /// Cuts rows before some paths, chosen by the path alone. Adding or removing a file then moves the
 /// cuts next to it and leaves every other block as it is.
-fn encode_blocks<R: ProjectionRow>(rows: &[R]) -> FriggResult<Vec<EncodedBlock>> {
+pub(in crate::storage) fn encode_blocks<R: ProjectionRow>(
+    rows: &[R],
+) -> FriggResult<Vec<EncodedBlock>> {
     let starts_block =
         |path: &str| blake3::hash(path.as_bytes()).as_bytes()[0].is_multiple_of(PATHS_PER_BLOCK);
     rows.chunk_by(|left, right| {
@@ -170,30 +214,51 @@ fn encode_blocks<R: ProjectionRow>(rows: &[R]) -> FriggResult<Vec<EncodedBlock>>
     .collect()
 }
 
+/// One hash for a list of blocks. It is another one if any of them is missing, replaced or changed.
+pub(in crate::storage) fn hash_of_list(hashes: impl IntoIterator<Item = [u8; 32]>) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    for hash in hashes {
+        hasher.update(&hash);
+    }
+    *hasher.finalize().as_bytes()
+}
+
 /// Stores the blocks that are not stored yet and returns the ids of all of them as a JSON array.
-pub(super) fn store_blocks(
+///
+/// A stored block with another text than its hash says is damaged. It gets the right text again.
+pub(in crate::storage) fn store_blocks(
     tx: &Transaction<'_>,
     blocks: &[EncodedBlock],
 ) -> rusqlite::Result<String> {
-    let mut find = tx.prepare("SELECT id FROM projection_block WHERE hash = ?1")?;
-    let mut insert = tx.prepare("INSERT INTO projection_block (hash, rows) VALUES (?1, ?2)")?;
+    let mut find = tx.prepare("SELECT id FROM row_block WHERE hash = ?1 AND rows = ?2")?;
+    let mut insert = tx.prepare(
+        "INSERT INTO row_block (hash, rows) VALUES (?1, ?2)
+         ON CONFLICT (hash) DO UPDATE SET rows = excluded.rows RETURNING id",
+    )?;
     let mut ids = Vec::with_capacity(blocks.len());
     for block in blocks {
-        let id = match find.query_row([block.hash], |row| row.get(0)).optional()? {
+        let block = (block.hash, &block.rows);
+        let id = match find.query_row(block, |row| row.get(0)).optional()? {
             Some(id) => id,
-            None => insert.insert((block.hash, &block.rows))?,
+            None => insert.query_row(block, |row| row.get::<_, i64>(0))?,
         };
         ids.push(id);
     }
     Ok(serde_json::Value::from(ids).to_string())
 }
 
-/// Deletes the blocks that no head lists any more.
+/// Deletes the blocks that no head and no snapshot lists any more.
 pub(in crate::storage) fn delete_unused_blocks(tx: &Transaction<'_>) -> rusqlite::Result<usize> {
     tx.execute(
-        "DELETE FROM projection_block WHERE id NOT IN (
-             SELECT block.value FROM retrieval_projection_head AS head, json_each(head.blocks) AS block
-         )",
+        &format!(
+            "DELETE FROM row_block WHERE id NOT IN (
+                 SELECT entry.value FROM {} WHERE entry.value IS NOT NULL
+                 UNION ALL
+                 SELECT entry.value FROM {} WHERE entry.value IS NOT NULL
+             )",
+            ROWS_OF_HEAD.entries(),
+            FILES_OF_SNAPSHOT.entries(),
+        ),
         [],
     )
 }
@@ -237,24 +302,18 @@ impl Storage {
 
     /// Loads the relations that do not follow from file names alone.
     ///
-    /// Returns `None` when the snapshot has no relations head, as after another process deleted it.
+    /// Returns `None` when the snapshot has no relations, as after another process deleted it, or
+    /// they are damaged.
     pub(crate) fn load_path_relations_from_content(
         &self,
         repository_id: &str,
         snapshot_id: &str,
     ) -> FriggResult<Option<Vec<PathRelationProjection>>> {
-        let relations = self.load_projection_rows_where(
+        self.load_projection_rows_where(
             repository_id,
             snapshot_id,
             |relation: &PathRelationProjection| relation.evidence_source != "path",
-        )?;
-        // Rows and heads are deleted together, so a head that is still there vouches for the rows.
-        let head = self.load_retrieval_projection_head_for_repository_snapshot_family(
-            repository_id,
-            snapshot_id,
-            PathRelationProjection::FAMILY,
-        )?;
-        Ok(head.map(|_| relations))
+        )
     }
 
     /// Loads subtree coverage summaries used to rank repository areas.
@@ -285,6 +344,7 @@ impl Storage {
     }
 
     /// Loads the rows of a family, or `None` if the snapshot has no complete rows of this version.
+    /// Damaged ones count as missing.
     ///
     /// Reads and decodes only the blocks that `earlier` does not have yet.
     pub(crate) fn load_projection_family<R: ProjectionRow, T: Send + Sync>(
@@ -297,7 +357,7 @@ impl Storage {
     ) -> FriggResult<Option<ProjectionRows<T>>> {
         enum Block<T> {
             Decoded(Arc<RowBlock<T>>),
-            Stored { hash: [u8; 32], rows: String },
+            Stored { hash: [u8; 32], rows: Vec<u8> },
         }
 
         let (repository_id, snapshot_id) =
@@ -312,38 +372,33 @@ impl Storage {
         // One transaction, so an index run cannot delete blocks between the statements.
         let mut conn = self.open_current_schema_connection()?;
         let tx = conn.transaction().map_err(|err| failed(&err))?;
-        let head = tx
-            .query_row(
-                "SELECT row_count, blocks FROM retrieval_projection_head
-                 WHERE repository_id = ?1 AND snapshot_id = ?2 AND family = ?3
-                   AND heuristic_version = ?4",
-                (&repository_id, &snapshot_id, R::FAMILY, heuristic_version),
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
-            )
-            .optional()
-            .map_err(|err| failed(&err))?;
-        let Some((row_count, ids)) = head else {
+        let heads = load_heads(&tx, &repository_id, &snapshot_id, Some(R::FAMILY));
+        let head = heads.map_err(|err| failed(&err))?.remove(R::FAMILY);
+        let Some(head) = head.filter(|head| head.heuristic_version == heuristic_version) else {
             return Ok(None);
         };
-        let ids = serde_json::from_str::<Vec<i64>>(&ids).map_err(|err| failed(&err))?;
-        let mut find_hash = tx
-            .prepare("SELECT hash FROM projection_block WHERE id = ?1")
-            .map_err(|err| failed(&err))?;
+        let damaged = || {
+            warn_about_damage(R::FAMILY, &snapshot_id);
+            Ok(None)
+        };
+        let Some(blocks) = head.blocks else {
+            return damaged();
+        };
         let mut read_rows = tx
-            .prepare("SELECT rows FROM projection_block WHERE id = ?1")
+            .prepare("SELECT rows FROM row_block WHERE id = ?1")
             .map_err(|err| failed(&err))?;
         let decoded = earlier.blocks_by_hash();
-        let blocks = ids
+        let blocks = blocks
             .into_iter()
-            .map(|id| {
-                let hash = find_hash.query_row([id], |row| row.get::<_, [u8; 32]>(0))?;
-                Ok(match decoded.get(&hash) {
-                    Some(block) => Block::Decoded(Arc::clone(block)),
-                    None => Block::Stored {
-                        hash,
-                        rows: read_rows.query_row([id], |row| row.get(0))?,
-                    },
-                })
+            .map(|block| match decoded.get(&block.hash) {
+                Some(decoded) => Ok(Block::Decoded(Arc::clone(decoded))),
+                None => read_rows.query_row([block.id], |row| {
+                    let rows = row.get_ref(0)?.as_bytes()?.to_vec();
+                    Ok(Block::Stored {
+                        hash: block.hash,
+                        rows,
+                    })
+                }),
             })
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(|err| failed(&err))?;
@@ -351,19 +406,24 @@ impl Storage {
         let blocks = blocks
             .into_par_iter()
             .map(|block| match block {
-                Block::Decoded(block) => Ok(block),
-                Block::Stored { hash, rows } => {
-                    let rows = serde_json::from_str::<Vec<R>>(&rows).map_err(|err| failed(&err))?;
-                    Ok(Arc::new(RowBlock {
+                Block::Decoded(block) => Ok(Some(block)),
+                Block::Stored { hash, rows } if blake3::hash(&rows) == hash => {
+                    let rows =
+                        serde_json::from_slice::<Vec<R>>(&rows).map_err(|err| failed(&err))?;
+                    Ok(Some(Arc::new(RowBlock {
                         hash,
                         stored_rows: rows.len(),
                         rows: decode(rows)?,
-                    }))
+                    })))
                 }
+                Block::Stored { .. } => Ok(None),
             })
-            .collect::<FriggResult<Vec<_>>>()?;
-        let rows = ProjectionRows::from_blocks(blocks);
-        Ok((rows.stored_rows() as i64 == row_count).then_some(rows))
+            .collect::<FriggResult<Option<Vec<_>>>>()?;
+        let rows = blocks.map(ProjectionRows::from_blocks);
+        match rows.filter(|rows| rows.stored_rows() as i64 == head.row_count) {
+            Some(rows) => Ok(Some(rows)),
+            None => damaged(),
+        }
     }
 
     fn load_projection_rows<R: ProjectionRow>(
@@ -371,53 +431,163 @@ impl Storage {
         repository_id: &str,
         snapshot_id: &str,
     ) -> FriggResult<Vec<R>> {
-        self.load_projection_rows_where(repository_id, snapshot_id, |_| true)
+        let rows = self.load_projection_rows_where(repository_id, snapshot_id, |_| true)?;
+        Ok(rows.unwrap_or_default())
     }
 
-    /// Reads the blocks of a family with one statement, so a concurrent index run cannot swap some
-    /// of them.
     fn load_projection_rows_where<R: ProjectionRow>(
         &self,
         repository_id: &str,
         snapshot_id: &str,
         is_wanted: impl Fn(&R) -> bool + Sync,
-    ) -> FriggResult<Vec<R>> {
+    ) -> FriggResult<Option<Vec<R>>> {
         let (repository_id, snapshot_id) =
             normalize_repository_snapshot_ids(repository_id, snapshot_id)?;
-        let failed = |err: &dyn std::fmt::Display| {
-            FriggError::Internal(format!(
-                "failed to load {} projections for repository '{repository_id}' snapshot '{snapshot_id}': {err}",
-                R::FAMILY
-            ))
-        };
-
         let conn = self.open_current_schema_connection()?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT entry.key, block.rows
-                 FROM retrieval_projection_head AS head, json_each(head.blocks) AS entry
-                 JOIN projection_block AS block ON block.id = entry.value
-                 WHERE head.repository_id = ?1 AND head.snapshot_id = ?2 AND head.family = ?3",
-            )
-            .map_err(|err| failed(&err))?;
-        let mut blocks = stmt
-            .query_map((&repository_id, &snapshot_id, R::FAMILY), |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(|err| failed(&err))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|err| failed(&err))?;
-        blocks.sort_unstable_by_key(|(position, _)| *position);
-
-        let rows = blocks
-            .into_par_iter()
-            .map(|(_, rows)| {
-                let mut rows = serde_json::from_str::<Vec<R>>(&rows)?;
-                rows.retain(&is_wanted);
-                Ok(rows)
-            })
-            .collect::<Result<Vec<_>, serde_json::Error>>()
-            .map_err(|err| failed(&err))?;
-        Ok(rows.into_iter().flatten().collect())
+        let rows = load_listed_rows(
+            &conn,
+            &ROWS_OF_HEAD,
+            "owner.repository_id = ?1 AND owner.snapshot_id = ?2 AND owner.family = ?3",
+            (&repository_id, &snapshot_id, R::FAMILY),
+            is_wanted,
+        )?;
+        Ok(rows.map(|(_, rows)| rows))
     }
+}
+
+/// The stored state of one projection family.
+pub(super) struct StoredHead {
+    pub(super) heuristic_version: i64,
+    pub(super) scip_key: String,
+    row_count: i64,
+    /// The blocks of its rows in their order, or `None` if the list does not fit its hash.
+    pub(super) blocks: Option<Vec<ListedBlock>>,
+}
+
+pub(super) struct ListedBlock {
+    id: i64,
+    hash: [u8; 32],
+}
+
+/// Loads the heads of a snapshot by family, all of them or the one of `family`.
+///
+/// This does not read the text of the blocks, which whoever loads rows compares with the hash.
+pub(super) fn load_heads(
+    conn: &Connection,
+    repository_id: &str,
+    snapshot_id: &str,
+    family: Option<&str>,
+) -> rusqlite::Result<BTreeMap<String, StoredHead>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT owner.family, owner.heuristic_version, owner.scip_key, owner.row_count,
+                owner.blocks_hash, entry.key, block.id, block.hash
+         FROM {}
+         LEFT JOIN row_block AS block ON block.id = entry.value
+         WHERE owner.repository_id = ?1 AND owner.snapshot_id = ?2
+           AND (?3 IS NULL OR owner.family = ?3)",
+        ROWS_OF_HEAD.entries(),
+    ))?;
+    let mut rows = statement.query((repository_id, snapshot_id, family))?;
+    let mut heads = BTreeMap::new();
+    while let Some(row) = rows.next()? {
+        let (_, _, blocks) = match heads.entry(row.get::<_, String>(0)?) {
+            Entry::Occupied(head) => head.into_mut(),
+            Entry::Vacant(head) => {
+                let stored = StoredHead {
+                    heuristic_version: row.get(1)?,
+                    scip_key: row.get(2)?,
+                    row_count: row.get(3)?,
+                    blocks: None,
+                };
+                head.insert((stored, row.get::<_, Vec<u8>>(4)?, Vec::new()))
+            }
+        };
+        // Without a block that is gone or has no such hash, the hash of the list is another one.
+        if let Ok(hash) = row.get(7) {
+            let id = row.get(6)?;
+            blocks.push((row.get::<_, i64>(5)?, ListedBlock { id, hash }));
+        }
+    }
+    let heads = heads
+        .into_iter()
+        .map(|(family, (head, list_hash, mut blocks))| {
+            blocks.sort_unstable_by_key(|(position, _)| *position);
+            let blocks = blocks
+                .into_iter()
+                .map(|(_, block)| block)
+                .collect::<Vec<_>>();
+            let hash = hash_of_list(blocks.iter().map(|block| block.hash));
+            let blocks = (hash.as_slice() == list_hash).then_some(blocks);
+            (family, StoredHead { blocks, ..head })
+        });
+    Ok(heads.collect())
+}
+
+/// Loads the wanted rows of the list that `condition` finds, in the order they were stored, and the
+/// snapshot they belong to.
+///
+/// Returns `None` without such a list, and if the rows are not the ones that were stored, because a
+/// block is missing or has another text. Everything is read with one statement, so an index run of
+/// another process cannot delete blocks in between.
+pub(in crate::storage) fn load_listed_rows<R: ProjectionRow>(
+    conn: &Connection,
+    list: &BlockList,
+    condition: &str,
+    params: impl Params,
+    is_wanted: impl Fn(&R) -> bool + Sync,
+) -> FriggResult<Option<(String, Vec<R>)>> {
+    let failed = |err: rusqlite::Error| {
+        FriggError::Internal(format!("failed to load stored {} rows: {err}", R::FAMILY))
+    };
+    let mut statement = conn
+        .prepare(&format!(
+            "SELECT owner.snapshot_id, owner.{}_hash, entry.key, block.rows
+             FROM {}
+             LEFT JOIN row_block AS block ON block.id = entry.value
+             WHERE {condition}",
+            list.column,
+            list.entries(),
+        ))
+        .map_err(failed)?;
+    let mut found = statement.query(params).map_err(failed)?;
+    let mut owner = None;
+    let mut blocks = Vec::new();
+    while let Some(row) = found.next().map_err(failed)? {
+        if owner.is_none() {
+            let list_hash = row.get::<_, Vec<u8>>(1).map_err(failed)?;
+            owner = Some((row.get::<_, String>(0).map_err(failed)?, list_hash));
+        }
+        // Damaged text need not be UTF-8.
+        let text = row.get_ref(3).map_err(failed)?.as_bytes_or_null();
+        let text = text.map_err(|err| failed(err.into()))?;
+        if let Some(text) = text {
+            let position = row.get::<_, i64>(2).map_err(failed)?;
+            blocks.push((position, text.to_vec()));
+        }
+    }
+    let Some((snapshot_id, list_hash)) = owner else {
+        return Ok(None);
+    };
+    blocks.sort_unstable_by_key(|(position, _)| *position);
+
+    let decode = |(_, text): (i64, Vec<u8>)| {
+        let mut rows = serde_json::from_slice::<Vec<R>>(&text).ok();
+        rows.iter_mut().for_each(|rows| rows.retain(&is_wanted));
+        (*blake3::hash(&text).as_bytes(), rows)
+    };
+    let (hashes, rows): (Vec<_>, Vec<_>) = blocks.into_par_iter().map(decode).unzip();
+    let rows = rows.into_iter().collect::<Option<Vec<_>>>();
+    let Some(rows) = rows.filter(|_| hash_of_list(hashes).as_slice() == list_hash) else {
+        warn_about_damage(R::FAMILY, &snapshot_id);
+        return Ok(None);
+    };
+    Ok(Some((snapshot_id, rows.into_iter().flatten().collect())))
+}
+
+fn warn_about_damage(family: &str, snapshot_id: &str) {
+    tracing::warn!(
+        family,
+        snapshot_id,
+        "stored rows are damaged and count as missing until an index run after the next edit"
+    );
 }

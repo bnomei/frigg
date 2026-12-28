@@ -13,5 +13,8 @@ mod common;
 mod rows;
 
 pub(crate) use blocks::ProjectionRow;
-pub(super) use blocks::delete_unused_blocks;
+pub(super) use blocks::{
+    EncodedBlock, FILES_OF_SNAPSHOT, delete_unused_blocks, encode_blocks, hash_of_list,
+    load_listed_rows, store_blocks,
+};
 pub(crate) use rows::{FileRow, ProjectionRows, RowsInOrder};

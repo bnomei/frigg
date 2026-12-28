@@ -69,7 +69,10 @@ pub(super) trait SemanticIndexStorage {
         model: &str,
     ) -> FriggResult<Option<SemanticHeadRecord>>;
 
-    fn load_manifest_for_snapshot(&self, snapshot_id: &str) -> FriggResult<Vec<ManifestEntry>>;
+    fn load_manifest_for_snapshot(
+        &self,
+        snapshot_id: &str,
+    ) -> FriggResult<Option<Vec<ManifestEntry>>>;
 
     fn load_semantic_embeddings_for_repository_model_chunk_ids(
         &self,
@@ -90,7 +93,10 @@ impl SemanticIndexStorage for Storage {
         Storage::load_semantic_head_for_repository_model(self, repository_id, provider, model)
     }
 
-    fn load_manifest_for_snapshot(&self, snapshot_id: &str) -> FriggResult<Vec<ManifestEntry>> {
+    fn load_manifest_for_snapshot(
+        &self,
+        snapshot_id: &str,
+    ) -> FriggResult<Option<Vec<ManifestEntry>>> {
         Storage::load_manifest_for_snapshot(self, snapshot_id)
     }
 
@@ -126,7 +132,10 @@ impl SemanticIndexStorage for StorageSession {
         )
     }
 
-    fn load_manifest_for_snapshot(&self, snapshot_id: &str) -> FriggResult<Vec<ManifestEntry>> {
+    fn load_manifest_for_snapshot(
+        &self,
+        snapshot_id: &str,
+    ) -> FriggResult<Option<Vec<ManifestEntry>>> {
         StorageSession::load_manifest_for_snapshot(self, snapshot_id)
     }
 

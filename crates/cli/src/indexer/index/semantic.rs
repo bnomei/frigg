@@ -609,8 +609,11 @@ fn semantic_delta_from_head_manifest(
     semantic_head_snapshot_id: &str,
     current_manifest: &[FileDigest],
 ) -> FriggResult<Option<SemanticDelta>> {
-    let head_manifest = storage
-        .load_manifest_for_snapshot(semantic_head_snapshot_id)?
+    // Without this list nobody knows which files were deleted since then.
+    let Some(head_manifest) = storage.load_manifest_for_snapshot(semantic_head_snapshot_id)? else {
+        return Ok(None);
+    };
+    let head_manifest = head_manifest
         .into_iter()
         .map(manifest_entry_to_file_digest)
         .collect::<Vec<_>>();

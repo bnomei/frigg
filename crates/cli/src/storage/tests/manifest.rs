@@ -22,7 +22,9 @@ fn manifest_upsert_and_load_for_snapshot_roundtrip() -> FriggResult<()> {
         ],
     )?;
 
-    let entries = storage.load_manifest_for_snapshot("snapshot-001")?;
+    let entries = storage
+        .load_manifest_for_snapshot("snapshot-001")?
+        .expect("the snapshot should have files");
     assert_eq!(
         entries,
         vec![
@@ -66,7 +68,9 @@ fn manifest_upsert_replaces_existing_snapshot_rows() -> FriggResult<()> {
         ],
     )?;
 
-    let entries = storage.load_manifest_for_snapshot("snapshot-001")?;
+    let entries = storage
+        .load_manifest_for_snapshot("snapshot-001")?
+        .expect("the snapshot should have files");
     assert_eq!(
         entries,
         vec![
@@ -75,19 +79,182 @@ fn manifest_upsert_replaces_existing_snapshot_rows() -> FriggResult<()> {
         ]
     );
 
+    cleanup_db(&db_path);
+    Ok(())
+}
+
+/// An index run compares the files on disk with the stored ones, so a wrong list would hide edits.
+#[test]
+fn a_damaged_file_list_counts_as_missing_until_it_is_stored_again() -> FriggResult<()> {
+    let db_path = temp_db_path("manifest-damaged-list");
+    let storage = Storage::new(&db_path);
+    storage.initialize()?;
+    let files = |edited: Option<usize>| {
+        let file = |file| {
+            let size = if edited == Some(file) { 2 } else { 1 };
+            manifest_entry(&format!("src/file_{file:04}.rs"), "hash", size, Some(100))
+        };
+        (0..1_000).map(file).collect::<Vec<_>>()
+    };
+    let (first, second) = (files(None), files(Some(999)));
+    let store = || {
+        storage.upsert_manifest("repo-1", "snapshot-001", &first)?;
+        storage.upsert_manifest("repo-1", "snapshot-002", &second)
+    };
+    let load = || {
+        let latest = storage.load_latest_manifest_for_repository("repo-1")?;
+        let first = storage.load_manifest_for_snapshot("snapshot-001")?;
+        let second = storage.load_manifest_for_snapshot("snapshot-002")?;
+        assert_eq!(latest.map(|latest| latest.entries), second);
+        FriggResult::Ok((first, second))
+    };
     let conn = open_test_connection(&db_path)?;
-    let row_count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM file_manifest WHERE snapshot_id = 'snapshot-001'",
-            [],
-            |row| row.get(0),
+    let intact = (Some(first.clone()), Some(second.clone()));
+
+    storage.upsert_manifest("repo-1", "snapshot-001", &first)?;
+    let blocks = count_rows(&conn, "row_block")?;
+    assert!(blocks > 5, "files should be cut into several blocks");
+    store()?;
+    assert_eq!(count_rows(&conn, "row_block")?, blocks + 1);
+    assert_eq!(load()?, intact);
+
+    // Both snapshots share the first block.
+    let block = |position: usize| {
+        format!("(SELECT json_extract(files, '$[{position}]') FROM snapshot LIMIT 1)")
+    };
+    let first_block = |change: &str| format!("{change} WHERE id = {}", block(0));
+    for damage in [
+        first_block("DELETE FROM row_block"),
+        // These are files too, only other ones.
+        first_block("UPDATE row_block SET rows = replace(rows, ',1,', ',7,')"),
+        first_block(&format!(
+            "UPDATE row_block SET rows = (SELECT rows FROM row_block WHERE id = {})",
+            block(1)
+        )),
+        first_block("UPDATE row_block SET rows = '[]'"),
+        first_block("UPDATE row_block SET rows = CAST(x'5bff' AS TEXT)"),
+        "UPDATE snapshot SET files = json_remove(files, '$[0]')".to_owned(),
+        "UPDATE snapshot SET files = substr(files, 2)".to_owned(),
+        "UPDATE snapshot SET files = json_extract(files, '$[0]')".to_owned(),
+        "UPDATE snapshot SET files = json_object('id', json_extract(files, '$[0]'))".to_owned(),
+    ] {
+        let changed = conn.execute(&damage, []);
+        assert!(changed.is_ok_and(|rows| rows > 0), "{damage}");
+        assert_eq!(load()?, (None, None), "{damage}");
+        // An index run also deletes old snapshots, and the blocks that nobody lists.
+        storage.upsert_manifest("repo-1", "snapshot-000", &[])?;
+        storage.delete_snapshot("snapshot-000")?;
+        store()?;
+        assert_eq!(load()?, intact, "{damage}");
+    }
+
+    cleanup_db(&db_path);
+    Ok(())
+}
+
+/// Without rows a search builds them from the files. With wrong ones its answer would be wrong.
+#[test]
+fn damaged_projection_rows_count_as_missing_until_they_are_stored_again() -> FriggResult<()> {
+    let db_path = temp_db_path("projection-damaged-rows");
+    let storage = Storage::new(&db_path);
+    storage.initialize()?;
+    let relations = (0..1_000)
+        .map(|file| PathRelationProjection {
+            src_path: format!("src/file_{file:04}.rs"),
+            dst_path: "src/lib.rs".to_owned(),
+            relation_kind: "calls".to_owned(),
+            evidence_source: "ast".to_owned(),
+            src_symbol_id: None,
+            dst_symbol_id: None,
+            src_family_bits: 0,
+            dst_family_bits: 0,
+            shared_terms: Vec::new(),
+            score_hint: 18,
+        })
+        .collect::<Vec<_>>();
+    let store = |snapshot_id: &str| {
+        storage.upsert_manifest("repo-1", snapshot_id, &[])?;
+        storage.replace_retrieval_projection_bundle_for_repository_snapshot(
+            "repo-1",
+            snapshot_id,
+            RetrievalProjectionBundle {
+                heads: vec![RetrievalProjectionHeadRecord {
+                    family: "path_relation".to_owned(),
+                    heuristic_version: 1,
+                    input_modes: vec!["path".to_owned()],
+                    row_count: relations.len(),
+                }],
+                path_relations: relations.clone(),
+                ..Default::default()
+            },
         )
-        .map_err(|err| {
-            FriggError::Internal(format!(
-                "failed to count manifest rows for replacement assertion: {err}"
-            ))
+    };
+    let load = || {
+        let rows = storage.load_projection_family(
+            "repo-1",
+            "snapshot-001",
+            1,
+            &ProjectionRows::default(),
+            Ok::<Vec<PathRelationProjection>, _>,
+        )?;
+        let rows = rows.map(|rows| rows.iter().cloned().collect::<Vec<_>>());
+        let from_content = storage.load_path_relations_from_content("repo-1", "snapshot-001")?;
+        assert_eq!(rows, from_content);
+        FriggResult::Ok(rows)
+    };
+    let is_stale = || {
+        let families = [("path_relation", 1)];
+        let stale = storage
+            .stale_or_missing_retrieval_projection_families_for_repository_snapshot(
+                "repo-1",
+                "snapshot-001",
+                &families,
+                "",
+            )?;
+        FriggResult::Ok(!stale.is_empty())
+    };
+    let conn = open_test_connection(&db_path)?;
+    store("snapshot-001")?;
+    assert_eq!((load()?.as_ref(), is_stale()?), (Some(&relations), false));
+
+    let block = "(SELECT json_extract(blocks, '$[1]') FROM retrieval_projection_head LIMIT 1)";
+    let list = |blocks: &str| format!("UPDATE retrieval_projection_head SET blocks = {blocks}");
+    let text = |rows: &str| format!("UPDATE row_block SET rows = {rows} WHERE id = {block}");
+    for (damage, damages_list) in [
+        (list("substr(blocks, 2)"), true),
+        (list("CAST(x'5bff5d' AS TEXT)"), true),
+        (list("json_remove(blocks, '$[0]')"), true),
+        (
+            list("json_set(blocks, '$[1]', json_extract(blocks, '$[0]'))"),
+            true,
+        ),
+        (list("json_extract(blocks, '$[0]')"), true),
+        (
+            list("json_object('id', json_extract(blocks, '$[0]'))"),
+            true,
+        ),
+        (format!("DELETE FROM row_block WHERE id = {block}"), true),
+        // The next index run after an edit notices these, because it compares every text it stores.
+        (text("replace(rows, ',18]', ',19]')"), false),
+        (text("CAST(x'5bff' AS TEXT)"), false),
+    ] {
+        let changed = conn.execute(&damage, []);
+        assert!(changed.is_ok_and(|rows| rows > 0), "{damage}");
+        assert_eq!((load()?, is_stale()?), (None, damages_list), "{damage}");
+        store(if damages_list {
+            "snapshot-001"
+        } else {
+            "snapshot-002"
         })?;
-    assert_eq!(row_count, 2);
+        if !damages_list {
+            storage.delete_snapshot("snapshot-002")?;
+        }
+        assert_eq!(
+            (load()?.as_ref(), is_stale()?),
+            (Some(&relations), false),
+            "{damage}"
+        );
+    }
 
     cleanup_db(&db_path);
     Ok(())
@@ -249,68 +416,24 @@ fn manifest_load_latest_for_repository_breaks_timestamp_ties_by_insertion_order(
     let storage = Storage::new(&db_path);
     storage.initialize()?;
 
-    let conn = open_test_connection(&db_path)?;
-    let tied_created_at = "2026-03-05T00:00:00.000Z";
-    conn.execute(
-        r#"
-            INSERT INTO repository (repository_id, root_path, display_name, created_at)
-            VALUES ('repo-1', '/repo-1', 'repo-1', ?1)
-            "#,
-        [tied_created_at],
-    )
-    .map_err(|err| {
-        FriggError::Internal(format!(
-            "failed to seed repository row for tie-break test: {err}"
-        ))
-    })?;
-    conn.execute(
-        r#"
-            INSERT INTO snapshot (snapshot_id, repository_id, kind, revision, created_at)
-            VALUES ('snapshot-001', 'repo-1', 'manifest', NULL, ?1)
-            "#,
-        [tied_created_at],
-    )
-    .map_err(|err| {
-        FriggError::Internal(format!(
-            "failed to seed first tied snapshot row for tie-break test: {err}"
-        ))
-    })?;
-    conn.execute(
-        r#"
-            INSERT INTO snapshot (snapshot_id, repository_id, kind, revision, created_at)
-            VALUES ('snapshot-002', 'repo-1', 'manifest', NULL, ?1)
-            "#,
-        [tied_created_at],
-    )
-    .map_err(|err| {
-        FriggError::Internal(format!(
-            "failed to seed second tied snapshot row for tie-break test: {err}"
-        ))
-    })?;
-    conn.execute(
-        r#"
-            INSERT INTO file_manifest (snapshot_id, path, sha256, size_bytes, mtime_ns)
-            VALUES ('snapshot-001', 'src/alpha.rs', 'hash-a1', 10, 100)
-            "#,
-        [],
-    )
-    .map_err(|err| {
-        FriggError::Internal(format!(
-            "failed to seed first tied snapshot manifest row for tie-break test: {err}"
-        ))
-    })?;
-    conn.execute(
-        r#"
-            INSERT INTO file_manifest (snapshot_id, path, sha256, size_bytes, mtime_ns)
-            VALUES ('snapshot-002', 'src/alpha.rs', 'hash-a2', 11, 110)
-            "#,
-        [],
-    )
-    .map_err(|err| {
-        FriggError::Internal(format!(
-            "failed to seed second tied snapshot manifest row for tie-break test: {err}"
-        ))
-    })?;
+    for (snapshot_id, entry) in [
+        (
+            "snapshot-001",
+            manifest_entry("src/alpha.rs", "hash-a1", 10, Some(100)),
+        ),
+        (
+            "snapshot-002",
+            manifest_entry("src/alpha.rs", "hash-a2", 11, Some(110)),
+        ),
+    ] {
+        storage.upsert_manifest("repo-1", snapshot_id, &[entry])?;
+    }
+    open_test_connection(&db_path)?
+        .execute(
+            "UPDATE snapshot SET created_at = '2026-03-05T00:00:00.000Z'",
+            [],
+        )
+        .map_err(|err| FriggError::Internal(format!("failed to tie the snapshots: {err}")))?;
 
     let latest = storage
         .load_latest_manifest_for_repository("repo-1")?
@@ -374,12 +497,6 @@ fn manifest_latest_load_prefers_manifest_kind_when_non_manifest_rows_are_present
         [],
     )
     .map_err(|err| FriggError::Internal(format!("failed to seed non-manifest snapshot for test: {err}")))?;
-    conn.execute(
-        "INSERT INTO file_manifest (snapshot_id, path, sha256, size_bytes, mtime_ns) VALUES ('snapshot-non-manifest', 'src/other.rs', 'hash-other', 20, 200)",
-        [],
-    )
-    .map_err(|err| FriggError::Internal(format!("failed to seed non-manifest manifest rows for test: {err}")))?;
-
     let latest = storage
         .load_latest_manifest_for_repository("repo-1")?
         .expect("expected manifest latest snapshot");
@@ -866,7 +983,7 @@ fn snapshots_share_projection_blocks_until_the_last_one_is_deleted() -> FriggRes
     let load = |snapshot_id: &str| {
         storage.load_path_anchor_sketch_projections_for_repository_snapshot("repo-1", snapshot_id)
     };
-    let blocks = || count_rows(&open_test_connection(&db_path)?, "projection_block");
+    let blocks = || count_rows(&open_test_connection(&db_path)?, "row_block");
 
     let (first, second) = (sketches(None), sketches(Some(1_234)));
     store("snapshot-001", &first)?;

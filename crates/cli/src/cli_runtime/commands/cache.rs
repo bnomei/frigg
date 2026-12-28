@@ -20,7 +20,7 @@ use frigg::settings::FriggConfig;
 use frigg::storage::{
     PROVENANCE_STORAGE_DIR, Storage, ensure_provenance_db_parent_dir,
     latest_storage_schema_version, resolve_provenance_db_path,
-    resolve_workspace_relative_write_path,
+    resolve_workspace_relative_write_path, rewrite_snapshot_files,
 };
 use rusqlite::{Connection, Transaction};
 use serde::{Deserialize, Serialize};
@@ -649,46 +649,16 @@ fn rebase_file_manifests(
         .into_iter()
         .map(|file| (file.path.clone(), file))
         .collect::<HashMap<_, _>>();
-    let snapshot_ids = transaction
-        .prepare("SELECT DISTINCT snapshot_id FROM file_manifest")?
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for snapshot_id in snapshot_ids {
-        let rows = transaction
-            .prepare(
-                "SELECT path, sha256, size_bytes, mtime_ns FROM file_manifest
-                 WHERE snapshot_id = ?1",
-            )?
-            .query_map([&snapshot_id], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, Option<i64>>(3)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        // One checkout can lie inside the other, and then a new path can equal an old one.
-        transaction.execute(
-            "DELETE FROM file_manifest WHERE snapshot_id = ?1",
-            [&snapshot_id],
-        )?;
-        let mut insert = transaction.prepare(
-            "INSERT INTO file_manifest (snapshot_id, path, sha256, size_bytes, mtime_ns)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-        )?;
-        for (mut path, hash, size_bytes, mut mtime_ns) in rows {
-            if let Ok(relative) = Path::new(&path).strip_prefix(source_root) {
-                let destination = destination_root.join(relative);
-                mtime_ns = files
-                    .get(&destination)
-                    .filter(|file| file.hash_blake3_hex == hash)
-                    .and_then(|file| i64::try_from(file.mtime_ns?).ok());
-                path = destination.to_string_lossy().into_owned();
-            }
-            insert.execute((&snapshot_id, path, hash, size_bytes, mtime_ns))?;
+    rewrite_snapshot_files(transaction, |entry| {
+        if let Ok(relative) = Path::new(&entry.path).strip_prefix(source_root) {
+            let destination = destination_root.join(relative);
+            entry.mtime_ns = files
+                .get(&destination)
+                .filter(|file| file.hash_blake3_hex == entry.sha256)
+                .and_then(|file| file.mtime_ns);
+            entry.path = destination.to_string_lossy().into_owned();
         }
-    }
+    })?;
     Ok(())
 }
 
@@ -1318,7 +1288,7 @@ mod tests {
         .expect("write malformed DB fixture");
         Connection::open(&malformed_db)
             .expect("open malformed DB fixture")
-            .execute_batch("DROP TABLE file_manifest;")
+            .execute_batch("DROP TABLE row_block;")
             .expect("drop required table");
         let malformed_bytes = fs::read(&malformed_db).expect("read malformed DB fixture");
         let mut manifest: CacheManifest = serde_json::from_slice(

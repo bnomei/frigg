@@ -389,22 +389,19 @@ fn verify_fails_when_manifest_rows_reference_non_manifest_snapshots() -> FriggRe
             ))
         })?;
         conn.execute(
-            r#"
-            INSERT INTO file_manifest (snapshot_id, path, sha256, size_bytes, mtime_ns)
-            VALUES ('snapshot-semantic', 'src/drift.rs', 'hash-drift', 64, 12345)
-            "#,
+            "UPDATE snapshot SET files = '[1]' WHERE snapshot_id = 'snapshot-semantic'",
             [],
         )
         .map_err(|err| {
             FriggError::Internal(format!(
-                "failed to seed drifted manifest row for manifest invariant test: {err}"
+                "failed to seed drifted file list for manifest invariant test: {err}"
             ))
         })?;
     }
 
     let err = storage
         .validate_embeddings()
-        .expect_err("verify should fail when file_manifest rows reference non-manifest snapshots");
+        .expect_err("verify should fail when a non-manifest snapshot has files");
     let err_message = err.to_string();
     assert!(
         err_message.contains("invariant=manifest_rows_require_manifest_snapshots"),
@@ -426,16 +423,14 @@ fn initialize_creates_hotpath_indexes_for_snapshot_and_projection_queries() -> F
     storage.initialize()?;
 
     let conn = open_test_connection(&db_path)?;
-    for table in ["file_manifest", "retrieval_projection_head"] {
-        let prune_plan = explain_query_plan(
-            &conn,
-            &format!("DELETE FROM {table} WHERE snapshot_id = 'snapshot-001'"),
-        )?;
-        assert!(
-            prune_plan.iter().any(|detail| detail.contains("SEARCH")),
-            "expected pruning {table} to use its key, got {prune_plan:?}"
-        );
-    }
+    let prune_plan = explain_query_plan(
+        &conn,
+        "DELETE FROM retrieval_projection_head WHERE snapshot_id = 'snapshot-001'",
+    )?;
+    assert!(
+        prune_plan.iter().any(|detail| detail.contains("SEARCH")),
+        "expected pruning projection heads to use their key, got {prune_plan:?}"
+    );
 
     let snapshot_plan = explain_query_plan(
         &conn,
@@ -459,7 +454,7 @@ fn initialize_creates_hotpath_indexes_for_snapshot_and_projection_queries() -> F
 }
 
 #[test]
-fn current_schema_enforces_snapshot_repository_and_manifest_row_references() -> FriggResult<()> {
+fn current_schema_enforces_snapshot_repository_references() -> FriggResult<()> {
     let db_path = temp_db_path("fk-manifest-references");
     let storage = Storage::new(&db_path);
     storage.initialize()?;
@@ -480,77 +475,6 @@ fn current_schema_enforces_snapshot_repository_and_manifest_row_references() -> 
         )
         .expect_err("snapshot with missing repository should fail under FK constraint");
     assert!(snapshot_repo_err.to_string().contains("FOREIGN KEY"));
-
-    conn.execute(
-        "INSERT INTO repository (repository_id, root_path, display_name, created_at) VALUES ('repo-1', '/tmp/repo', 'repo-1', '2026-03-11T00:00:00Z')",
-        [],
-    )
-    .map_err(|err| FriggError::Internal(format!("failed to seed manifest repository for test: {err}")))?;
-    conn.execute(
-        r#"
-            INSERT INTO snapshot (snapshot_id, repository_id, kind, revision, created_at)
-            VALUES ('snapshot-manifest', 'repo-1', 'manifest', NULL, '2026-03-11T00:00:00Z')
-            "#,
-        [],
-    )
-    .map_err(|err| {
-        FriggError::Internal(format!("failed to seed manifest snapshot for test: {err}"))
-    })?;
-    conn.execute(
-        r#"
-            INSERT INTO file_manifest (snapshot_id, path, sha256, size_bytes, mtime_ns)
-            VALUES ('snapshot-manifest', 'src/main.rs', 'hash-main', 128, 12345)
-            "#,
-        [],
-    )
-    .map_err(|err| FriggError::Internal(format!("failed to seed manifest row for test: {err}")))?;
-
-    let manifest_ref_err = conn
-        .execute(
-            r#"
-            INSERT INTO file_manifest (snapshot_id, path, sha256, size_bytes, mtime_ns)
-            VALUES ('snapshot-missing', 'src/bad.rs', 'hash-bad', 10, 10)
-            "#,
-            [],
-        )
-        .expect_err("manifest rows for unknown snapshot should fail under FK constraint");
-    assert!(manifest_ref_err.to_string().contains("FOREIGN KEY"));
-
-    let manifest_row_count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM file_manifest WHERE snapshot_id = 'snapshot-manifest'",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|err| {
-            FriggError::Internal(format!(
-                "failed to count manifest rows before cascade assertion: {err}"
-            ))
-        })?;
-    assert_eq!(manifest_row_count, 1);
-
-    conn.execute(
-        "DELETE FROM snapshot WHERE snapshot_id = 'snapshot-manifest'",
-        [],
-    )
-    .map_err(|err| {
-        FriggError::Internal(format!(
-            "failed to delete snapshot for cascade assertion: {err}"
-        ))
-    })?;
-
-    let manifest_row_count_after: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM file_manifest WHERE snapshot_id = 'snapshot-manifest'",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|err| {
-            FriggError::Internal(format!(
-                "failed to count manifest rows after cascade assertion: {err}"
-            ))
-        })?;
-    assert_eq!(manifest_row_count_after, 0);
 
     cleanup_db(&db_path);
     Ok(())

@@ -733,7 +733,10 @@ pub(crate) fn changes_since_snapshot(
         Some(latest) => &latest.entries,
         None => {
             loaded = storage.load_manifest_for_snapshot(snapshot_id)?;
-            &loaded
+            let Some(loaded) = &loaded else {
+                return Ok(None);
+            };
+            loaded
         }
     };
     let indexed = entries

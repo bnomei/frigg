@@ -382,7 +382,7 @@ fn incremental_roundtrip_persist_load_and_diff() -> FriggResult<()> {
 
     manifest_store.persist_snapshot_manifest(repository_id, snapshot_old, &old_manifest)?;
     let loaded_old = manifest_store.load_snapshot_manifest(snapshot_old)?;
-    assert_eq!(loaded_old, old_manifest);
+    assert_eq!(loaded_old.as_ref(), Some(&old_manifest));
 
     let latest_before = manifest_store
         .load_latest_manifest_for_repository(repository_id)?
@@ -394,7 +394,7 @@ fn incremental_roundtrip_persist_load_and_diff() -> FriggResult<()> {
     manifest_store.persist_snapshot_manifest(repository_id, snapshot_new, &new_manifest)?;
 
     let loaded_new = manifest_store.load_snapshot_manifest(snapshot_new)?;
-    assert_eq!(loaded_new, new_manifest);
+    assert_eq!(loaded_new.as_ref(), Some(&new_manifest));
 
     let latest_after = manifest_store
         .load_latest_manifest_for_repository(repository_id)?
@@ -1184,6 +1184,64 @@ fn changed_only_index_returns_to_the_snapshot_of_an_earlier_file_state() -> Frig
 }
 
 #[test]
+fn an_index_run_replaces_a_damaged_file_list() -> FriggResult<()> {
+    let db_path = temp_db_path("index-damaged-file-list");
+    let workspace_root = temp_workspace_root("index-damaged-file-list");
+    prepare_workspace(
+        &workspace_root,
+        &[("a.rs", "pub fn a() {}\n"), ("b.rs", "pub fn b() {}\n")],
+    )?;
+    let index = || {
+        let mode = IndexMode::ChangedOnly;
+        let summary =
+            index_repository_without_semantic("repo-001", &workspace_root, &db_path, mode)?;
+        FriggResult::Ok((summary.changed_paths, summary.deleted_paths))
+    };
+    let damage = || {
+        let conn = rusqlite::Connection::open(&db_path).expect("open index database");
+        let damaged = conn.execute(
+            "UPDATE row_block SET rows = replace(rows, 'b.rs', 'c.rs')
+             WHERE id IN (SELECT value FROM snapshot, json_each(snapshot.files))",
+            [],
+        );
+        assert!(damaged.is_ok_and(|blocks| blocks > 0));
+    };
+    let both = vec!["a.rs".to_owned(), "b.rs".to_owned()];
+    let nothing = (Vec::new(), Vec::new());
+
+    assert_eq!(index()?, (both.clone(), Vec::new()));
+    // The files did not change, so this makes the same snapshot again.
+    damage();
+    assert_eq!(index()?, (both, Vec::new()));
+    assert_eq!(index()?, nothing);
+
+    damage();
+    fs::remove_file(workspace_root.join("a.rs")).map_err(FriggError::Io)?;
+    assert_eq!(index()?, (vec!["b.rs".to_owned()], Vec::new()));
+    assert_eq!(index()?, nothing);
+    let witnesses = || {
+        let storage = Storage::new(&db_path);
+        let latest = storage.load_latest_manifest_for_repository("repo-001")?;
+        let latest = latest.expect("there should be a snapshot").snapshot_id;
+        storage.load_path_witness_projections_for_repository_snapshot("repo-001", &latest)
+    };
+    let intact = witnesses()?;
+    assert_eq!(intact.len(), 1, "the deleted file should be gone");
+
+    // The lists of the projections are damaged too, and no file changed since.
+    let conn = rusqlite::Connection::open(&db_path).expect("open index database");
+    let damaged = conn.execute("UPDATE retrieval_projection_head SET blocks = '[1'", []);
+    assert!(damaged.is_ok_and(|heads| heads > 0));
+    assert_eq!(witnesses()?, Vec::new());
+    assert_eq!(index()?, nothing);
+    assert_eq!(witnesses()?, intact);
+
+    cleanup_workspace(&workspace_root);
+    cleanup_db(&db_path);
+    Ok(())
+}
+
+#[test]
 fn switching_branches_back_and_forth_leaves_no_unused_projection_rows() -> FriggResult<()> {
     let db_path = temp_db_path("index-branch-switches");
     let workspace_root = temp_workspace_root("index-branch-switches");
@@ -1225,10 +1283,12 @@ fn switching_branches_back_and_forth_leaves_no_unused_projection_rows() -> Frigg
             (switch + 1).min(DEFAULT_RETAINED_MANIFEST_SNAPSHOTS) as i64
         );
         assert_eq!(
-            ids("SELECT id FROM projection_block ORDER BY id"),
-            ids("SELECT DISTINCT block.value
+            ids("SELECT id FROM row_block ORDER BY id"),
+            ids("SELECT block.value
                  FROM retrieval_projection_head AS head, json_each(head.blocks) AS block
-                 ORDER BY block.value"),
+                 UNION
+                 SELECT block.value FROM snapshot, json_each(snapshot.files) AS block
+                 ORDER BY 1"),
             "stored and used rows after switch {switch}"
         );
     }

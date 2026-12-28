@@ -45,23 +45,27 @@ fn snapshot_pruning_keeps_storage_bounded() -> FriggResult<()> {
     let deleted_snapshots = storage.prune_repository_snapshots("repo-1", 1)?;
     assert_eq!(deleted_snapshots, 2);
     assert!(
-        storage.load_manifest_for_snapshot("snapshot-002")?.len() == 1,
+        storage
+            .load_manifest_for_snapshot("snapshot-002")?
+            .is_some(),
         "semantic-head snapshot should be protected from pruning"
     );
     assert!(
-        storage.load_manifest_for_snapshot("snapshot-004")?.len() == 1,
+        storage
+            .load_manifest_for_snapshot("snapshot-004")?
+            .is_some(),
         "latest retained snapshot should remain available"
     );
     assert!(
         storage
             .load_manifest_for_snapshot("snapshot-001")?
-            .is_empty(),
+            .is_none(),
         "oldest pruned snapshot should be removed"
     );
     assert!(
         storage
             .load_manifest_for_snapshot("snapshot-003")?
-            .is_empty(),
+            .is_none(),
         "non-protected stale snapshot should be removed"
     );
 
@@ -138,14 +142,13 @@ fn snapshot_prune_keeps_non_manifest_rows_out_of_manifest_retention() -> FriggRe
     assert!(
         storage
             .load_manifest_for_snapshot("snapshot-manifest-old")?
-            .is_empty(),
+            .is_none(),
         "oldest manifest snapshot should be pruned by manifest retention"
     );
     assert!(
         storage
             .load_manifest_for_snapshot("snapshot-manifest-new")?
-            .len()
-            == 1,
+            .is_some(),
         "latest manifest snapshot should remain after manifest retention"
     );
     assert_eq!(

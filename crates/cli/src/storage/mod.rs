@@ -27,13 +27,13 @@ pub(crate) use db_runtime::{
 };
 use db_runtime::{
     count_snapshots_for_repository_and_kind, database_has_user_tables, i64_to_u64,
-    load_latest_manifest_snapshot_for_repository, load_latest_manifest_snapshot_id_for_repository,
-    load_manifest_entries_for_snapshot, load_manifest_metadata_entries_for_snapshot,
+    load_latest_manifest_snapshot_id_for_repository,
     load_semantic_head_snapshot_ids_for_repository, load_snapshot_ids_for_repository_and_kind,
     open_connection, open_existing_connection, open_existing_read_only_connection,
-    option_u64_to_option_i64, read_schema_version, run_repository_roundtrip_probe,
-    set_schema_version, table_exists, u64_to_i64, usize_to_i64,
+    read_schema_version, run_repository_roundtrip_probe, set_schema_version, table_exists,
+    usize_to_i64,
 };
+pub use manifest_store::rewrite_snapshot_files;
 pub(crate) use projection_store::{FileRow, ProjectionRow, ProjectionRows, RowsInOrder};
 pub use provenance_path::{
     ensure_provenance_db_parent_dir, resolve_provenance_db_path,

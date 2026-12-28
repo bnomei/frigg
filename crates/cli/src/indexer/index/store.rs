@@ -57,15 +57,16 @@ impl ManifestStore {
             .upsert_manifest(repository_id, snapshot_id, &manifest_entries)
     }
 
-    /// Loads the file digest set stored under `snapshot_id`.
-    pub fn load_snapshot_manifest(&self, snapshot_id: &str) -> FriggResult<Vec<FileDigest>> {
+    /// Loads the file digest set stored under `snapshot_id`, unless there is none or it is damaged.
+    pub fn load_snapshot_manifest(
+        &self,
+        snapshot_id: &str,
+    ) -> FriggResult<Option<Vec<FileDigest>>> {
         self.storage
             .load_manifest_for_snapshot(snapshot_id)
             .map(|entries| {
-                entries
-                    .into_iter()
-                    .map(manifest_entry_to_file_digest)
-                    .collect()
+                let entries = entries?.into_iter();
+                Some(entries.map(manifest_entry_to_file_digest).collect())
             })
     }
 

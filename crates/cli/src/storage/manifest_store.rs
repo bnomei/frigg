@@ -1,15 +1,19 @@
 //! Repository and manifest snapshot persistence.
 //!
 //! Persists repository roots and manifest snapshot rows that anchor retrieval projections,
-//! semantic heads, and MCP freshness checks.
+//! semantic heads, and MCP freshness checks. The files of a snapshot are stored in blocks that
+//! snapshots share, so an edit writes one of them again and not the whole list.
 
 use crate::context_efficiency::{
     ManifestMetadataCacheKey, ManifestMetadataSummary, cached_manifest_metadata_summary,
     store_manifest_metadata_summary,
 };
-use rusqlite::Transaction;
+use rusqlite::{Transaction, TransactionBehavior};
 
-use super::projection_store::delete_unused_blocks;
+use super::projection_store::{
+    EncodedBlock, FILES_OF_SNAPSHOT, delete_unused_blocks, encode_blocks, hash_of_list,
+    load_listed_rows, store_blocks,
+};
 use super::*;
 
 impl Storage {
@@ -35,13 +39,20 @@ impl Storage {
         upsert_manifest_on_connection(&mut conn, repository_id, snapshot_id, entries)
     }
 
-    /// Loads every file row stored under a manifest `snapshot_id`.
-    pub fn load_manifest_for_snapshot(&self, snapshot_id: &str) -> FriggResult<Vec<ManifestEntry>> {
+    /// Loads the files of a snapshot, ordered by path.
+    ///
+    /// Returns `None` if there is no such snapshot, or its list is damaged. An index run then takes
+    /// every file as new.
+    pub fn load_manifest_for_snapshot(
+        &self,
+        snapshot_id: &str,
+    ) -> FriggResult<Option<Vec<ManifestEntry>>> {
         let conn = self.open_current_schema_connection()?;
-        load_manifest_entries_for_snapshot(&conn, snapshot_id)
+        load_manifest_for_snapshot_on_connection(&conn, snapshot_id)
     }
 
-    /// Returns the newest manifest snapshot for a repository, when any exist.
+    /// Returns the newest manifest snapshot for a repository, unless there is none or its list is
+    /// damaged.
     pub fn load_latest_manifest_for_repository(
         &self,
         repository_id: &str,
@@ -80,11 +91,18 @@ impl Storage {
             return Ok(Some(summary));
         }
 
-        let entries = load_manifest_metadata_entries_for_snapshot(&conn, &snapshot_id)?;
+        let Some(entries) = load_manifest_for_snapshot_on_connection(&conn, &snapshot_id)? else {
+            return Ok(None);
+        };
+        let entries = entries.into_iter().map(|entry| ManifestMetadataEntry {
+            path: entry.path,
+            size_bytes: entry.size_bytes,
+            mtime_ns: entry.mtime_ns,
+        });
         let snapshot = RepositoryManifestMetadataSnapshot {
             repository_id: repository_id.to_owned(),
             snapshot_id,
-            entries,
+            entries: entries.collect(),
         };
         let summary = ManifestMetadataSummary::from_snapshot(&snapshot);
         store_manifest_metadata_summary(cache_key, summary.clone());
@@ -152,8 +170,8 @@ impl StorageSession {
     pub(crate) fn load_manifest_for_snapshot(
         &self,
         snapshot_id: &str,
-    ) -> FriggResult<Vec<ManifestEntry>> {
-        load_manifest_entries_for_snapshot(&self.conn, snapshot_id)
+    ) -> FriggResult<Option<Vec<ManifestEntry>>> {
+        load_manifest_for_snapshot_on_connection(&self.conn, snapshot_id)
     }
 
     /// Session-scoped latest-manifest lookup without reopening storage.
@@ -237,12 +255,17 @@ fn upsert_manifest_on_connection(
     snapshot_id: &str,
     entries: &[ManifestEntry],
 ) -> FriggResult<()> {
-    let tx = conn.transaction().map_err(|err| {
+    let (blocks, files_hash) = encode_files(entries.to_vec())?;
+    let failed = |step: &str, err: rusqlite::Error| {
         FriggError::Internal(format!(
-            "failed to start manifest upsert transaction for snapshot '{snapshot_id}': {err}"
+            "failed to {step} snapshot '{snapshot_id}' in repository '{repository_id}': {err}"
         ))
-    })?;
-
+    };
+    // Blocks are looked up before they are written. Taking the write lock first keeps another
+    // process from changing them in between.
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|err| failed("start manifest upsert transaction for", err))?;
     tx.execute(
         r#"
         INSERT OR IGNORE INTO repository (repository_id, root_path, display_name, created_at)
@@ -250,79 +273,101 @@ fn upsert_manifest_on_connection(
         "#,
         [repository_id],
     )
-    .map_err(|err| {
-        FriggError::Internal(format!(
-            "failed to seed repository stub row for snapshot '{snapshot_id}' in repository '{repository_id}': {err}"
-        ))
-    })?;
-
+    .map_err(|err| failed("seed repository stub row for", err))?;
+    let files = store_blocks(&tx, &blocks).map_err(|err| failed("store the files of", err))?;
     tx.execute(
         r#"
-        INSERT INTO snapshot (snapshot_id, repository_id, kind, revision, created_at)
-        VALUES (?1, ?2, 'manifest', NULL, STRFTIME('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        INSERT INTO snapshot (
+            snapshot_id, repository_id, kind, revision, created_at, files, files_hash
+        )
+        VALUES (?1, ?2, 'manifest', NULL, STRFTIME('%Y-%m-%dT%H:%M:%fZ', 'now'), ?3, ?4)
         ON CONFLICT(snapshot_id) DO UPDATE SET
             repository_id = excluded.repository_id,
-            created_at = excluded.created_at
+            created_at = excluded.created_at,
+            files = excluded.files,
+            files_hash = excluded.files_hash
         "#,
-        [snapshot_id, repository_id],
+        (snapshot_id, repository_id, files, files_hash),
     )
-    .map_err(|err| {
-        FriggError::Internal(format!(
-            "failed to upsert snapshot metadata for '{snapshot_id}': {err}"
-        ))
-    })?;
+    .map_err(|err| failed("upsert", err))?;
+    tx.commit()
+        .map_err(|err| failed("commit manifest upsert for", err))
+}
 
-    tx.execute(
-        "DELETE FROM file_manifest WHERE snapshot_id = ?1",
-        [snapshot_id],
-    )
-    .map_err(|err| {
-        FriggError::Internal(format!(
-            "failed to clear existing manifest rows for snapshot '{snapshot_id}': {err}"
-        ))
-    })?;
+/// Encodes the files of a snapshot, and returns their blocks and the hash of the list.
+fn encode_files(mut files: Vec<ManifestEntry>) -> FriggResult<(Vec<EncodedBlock>, [u8; 32])> {
+    files.sort_by(|left, right| left.path.cmp(&right.path));
+    let blocks = encode_blocks(&files)?;
+    let files_hash = hash_of_list(blocks.iter().map(|block| block.hash));
+    Ok((blocks, files_hash))
+}
 
-    let mut ordered_entries = entries.to_vec();
-    ordered_entries.sort_by(|left, right| left.path.cmp(&right.path));
-
-    let mut insert_stmt = tx
-        .prepare(
-            r#"
-            INSERT INTO file_manifest (snapshot_id, path, sha256, size_bytes, mtime_ns)
-            VALUES (?1, ?2, ?3, ?4, ?5)
-            "#,
+/// Changes the stored files of all snapshots, such as their folder after a copy of the database.
+///
+/// A damaged list stays as it is, so the next index run still takes every file as new.
+pub fn rewrite_snapshot_files(
+    tx: &Transaction<'_>,
+    rewrite: impl Fn(&mut ManifestEntry),
+) -> FriggResult<()> {
+    let failed = |err: rusqlite::Error| {
+        FriggError::Internal(format!("failed to rewrite the files of snapshots: {err}"))
+    };
+    let snapshot_ids: Vec<String> = tx
+        .prepare("SELECT snapshot_id FROM snapshot")
+        .and_then(|mut ids| ids.query_map([], |row| row.get(0))?.collect())
+        .map_err(failed)?;
+    for snapshot_id in snapshot_ids {
+        let Some(mut files) = load_manifest_for_snapshot_on_connection(tx, &snapshot_id)? else {
+            continue;
+        };
+        files.iter_mut().for_each(&rewrite);
+        let (blocks, files_hash) = encode_files(files)?;
+        let files = store_blocks(tx, &blocks).map_err(failed)?;
+        tx.execute(
+            "UPDATE snapshot SET files = ?2, files_hash = ?3 WHERE snapshot_id = ?1",
+            (snapshot_id, files, files_hash),
         )
-        .map_err(|err| {
-            FriggError::Internal(format!(
-                "failed to prepare manifest insert statement for snapshot '{snapshot_id}': {err}"
-            ))
-        })?;
-
-    for entry in ordered_entries {
-        insert_stmt
-            .execute((
-                snapshot_id,
-                entry.path,
-                entry.sha256,
-                u64_to_i64(entry.size_bytes, "size_bytes")?,
-                option_u64_to_option_i64(entry.mtime_ns, "mtime_ns")?,
-            ))
-            .map_err(|err| {
-                FriggError::Internal(format!(
-                    "failed to insert manifest row for snapshot '{snapshot_id}': {err}"
-                ))
-            })?;
+        .map_err(failed)?;
     }
-
-    drop(insert_stmt);
-
-    tx.commit().map_err(|err| {
-        FriggError::Internal(format!(
-            "failed to commit manifest upsert for snapshot '{snapshot_id}': {err}"
-        ))
-    })?;
-
+    delete_unused_blocks(tx).map_err(failed)?;
     Ok(())
+}
+
+fn load_manifest_for_snapshot_on_connection(
+    conn: &Connection,
+    snapshot_id: &str,
+) -> FriggResult<Option<Vec<ManifestEntry>>> {
+    let snapshot = load_snapshot_with_files(conn, "?1", snapshot_id)?;
+    Ok(snapshot.map(|(_, entries)| entries))
+}
+
+fn load_latest_manifest_snapshot_for_repository(
+    conn: &Connection,
+    repository_id: &str,
+) -> FriggResult<Option<RepositoryManifestSnapshot>> {
+    let latest = "SELECT snapshot_id FROM snapshot WHERE repository_id = ?1 AND kind = 'manifest'
+                  ORDER BY created_at DESC, rowid DESC LIMIT 1";
+    let snapshot = load_snapshot_with_files(conn, latest, repository_id)?;
+    Ok(
+        snapshot.map(|(snapshot_id, entries)| RepositoryManifestSnapshot {
+            repository_id: repository_id.to_owned(),
+            snapshot_id,
+            entries,
+        }),
+    )
+}
+
+/// Loads the snapshot whose id the SQL expression `snapshot_id` finds for `id`.
+///
+/// Returns `None` if its files are damaged. With a wrong list, a run would miss changes or report
+/// wrong ones.
+fn load_snapshot_with_files(
+    conn: &Connection,
+    snapshot_id: &str,
+    id: &str,
+) -> FriggResult<Option<(String, Vec<ManifestEntry>)>> {
+    let condition = format!("owner.snapshot_id = ({snapshot_id})");
+    load_listed_rows(conn, &FILES_OF_SNAPSHOT, &condition, [id], |_| true)
 }
 
 pub(super) fn delete_snapshot_rows_in_transaction(
@@ -346,27 +391,13 @@ pub(super) fn delete_snapshot_rows_in_transaction(
         )));
     }
 
-    for (table, description) in [
-        (
-            "retrieval_projection_head",
-            "retrieval projection head rows",
-        ),
-        ("file_manifest", "manifest rows"),
-    ] {
-        tx.execute(
-            &format!("DELETE FROM {table} WHERE snapshot_id = ?1"),
-            [snapshot_id],
-        )
-        .map_err(|err| {
-            FriggError::Internal(format!(
-                "failed to delete {description} for snapshot '{snapshot_id}': {err}"
-            ))
-        })?;
-    }
-
-    delete_unused_blocks(tx).map_err(|err| {
+    tx.execute(
+        "DELETE FROM retrieval_projection_head WHERE snapshot_id = ?1",
+        [snapshot_id],
+    )
+    .map_err(|err| {
         FriggError::Internal(format!(
-            "failed to delete the projection blocks only snapshot '{snapshot_id}' used: {err}"
+            "failed to delete retrieval projection head rows for snapshot '{snapshot_id}': {err}"
         ))
     })?;
 
@@ -376,6 +407,12 @@ pub(super) fn delete_snapshot_rows_in_transaction(
                 "failed to delete snapshot metadata for '{snapshot_id}': {err}"
             ))
         })?;
+
+    delete_unused_blocks(tx).map_err(|err| {
+        FriggError::Internal(format!(
+            "failed to delete the blocks only snapshot '{snapshot_id}' used: {err}"
+        ))
+    })?;
 
     Ok(())
 }

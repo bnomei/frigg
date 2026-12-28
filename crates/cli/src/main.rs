@@ -1643,14 +1643,13 @@ mod tests {
             storage
                 .load_manifest_for_snapshot("snapshot-003")
                 .expect("latest manifest snapshot should remain readable")
-                .len()
-                == 1
+                .is_some()
         );
         assert!(
             storage
                 .load_manifest_for_snapshot("snapshot-001")
                 .expect("oldest manifest snapshot lookup should succeed")
-                .is_empty()
+                .is_none()
         );
 
         cleanup_workspace(&workspace_root);
