@@ -4,6 +4,7 @@
 mod language;
 
 use frigg_scip::check::{self, Run, Texts, run};
+use frigg_scip::{File, update};
 use language::Toy;
 
 fn texts(files: &[(&str, &str)]) -> Texts {
@@ -196,6 +197,55 @@ fn a_spent_budget_leaves_names_open() {
         None,
     );
     assert_eq!(links(&run, "app.toy"), "toy One start start size? start?");
+}
+
+/// Two files declare the name, and it means what is in the last one.
+#[test]
+fn a_file_that_cannot_be_read_hides_no_name_that_it_could_declare() {
+    let texts = texts(&[
+        ("app.toy", "use shapes\nstart() : Circle\n"),
+        ("one/shapes.toy", "type Circle\n"),
+        ("toy.project", "package shop\n"),
+        ("two/shapes.toy", "type Circle\n"),
+    ]);
+    let run_without = |unreadable: &str, earlier: Option<&Run>| {
+        let files = texts.iter().map(|(path, text)| File {
+            path: path.clone(),
+            bytes: text.len() as u64,
+            signature: 1,
+        });
+        let mut run = Run::default();
+        let updated = update(
+            &Toy,
+            1,
+            &files.collect::<Vec<_>>(),
+            |path| texts.get(path).filter(|_| path != unreadable).cloned(),
+            earlier.map(|earlier| earlier.state.as_slice()),
+            |document| document,
+            |path, document| {
+                let document = document.map(|document| (path.to_owned(), document));
+                run.documents.extend(document);
+                Ok(())
+            },
+        );
+        (run.state, run.summary) = updated.expect("nothing here can fail");
+        run
+    };
+    let first = run_without("two/shapes.toy", None);
+    assert_eq!(links(&first, "app.toy"), "shapes? Circle?");
+    let without_manifest = run_without("toy.project", None);
+    for earlier in [&first, &without_manifest] {
+        assert_eq!((earlier.summary.read, earlier.summary.unfinished), (3, 1));
+
+        // Only the signature says that nothing changed.
+        let next = run_without("", Some(earlier));
+        assert_eq!((next.summary.read, next.summary.unfinished), (1, 0));
+        let app = document(&next, "app.toy");
+        assert!(
+            app.contains("-> frigg toy shop . `two/shapes.toy`/Circle#"),
+            "{app}"
+        );
+    }
 }
 
 #[test]

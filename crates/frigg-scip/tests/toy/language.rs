@@ -273,8 +273,10 @@ impl Language for Toy {
         let package = symbols.package(package.unwrap_or_default());
         let mut waiting = Vec::new();
         for (number, source) in sources.iter().enumerate() {
-            // No file finds a module that is not known, so names from it stay open.
+            // Of several files with the same name the last one counts. No file finds a module that is
+            // not known, so names from it stay open.
             let Some(facts) = &source.facts else {
+                project.modules.remove(&module_name(&source.path));
                 continue;
             };
             if !budget.spend(facts.waste as usize + 1) {

@@ -40,9 +40,9 @@ pub struct Summary {
     pub read: usize,
     /// Files whose names were resolved.
     pub resolved: usize,
-    /// Files that were read or resolved, but not completely: their declarations are not known, a
-    /// budget was spent, or the document became too large. If this happens with ordinary code,
-    /// something takes more steps than it should.
+    /// Files that were read or resolved, but not completely: the text cannot be read, their
+    /// declarations are not known, a budget was spent, or the document became too large. If this
+    /// happens with ordinary code, something takes more steps than it should.
     pub unfinished: usize,
 }
 
@@ -71,7 +71,8 @@ type Bytes<'a> = Option<Cow<'a, [u8]>>;
 struct Current<'a> {
     file: &'a File,
     is_source: bool,
-    text: u64,
+    /// The hash of the text, or `None` if it cannot be read.
+    text: Option<u64>,
     facts: Bytes<'a>,
     is_new: bool,
 }
@@ -206,9 +207,11 @@ impl<T, F: FnMut(usize, T) -> io::Result<()>> InOrder<T, F> {
 
 /// Resolves the names of a repository, and only what is necessary after an earlier run.
 ///
-/// `files` are sorted by path. Those without a [`Role`] are left out. `read` returns the text of a
-/// file. `earlier` is the state that the last run returned; if it does not fit, everything is done
-/// again.
+/// `files` are sorted by path. Those without a [`Role`] are left out. `earlier` is the state that the
+/// last run returned; if it does not fit, everything is done again.
+///
+/// `read` returns the text of a file. If it returns `None`, nobody knows what the file declares, and
+/// the next run reads it again whatever its signature is.
 ///
 /// `encode` is called on several threads for every [`Role::Source`] that was resolved. `take` then
 /// gets the results in the order of `files`, and `None` for a file about which everything said
@@ -274,7 +277,7 @@ where
             let current = Current {
                 file,
                 is_source,
-                text: record.text,
+                text: Some(record.text),
                 facts: record.facts.map(Cow::Borrowed),
                 is_new: false,
             };
@@ -286,7 +289,17 @@ where
         {
             return Some(same);
         }
-        let text = (self.read)(&file.path)?;
+        let Some(text) = (self.read)(&file.path) else {
+            // Without the file, others would look as if they were the whole project.
+            let current = Current {
+                file,
+                is_source,
+                text: None,
+                facts: None,
+                is_new: true,
+            };
+            return Some((current, source(None)));
+        };
         let hash = hash_bytes(text.as_bytes());
         if let Some(record) = record.filter(|record| record.text == hash)
             && let Some(same) = same(record)
@@ -299,7 +312,7 @@ where
         let current = Current {
             file,
             is_source,
-            text: hash,
+            text: Some(hash),
             facts: bytes.filter(|_| facts.is_some()).map(Cow::Owned),
             is_new: true,
         };
@@ -375,7 +388,10 @@ where
 
         let mut summary = Summary {
             files: files.iter().filter(|current| current.is_source).count(),
-            read: files.iter().filter(|current| current.is_new).count(),
+            read: files
+                .iter()
+                .filter(|current| current.is_new && current.text.is_some())
+                .count(),
             ..Summary::default()
         };
         let mut resolved = Vec::with_capacity(files.len());
@@ -448,11 +464,13 @@ where
         // The next run treats the others as new files.
         let files = files.iter().zip(resolved);
         let files = files.filter(|(_, resolved)| resolved.is_current);
+        let files =
+            files.filter_map(|(current, resolved)| Some((current, current.text?, resolved)));
         put_number(&mut state, files.clone().count() as u64);
-        for (current, resolved) in files {
+        for (current, text, resolved) in files {
             put_bytes(&mut state, current.file.path.as_bytes());
             state.extend(current.file.signature.to_le_bytes());
-            state.extend(current.text.to_le_bytes());
+            state.extend(text.to_le_bytes());
             put_option(&mut state, current.facts.as_deref());
             let asked = resolved.asked.as_ref().map(|asked| {
                 let asked = asked.iter().map(|number| positions[*number as usize]);
@@ -546,7 +564,7 @@ where
         let can_link = self.can_link;
         let budget = Budget::for_text(text.len() as u64);
         let mut out = Writer::new(language, self.symbols, &budget, can_link, path, &text);
-        if hash_bytes(text.as_bytes()) != current.text {
+        if Some(hash_bytes(text.as_bytes())) != current.text {
             // Places in another text would be wrong. The next run reads the file again.
             leaves.is_current = false;
             return (Some((self.run.encode)(out.finish())), leaves);

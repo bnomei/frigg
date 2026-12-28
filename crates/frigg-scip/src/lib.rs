@@ -157,7 +157,8 @@ pub enum Role {
 #[derive(Debug)]
 pub struct Source<F> {
     pub path: String,
-    /// `None` if nobody knows what the file declares. It could be anything, so names that may come
-    /// from it have to stay open.
+    /// `None` if nobody knows what the file declares, also if it cannot be read. It could be
+    /// anything, so names that may come from it have to stay open. This can be any file with a
+    /// [`Role`], so also a manifest.
     pub facts: Option<F>,
 }
