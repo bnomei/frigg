@@ -1,0 +1,12 @@
+[package]
+name = "frigg-grammar-convert"
+description = "Turns a Tree-sitter parser.c into the tables of a frigg-grammar crate."
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

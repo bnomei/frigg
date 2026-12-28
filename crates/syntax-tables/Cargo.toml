@@ -1,0 +1,12 @@
+[package]
+name = "frigg-syntax-tables"
+description = "Grammar tables and lexer interface shared by Frigg's syntax runtime and grammar crates."
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license = "MIT"
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true

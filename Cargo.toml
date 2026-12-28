@@ -2,6 +2,8 @@
 members = [
   "crates/cli",
   "crates/frigg-embed",
+  "crates/grammar-convert",
+  "crates/syntax-tables",
 ]
 default-members = [
   "crates/cli",

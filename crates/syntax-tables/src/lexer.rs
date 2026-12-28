@@ -1,0 +1,254 @@
+//! The [`Lexer`] that external scanners read characters from.
+
+use crate::Symbol;
+
+/// The lookahead for bytes that are not UTF-8 (C's `TS_DECODE_ERROR`).
+pub const DECODE_ERROR: i32 = -1;
+
+const BYTE_ORDER_MARK: i32 = 0xfeff;
+
+/// A token has no end until a scanner marks one.
+const UNMARKED: usize = usize::MAX;
+
+/// A position in a source file and the token that starts or ends there (C's `TSLexer`).
+///
+/// The whole file is in memory, so the lexer reads it without callbacks. An external scanner calls
+/// the methods that have the names of C's callbacks. The runtime calls the others.
+pub struct Lexer<'a> {
+    source: &'a [u8],
+    position: usize,
+    lookahead: i32,
+    /// The length of `lookahead` in bytes, which is 0 at the end of the file.
+    lookahead_size: usize,
+    result_symbol: Symbol,
+    token_start: usize,
+    token_end: usize,
+    /// A position and the column there, so that the next one on the same line is counted from it.
+    column: (usize, u32),
+}
+
+impl<'a> Lexer<'a> {
+    /// Creates a lexer at the start of `source`.
+    #[must_use]
+    pub fn new(source: &'a [u8]) -> Self {
+        let mut lexer = Self {
+            source,
+            position: 0,
+            lookahead: 0,
+            lookahead_size: 0,
+            result_symbol: 0,
+            token_start: 0,
+            token_end: UNMARKED,
+            column: (0, 0),
+        };
+        lexer.load();
+        lexer
+    }
+
+    /// The current character, or 0 at the end of the file, or -1 if the file is not UTF-8 here.
+    #[inline(always)]
+    #[must_use]
+    pub fn lookahead(&self) -> i32 {
+        self.lookahead
+    }
+
+    /// The external token that the scanner found.
+    #[must_use]
+    pub fn result_symbol(&self) -> Symbol {
+        self.result_symbol
+    }
+
+    /// Sets the external token that the scanner found.
+    #[inline]
+    pub fn set_result_symbol(&mut self, symbol: Symbol) {
+        self.result_symbol = symbol;
+    }
+
+    /// Moves to the next character. With `skip`, the current one is blank space before the token.
+    #[inline]
+    pub fn advance(&mut self, skip: bool) {
+        if self.lookahead_size == 0 {
+            return;
+        }
+        self.position += self.lookahead_size;
+        if skip {
+            self.token_start = self.position;
+        }
+        self.load();
+    }
+
+    /// Ends the token before the current character. A later call can extend it.
+    #[inline]
+    pub fn mark_end(&mut self) {
+        self.token_end = self.position;
+    }
+
+    /// Whether the lexer is at the end of the file.
+    #[inline]
+    #[must_use]
+    pub fn eof(&self) -> bool {
+        self.position >= self.source.len()
+    }
+
+    /// The number of characters between the start of the line and the current character. A byte
+    /// order mark does not count.
+    pub fn get_column(&mut self) -> u32 {
+        let (mut position, mut column) = self.column;
+        let between = self.source.get(position..self.position);
+        if between.is_none_or(|bytes| bytes.contains(&b'\n')) {
+            position = self.source[..self.position]
+                .iter()
+                .rposition(|&byte| byte == b'\n')
+                .map_or(0, |newline| newline + 1);
+            column = 0;
+        }
+        while position < self.position {
+            let (character, size) = decode(self.source, position);
+            if position != 0 || character != BYTE_ORDER_MARK {
+                column += 1;
+            }
+            position += size;
+        }
+        self.column = (self.position, column);
+        column
+    }
+
+    /// The offset of the current character.
+    #[inline]
+    #[must_use]
+    pub fn position(&self) -> usize {
+        self.position
+    }
+
+    /// Moves to `position`.
+    #[inline]
+    pub fn reset(&mut self, position: usize) {
+        if position != self.position {
+            self.position = position;
+            self.load();
+        }
+    }
+
+    /// Starts a token at the current character, or after a byte order mark at the start of the file.
+    #[inline]
+    pub fn start(&mut self) {
+        self.token_start = self.position;
+        self.token_end = UNMARKED;
+        self.result_symbol = 0;
+        if self.position == 0 && self.lookahead == BYTE_ORDER_MARK {
+            self.advance(true);
+        }
+    }
+
+    /// The start and the end of the token. It ends at the current character if nothing marked it,
+    /// and it is empty if a scanner skipped characters after marking its end.
+    #[inline]
+    #[must_use]
+    pub fn finish(&self) -> (usize, usize) {
+        let end = match self.token_end {
+            UNMARKED => self.position,
+            end => end,
+        };
+        (self.token_start.min(end), end)
+    }
+
+    #[inline(always)]
+    fn load(&mut self) {
+        match self.source.get(self.position) {
+            Some(&byte) if byte < 0x80 => {
+                self.lookahead = i32::from(byte);
+                self.lookahead_size = 1;
+            }
+            Some(_) => (self.lookahead, self.lookahead_size) = decode(self.source, self.position),
+            None => (self.lookahead, self.lookahead_size) = (0, 0),
+        }
+    }
+}
+
+/// The offset of the first character after a byte order mark at the start of `source`.
+#[must_use]
+pub fn skip_byte_order_mark(source: &[u8]) -> usize {
+    if source.starts_with("\u{feff}".as_bytes()) {
+        3
+    } else {
+        0
+    }
+}
+
+/// Reads the character at `position`, which must be in `source`. Returns it with its length in
+/// bytes. A byte that starts no valid character is [`DECODE_ERROR`], with length 1.
+#[inline(never)]
+pub(crate) fn decode(source: &[u8], position: usize) -> (i32, usize) {
+    let bytes = &source[position..source.len().min(position + 4)];
+    let width = match bytes[0] {
+        0..=0x7f => return (i32::from(bytes[0]), 1),
+        0xc2..=0xdf => 2,
+        0xe0..=0xef => 3,
+        0xf0..=0xf4 => 4,
+        _ => return (DECODE_ERROR, 1),
+    };
+    let text = bytes.get(..width).map(std::str::from_utf8);
+    match text {
+        Some(Ok(text)) => (
+            text.chars().next().map_or(DECODE_ERROR, |c| c as i32),
+            width,
+        ),
+        _ => (DECODE_ERROR, 1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_utf8_is_read_byte_by_byte() {
+        // An overlong form, a surrogate, a value above U+10FFFF, a lone continuation byte and a
+        // character that the end of the file cuts off.
+        for bytes in [
+            &b"\xc0\x80"[..],
+            b"\xed\xa0\x80",
+            b"\xf4\x90\x80\x80",
+            b"\x80",
+            b"\xe2\x82",
+        ] {
+            let mut lexer = Lexer::new(bytes);
+            for _ in bytes {
+                assert_eq!(lexer.lookahead(), DECODE_ERROR, "{bytes:?}");
+                lexer.advance(false);
+            }
+            assert!(lexer.eof());
+            assert_eq!(lexer.lookahead(), 0);
+        }
+    }
+
+    #[test]
+    fn columns_count_characters() {
+        let source = "\u{feff}é€\n\u{10348}ab\nx";
+        let mut lexer = Lexer::new(source.as_bytes());
+        let mut columns = Vec::new();
+        while !lexer.eof() {
+            columns.push(lexer.get_column());
+            lexer.advance(false);
+        }
+        assert_eq!(columns, [0, 0, 1, 2, 0, 1, 2, 3, 0]);
+        // Moving back to an earlier line, and forward past one, starts the count again.
+        for (position, column) in [(5, 1), (14, 2), (8, 2), (16, 0)] {
+            lexer.reset(position);
+            assert_eq!(lexer.get_column(), column, "{position}");
+        }
+    }
+
+    #[test]
+    fn a_token_that_ends_before_skipped_space_is_empty() {
+        let mut lexer = Lexer::new(b"  x");
+        lexer.start();
+        lexer.mark_end();
+        lexer.advance(true);
+        lexer.advance(true);
+        assert_eq!(lexer.finish(), (0, 0));
+        lexer.start();
+        lexer.advance(false);
+        assert_eq!(lexer.finish(), (2, 3));
+    }
+}

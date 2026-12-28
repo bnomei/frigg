@@ -1,0 +1,9 @@
+frigg-syntax and frigg-syntax-tables are derived from Mesquite, and Mesquite is a Rust
+translation of the Tree-sitter runtime. Both are under the MIT License. See LICENSE.
+
+Tree-sitter 0.25.10 and 0.26.13, https://github.com/tree-sitter/tree-sitter, tags v0.25.10 and v0.26.13
+  Copyright (c) 2018-2024 Max Brunsfeld
+
+Mesquite 0.26.1, https://github.com/mesa-hills-research/mesquite,
+  commit 757dd832838f5b8d3f85cc0953f4f4a28c4c482f, directories runtime/ and tables/
+

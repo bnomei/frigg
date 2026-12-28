@@ -753,6 +753,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "frigg-grammar-convert"
+version = "0.11.0"
+
+[[package]]
+name = "frigg-syntax-tables"
+version = "0.11.0"
+
+[[package]]
 name = "fsevent-sys"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
