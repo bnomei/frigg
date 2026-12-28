@@ -159,7 +159,9 @@ fn prepare_ast_projection_source<'a>(
     let witness = *witness_by_path.get(relative_path.as_str())?;
 
     let language = SymbolLanguage::from_path(absolute_path)?;
-    let identity_path = Path::new(&relative_path);
+    // Only relations from PHP and Blade files name symbols by id, and all of them lead to PHP.
+    let identity_path = matches!(language, SymbolLanguage::Php | SymbolLanguage::Blade)
+        .then(|| Path::new(&relative_path));
     if let Some(facts) = unchanged_facts
         .get(&relative_path)
         .and_then(|facts| SourceFacts::decode(facts, language, absolute_path, identity_path))

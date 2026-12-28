@@ -115,7 +115,7 @@ impl SourceFacts {
     pub(crate) fn extract(
         language: SymbolLanguage,
         path: &Path,
-        identity_path: &Path,
+        identity_path: Option<&Path>,
         source: &str,
     ) -> FriggResult<Self> {
         let (symbols, tree) = extract_symbols_and_tree(language, path, identity_path, source)?;
@@ -142,7 +142,9 @@ impl SourceFacts {
             return Ok(Vec::new());
         }
         let mut index_by_id = HashMap::new();
-        for (index, symbol) in self.symbols.iter().enumerate() {
+        // Only evidence refers to symbols.
+        let referred_symbols = self.evidence.as_ref().map(|_| &self.symbols);
+        for (index, symbol) in referred_symbols.into_iter().flatten().enumerate() {
             index_by_id
                 .entry(symbol.stable_id.as_str())
                 .or_insert(index);
@@ -256,7 +258,7 @@ impl SourceFacts {
         bytes: &[u8],
         language: SymbolLanguage,
         path: &Path,
-        identity_path: &Path,
+        identity_path: Option<&Path>,
     ) -> Option<Self> {
         if bytes.is_empty() {
             return Some(Self {
@@ -296,7 +298,9 @@ impl SourceFacts {
                 }
             })
             .collect::<Vec<_>>();
-        assign_symbol_identity_path(&mut symbols, identity_path);
+        if let Some(identity_path) = identity_path {
+            assign_symbol_identity_path(&mut symbols, identity_path);
+        }
 
         let id = |index: usize| Some(symbols.get(index)?.stable_id.clone());
         // The outer option is a position that does not exist, the inner one a row without an owner.
@@ -457,7 +461,7 @@ impl StoredSourceFacts {
         hash: &blake3::Hash,
     ) -> Option<SourceFacts> {
         let language = SymbolLanguage::from_path(path)?;
-        let identity_path = Path::new(relative_path);
+        let identity_path = Some(Path::new(relative_path));
         self.0
             .get(relative_path)
             .filter(|record| record.content_key == source_facts_key(&hash.to_hex()))
@@ -496,13 +500,13 @@ mod tests {
     fn stored_and_read_back(path: &str, source: &str) -> (SourceFacts, Option<SourceFacts>) {
         let absolute = Path::new("/workspace").join(path);
         let language = SymbolLanguage::from_path(&absolute).expect("supported language");
-        let extracted = SourceFacts::extract(language, &absolute, Path::new(path), source)
+        let extracted = SourceFacts::extract(language, &absolute, Some(Path::new(path)), source)
             .expect("extract facts");
         let read_back = SourceFacts::decode(
             &extracted.encode().expect("encode facts"),
             language,
             &absolute,
-            Path::new(path),
+            Some(Path::new(path)),
         );
         (extracted, read_back)
     }

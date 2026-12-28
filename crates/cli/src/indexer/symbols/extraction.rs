@@ -28,14 +28,17 @@ pub fn extract_symbols_from_source_with_identity_path(
     identity_path: &Path,
     source: &str,
 ) -> FriggResult<Vec<SymbolDefinition>> {
-    extract_symbols_and_tree(language, path, identity_path, source).map(|(symbols, _)| symbols)
+    extract_symbols_and_tree(language, path, Some(identity_path), source)
+        .map(|(symbols, _)| symbols)
 }
 
 /// Extracts symbols and returns the syntax tree they were read from, for further extraction.
+///
+/// Without an identity path the symbols have no stable ids, for callers that do not read them.
 pub(crate) fn extract_symbols_and_tree(
     language: SymbolLanguage,
     path: &Path,
-    identity_path: &Path,
+    identity_path: Option<&Path>,
     source: &str,
 ) -> FriggResult<(Vec<SymbolDefinition>, Option<Tree>)> {
     let mut symbols = Vec::new();
@@ -58,8 +61,10 @@ pub(crate) fn extract_symbols_and_tree(
         collect_symbols_from_tree(language, path, source, &tree, &mut symbols);
         Some(tree)
     };
-    assign_symbol_identity_path(&mut symbols, identity_path);
-    symbols.sort_by(symbol_definition_order);
+    if let Some(identity_path) = identity_path {
+        assign_symbol_identity_path(&mut symbols, identity_path);
+    }
+    symbols.sort_by(symbol_order_in_file);
     Ok((symbols, tree))
 }
 
@@ -216,16 +221,9 @@ fn collect_symbols_from_tree(
         return;
     }
     if language == SymbolLanguage::Goose {
-        let declarations = goose_declarations(source, tree.root_node()).into_iter();
-        symbols.extend(declarations.map(|(kind, name, span)| SymbolDefinition {
-            stable_id: stable_symbol_id(language, kind, path, &name, &span),
-            language,
-            kind,
-            name,
-            path: path.to_path_buf(),
-            line: span.start_line,
-            span,
-        }));
+        for (kind, name, span) in goose_declarations(source, tree.root_node()) {
+            push(kind, name, span);
+        }
         return;
     }
     for node in tree.root_node().descendants() {
@@ -296,9 +294,12 @@ fn symbol_definition_order(
 ) -> std::cmp::Ordering {
     left.path
         .cmp(&right.path)
-        .then(left.span.start_byte.cmp(&right.span.start_byte))
-        .then(left.span.end_byte.cmp(&right.span.end_byte))
-        .then(left.kind.cmp(&right.kind))
-        .then(left.name.cmp(&right.name))
-        .then(left.stable_id.cmp(&right.stable_id))
+        .then_with(|| symbol_order_in_file(left, right))
+}
+
+fn symbol_order_in_file(left: &SymbolDefinition, right: &SymbolDefinition) -> std::cmp::Ordering {
+    (left.span.start_byte, left.span.end_byte, left.kind)
+        .cmp(&(right.span.start_byte, right.span.end_byte, right.kind))
+        .then_with(|| left.name.cmp(&right.name))
+        .then_with(|| left.stable_id.cmp(&right.stable_id))
 }

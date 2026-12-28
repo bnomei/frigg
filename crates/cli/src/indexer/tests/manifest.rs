@@ -679,6 +679,25 @@ fn changed_only_index_stores_the_same_projections_as_a_fresh_full_index() -> Fri
             "{step}"
         );
         cleanup_db(&fresh_db_path);
+        // The index computes the ids of symbols only where a relation can name them.
+        let relations = Storage::new(&db_path)
+            .load_path_relation_projections_for_repository_snapshot(
+                "repo-001",
+                &changed.snapshot_id,
+            )?;
+        let symbol_ids = relations
+            .iter()
+            .filter(|row| row.evidence_source == "ast")
+            .flat_map(|row| [&row.src_symbol_id, &row.dst_symbol_id])
+            .collect::<Vec<_>>();
+        // Without the class nothing is left to refer to.
+        assert_eq!(symbol_ids.is_empty(), step == "delete", "{step}");
+        assert!(
+            symbol_ids
+                .iter()
+                .all(|id| id.as_ref().is_some_and(|id| id.starts_with("sym-"))),
+            "{step}: {symbol_ids:?}"
+        );
         Ok(())
     };
     let mailer = workspace_root.join("app/Mailer.php");
