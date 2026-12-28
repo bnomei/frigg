@@ -2829,6 +2829,9 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
         let end = damaged.len();
         damaged[end - 20] ^= 1;
         fs::write(&toy_index, damaged).expect("failed to damage the index");
+        // What is loaded already is still true.
+        assert_eq!(load().ingest_stats.artifacts_failed, 0);
+        server.take_cached_precise_graph(repository_id);
         assert_eq!(load().ingest_stats.artifacts_failed, 1);
         for _ in 0..400 {
             if load().parts.len() == 3 {

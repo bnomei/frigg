@@ -4,10 +4,12 @@
 //! and comparing numbers gives the order that callers see. Everything is a sorted array: one
 //! occurrence takes 24 bytes plus 4 bytes in the symbol index, and lookups are binary searches.
 
+use std::collections::HashSet;
+
 use rayon::prelude::*;
 
 use super::precise_graph::is_definition;
-use super::string_table::StringTable;
+use super::string_table::{Interner, StringTable};
 use super::*;
 
 /// One occurrence. Lines and columns count from zero as in SCIP, and the field order is the order
@@ -122,6 +124,155 @@ impl PreciseRepository {
             + size_of_val(self.relationships.as_slice())
             + size_of_val(self.relationships_by_target.as_slice())
             + size_of_val(self.symbols_by_name.as_slice())
+    }
+
+    /// Whether there is the same symbol information about a symbol in both.
+    fn describes_alike(&self, symbol: u32, other: &Self) -> bool {
+        let name = self.symbols.get(symbol);
+        let labels = |data: &Self, symbol: u32| {
+            let labels = data.symbol_labels[symbol as usize]?;
+            let texts = [labels.display_name, labels.kind];
+            Some(texts.map(|label| data.labels.get(label).to_owned()))
+        };
+        let related = |data: &Self| {
+            let related = data.relationships_from(name).iter();
+            let related = related.map(|item| (data.symbols.get(item.to).to_owned(), item.kind));
+            related.collect::<Vec<_>>()
+        };
+        let in_other = other.symbols.find(name);
+        labels(self, symbol) == in_other.and_then(|symbol| labels(other, symbol))
+            && related(self) == related(other)
+    }
+
+    /// Replaces the documents of the files in `outdated`, or adds documents of new files. Together
+    /// with these, `newer` has no other files. A file in `outdated` that it does not have is gone.
+    ///
+    /// The result answers like data that was loaded from all current documents, for a fraction of the
+    /// time and memory. The arrays keep their order without sorting, and the largest one changes in
+    /// place. Strings that nothing uses any more stay.
+    ///
+    /// This relies on documents that define every symbol that they describe. Returns `None` if
+    /// everything has to be loaded again: for a symbol that other files define too, only their
+    /// documents tell what remains of its description.
+    pub(super) fn with_documents_of(
+        mut self,
+        newer: &Self,
+        outdated: &HashSet<String>,
+    ) -> Option<Self> {
+        let mut is_outdated = vec![false; self.paths.len()];
+        for path in outdated {
+            is_outdated[self.paths.find(path)? as usize] = true;
+        }
+        let mut outdated_symbols = HashSet::new();
+        for (path, _) in (0..).zip(&is_outdated).filter(|(_, outdated)| **outdated) {
+            let occurrences = self.occurrences[self.occurrences_by_path.range(path)].iter();
+            let defined = occurrences.filter(|item| is_definition(item.roles));
+            outdated_symbols.extend(defined.map(|item| item.symbol));
+        }
+        let described = newer.described_symbols();
+        let described = described.map(|(symbol, _)| newer.symbols.get(symbol));
+        outdated_symbols.extend(described.filter_map(|symbol| self.symbols.find(symbol)));
+        outdated_symbols.retain(|symbol| !self.describes_alike(*symbol, newer));
+        let is_defined_elsewhere = |symbol: &u32| {
+            let positions = &self.symbol_index[self.symbol_index_by_symbol.range(*symbol)];
+            positions.iter().any(|position| {
+                is_definition(self.occurrences[*position as usize].roles)
+                    && !is_outdated[self.occurrences_by_path.owner(*position) as usize]
+            })
+        };
+        if outdated_symbols.iter().any(is_defined_elsewhere) {
+            return None;
+        }
+
+        // The indexes are made again at the end, and take no memory until then.
+        self.symbol_index = Vec::new();
+        self.relationships_by_target = Vec::new();
+        self.symbols_by_name = Vec::new();
+        let [path_numbers, newer_path_numbers] = self.paths.merge(&newer.paths).ok()?;
+        let [symbol_numbers, newer_symbol_numbers] = self.symbols.merge(&newer.symbols).ok()?;
+        let mut newer_of_path = vec![None; self.paths.len()];
+        for (number, path) in (0..).zip(&newer_path_numbers) {
+            newer_of_path[*path as usize] = Some(newer.occurrences_by_path.range(number));
+        }
+
+        // First the occurrences that stay move to the start, one file after the other.
+        let mut own_of_path = vec![0..0; self.paths.len()];
+        let mut end = 0;
+        for (number, path) in (0..).zip(&path_numbers) {
+            if is_outdated[number as usize] {
+                continue;
+            }
+            let range = self.occurrences_by_path.range(number);
+            for occurrence in &mut self.occurrences[range.clone()] {
+                occurrence.symbol = symbol_numbers[occurrence.symbol as usize];
+            }
+            let start = end;
+            end += range.len();
+            self.occurrences.copy_within(range, start);
+            own_of_path[*path as usize] = start..end;
+        }
+        // Then, from the last file on, they move to where they belong, which leaves room for others.
+        self.occurrences.truncate(end);
+        self.occurrences.reserve_exact(newer.occurrences.len());
+        self.occurrences.extend_from_slice(&newer.occurrences);
+        let mut end = self.occurrences.len();
+        let mut path_ends = vec![0; self.paths.len()];
+        for (path, own) in own_of_path.into_iter().enumerate().rev() {
+            path_ends[path] = u32::try_from(end).ok()?;
+            if let Some(range) = newer_of_path[path].take() {
+                let start = end - range.len();
+                let places = self.occurrences[start..end].iter_mut();
+                for (place, occurrence) in places.zip(&newer.occurrences[range]) {
+                    *place = StoredOccurrence {
+                        symbol: newer_symbol_numbers[occurrence.symbol as usize],
+                        ..*occurrence
+                    };
+                }
+                end = start;
+            } else {
+                let start = end - own.len();
+                self.occurrences.copy_within(own, start);
+                end = start;
+            }
+        }
+        self.occurrences_by_path = Partition::from_ends(path_ends);
+
+        let mut labels = Interner::new(std::mem::take(&mut self.labels));
+        let mut symbol_labels = vec![None; self.symbols.len()];
+        for (number, own) in (0..).zip(&self.symbol_labels) {
+            if !outdated_symbols.contains(&number) {
+                symbol_labels[symbol_numbers[number as usize] as usize] = *own;
+            }
+        }
+        for (symbol, added) in newer_symbol_numbers.iter().zip(&newer.symbol_labels) {
+            if let Some(added) = added {
+                let mut label = |label| labels.intern(newer.labels.get(label)).ok();
+                symbol_labels[*symbol as usize] = Some(SymbolLabels {
+                    display_name: label(added.display_name)?,
+                    kind: label(added.kind)?,
+                });
+            }
+        }
+        self.symbol_labels = symbol_labels;
+        self.labels = labels.into_table();
+
+        let renumbered = |item: &StoredRelationship, numbers: &[u32]| StoredRelationship {
+            from: numbers[item.from as usize],
+            to: numbers[item.to as usize],
+            kind: item.kind,
+        };
+        self.relationships.retain_mut(|item| {
+            let is_true = !outdated_symbols.contains(&item.from);
+            *item = renumbered(item, &symbol_numbers);
+            is_true
+        });
+        let added = newer.relationships.iter();
+        let added = added.map(|item| renumbered(item, &newer_symbol_numbers));
+        self.relationships.extend(added);
+        self.relationships.sort();
+        self.relationships.dedup();
+        self.rebuild_indexes();
+        Some(self)
     }
 
     /// Rebuilds the indexes from the sorted arrays.

@@ -1,7 +1,7 @@
 //! Shared execution-state types for the MCP server: symbol corpora, cached SCIP data,
 //! navigation target resolution envelopes, and per-tool execution result bundles.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::mem::{size_of, size_of_val};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
@@ -815,6 +815,9 @@ pub(crate) struct CachedPreciseGraph {
     pub discovery: ScipArtifactDiscovery,
     pub coverage_mode: PreciseCoverageMode,
     pub parts: Vec<Arc<LoadedScipFiles>>,
+    /// What indexes contained that are being written again. No request sees it, but most of it is
+    /// still true for the next index.
+    pub outdated: Vec<Arc<LoadedScipFiles>>,
 }
 
 /// SCIP files that are loaded together, so that a change of other files leaves their data as it is.
@@ -830,11 +833,13 @@ pub(crate) struct ScipFileSet {
 }
 
 /// What a set of SCIP files contains.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct LoadedScipFiles {
     pub files: ScipFileSet,
     pub graph: SymbolGraph,
     pub ingest_stats: PreciseIngestStats,
+    /// The hashes of the documents by path, for an index that Frigg makes itself.
+    pub document_hashes: HashMap<String, String>,
 }
 
 /// How completely precise artifacts cover navigation for one repository.

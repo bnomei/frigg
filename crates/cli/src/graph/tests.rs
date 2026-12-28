@@ -1197,3 +1197,115 @@ fn scip_overlay_resolves_collisions_by_order_and_rolls_back_failed_artifacts() {
         }
     );
 }
+
+/// Files change at random and are removed. Most symbols belong to one file, and some to several, as
+/// namespaces do.
+#[test]
+fn replaced_documents_give_the_same_answers_as_loading_everything() {
+    let id = "repo-001";
+    let mut random = 7u32;
+    let mut below = |limit: u32| {
+        random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (random >> 8) % limit
+    };
+    let load = |documents: Vec<&serde_json::Value>| {
+        let index = serde_json::json!({ "documents": documents }).to_string();
+        let mut graph = SymbolGraph::default();
+        add_json(&mut graph, id, "index", index.as_bytes()).expect("the index is valid");
+        graph
+    };
+    let paths = (0..8).map(|file| format!("src/{file}.ex"));
+    let paths = paths.collect::<Vec<_>>();
+    let own = (0..8 * 4).map(|number| format!("pkg f{}/s{}#", number / 4, number % 4));
+    let shared = (0..3).map(|number| format!("pkg n{number}/"));
+    let symbols = own.chain(shared).collect::<Vec<_>>();
+    let answers = |graph: &SymbolGraph| {
+        let kinds = [PreciseRelationshipKind::Implementation];
+        let mut answers = vec![
+            format!("{:?}", graph.precise_counts()),
+            format!("{:?}", graph.precise_symbols_for_repository(id)),
+        ];
+        for path in &paths {
+            let places = graph.precise_occurrences_for_file(id, path);
+            answers.push(format!("{places:?}"));
+        }
+        for symbol in &symbols {
+            let to = graph.precise_relationships_to_symbol_by_kinds(id, symbol, &kinds);
+            let from = graph.precise_relationships_from_symbol(id, symbol);
+            let places = graph.precise_occurrences_for_symbol(id, symbol);
+            answers.push(format!("{to:?} {from:?} {places:?}"));
+        }
+        for name in (0..6).map(|number| format!("Title{number}")) {
+            let named = graph.matching_precise_symbols_for_navigation(id, &name, &name);
+            answers.push(format!("{named:?}"));
+        }
+        answers
+    };
+
+    let mut files = BTreeMap::new();
+    let mut kept = load(Vec::new());
+    let mut replaced = 0;
+    for step in 0..600 {
+        let before = files.clone();
+        for _ in 0..=below(3) {
+            let file = below(8) as usize;
+            if below(15) == 0 {
+                files.remove(&paths[file]);
+                continue;
+            }
+            let mut occurrences = Vec::new();
+            let mut described = Vec::new();
+            let namespace = 32
+                + if below(20) == 0 {
+                    below(3) as usize
+                } else {
+                    file % 3
+                };
+            for number in (file * 4..file * 4 + 4).chain([namespace]) {
+                if number < 32 && below(2) == 0 {
+                    continue;
+                }
+                // What files say about a namespace is nearly always the same.
+                let is_plain = number >= 32 && below(20) > 0;
+                let title = if is_plain { 0 } else { below(6) };
+                let related = symbols[below(35) as usize].as_str();
+                let related = serde_json::json!({"symbol": related, "is_implementation": true});
+                described.push(serde_json::json!({
+                    "symbol": symbols[number], "display_name": format!("title{title}"), "kind": 7,
+                    "relationships": if is_plain { vec![] } else { vec![related] },
+                }));
+                occurrences.push((number, 1));
+            }
+            occurrences.extend((0..below(6)).map(|_| (below(35) as usize, 8)));
+            let occurrences = occurrences.into_iter().map(|(number, roles)| {
+                let place = [below(30), roles, 9];
+                serde_json::json!({"symbol": symbols[number], "range": place, "symbol_roles": roles})
+            });
+            let document = serde_json::json!({
+                "relative_path": paths[file], "symbols": described,
+                "occurrences": occurrences.collect::<Vec<_>>(),
+            });
+            files.insert(paths[file].clone(), document);
+        }
+        let changed = files.iter();
+        let changed = changed.filter(|(path, document)| before.get(*path) != Some(*document));
+        let newer = load(changed.map(|(_, document)| document).collect());
+        let outdated = before.iter();
+        let outdated = outdated.filter(|(path, document)| files.get(*path) != Some(*document));
+        let outdated = outdated.map(|(path, _)| path.clone()).collect();
+        let all = load(files.values().collect());
+        // Another graph with the same data stays as it is.
+        let other = SymbolGraph::sharing_precise_data([&kept]);
+        let unchanged = answers(&other);
+        kept = match kept.with_documents_of(id, newer, &outdated) {
+            Some(graph) => {
+                replaced += 1;
+                graph
+            }
+            None => all.clone(),
+        };
+        assert_eq!(answers(&kept), answers(&all), "step {step}");
+        assert_eq!(answers(&other), unchanged, "step {step}");
+    }
+    assert!((300..590).contains(&replaced), "{replaced} of 600");
+}

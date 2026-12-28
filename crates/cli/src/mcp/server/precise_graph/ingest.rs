@@ -6,9 +6,13 @@
 //! An index that Frigg makes itself counts only as long as it fits the sources, and is written again
 //! after most edits. So it is a part of its own, and the other SCIP files stay loaded meanwhile.
 
-use super::own_index::{FileParts, OpenIndex};
+use std::collections::HashMap;
+use std::io;
+
+use super::own_index::FileParts;
 use super::symbol_index::lock;
 use super::*;
+use crate::graph::ScipEncoding;
 use crate::languages::resolver_named;
 
 impl FriggMcpServer {
@@ -112,13 +116,14 @@ impl FriggMcpServer {
             .unwrap_or(false)
     }
 
+    /// Also returns the hashes of the documents in an index that Frigg makes itself.
     fn ingest_precise_artifacts_for_repository(
         graph: &mut SymbolGraph,
         workspace_root: &Path,
         repository_id: &str,
         discovery: &ScipArtifactDiscovery,
         budgets: FindReferencesResourceBudgets,
-    ) -> Result<PreciseIngestStats, ErrorData> {
+    ) -> Result<(PreciseIngestStats, HashMap<String, String>), ErrorData> {
         let precise_config = Self::load_workspace_precise_config(workspace_root);
         let ingest_matcher = Self::compile_workspace_precise_exclude_matcher(
             workspace_root,
@@ -181,6 +186,7 @@ impl FriggMcpServer {
         let mut processed_bytes = 0u64;
         let total_artifacts = artifact_digests.len();
         let mut overlay = graph.scip_overlay(repository_id);
+        let mut document_hashes = HashMap::new();
 
         for (artifact_index, artifact_digest) in artifact_digests.iter().enumerate() {
             if started_at.elapsed() > max_elapsed {
@@ -273,7 +279,10 @@ impl FriggMcpServer {
             processed_bytes = projected_processed_bytes;
 
             let opened = match own {
-                Some(own) => own.open_intact().map(OpenIndex::into_payload),
+                Some(own) => own.open_intact().map(|index| {
+                    document_hashes = index.hashes();
+                    index.into_payload()
+                }),
                 None => fs::File::open(&artifact_digest.path).and_then(|file| {
                     let bytes = file.metadata()?.len();
                     Ok(FileParts::new(std::iter::once(0..bytes), file))
@@ -330,11 +339,7 @@ impl FriggMcpServer {
                 &artifact_label,
                 artifact_digest.format.encoding(),
                 payload,
-                ScipResourceBudgets {
-                    max_payload_bytes: budgets.scip_max_artifact_bytes,
-                    max_documents: budgets.scip_max_documents_per_artifact,
-                    max_elapsed_ms: budgets.scip_max_elapsed_ms,
-                },
+                Self::scip_budgets(budgets),
             );
             match ingest_result {
                 Ok(_) => {
@@ -395,7 +400,7 @@ impl FriggMcpServer {
         }
         overlay.finish();
 
-        Ok(stats)
+        Ok((stats, document_hashes))
     }
 
     fn precise_config_digest(root: &Path) -> Option<(u64, Option<u64>)> {
@@ -572,29 +577,122 @@ impl FriggMcpServer {
             return answer(cached, being_written);
         }
 
-        // What is outdated goes before its successor is loaded.
-        let mut kept = self
-            .take_cached_precise_graph(repository_id)
-            .map_or_else(Vec::new, |cached| cached.parts.clone());
-        kept.retain(|part| sets.contains(&part.files));
+        // What is outdated goes before its successor is loaded, except for own indexes. Their next
+        // version takes over most of the last one, so nothing else may hold on to that any more.
+        let cached = self.take_cached_precise_graph(repository_id);
+        let mut kept = cached.map_or_else(Vec::new, |cached| {
+            let CachedPreciseGraph {
+                mut parts,
+                outdated,
+                ..
+            } = Arc::unwrap_or_clone(cached);
+            parts.extend(outdated);
+            parts
+        });
+        kept.retain(|part| sets.contains(&part.files) || part.files.resolver.is_some());
         let mut parts = Vec::with_capacity(sets.len());
         for files in sets {
-            parts.push(match kept.iter().find(|part| part.files == files) {
-                Some(part) => Arc::clone(part),
-                None => Arc::new(Self::load_scip_files(repository_id, root, files, budgets)?),
+            let mut take = |is_meant: &dyn Fn(&ScipFileSet) -> bool| {
+                let index = kept.iter().position(|part| is_meant(&part.files))?;
+                Some(kept.swap_remove(index))
+            };
+            if let Some(part) = take(&|kept| *kept == files) {
+                parts.push(part);
+                continue;
+            }
+            let is_last = |kept: &ScipFileSet| {
+                files.resolver.is_some()
+                    && kept.resolver == files.resolver
+                    && kept.config_digest == files.config_digest
+            };
+            let last = take(&is_last).and_then(|last| {
+                let own = OwnIndex::at(root, &files.discovery.artifact_digests.first()?.path)?;
+                Self::update_own_index(repository_id, &own, &files, last, budgets)
             });
+            parts.push(Arc::new(match last {
+                Some(part) => part,
+                None => Self::load_scip_files(repository_id, root, files, budgets)?,
+            }));
         }
-        answer(self.cache_scip_data(repository_id, parts), being_written)
+        kept.retain(|part| {
+            let resolver = part.files.resolver;
+            resolver.is_some_and(|resolver| being_written.contains(&resolver))
+        });
+        answer(
+            self.cache_scip_data(repository_id, parts, kept),
+            being_written,
+        )
     }
 
-    fn load_scip_files(
+    /// Loads only the documents of an own index that changed since `last` was loaded. Returns `None`
+    /// if everything has to be loaded, because that is not faster or this does not work.
+    pub(super) fn update_own_index(
+        repository_id: &str,
+        own: &OwnIndex<'_>,
+        files: &ScipFileSet,
+        last: Arc<LoadedScipFiles>,
+        budgets: FindReferencesResourceBudgets,
+    ) -> Option<LoadedScipFiles> {
+        let mut index = own.open()?;
+        let document_hashes = index.hashes();
+        let changed = document_hashes.iter();
+        let changed = changed.filter(|(path, hash)| last.document_hashes.get(*path) != Some(hash));
+        let changed = changed.map(|(path, _)| path).collect::<Vec<_>>();
+        let outdated = last.document_hashes.iter();
+        let outdated = outdated.filter(|(path, hash)| document_hashes.get(*path) != Some(hash));
+        let outdated = outdated.map(|(path, _)| path.clone()).collect();
+        let bytes = index.bytes();
+        if last.ingest_stats.artifacts_ingested == 0
+            || index.bytes_of(changed.iter().copied()) > bytes / 4
+            || bytes > Self::usize_to_u64(budgets.scip_max_artifact_bytes)
+            || document_hashes.len() > budgets.scip_max_documents_per_artifact
+        {
+            return None;
+        }
+        let mut payload = Vec::new();
+        for path in changed {
+            payload.extend(index.document(path).ok()?);
+        }
+        let mut newer = SymbolGraph::default();
+        let mut overlay = newer.scip_overlay(repository_id);
+        let (label, encoding) = (own.path().display().to_string(), ScipEncoding::Protobuf);
+        let budgets = Self::scip_budgets(budgets);
+        overlay
+            .add(&label, encoding, io::Cursor::new(payload), budgets)
+            .ok()?;
+        overlay.finish();
+        let last = Arc::unwrap_or_clone(last);
+        let graph = last
+            .graph
+            .with_documents_of(repository_id, newer, &outdated)?;
+        Some(LoadedScipFiles {
+            files: files.clone(),
+            graph,
+            ingest_stats: PreciseIngestStats {
+                artifacts_discovered_bytes: bytes,
+                artifacts_ingested_bytes: bytes,
+                ..last.ingest_stats
+            },
+            document_hashes,
+        })
+    }
+
+    fn scip_budgets(budgets: FindReferencesResourceBudgets) -> ScipResourceBudgets {
+        ScipResourceBudgets {
+            max_payload_bytes: budgets.scip_max_artifact_bytes,
+            max_documents: budgets.scip_max_documents_per_artifact,
+            max_elapsed_ms: budgets.scip_max_elapsed_ms,
+        }
+    }
+
+    pub(super) fn load_scip_files(
         repository_id: &str,
         root: &Path,
         files: ScipFileSet,
         budgets: FindReferencesResourceBudgets,
     ) -> Result<LoadedScipFiles, ErrorData> {
         let mut graph = SymbolGraph::default();
-        let ingest_stats = Self::ingest_precise_artifacts_for_repository(
+        let (ingest_stats, document_hashes) = Self::ingest_precise_artifacts_for_repository(
             &mut graph,
             root,
             repository_id,
@@ -622,6 +720,7 @@ impl FriggMcpServer {
             files,
             graph,
             ingest_stats,
+            document_hashes,
         })
     }
 
@@ -630,16 +729,21 @@ impl FriggMcpServer {
         &self,
         repository_id: &str,
         parts: Vec<Arc<LoadedScipFiles>>,
+        outdated: Vec<Arc<LoadedScipFiles>>,
     ) -> Arc<CachedPreciseGraph> {
         let graph = SymbolGraph::sharing_precise_data(parts.iter().map(|part| &part.graph));
         let ingest_stats = Self::ingest_stats_of(parts.iter());
-        let bytes = graph.estimated_heap_bytes();
+        let outdated_bytes = outdated
+            .iter()
+            .map(|part| part.graph.estimated_heap_bytes());
+        let bytes = graph.estimated_heap_bytes() + outdated_bytes.sum::<usize>();
         let cached = Arc::new(CachedPreciseGraph {
             graph: Arc::new(graph),
             coverage_mode: Self::precise_coverage_mode(&ingest_stats),
             ingest_stats,
             discovery: Self::join_scip_discoveries(parts.iter().map(|part| &part.files)),
             parts,
+            outdated,
         });
         self.cache_state
             .precise_graph_cache
@@ -672,7 +776,7 @@ impl FriggMcpServer {
         if let Some(cached) = cached.filter(|cached| cached.ingest_stats.artifacts_failed > 0) {
             let mut parts = cached.parts.clone();
             parts.retain(|part| part.ingest_stats.artifacts_failed == 0);
-            self.cache_scip_data(repository_id, parts);
+            self.cache_scip_data(repository_id, parts, cached.outdated.clone());
         }
     }
 }

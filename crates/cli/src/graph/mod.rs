@@ -2,7 +2,7 @@
 //! combines heuristic repository analysis with precise SCIP ingest so MCP tools and search flows
 //! can ask structure-aware questions through one reusable substrate.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use thiserror::Error;
@@ -497,6 +497,22 @@ impl SymbolGraph {
             all.extend(parts.iter().cloned());
         }
         shared
+    }
+
+    /// Replaces documents of an index that Frigg makes itself, see
+    /// [`PreciseRepository::with_documents_of`]. Both graphs have nothing but one part of the
+    /// repository.
+    pub(crate) fn with_documents_of(
+        mut self,
+        repository_id: &str,
+        mut newer: Self,
+        outdated: &HashSet<String>,
+    ) -> Option<Self> {
+        let parts = self.precise.get_mut(repository_id)?;
+        let newer = newer.precise.remove(repository_id)?.pop()?;
+        let data = Arc::unwrap_or_clone(parts.pop()?).with_documents_of(&newer, outdated)?;
+        parts.push(Arc::new(data));
+        Some(self)
     }
 }
 

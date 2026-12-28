@@ -51,6 +51,48 @@ impl StringTable {
     }
 }
 
+impl StringTable {
+    /// Adds the strings of another table. The numbers of both follow string order, and still do
+    /// afterwards. Returns the new numbers of the strings of this table and of the other one.
+    pub(super) fn merge(&mut self, other: &Self) -> Result<[Vec<u32>; 2], TableFull> {
+        let mut spans = Vec::with_capacity(self.len() + other.len());
+        let mut own_numbers = Vec::with_capacity(self.len());
+        let mut other_numbers = Vec::with_capacity(other.len());
+        let mut rest = self.spans.as_slice();
+        for value in (0..other.len() as u32).map(|id| other.get(id)) {
+            let text_of = |span: &(u32, u32)| &self.text[span.0 as usize..span.1 as usize];
+            let (smaller, later) =
+                rest.split_at(rest.partition_point(|span| text_of(span) < value));
+            own_numbers.extend(
+                (spans.len()..)
+                    .map(|number| number as u32)
+                    .take(smaller.len()),
+            );
+            spans.extend_from_slice(smaller);
+            rest = later;
+            let number = spans.len() as u32;
+            other_numbers.push(number);
+            if let Some((known, later)) = rest
+                .split_first()
+                .filter(|(span, _)| text_of(span) == value)
+            {
+                own_numbers.push(number);
+                spans.push(*known);
+                rest = later;
+            } else {
+                let start = u32::try_from(self.text.len()).map_err(|_| TableFull)?;
+                self.text.push_str(value);
+                let end = u32::try_from(self.text.len()).map_err(|_| TableFull)?;
+                spans.push((start, end));
+            }
+        }
+        own_numbers.extend((spans.len()..).map(|number| number as u32).take(rest.len()));
+        spans.extend_from_slice(rest);
+        self.spans = spans;
+        Ok([own_numbers, other_numbers])
+    }
+}
+
 /// The table cannot address more text.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct TableFull;

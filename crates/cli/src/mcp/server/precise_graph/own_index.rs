@@ -206,15 +206,27 @@ pub(super) struct OpenIndex {
 
 impl OpenIndex {
     /// Reads the document of a file, or the start of the index.
-    fn document(&mut self, path: &str) -> io::Result<Vec<u8>> {
+    pub(super) fn document(&mut self, path: &str) -> io::Result<Vec<u8>> {
         let found = self.parts.get(path);
         let (offset, part) = found.ok_or_else(|| io::Error::other("a document is missing"))?;
         self.file.seek(SeekFrom::Start(*offset))?;
         part.read(&mut self.file)
     }
 
-    fn bytes(&self) -> u64 {
-        self.parts.values().map(|(_, part)| part.length).sum()
+    /// The hashes of all documents by path. The same hash means the same document.
+    pub(super) fn hashes(&self) -> HashMap<String, String> {
+        let parts = self.parts.iter();
+        let hashes = parts.map(|(path, (_, part))| (path.clone(), part.hash.clone()));
+        hashes.collect()
+    }
+
+    pub(super) fn bytes_of<'p>(&self, paths: impl IntoIterator<Item = &'p String>) -> u64 {
+        let parts = paths.into_iter().filter_map(|path| self.parts.get(path));
+        parts.map(|(_, part)| part.length).sum()
+    }
+
+    pub(super) fn bytes(&self) -> u64 {
+        self.bytes_of(self.parts.keys())
     }
 
     fn in_order(&self) -> Vec<&(u64, Part)> {
@@ -402,7 +414,7 @@ impl<'a> OwnIndex<'a> {
     }
 
     /// Opens the index of any state of the sources.
-    fn open(&self) -> Option<OpenIndex> {
+    pub(super) fn open(&self) -> Option<OpenIndex> {
         let sources = self.read_sources()?;
         let (_, list) = sources.split_once('\n')?;
         let mut parts = HashMap::new();
@@ -1299,6 +1311,93 @@ mod tests {
             repository.run();
             assert!(repository.has_same_documents_as_a_new_index());
         }
+    }
+
+    #[test]
+    fn a_server_loads_only_the_documents_that_an_edit_changes() {
+        let repository = Repository::new("reload");
+        for number in 0..20 {
+            let text = format!("use one\ntype T{number} : One\n  next : T{number}\n");
+            repository.write(&format!("shapes/t{number}.toy"), &text);
+        }
+        let id = "repo-001";
+        let budgets = FindReferencesResourceBudgets {
+            scip_max_artifacts: usize::MAX,
+            scip_max_artifact_bytes: usize::MAX,
+            scip_max_total_bytes: usize::MAX,
+            scip_max_documents_per_artifact: usize::MAX,
+            scip_max_elapsed_ms: u64::MAX,
+            source_max_files: 0,
+            source_max_file_bytes: 0,
+            source_max_total_bytes: 0,
+            source_max_elapsed_ms: 0,
+        };
+        let files = || {
+            let digests = repository.own().digests().expect("there is an index");
+            ScipFileSet {
+                resolver: Some(repository.own().resolver.name()),
+                discovery: ScipArtifactDiscovery {
+                    candidate_directories: Vec::new(),
+                    artifact_digests: vec![ScipArtifactDigest {
+                        path: digests[0].path.clone(),
+                        format: ScipArtifactFormat::Protobuf,
+                        size_bytes: digests[0].size_bytes,
+                        mtime_ns: digests[0].mtime_ns,
+                    }],
+                },
+                config_digest: None,
+            }
+        };
+        let load = || {
+            FriggMcpServer::load_scip_files(id, &repository.0, files(), budgets)
+                .expect("the index should load")
+        };
+        let answers = |loaded: &LoadedScipFiles| {
+            let graph = &loaded.graph;
+            let symbols = graph.precise_symbols_for_repository(id);
+            let places = symbols.iter().map(|symbol| {
+                let from = graph.precise_relationships_from_symbol(id, &symbol.symbol);
+                let places = graph.precise_occurrences_for_symbol(id, &symbol.symbol);
+                format!("{symbol:?} {from:?} {places:?}")
+            });
+            let mut hashes = loaded.document_hashes.iter().collect::<Vec<_>>();
+            hashes.sort();
+            let bytes = loaded.ingest_stats.artifacts_ingested_bytes;
+            format!("{:?} {hashes:?} {bytes}", places.collect::<Vec<_>>())
+        };
+        repository.run();
+        let mut loaded = load();
+        type Edit<'a> = (&'a str, Option<&'a str>);
+        let edits: [Edit<'_>; 5] = [
+            ("shapes/t3.toy", Some("\n\ntype T3\n  other : T3\n")),
+            ("shapes/t30.toy", Some("type T30\n")),
+            ("shapes/t4.toy", None),
+            ("shapes/t30.toy", None),
+            ("shapes/t30.toy", Some("type T30\n  back : T30\n")),
+        ];
+        for (path, text) in edits {
+            match text {
+                Some(text) => repository.write(path, text),
+                None => fs::remove_file(repository.0.join(path)).expect("the file exists"),
+            }
+            repository.run();
+            // By this a server knows that there is something to load.
+            assert!(files() != loaded.files, "{path}");
+            let last = Arc::new(loaded);
+            let own = repository.own();
+            loaded = FriggMcpServer::update_own_index(id, &own, &files(), last, budgets)
+                .expect("the changed document should be all that is loaded");
+            assert_eq!(answers(&loaded), answers(&load()), "{path}");
+        }
+
+        // A large part of the index is loaded with the rest.
+        for number in 0..20 {
+            repository.write(&format!("shapes/t{number}.toy"), "type Other\n");
+        }
+        repository.run();
+        let own = repository.own();
+        let last = Arc::new(loaded);
+        assert!(FriggMcpServer::update_own_index(id, &own, &files(), last, budgets).is_none());
     }
 
     #[test]
