@@ -68,32 +68,32 @@
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "precise:search_batch/typescript:mixed",
-    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
-    "differences": "7cc03d6cca89d43d"
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "ef5ea881ddffdfd4"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "precise:search_hybrid/showcase-default:config-and-workflows",
-    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
-    "differences": "24aef4941ff1fd5c"
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "7097c97aa2b506f6"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "precise:search_hybrid/showcase-default:core-engine-and-node-packages",
-    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
-    "differences": "5eeb5570e133e213"
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "5ba2bf694506b632"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "precise:search_hybrid/showcase-default:runtime-entrypoints",
-    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
-    "differences": "dd87d89823ac2104"
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "82284a44f001537a"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "precise:search_hybrid/showcase-default:standalone-tests-and-example-plugin",
-    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
-    "differences": "af37f8253762737b"
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "1488d9d55e7a4924"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
@@ -104,32 +104,32 @@
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "precise:search_hybrid/showcase:core-engine-and-node-packages",
-    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
-    "differences": "493f19bc4f13a516"
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "9479ff9daea6026a"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "precise:search_hybrid/showcase:runtime-entrypoints",
-    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
-    "differences": "a89749195ebf226b"
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "f4ef8469c43e9ff6"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "precise:search_hybrid/showcase:standalone-tests-and-example-plugin",
-    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
-    "differences": "fea4a9eaa0f33db9"
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "8d80f693243ad033"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "precise:search_hybrid/tests:rust",
-    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
-    "differences": "5f9da010933ddd57"
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "563a674a7e75296a"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
     "answer": "precise:search_hybrid/tests:typescript",
-    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
-    "differences": "8a76ae72c251233c"
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
+    "differences": "ca372b05f46f39e0"
   },
   {
     "corpus": "tailwindlabs/tailwindcss",
