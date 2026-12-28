@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 
 use notify::{Config, Event, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
@@ -304,124 +304,79 @@ impl WatchRuntime {
     /// Registers a watch lease for one attached workspace and queues startup refresh on first holder.
     pub(crate) fn acquire_lease(&self, workspace: &AttachedWorkspace) -> FriggResult<usize> {
         let repository = watched_repository_for_workspace(workspace)?;
+        let repository_id = repository.repository_id.clone();
+        let root = repository.root.clone();
 
-        let lease_count = {
-            let mut lease_counts = self
-                .lease_counts
+        let mut watcher = self.lock_watcher();
+        let lease_count = self.lease_status(&repository_id).lease_count + 1;
+        if lease_count == 1 {
+            watcher
+                .watch(&root, RecursiveMode::Recursive)
+                .map_err(|err| {
+                    FriggError::Internal(format!(
+                        "failed to register watcher for root {}: {err}",
+                        root.display()
+                    ))
+                })?;
+            self.set_watched(&root, true);
+            self.repositories
                 .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(count) = lease_counts.get_mut(&repository.repository_id)
-                && *count > 0
-            {
-                *count = count.saturating_add(1);
-                *count
-            } else {
-                self.watcher
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .watch(&repository.root, RecursiveMode::Recursive)
-                    .map_err(|err| {
-                        FriggError::Internal(format!(
-                            "failed to register watcher for root {}: {err}",
-                            repository.root.display()
-                        ))
-                    })?;
-                self.set_watched(&repository.root, true);
-                lease_counts.insert(repository.repository_id.clone(), 1);
-                1
-            }
-        };
-
-        if lease_count > 1 {
-            report_watch_event(
-                &self.reporter,
-                WatchEvent::LeaseAcquired {
-                    repository_id: repository.repository_id.clone(),
-                    lease_count,
-                    root: repository.root.clone(),
-                },
-            );
-            return Ok(lease_count);
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(repository_id.clone(), repository.clone());
+            let _ = self
+                .command_tx
+                .send(SupervisorCommand::LeaseAcquired { repository });
         }
+        self.set_lease_count(&repository_id, lease_count);
+        drop(watcher);
 
-        self.repositories
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(repository.repository_id.clone(), repository.clone());
-        let event = WatchEvent::LeaseAcquired {
-            repository_id: repository.repository_id.clone(),
-            lease_count,
-            root: repository.root.clone(),
-        };
-        let _ = self
-            .command_tx
-            .send(SupervisorCommand::LeaseAcquired { repository });
-        report_watch_event(&self.reporter, event);
-
+        report_watch_event(
+            &self.reporter,
+            WatchEvent::LeaseAcquired {
+                repository_id,
+                lease_count,
+                root,
+            },
+        );
         Ok(lease_count)
     }
 
     /// Releases one watch lease and unregisters the watcher when the last holder drops.
     pub(crate) fn release_lease(&self, repository_id: &str) -> usize {
-        let root = self
-            .repositories
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(repository_id)
-            .map(|repository| repository.root.clone());
-        let remaining = {
-            let mut lease_counts = self
-                .lease_counts
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let Some(count) = lease_counts.get_mut(repository_id) else {
-                return 0;
-            };
-            *count = count.saturating_sub(1);
-            let remaining = *count;
-            if remaining == 0 {
-                lease_counts.remove(repository_id);
-                if let Some(root) = &root {
-                    self.set_watched(root, false);
-                }
-            }
-            remaining
+        let mut watcher = self.lock_watcher();
+        let Some(remaining) = self.lease_status(repository_id).lease_count.checked_sub(1) else {
+            return 0;
         };
-
-        if remaining > 0 {
-            report_watch_event(
-                &self.reporter,
-                WatchEvent::LeaseReleased {
-                    repository_id: repository_id.to_owned(),
-                    remaining,
-                    root,
-                },
-            );
-            return remaining;
-        }
-
-        if let Some(repository) = self
+        self.set_lease_count(repository_id, remaining);
+        let mut repositories = self
             .repositories
             .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(repository_id)
-            && let Err(error) = self
-                .watcher
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .unwatch(&repository.root)
-        {
-            warn!(
-                repository_id,
-                root = %repository.root.display(),
-                error = %error,
-                "built-in watch mode failed to unregister workspace root"
-            );
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let repository = if remaining == 0 {
+            repositories.remove(repository_id)
+        } else {
+            repositories.get(repository_id).cloned()
+        };
+        drop(repositories);
+        let root = repository.map(|repository| repository.root);
+        if remaining == 0 {
+            if let Some(root) = &root {
+                self.set_watched(root, false);
+                if let Err(error) = watcher.unwatch(root) {
+                    warn!(
+                        repository_id,
+                        root = %root.display(),
+                        error = %error,
+                        "built-in watch mode failed to unregister workspace root"
+                    );
+                }
+            }
+            let _ = self.command_tx.send(SupervisorCommand::LeaseReleased {
+                repository_id: repository_id.to_owned(),
+            });
         }
+        drop(watcher);
 
-        let _ = self.command_tx.send(SupervisorCommand::LeaseReleased {
-            repository_id: repository_id.to_owned(),
-        });
         report_watch_event(
             &self.reporter,
             WatchEvent::LeaseReleased {
@@ -430,8 +385,27 @@ impl WatchRuntime {
                 root,
             },
         );
-
         remaining
+    }
+
+    /// Whoever changes a lease holds this lock until the watch and the supervisor know about it.
+    /// Otherwise a lease that is taken while the last one ends loses its new watch.
+    fn lock_watcher(&self) -> MutexGuard<'_, RecommendedWatcher> {
+        self.watcher
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn set_lease_count(&self, repository_id: &str, lease_count: usize) {
+        let mut lease_counts = self
+            .lease_counts
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if lease_count == 0 {
+            lease_counts.remove(repository_id);
+        } else {
+            lease_counts.insert(repository_id.to_owned(), lease_count);
+        }
     }
 
     fn set_watched(&self, root: &std::path::Path, watched: bool) {
@@ -484,15 +458,7 @@ impl WatchRuntime {
     /// Test helper: set lease count without registering a filesystem watcher root.
     #[cfg(test)]
     pub(crate) fn test_set_lease_count(&self, repository_id: &str, lease_count: usize) {
-        let mut leases = self
-            .lease_counts
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if lease_count == 0 {
-            leases.remove(repository_id);
-        } else {
-            leases.insert(repository_id.to_owned(), lease_count);
-        }
+        self.set_lease_count(repository_id, lease_count);
     }
 
     #[cfg(test)]
@@ -1569,6 +1535,60 @@ mod tests {
 
         let fresh_dispatch_epoch = epochs.current("repo-001");
         assert_eq!(fresh_dispatch_epoch, epochs.current("repo-001"));
+    }
+
+    #[tokio::test]
+    async fn a_lease_taken_while_the_last_one_ends_keeps_its_watch() {
+        let root = std::env::temp_dir().join(format!("frigg-lease-race-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(root.join(".git")).expect("root should be creatable");
+        let mut config =
+            FriggConfig::from_workspace_roots(vec![root.clone()]).expect("config should load");
+        config.watch.mode = crate::settings::WatchMode::On;
+        let runtime = maybe_start_watch_runtime(
+            &config,
+            RuntimeTransportKind::Stdio,
+            Arc::default(),
+            Arc::default(),
+            None,
+        )
+        .expect("watch runtime should start")
+        .expect("watch runtime should be enabled");
+        let workspace = AttachedWorkspace {
+            repository_id: "repo-001".to_owned(),
+            runtime_repository_id: "repo-001".to_owned(),
+            display_name: "lease-race".to_owned(),
+            db_path: root.join("storage.sqlite3"),
+            root: root.clone(),
+        };
+
+        runtime.acquire_lease(&workspace).expect("first lease");
+        // The release needs this lock to forget the repository, so it stops halfway.
+        let repositories = runtime.repositories.read().expect("repositories");
+        std::thread::scope(|scope| {
+            scope.spawn(|| runtime.release_lease("repo-001"));
+            while runtime.lease_status("repo-001").active {
+                std::thread::yield_now();
+            }
+            scope.spawn(|| runtime.acquire_lease(&workspace).expect("second lease"));
+            // Until the second lease is taken or waits for the release.
+            while !runtime.lease_status("repo-001").active && runtime.watcher.try_lock().is_ok() {
+                std::thread::yield_now();
+            }
+            drop(repositories);
+        });
+
+        assert_eq!(runtime.lease_status("repo-001").lease_count, 1);
+        assert!(
+            runtime
+                .repositories
+                .read()
+                .expect("repositories")
+                .contains_key("repo-001"),
+            "events of the repository are ignored"
+        );
+        let mut watcher = runtime.lock_watcher();
+        watcher.unwatch(&root).expect("the root should be watched");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     fn sample_index_summary() -> crate::indexer::IndexSummary {
