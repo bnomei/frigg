@@ -438,6 +438,15 @@ impl StoredSourceFacts {
             .then(|| Storage::new(db_path).open_session().ok())?
     }
 
+    /// Files that define a symbol with exactly this name, as the last index run saw them.
+    pub(crate) fn files_that_define(&self, name: &str) -> impl Iterator<Item = &str> {
+        self.0.values().filter_map(move |record| {
+            let facts = serde_json::from_slice::<EncodedFacts<String>>(&record.facts).ok()?;
+            let defines = facts.symbols.iter().any(|(_, symbol, _)| symbol == name);
+            defines.then_some(record.path.as_str())
+        })
+    }
+
     /// Facts of a file with this source, whose hash is `hash`. A stored result is used only when
     /// it came from the same bytes. Returns `None` when the file cannot be parsed.
     pub(crate) fn current(

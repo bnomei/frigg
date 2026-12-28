@@ -33,7 +33,7 @@ pub(super) struct HybridFusionOutput {
     pub(super) final_diversification_sample: SearchStageSample,
 }
 
-fn file_key(evidence: &HybridRankedEvidence) -> (String, String) {
+pub(super) fn file_key(evidence: &HybridRankedEvidence) -> (String, String) {
     let document = &evidence.document;
     (document.repository_id.clone(), document.path.clone())
 }
@@ -52,8 +52,11 @@ pub(super) fn run_hybrid_fusion(
     coverage_hints: &CoverageProjectionHintMap,
     path_facts: &QueryPathFacts,
 ) -> FriggResult<HybridFusionOutput> {
-    let lexical_only_fast_path =
-        witness_hits.is_empty() && graph_hits.is_empty() && semantic_hits.is_empty();
+    // Text matches that are not ranked can only fill empty rows, which the other path does.
+    let lexical_only_fast_path = witness_hits.is_empty()
+        && graph_hits.is_empty()
+        && semantic_hits.is_empty()
+        && ranking_lexical_hits.len() == lexical_hits.len();
     if lexical_only_fast_path {
         let blend_started_at = Instant::now();
         let ranked_anchors = rank_lexical_hybrid_hits(ranking_lexical_hits, weights)?;

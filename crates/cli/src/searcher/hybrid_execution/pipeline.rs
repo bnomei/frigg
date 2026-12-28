@@ -11,32 +11,34 @@ use std::time::Instant;
 use regex::{Regex, escape};
 
 use crate::domain::{
-    ChannelHealthStatus, ChannelResult, ChannelStats, EvidenceChannel, FriggError, FriggResult,
-    model::TextMatch,
+    ChannelHealthStatus, ChannelResult, ChannelStats, EvidenceChannel, EvidenceHit, FriggError,
+    FriggResult, model::TextMatch,
 };
+use crate::indexer::StoredSourceFacts;
 use crate::languages::{LanguageSupportCapability, SymbolLanguage};
 use crate::searcher::lexical_channel::{
     HybridLexicalQueryFeatures, HybridPathWitnessQueryContext,
     build_hybrid_lexical_hits_with_features, candidate_universe_delta,
 };
-use crate::searcher::lexical_recall::build_hybrid_lexical_recall_regex_from_terms;
+use crate::searcher::lexical_recall::{build_hybrid_lexical_recall_regex_from_terms, code_names};
 use crate::searcher::policy;
 use crate::searcher::{
-    HYBRID_LEXICAL_RECALL_MAX_TOKENS, HybridRankingIntent, SearchCandidateUniverse,
-    SearchExecutionOutput, SearchFilters, SearchHybridExecutionOutput, SearchHybridQuery,
-    SearchStageAttribution, SearchStageSample, SearchTextQuery, TextSearcher,
-    apply_post_selection_guardrails_with_trace, build_hybrid_lexical_recall_regex,
-    build_hybrid_path_witness_hits_with_intent, empty_channel_result,
-    hybrid_execution_note_from_channel_results, hybrid_lexical_only_mode,
+    HYBRID_LEXICAL_RECALL_MAX_TOKENS, HybridChannelWeights, HybridRankedEvidence,
+    HybridRankingIntent, SearchCandidateUniverse, SearchExecutionOutput, SearchFilters,
+    SearchHybridExecutionOutput, SearchHybridQuery, SearchStageAttribution, SearchStageSample,
+    SearchTextQuery, TextSearcher, apply_post_selection_guardrails_with_trace,
+    build_hybrid_lexical_recall_regex, build_hybrid_path_witness_hits_with_intent,
+    empty_channel_result, hybrid_execution_note_from_channel_results, hybrid_lexical_only_mode,
     hybrid_lexical_recall_tokens, hybrid_path_has_exact_stem_match,
-    merge_hybrid_lexical_search_output, normalize_search_filters, search_graph_channel_hits,
-    search_semantic_channel_hits,
+    merge_hybrid_lexical_search_output, normalize_search_filters, rank_hybrid_evidence,
+    search_graph_channel_hits, search_semantic_channel_hits,
 };
 use crate::settings::SemanticRuntimeCredentials;
 
 use super::fusion::{
-    build_hybrid_channel_results, merge_execution_diagnostics, merged_ranking_matches_with_witness,
-    prefers_compact_lexical_seed_set, prefers_graph_over_path_witness, run_hybrid_fusion,
+    build_hybrid_channel_results, file_key, merge_execution_diagnostics,
+    merged_ranking_matches_with_witness, prefers_compact_lexical_seed_set,
+    prefers_graph_over_path_witness, run_hybrid_fusion,
 };
 
 pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
@@ -377,6 +379,12 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
                 .unwrap_or(u64::MAX);
         }
     }
+    let named = search_named_symbols(searcher, &query_text, &candidate_universe)?;
+    let named_matches = named.output.matches.clone();
+    if !named_matches.is_empty() {
+        let match_count = lexical_output.matches.len() + named_matches.len();
+        merge_hybrid_lexical_search_output(&mut lexical_output, named.output, match_count);
+    }
     let scan_elapsed_us = scan_started_at
         .elapsed()
         .as_micros()
@@ -392,12 +400,18 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
         &ranking_intent,
         &query_text,
     );
+    // Files that contain a named symbol are ranked, and the others only fill empty rows.
+    let ranking_text_matches = if named_matches.is_empty() {
+        &lexical_output.matches
+    } else {
+        &named_matches
+    };
     let merged_ranking_matches = merged_ranking_matches_with_witness(
-        &lexical_output.matches,
+        ranking_text_matches,
         &witness_output.matches,
         path_witness_working_limit,
     );
-    let ranking_lexical_hits = if witness_output.matches.is_empty() {
+    let ranking_lexical_hits = if witness_output.matches.is_empty() && named_matches.is_empty() {
         lexical_hits.clone()
     } else {
         build_hybrid_lexical_hits_with_features(
@@ -513,6 +527,13 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
             None,
         )
     };
+    let matches = lead_with_definitions(
+        matches,
+        &named.defining_files,
+        &lexical_hits,
+        query.weights,
+        query.limit,
+    )?;
     let mut diagnostics = lexical_output.diagnostics.clone();
     merge_execution_diagnostics(&mut diagnostics, witness_output.diagnostics.clone());
     let lexical_match_count = lexical_output.matches.len();
@@ -587,6 +608,107 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
         }),
         post_selection_trace,
     })
+}
+
+/// The symbols that a question names.
+#[derive(Default)]
+struct NamedSymbols {
+    /// Every place that contains one of the names.
+    output: SearchExecutionOutput,
+    /// Repository and path of the files that define each symbol, in the order of the question.
+    defining_files: Vec<BTreeSet<(String, String)>>,
+}
+
+/// Finds the symbols that a question names.
+///
+/// The other words of a sentence are common, and their matches fill the search limit in path order
+/// before the search reaches the symbol. A word counts when it is written like code, a searched
+/// file defines a symbol with exactly this name, and the search finds all of its matches. Product
+/// names such as `LocalAI` are written like code too, but fail one of the other conditions.
+fn search_named_symbols(
+    searcher: &TextSearcher,
+    query_text: &str,
+    candidate_universe: &SearchCandidateUniverse,
+) -> FriggResult<NamedSymbols> {
+    let limit = searcher.config.max_search_results.max(1);
+    let mut named = NamedSymbols::default();
+    for name in code_names(query_text) {
+        let found = searcher.search_regex_with_candidate_universe(
+            &SearchTextQuery {
+                query: format!(r"\b{name}\b"),
+                path_regex: None,
+                limit,
+            },
+            candidate_universe,
+        )?;
+        if found.matches.len() >= limit {
+            continue;
+        }
+        let defining_files = files_that_define(name, &found.matches, candidate_universe);
+        if !defining_files.is_empty() {
+            let match_count = named.output.matches.len() + found.matches.len();
+            merge_hybrid_lexical_search_output(&mut named.output, found, match_count);
+            named.defining_files.push(defining_files);
+        }
+    }
+    Ok(named)
+}
+
+/// Repository and path of the matched files in which the last index run found a symbol with exactly
+/// this name.
+fn files_that_define(
+    name: &str,
+    matches: &[TextMatch],
+    candidate_universe: &SearchCandidateUniverse,
+) -> BTreeSet<(String, String)> {
+    let mut defining_files = BTreeSet::new();
+    for repository in &candidate_universe.repositories {
+        let id = &repository.repository_id;
+        let files = matches
+            .iter()
+            .filter(|found| found.repository_id == *id)
+            .map(|found| found.path.as_str())
+            .collect::<BTreeSet<_>>();
+        if files.is_empty() {
+            continue;
+        }
+        let facts = StoredSourceFacts::load(
+            &repository.root,
+            &repository.storage_repository_id,
+            |path| files.contains(path),
+        );
+        defining_files.extend(
+            facts
+                .files_that_define(name)
+                .map(|path| (id.clone(), path.to_owned())),
+        );
+    }
+    defining_files
+}
+
+/// Puts the best ranked file that defines each named symbol at the front.
+///
+/// Only one file per symbol moves. A question can mention a symbol and ask for its callers or
+/// tests, and a name can have dozens of definitions that would push those files out of the answer.
+fn lead_with_definitions(
+    mut matches: Vec<HybridRankedEvidence>,
+    defining_files: &[BTreeSet<(String, String)>],
+    lexical_hits: &[EvidenceHit],
+    weights: HybridChannelWeights,
+    limit: usize,
+) -> FriggResult<Vec<HybridRankedEvidence>> {
+    for files in defining_files.iter().rev() {
+        let defines = |entry: &HybridRankedEvidence| files.contains(&file_key(entry));
+        let definition = match matches.iter().position(defines) {
+            Some(place) => Some(matches.remove(place)),
+            None => rank_hybrid_evidence(lexical_hits, &[], &[], weights, usize::MAX)?
+                .into_iter()
+                .find(defines),
+        };
+        matches.splice(..0, definition);
+    }
+    matches.truncate(limit);
+    Ok(matches)
 }
 
 fn search_case_insensitive_recall_terms_with_universe(

@@ -62,6 +62,25 @@ pub(super) fn hybrid_lexical_recall_tokens(query_text: &str) -> Vec<String> {
     tokens
 }
 
+/// Words of a question that are written like names in code, such as `load_config` or `LoadConfig`,
+/// in their order.
+pub(super) fn code_names(query_text: &str) -> Vec<&str> {
+    let mut seen = BTreeSet::new();
+    let is_code_name = |word: &str| {
+        word.len() >= HYBRID_LEXICAL_RECALL_MIN_TOKEN_LEN
+            && (word.trim_matches('_').contains('_')
+                || word
+                    .as_bytes()
+                    .windows(2)
+                    .any(|pair| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase()))
+    };
+    query_text
+        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .filter(|word| is_code_name(word) && seen.insert(*word))
+        .take(HYBRID_LEXICAL_RECALL_MAX_TOKENS)
+        .collect()
+}
+
 pub(super) fn normalize_hybrid_recall_token(token: &str) -> Option<String> {
     if token.len() < HYBRID_LEXICAL_RECALL_MIN_TOKEN_LEN {
         return None;

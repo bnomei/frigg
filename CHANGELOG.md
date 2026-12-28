@@ -89,6 +89,12 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - `search_hybrid` no longer leaves rows empty when it found more files. Ranking looks at four matches
   per row, and a few files with many matches could take up all of them. The best match of each other
   file now fills the empty rows. Files that were in the answer before stay in it.
+- `search_hybrid` finds the symbol that a question names, as in "How does ByteMultiple work?". The
+  other words used to fill the search limit first, and most answers lacked the file that defines the
+  symbol. That file now comes first. The other files that contain the name follow, and then the
+  rest. A word counts when it is written like code, such as `load_config` or `LoadConfig`, when the
+  index has a symbol with exactly this name, and when it has fewer matches than the search limit. A
+  new symbol counts once its file is indexed.
 - `frigg index --changed` and the watcher parse only the files whose content changed. Per-file
   parse results are stored in SQLite, and the first symbol request reads them too.
 - `frigg serve` keeps up with a branch switch that changes thousands of files, and indexes once

@@ -36,7 +36,7 @@ const QUESTIONS: &[&str] = &[
     "command line entry point of the application",
 ];
 
-fn index(root: &Path, mode: IndexMode) -> FriggResult<()> {
+pub(super) fn index(root: &Path, mode: IndexMode) -> FriggResult<()> {
     let db_path = ensure_provenance_db_parent_dir(root)?;
     Storage::new(&db_path).initialize()?;
     index_repository_with_runtime_config(

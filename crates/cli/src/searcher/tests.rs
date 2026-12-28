@@ -50,6 +50,7 @@ mod ecosystem_ranking;
 mod entrypoint_ranking;
 mod hard_pack_trace;
 mod laravel_path_witness;
+mod named_symbols;
 mod overlay_projection;
 mod python_ranking;
 mod rust_ranking;

@@ -1,0 +1,82 @@
+//! Questions that name a symbol of the repository.
+
+use super::changed_files::index;
+use super::*;
+use crate::indexer::IndexMode;
+
+/// The paths of an answer, best first.
+fn answer(searcher: &TextSearcher, query: &str, limit: usize) -> FriggResult<Vec<String>> {
+    let output = searcher.search_hybrid(SearchHybridQuery {
+        query: query.to_owned(),
+        limit,
+        weights: HybridChannelWeights::default(),
+        semantic: Some(false),
+    })?;
+    let paths = output.matches.into_iter().map(|row| row.document.path);
+    Ok(paths.collect())
+}
+
+/// The notes contain every other word of the questions more often than the search looks for.
+#[test]
+fn hybrid_search_puts_files_with_a_named_symbol_first() -> FriggResult<()> {
+    let notes = "where does it work and what does it cover\n".repeat(300);
+    let chart = "fn draw(sum: ByteMultiple) -> ByteMultiple { ByteMultiple::of(sum) }\n".repeat(9);
+    let root = temp_workspace_root("hybrid-named-symbols");
+    prepare_workspace(
+        &root,
+        &[
+            ("a/notes.md", &notes),
+            ("b/notes.md", &notes),
+            ("src/chart.rs", &chart),
+            ("src/old_units.rs", "pub enum ByteMultiple { Kilo }\n"),
+            (
+                "src/units.rs",
+                "pub enum ByteMultiple { Kilo }\npub struct SmallUnit;\n",
+            ),
+            (
+                "src/common.rs",
+                &"pub struct AllUnits(Box<AllUnits>);\n".repeat(100),
+            ),
+            (
+                "src/start.rs",
+                "// HexView starts here.\npub fn start() {}\n",
+            ),
+        ],
+    )?;
+    index(&root, IndexMode::Full)?;
+    let searcher = TextSearcher::new(FriggConfig::from_workspace_roots(vec![root.clone()])?);
+
+    for limit in [1, 2, 5, 200] {
+        let files = answer(&searcher, "How does ByteMultiple work?", limit)?;
+        let definition = files[0].as_str();
+        assert!(
+            ["src/old_units.rs", "src/units.rs"].contains(&definition),
+            "limit {limit}: {files:?}"
+        );
+        // A second definition does not push down a file that ranks higher.
+        if limit > 1 {
+            assert_eq!(files[1], "src/chart.rs", "limit {limit}: {files:?}");
+        }
+    }
+    let files = answer(&searcher, "Does ByteMultiple cover what SmallUnit does?", 5)?;
+    assert_eq!(files[..2], ["src/units.rs", "src/chart.rs"], "{files:?}");
+    assert!(files.contains(&"a/notes.md".to_owned()), "{files:?}");
+
+    // Neither a name that no file defines nor one with too many matches counts.
+    for question in ["Where does HexView work?", "Where does AllUnits work?"] {
+        let files = answer(&searcher, question, 5)?;
+        assert_eq!(files[0], "a/notes.md", "{question}: {files:?}");
+    }
+
+    // A new symbol counts as soon as it is indexed.
+    fs::write(root.join("src/start.rs"), "pub struct HexView;\n").map_err(FriggError::Io)?;
+    let searcher = TextSearcher::new(FriggConfig::from_workspace_roots(vec![root.clone()])?);
+    let question = "Where does HexView work?";
+    assert_eq!(answer(&searcher, question, 5)?[0], "a/notes.md");
+    index(&root, IndexMode::ChangedOnly)?;
+    let searcher = TextSearcher::new(FriggConfig::from_workspace_roots(vec![root.clone()])?);
+    assert_eq!(answer(&searcher, question, 5)?[0], "src/start.rs");
+
+    cleanup_workspace(&root);
+    Ok(())
+}
