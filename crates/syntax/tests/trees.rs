@@ -80,6 +80,35 @@ fn a_field_leads_to_the_node_of_c() {
     );
 }
 
+/// The parser makes a long list from hidden nodes, one in the other. The time must not grow with the
+/// square of the length, or this takes minutes.
+#[test]
+fn long_lists_take_no_longer_per_element() {
+    let count = 50_000;
+    for (language, start, element, end, kind) in [
+        (
+            frigg_grammar_roc::LANGUAGE,
+            "a = [",
+            "1, ",
+            "1]\n",
+            "list_expr",
+        ),
+        // Here each element has a field.
+        (
+            frigg_grammar_go::LANGUAGE,
+            "package a\nvar ",
+            "b, ",
+            "b int\n",
+            "var_spec",
+        ),
+    ] {
+        let source = format!("{start}{}{end}", element.repeat(count));
+        let tree = Parser::new(language.into()).parse(&source).unwrap();
+        assert!(!tree.root_node().has_error());
+        assert!(find(&tree, kind).children().count() > 2 * count);
+    }
+}
+
 #[test]
 fn positions_count_bytes() {
     let tree = json::parse(SOURCE);

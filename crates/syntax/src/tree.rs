@@ -4,6 +4,7 @@
 //! Each node knows where its subtree ends, its parent, its field and its supertypes. C keeps the
 //! hidden nodes too, and looks the names, fields and positions up during a walk.
 
+use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
@@ -407,7 +408,18 @@ struct Frame {
     parent: u32,
     /// The bits of [`Info`] that the children get from hidden nodes: a field and supertypes.
     inherited: u32,
+    // A long list is a chain of hidden nodes, one in the other. So a node takes over what the ones
+    // above it mean for its children, and nobody has to walk up the chain.
+    /// The fields that this node and all hidden ones above it pass on to the visible parent.
+    listed: FieldSet,
+    /// The fields that the hidden nodes above, or the visible parent, have after this node.
+    later: FieldSet,
 }
+
+/// A bit for each field.
+type FieldSet = u64;
+
+const ALL_FIELDS: FieldSet = FieldSet::MAX;
 
 const FIELD_MASK: u32 = ((1 << Info::FIELD_BITS) - 1) << Info::FIELD_SHIFT
     | Info::FIELD_CONTINUES
@@ -421,6 +433,7 @@ impl Builder {
         assert!(
             symbols <= 1 << Info::KIND_BITS
                 && language.field_count < 1 << Info::FIELD_BITS
+                && language.field_count < FieldSet::BITS
                 && supertypes.count() <= Info::SUPERTYPE_BITS as usize,
             "the grammar has more symbols, fields or supertypes than a node can store"
         );
@@ -453,6 +466,8 @@ impl Builder {
             structural_index: 0,
             parent: 0,
             inherited: 0,
+            listed: ALL_FIELDS,
+            later: 0,
         });
         while let Some(frame) = self.frames.last_mut() {
             let Some(child) = arena.next_child(&mut frame.children) else {
@@ -467,7 +482,8 @@ impl Builder {
             let mut is_visible = flags & VISIBLE != 0;
             let (production, mut parent) = (frame.production, frame.parent);
             let mut inherited = frame.inherited;
-            let mut lends_fields = 0;
+            // The fields that the grammar lists for the child, and for what comes after it.
+            let (listed, mut passed, mut later) = (frame.listed, 0, frame.later);
             if flags & EXTRA != 0 {
                 // An extra belongs to no field.
                 inherited &= !FIELD_MASK;
@@ -486,25 +502,38 @@ impl Builder {
                     {
                         (symbol, is_visible) = (alias, true);
                     }
-                    // In reverse, because the first field counts.
-                    let entries = field_map(language.tables, production).iter().rev();
-                    for entry in entries.filter(|entry| u32::from(entry.child_index) == index) {
-                        if entry.inherited {
-                            if self.is_listed(language.tables, entry.field_id) {
-                                lends_fields = Info::LENDS_FIELDS;
-                            }
-                        } else {
-                            let field = self.field(language.tables, entry.field_id);
-                            inherited = inherited & !FIELD_MASK | field;
+                    let mut own = None;
+                    for entry in field_map(language.tables, production) {
+                        let field = 1 << entry.field_id;
+                        match u32::from(entry.child_index).cmp(&index) {
+                            Ordering::Less => {}
+                            Ordering::Equal if entry.inherited => passed |= field,
+                            // The first field counts.
+                            Ordering::Equal => own = own.or(Some(entry.field_id)),
+                            Ordering::Greater => later |= field,
                         }
+                    }
+                    passed &= listed;
+                    if let Some(own) = own {
+                        let mut field = u32::from(own) << Info::FIELD_SHIFT;
+                        if later & 1 << own != 0 {
+                            field |= Info::FIELD_CONTINUES;
+                        }
+                        if listed & 1 << own == 0 {
+                            field |= Info::FIELD_IS_UNLISTED;
+                        }
+                        inherited = inherited & !FIELD_MASK | field;
                     }
                 }
             }
             if is_visible {
                 let index = nodes.len() as u32;
-                let info = inherited | lends_fields;
-                nodes.push(self.record(arena, child, symbol, (index, parent), info));
+                if passed != 0 {
+                    inherited |= Info::LENDS_FIELDS;
+                }
+                nodes.push(self.record(arena, child, symbol, (index, parent), inherited));
                 (parent, inherited) = (index, 0);
+                (passed, later) = (ALL_FIELDS, 0);
             } else if let Some(info) = self.infos.get(usize::from(symbol)) {
                 inherited |= info.0 & SUPERTYPE_MASK;
             }
@@ -517,6 +546,8 @@ impl Builder {
                     structural_index: 0,
                     parent,
                     inherited,
+                    listed: passed,
+                    later,
                 });
             }
         }
@@ -526,44 +557,6 @@ impl Builder {
             nodes: nodes.into_boxed_slice(),
             lines,
         }
-    }
-
-    /// The bits of [`Info`] for a field that the last frame gives to its current child.
-    fn field(&self, language: &LanguageTables, field: FieldId) -> u32 {
-        let mut info = u32::from(field) << Info::FIELD_SHIFT;
-        let has_later = |frame: &Frame| {
-            field_map(language, frame.production).iter().any(|later| {
-                later.field_id == field && u32::from(later.child_index) >= frame.structural_index
-            })
-        };
-        if self.parents().iter().any(has_later) {
-            info |= Info::FIELD_CONTINUES;
-        }
-        if !self.is_listed(language, field) {
-            info |= Info::FIELD_IS_UNLISTED;
-        }
-        info
-    }
-
-    /// Whether each hidden node above the last frame passes a field on to its parent.
-    fn is_listed(&self, language: &LanguageTables, field: FieldId) -> bool {
-        let [parents @ .., _] = self.parents() else {
-            return true;
-        };
-        parents.iter().all(|frame| {
-            field_map(language, frame.production).iter().any(|entry| {
-                entry.inherited
-                    && entry.field_id == field
-                    && u32::from(entry.child_index) + 1 == frame.structural_index
-            })
-        })
-    }
-
-    /// The frames from the last visible one on: the visible parent of the current child, and the
-    /// hidden nodes between them.
-    fn parents(&self) -> &[Frame] {
-        let visible = self.frames.iter().rposition(|frame| frame.is_visible);
-        &self.frames[visible.unwrap_or(0)..]
     }
 
     /// A node without descendants.
