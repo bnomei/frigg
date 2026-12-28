@@ -160,15 +160,14 @@ pub(super) fn event_kind_is_relevant(kind: &EventKind) -> bool {
     !matches!(kind, EventKind::Access(_))
 }
 
-pub(super) fn repository_id_for_path(
-    repositories: impl IntoIterator<Item = WatchedRepository>,
+pub(super) fn repository_for_path<'a>(
+    repositories: impl IntoIterator<Item = &'a WatchedRepository>,
     path: &Path,
-) -> Option<String> {
+) -> Option<&'a WatchedRepository> {
     repositories
         .into_iter()
         .filter(|repository| repository_relative_watch_path(repository, path).is_some())
         .max_by_key(|repository| repository.root.components().count())
-        .map(|repository| repository.repository_id)
 }
 
 pub(super) fn repository_relative_watch_path<'a>(

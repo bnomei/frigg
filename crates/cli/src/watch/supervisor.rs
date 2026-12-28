@@ -1,7 +1,7 @@
 //! Watch supervisor: leases repository roots to MCP sessions, dispatches debounced index work,
 //! and uses per-repository epochs to drop stale completions after a lease is released.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -26,15 +26,15 @@ use crate::settings::{
 };
 
 use super::repository::{
-    WatchedRepository, event_kind_is_relevant, repository_id_for_path,
-    repository_relative_watch_path, should_ignore_watch_path, startup_refresh_status,
-    watched_repository_for_workspace,
+    WatchedRepository, event_kind_is_relevant, repository_for_path, repository_relative_watch_path,
+    should_ignore_watch_path, startup_refresh_status, watched_repository_for_workspace,
 };
 use super::scheduler::{
     ScheduledRefresh, WatchRefreshClass, WatchRepositoryQueueSnapshot, WatchSchedulerState,
 };
 
 const WATCH_TICK_MS: u64 = 50;
+const MAX_COMMANDS_AT_ONCE: usize = 4096;
 const WATCH_INDEX_WORKER_PANIC_MESSAGE: &str = "watch index worker panicked";
 const WATCH_STALE_DISPATCH_EPOCH_MESSAGE: &str =
     "watch index dispatch epoch stale after lease release";
@@ -159,7 +159,7 @@ fn report_watch_event(reporter: &Option<WatchEventReporter>, event: WatchEvent) 
 }
 
 enum SupervisorCommand {
-    Event(Event),
+    PathsChanged(BTreeSet<PathBuf>),
     NotifyDropped {
         error: String,
     },
@@ -466,7 +466,9 @@ impl WatchRuntime {
 
     #[cfg(test)]
     pub(crate) fn inject_test_event(&self, event: Event) {
-        let _ = self.command_tx.send(SupervisorCommand::Event(event));
+        let _ = self.command_tx.send(SupervisorCommand::PathsChanged(
+            event.paths.into_iter().collect(),
+        ));
     }
 
     #[cfg(test)]
@@ -539,7 +541,8 @@ pub fn maybe_start_watch_runtime_with_reporter(
     let watcher = notify::recommended_watcher(move |result: notify::Result<Event>| match result {
         Ok(event) if !event_kind_is_relevant(&event.kind) => {}
         Ok(event) => {
-            let _ = callback_tx.send(SupervisorCommand::Event(event));
+            let paths = event.paths.into_iter().collect();
+            let _ = callback_tx.send(SupervisorCommand::PathsChanged(paths));
         }
         Err(error) => {
             let _ = callback_tx.send(SupervisorCommand::NotifyDropped {
@@ -620,21 +623,22 @@ async fn run_supervisor(
     let repository_epochs = Arc::new(Mutex::new(RepositoryEpochs::default()));
     let mut ticker = tokio::time::interval(Duration::from_millis(WATCH_TICK_MS));
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut received = VecDeque::new();
 
     loop {
         tokio::select! {
-            maybe_command = command_rx.recv() => {
+            maybe_command = next_command(&mut received, &mut command_rx) => {
                 let Some(command) = maybe_command else {
                     break;
                 };
                 let now = Instant::now();
                 match command {
-                    SupervisorCommand::Event(event) => handle_notify_event(
+                    SupervisorCommand::PathsChanged(paths) => handle_changed_paths(
                         &repositories,
                         &mut scheduler,
                         &validated_manifest_candidate_cache,
                         repository_cache_invalidation_callback.as_ref(),
-                        event,
+                        paths,
                         now,
                         debounce,
                         &reporter,
@@ -723,7 +727,7 @@ async fn run_supervisor(
                     }
                 }
                 // Counting dirty paths visits all of them, so a burst publishes once at its end.
-                if command_rx.is_empty() {
+                if received.is_empty() && command_rx.is_empty() {
                     publish_scheduler_queue_snapshots(&scheduler, &queue_snapshots);
                 }
             }
@@ -1050,48 +1054,75 @@ fn watch_task_phase_for_class(class: WatchRefreshClass) -> &'static str {
     }
 }
 
+async fn next_command(
+    received: &mut VecDeque<SupervisorCommand>,
+    command_rx: &mut mpsc::UnboundedReceiver<SupervisorCommand>,
+) -> Option<SupervisorCommand> {
+    if received.is_empty() {
+        let mut commands = Vec::new();
+        command_rx
+            .recv_many(&mut commands, MAX_COMMANDS_AT_ONCE)
+            .await;
+        *received = merge_changed_paths(commands);
+    }
+    received.pop_front()
+}
+
+/// A branch switch reports several events for each of thousands of files. One set of paths takes
+/// their place, so each file is looked at once and the caches are cleared once.
+fn merge_changed_paths(
+    commands: impl IntoIterator<Item = SupervisorCommand>,
+) -> VecDeque<SupervisorCommand> {
+    let mut merged = VecDeque::new();
+    for command in commands {
+        match (merged.back_mut(), command) {
+            (
+                Some(SupervisorCommand::PathsChanged(earlier)),
+                SupervisorCommand::PathsChanged(paths),
+            ) => earlier.extend(paths),
+            (_, command) => merged.push_back(command),
+        }
+    }
+    merged
+}
+
 #[allow(clippy::too_many_arguments)]
-fn handle_notify_event(
+fn handle_changed_paths(
     repositories: &Arc<RwLock<BTreeMap<String, WatchedRepository>>>,
     scheduler: &mut WatchSchedulerState,
     validated_manifest_candidate_cache: &Arc<RwLock<ValidatedManifestCandidateCache>>,
     repository_cache_invalidation_callback: Option<&RepositoryCacheInvalidationCallback>,
-    event: Event,
+    paths: BTreeSet<PathBuf>,
     now: Instant,
     debounce: Duration,
     reporter: &Option<WatchEventReporter>,
 ) {
+    let repositories = repositories
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
     let mut dirty_paths_by_repo: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for path in event.paths {
-        let repository = {
-            let repositories_guard = repositories
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let repository_id = repository_id_for_path(
-                repositories_guard.values().cloned().collect::<Vec<_>>(),
-                &path,
-            );
-            repository_id.and_then(|repository_id| repositories_guard.get(&repository_id).cloned())
-        };
-        let Some(repository) = repository else {
+    for path in paths {
+        let Some(repository) = repository_for_path(repositories.values(), &path) else {
             continue;
         };
-        if should_ignore_watch_path(&repository, &path) {
+        if should_ignore_watch_path(repository, &path) {
             continue;
         }
 
         scheduler.record_path_change(&repository.repository_id, path.clone(), now, debounce);
-        validated_manifest_candidate_cache
-            .write()
-            .expect("validated manifest candidate cache poisoned")
-            .mark_dirty_root(&repository.root);
         let relative_path =
-            repository_relative_watch_path(&repository, &path).unwrap_or_else(|| path.clone());
-        let relative_display = relative_path.display().to_string().replace('\\', "/");
+            repository_relative_watch_path(repository, &path).unwrap_or_else(|| path.clone());
         dirty_paths_by_repo
             .entry(repository.repository_id.clone())
-            .or_default()
-            .push(relative_display.clone());
+            .or_insert_with(|| {
+                validated_manifest_candidate_cache
+                    .write()
+                    .expect("validated manifest candidate cache poisoned")
+                    .mark_dirty_root(&repository.root);
+                Vec::new()
+            })
+            .push(relative_path.display().to_string().replace('\\', "/"));
         info!(
             repository_id = %repository.repository_id,
             path = %path.display(),
@@ -1100,7 +1131,7 @@ fn handle_notify_event(
         report_watch_event(
             reporter,
             WatchEvent::PathAccepted {
-                repository_id: repository.repository_id,
+                repository_id: repository.repository_id.clone(),
                 path: relative_path,
             },
         );
@@ -1561,6 +1592,37 @@ mod tests {
             "#,
         )
         .expect("test incompatible schema version should seed");
+    }
+
+    #[test]
+    fn changed_paths_are_merged_only_between_other_commands() {
+        let changed = |paths: &[&str]| {
+            SupervisorCommand::PathsChanged(paths.iter().map(PathBuf::from).collect())
+        };
+        let released = SupervisorCommand::LeaseReleased {
+            repository_id: "repo-001".to_owned(),
+        };
+        let commands = [
+            changed(&["b.rs"]),
+            changed(&["a.rs", "b.rs"]),
+            released,
+            changed(&["b.rs"]),
+            changed(&["c.rs"]),
+        ];
+
+        let merged = merge_changed_paths(commands)
+            .into_iter()
+            .map(|command| match command {
+                SupervisorCommand::PathsChanged(paths) => paths
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                SupervisorCommand::LeaseReleased { repository_id } => repository_id,
+                _ => unreachable!("no other command was sent"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(merged, ["a.rs b.rs", "repo-001", "b.rs c.rs"]);
     }
 
     #[test]
