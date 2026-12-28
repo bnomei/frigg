@@ -1,6 +1,7 @@
 //! The Tree-sitter grammar for Kotlin, in Rust.
 //!
-//! `frigg-grammar-convert` writes `tables.bin` from the C parser named in `UPSTREAM`.
+//! `grammar.js` is Frigg's own version of the grammar named in `UPSTREAM`. `crates/grammars/update.sh`
+//! generates a C parser from it, from which `frigg-grammar-convert` writes `tables.bin`.
 #![forbid(unsafe_code)]
 
 mod scanner;

@@ -239,3 +239,97 @@ fn rust_that_rustc_accepts_parses_without_errors() {
         assert!(!tree.root_node().has_error(), "{source}");
     }
 }
+
+/// Kotlin 2.2 compiles code like this.
+#[test]
+fn kotlin_that_kotlin_accepts_parses_without_errors() {
+    let sources = [
+        // Statements end at a line break, unless the next line goes on.
+        "fun f() {\n    a.b()\n    (c as D).e()\n    val x = 1\n    ::g.h()\n    -i\n}\n",
+        "fun f() {\n    a()\n    // c\n    /* /* d */ */\n        .b()\n        ?: return\n    c()\n}\n",
+        "fun f() {\n    a()\n    @B(\"//\") { it }\n    c()\n    @D val e = 1\n    g()\n    label@ { h() }\n}\n",
+        "fun f() {\n    if (a) b\n    // c\n    else d\n    try { } // e\n    catch (g: H) { }\n    val catch = i\n}\n",
+        "fun <T> f(): T\n    // c\n    where T : A, T : B<T> = where(c)\n",
+        "fun f() { if (a) b; else c }\nval d = if (e) f; else g\nval h = when { i -> if (j) k; else -> l }\n",
+        "val a = b { c\n    -> [c] }\n",
+        // Class headers.
+        "class A // b\n    @Inject\n    internal constructor(val c: Int) : D(c), E by f {\n    init { }\n}\n",
+        "class A\n@B(\"(\") class C\nprivate class D\n",
+        "class A(b: B) : C by b\n{\n    val d = 1\n}\n",
+        "class A { companion { fun b() { } } }\ncompanion fun A.c() { }\n",
+        // Properties.
+        "val a: List<Int>\n    field = mutableListOf()\nfun f() {\n    var field = 0\n    field = 2\n}\n",
+        "val String.a: Int by lazy { 1 }\nval b\n    get() = 1\n    private set\n",
+        // Strings.
+        "val a = \"$this \\$\\\"b\"\nval c = \"\"\"\\$\"\"\"\n",
+        "val a = $$\"$b $${c} $\"\nval d = \"\"\"\\\"\"\"\nval e = \"\\$ ${f(\"${g}\")} $h\"\n",
+        // Expressions and types.
+        "val a = when (val b = c) { is D if e -> 1; else if f -> 2; else -> null }\n",
+        "val a = String?::plus\nval b = c<D>::e\nval g: suspend A.(B) -> C? = { (h, i), _ -> h }\n",
+        "context(a: A) fun `b c`(vararg d: Int = 1u) = 0x1L until 1e3f\n",
+    ];
+    let mut parser = Parser::new(frigg_grammar_kotlin::LANGUAGE.into());
+    for source in sources {
+        let tree = parser.parse(source).unwrap();
+        assert!(!tree.root_node().has_error(), "{source}");
+    }
+}
+
+/// Each of these also reads as calls and infix functions, with a keyword or `companion` as a name.
+#[test]
+fn kotlin_declarations_are_not_read_as_calls() {
+    let sources = [
+        (
+            "@A\ninternal val B.c\n    get() = 1\n",
+            "property_declaration",
+        ),
+        (
+            "public sealed interface A {\n    public companion object {\n        @B\n        internal fun c() = 1\n    }\n}\n",
+            "companion_object",
+        ),
+        (
+            "class A {\n    class B : C by d() {\n        fun e() { }\n    }\n    companion object { }\n}\n",
+            "companion_object",
+        ),
+        (
+            "val a = b(object : C(), D { override fun e() = 1 })\n",
+            "class_body",
+        ),
+    ];
+    let mut parser = Parser::new(frigg_grammar_kotlin::LANGUAGE.into());
+    for (source, kind) in sources {
+        let tree = parser.parse(source).unwrap();
+        let root = tree.root_node();
+        assert!(!root.has_error(), "{source}");
+        assert!(
+            root.descendants().any(|node| node.kind() == kind),
+            "{source}"
+        );
+        assert!(
+            root.descendants()
+                .all(|node| node.kind() != "lambda_literal"),
+            "{source}"
+        );
+    }
+}
+
+/// A quote or a comment without an end, as in a file that is being edited, ends with its line.
+#[test]
+fn kotlin_finds_declarations_after_an_open_quote_or_comment() {
+    let sources = [
+        "val a = \"b\nfun c() = 1\nclass D { fun e() { f(\"g\") } }\n",
+        "@A(\"b)\nclass D { fun c() { f(\"g\") }\n    fun e() { } }\n",
+        "/* a\nfun c() = 1\nclass D { fun e() { } }\n",
+        "/* a /* b */\nfun c() = 1\nclass D { fun e() { } }\n",
+    ];
+    let mut parser = Parser::new(frigg_grammar_kotlin::LANGUAGE.into());
+    for source in sources {
+        let tree = parser.parse(source).unwrap();
+        let count = |kind| {
+            let nodes = tree.root_node().descendants();
+            nodes.filter(|node| node.kind() == kind).count()
+        };
+        assert_eq!(count("function_declaration"), 2, "{source}");
+        assert_eq!(count("class_declaration"), 1, "{source}");
+    }
+}

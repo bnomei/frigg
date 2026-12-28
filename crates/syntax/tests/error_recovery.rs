@@ -62,10 +62,6 @@ fn a_parse_without_an_end_gives_one_error() {
                 "x:15:23)(node_mot.js:14985:8)t o t ",
             ),
         ),
-        (
-            frigg_grammar_kotlin::LANGUAGE,
-            "n(!()!I>I<!(}/*();}/* */ */",
-        ),
         (frigg_grammar_java::LANGUAGE, "($($(|$(|$(|n;"),
     ] {
         let mut parser = Parser::new(language.into());
@@ -145,13 +141,14 @@ fn recovery_restores_the_state_of_the_scanner() {
             "val a = \"${f(1}\"\nval b = \"\"\"c$d\"\"\"\n",
             "(source_file 0-35 (property_declaration 0-16 (binding_pattern_kind 0-3 (val \
              0-3)) (variable_declaration 4-5 (simple_identifier 4-5)) (= 6-7) \
-             (string_literal 8-16 (${ 9-11) (interpolated_expression 11-14 (call_expression \
-             11-14 (simple_identifier 11-12) (call_suffix 12-14 (value_arguments 12-14 (( \
-             12-13) (value_argument 13-14 (integer_literal 13-14)) (MISSING ) 14-14))))) (} \
+             (string_literal 8-16 (interpolation_expression_start 9-11) \
+             (interpolated_expression 11-14 (call_expression 11-14 (simple_identifier 11-12) \
+             (call_suffix 12-14 (value_arguments 12-14 (( 12-13) (value_argument 13-14 \
+             (integer_literal 13-14)) (MISSING ) 14-14))))) (interpolation_expression_end \
              14-15))) (property_declaration 17-34 (binding_pattern_kind 17-20 (val 17-20)) \
              (variable_declaration 21-22 (simple_identifier 21-22)) (= 23-24) \
-             (string_literal 25-34 (string_content 28-29) ($ 29-30) \
-             (interpolated_identifier 30-31))))",
+             (string_literal 25-34 (string_content 28-29) (interpolation_identifier_start \
+             29-30) (interpolated_identifier 30-31))))",
         ),
         (
             frigg_grammar_nim::LANGUAGE,

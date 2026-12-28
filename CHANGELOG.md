@@ -180,6 +180,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   `match`, `clone` with changes and data after `__halt_compiler();` work too.
 - Frigg parses nearly all code that rustc accepts. Files with const traits, `macro` definitions,
   default field values, `safe fn`, or an attribute in a tuple or closure could miss symbols before.
+- Frigg parses nearly all code that Kotlin accepts. A line that starts with `(`, `[` or `::` after a
+  statement, `catch` and `field` as names, `$$"…"`, or a class with an annotated constructor could
+  cost the symbols of the rest of a file. A missing quote no longer hides the declarations after it.
 - PHP files with thousands of nested brackets, joined strings or `if` blocks no longer end
   `frigg index` or a running server with a stack overflow.
 - `document_symbols` no longer ends the server on a file with thousands of nested functions or

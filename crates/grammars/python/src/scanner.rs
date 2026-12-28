@@ -248,7 +248,7 @@ impl ExternalScanner for Scanner {
                     first_comment_indent_length = i32::from(indent_length);
                 }
                 if self.comments.contains(&lexer.position()) {
-                    lexer.skip_to(self.comments.end);
+                    lexer.pass_to(self.comments.end, true);
                 } else {
                     let first = *first_comment.get_or_insert(lexer.position());
                     while lexer.lookahead() != 0 && lexer.lookahead() != i32::from(b'\n') {

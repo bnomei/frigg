@@ -25,7 +25,7 @@ pub struct Lexer<'a> {
     token_end: usize,
     /// A position and the column there, so that the next one on the same line is counted from it.
     column: (usize, u32),
-    /// How many bytes [`Lexer::skip_to`] passed since the start of the token.
+    /// How many bytes [`Lexer::pass_to`] passed since the start of the token.
     unread: usize,
 }
 
@@ -96,12 +96,37 @@ impl<'a> Lexer<'a> {
         &self.source[start..self.position]
     }
 
-    /// Moves on to `position` without a look at the characters before it. They are blank space
-    /// before the token, as a scanner knows from an earlier token.
-    pub fn skip_to(&mut self, position: usize) {
+    /// Moves on to the next byte that `ends` accepts, or to the end of the file. `ends` may accept
+    /// only ASCII, so that the lexer never stops inside of a character.
+    #[inline]
+    pub fn advance_until(&mut self, skip: bool, ends: impl Fn(u8) -> bool) {
+        let rest = &self.source[self.position..];
+        let length = rest.iter().position(|&byte| ends(byte));
+        let length = length.unwrap_or(rest.len());
+        if length == 0 {
+            return;
+        }
+        self.position += length;
+        if skip {
+            self.token_start = self.position;
+        }
+        self.load();
+    }
+
+    /// Moves on to `position` without a look at the characters before it, which a scanner knows from
+    /// an earlier token. With `skip`, they are blank space before the token.
+    pub fn pass_to(&mut self, position: usize, skip: bool) {
         self.unread += position - self.position;
-        self.token_start = position;
+        if skip {
+            self.token_start = position;
+        }
         self.reset(position);
+    }
+
+    /// The source from `start` up to the current character.
+    #[must_use]
+    pub fn read_from(&self, start: usize) -> &'a [u8] {
+        &self.source[start..self.position]
     }
 
     /// Ends the token before the current character. A later call can extend it.
@@ -313,6 +338,32 @@ mod tests {
                     assert_eq!(lexer.finish(), one_by_one.finish());
                     assert_eq!(lexer.advance_blanks(skip), b"");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn advance_until_moves_to_where_advance_does() {
+        for source in [
+            &b"a"[..],
+            b"ab*",
+            b"a*",
+            "aé€b*c".as_bytes(),
+            b"a\xe2\x82*",
+            b"a\0b",
+        ] {
+            for skip in [false, true] {
+                let mut lexer = Lexer::new(source);
+                let mut one_by_one = Lexer::new(source);
+                lexer.advance(false);
+                one_by_one.advance(false);
+                while !one_by_one.eof() && one_by_one.lookahead() != i32::from(b'*') {
+                    one_by_one.advance(skip);
+                }
+                lexer.advance_until(skip, |byte| byte == b'*');
+                assert_eq!(lexer.position(), one_by_one.position(), "{source:?}");
+                assert_eq!(lexer.lookahead(), one_by_one.lookahead());
+                assert_eq!(lexer.finish(), one_by_one.finish(), "{source:?}");
             }
         }
     }
