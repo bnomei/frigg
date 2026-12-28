@@ -49,13 +49,13 @@ impl Storage {
         load_latest_manifest_snapshot_for_repository(&conn, repository_id)
     }
 
-    /// Loads latest manifest metadata (no content hashes) for freshness and context summaries.
-    pub fn load_latest_manifest_metadata_for_repository(
+    /// Id of the latest manifest snapshot, without loading its files.
+    pub(crate) fn load_latest_manifest_snapshot_id(
         &self,
         repository_id: &str,
-    ) -> FriggResult<Option<RepositoryManifestMetadataSnapshot>> {
+    ) -> FriggResult<Option<String>> {
         let conn = self.open_current_schema_connection()?;
-        load_latest_manifest_metadata_snapshot_for_repository(&conn, repository_id)
+        load_latest_manifest_snapshot_id_for_repository(&conn, repository_id)
     }
 
     /// Cached metadata summary for context-efficiency accounting over the latest manifest.

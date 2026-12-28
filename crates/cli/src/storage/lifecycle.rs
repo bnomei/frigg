@@ -227,7 +227,7 @@ impl Storage {
 
         let schema_version = read_schema_version(&conn)?;
         let has_manifest = if schema_version == CURRENT_SCHEMA_VERSION {
-            load_latest_manifest_snapshot_for_repository(&conn, repository_id)?.is_some()
+            load_latest_manifest_snapshot_id_for_repository(&conn, repository_id)?.is_some()
         } else {
             false
         };

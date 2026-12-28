@@ -360,7 +360,7 @@ pub(super) fn search_semantic_channel_hits(
             &storage,
             &storage_repository_id,
             root,
-            Some(&searcher.validated_manifest_candidate_cache),
+            &searcher.validated_manifest_candidate_cache,
         )?
         else {
             unavailable_reasons.push(format!(

@@ -303,7 +303,7 @@ impl TextSearcher {
                 &storage,
                 storage_repository_id,
                 root,
-                Some(&self.validated_manifest_candidate_cache),
+                &self.validated_manifest_candidate_cache,
             )?
         };
         if indexed_id.as_ref() == validated.as_ref().map(|latest| &latest.snapshot_id) {
@@ -328,7 +328,7 @@ impl TextSearcher {
                 };
                 (snapshot_id, since_index.files, Some(changes))
             } else if let Some(snapshot) = validated {
-                let files = snapshot.digests.into_iter().map(|digest| digest.path);
+                let files = snapshot.digests.iter().map(|digest| digest.path.clone());
                 let mut files = files.collect::<Vec<_>>();
                 let root_is_dirty = self
                     .validated_manifest_candidate_cache

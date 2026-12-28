@@ -558,7 +558,7 @@ fn literal_search_reuses_validated_manifest_candidates_across_repeated_queries()
         cache
             .read()
             .expect("validated manifest candidate cache should not be poisoned")
-            .has_entry_for_root(&root)
+            .is_ready_root(&root)
             || stats.misses >= 1,
         "expected a Ready cache entry or at least one miss that attempted population"
     );

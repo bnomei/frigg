@@ -13,6 +13,9 @@ use crate::languages::{
     RustIndexedSourceAnalysis, analyze_rust_indexed_source, assign_blood_containers,
     blood_symbol_names,
 };
+use crate::manifest_validation::{
+    ValidatedManifestSnapshot, latest_validated_manifest_snapshot, recheck_latest_manifest_snapshot,
+};
 
 /// Manifest state that identifies one symbol corpus and lists the files it covers.
 struct SymbolCorpusManifest {
@@ -205,24 +208,15 @@ impl FriggMcpServer {
         let can_trust_validated_manifest_cache = !dirty_root
             && self.repository_has_active_watch_lease(repository_id)
             && self.active_repository_index_tasks(repository_id).is_empty();
-        let trusted_snapshot = if can_trust_validated_manifest_cache {
-            Self::load_latest_cached_validated_manifest_snapshot_shared(
-                root,
-                runtime_repository_id,
-                &self.runtime_state.validated_manifest_candidate_cache,
-            )?
+        let cache = &self.runtime_state.validated_manifest_candidate_cache;
+        let check = if can_trust_validated_manifest_cache {
+            latest_validated_manifest_snapshot
         } else {
-            None
+            recheck_latest_manifest_snapshot
         };
-        let validated_snapshot = match trusted_snapshot {
-            Some(snapshot) => Some(snapshot),
-            None => Self::load_latest_validated_manifest_snapshot_shared(
-                root,
-                runtime_repository_id,
-                can_trust_validated_manifest_cache
-                    .then_some(&self.runtime_state.validated_manifest_candidate_cache),
-            )?,
-        };
+        let validated_snapshot = Self::with_manifest_storage(root, |storage| {
+            check(storage, runtime_repository_id, root, cache)
+        })?;
         let mut diagnostics = RepositoryDiagnosticsSummary::default();
         let (file_digests, manifest_token) = match validated_snapshot {
             Some(snapshot) => (
@@ -440,64 +434,33 @@ impl FriggMcpServer {
             .ok()?
     }
 
-    fn load_latest_validated_manifest_snapshot_shared(
+    /// Runs `check` on the storage of `root`, or returns nothing when it has none yet.
+    fn with_manifest_storage(
         root: &Path,
-        repository_id: &str,
-        cache: Option<
-            &std::sync::Arc<
-                std::sync::RwLock<crate::manifest_validation::ValidatedManifestCandidateCache>,
-            >,
-        >,
-    ) -> Result<Option<crate::manifest_validation::SharedValidatedManifestSnapshot>, ErrorData>
-    {
+        check: impl FnOnce(&Storage) -> FriggResult<Option<ValidatedManifestSnapshot>>,
+    ) -> Result<Option<ValidatedManifestSnapshot>, ErrorData> {
         let db_path = resolve_provenance_db_path(root).map_err(Self::map_frigg_error)?;
         if !db_path.exists() {
             return Ok(None);
         }
-        let storage = Storage::new(db_path);
-        crate::manifest_validation::latest_validated_manifest_snapshot_shared(
-            &storage,
-            repository_id,
-            root,
-            cache,
-        )
-        .map_err(Self::map_frigg_error)
-    }
-
-    fn load_latest_cached_validated_manifest_snapshot_shared(
-        root: &Path,
-        repository_id: &str,
-        cache: &std::sync::Arc<
-            std::sync::RwLock<crate::manifest_validation::ValidatedManifestCandidateCache>,
-        >,
-    ) -> Result<Option<crate::manifest_validation::SharedValidatedManifestSnapshot>, ErrorData>
-    {
-        let db_path = resolve_provenance_db_path(root).map_err(Self::map_frigg_error)?;
-        if !db_path.exists() {
-            return Ok(None);
-        }
-        let storage = Storage::new(db_path);
-        crate::manifest_validation::latest_cached_validated_manifest_snapshot_shared(
-            &storage,
-            repository_id,
-            root,
-            cache,
-        )
-        .map_err(Self::map_frigg_error)
+        check(&Storage::new(db_path)).map_err(Self::map_frigg_error)
     }
 
     pub(super) fn current_root_signature_for_repository(
+        &self,
         root: &Path,
         repository_id: &str,
     ) -> Result<String, ErrorData> {
-        match Self::load_latest_validated_manifest_snapshot_shared(root, repository_id, None) {
-            Ok(Some(snapshot)) => {
-                return Ok(Self::symbol_corpus_root_signature(
-                    snapshot.digests.as_ref(),
-                ));
-            }
-            Ok(None) => {}
-            Err(err) => return Err(err),
+        let snapshot = Self::with_manifest_storage(root, |storage| {
+            recheck_latest_manifest_snapshot(
+                storage,
+                repository_id,
+                root,
+                &self.runtime_state.validated_manifest_candidate_cache,
+            )
+        })?;
+        if let Some(snapshot) = snapshot {
+            return Ok(Self::symbol_corpus_root_signature(&snapshot.digests));
         }
 
         ManifestBuilder::default()

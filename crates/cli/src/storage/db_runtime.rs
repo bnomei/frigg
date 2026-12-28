@@ -11,8 +11,7 @@ use crate::domain::{FriggError, FriggResult};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction};
 
 use super::{
-    ManifestEntry, ManifestMetadataEntry, RepositoryManifestMetadataSnapshot,
-    RepositoryManifestSnapshot, SNAPSHOT_KIND_MANIFEST,
+    ManifestEntry, ManifestMetadataEntry, RepositoryManifestSnapshot, SNAPSHOT_KIND_MANIFEST,
 };
 
 /// Environment variable override for SQLite `busy_timeout` in milliseconds.
@@ -482,100 +481,6 @@ pub(super) fn load_latest_snapshot_for_repository_and_kind(
     }))
 }
 
-pub(super) fn load_latest_manifest_metadata_snapshot_for_repository(
-    conn: &Connection,
-    repository_id: &str,
-) -> FriggResult<Option<RepositoryManifestMetadataSnapshot>> {
-    load_latest_snapshot_metadata_for_repository_and_kind(
-        conn,
-        repository_id,
-        SNAPSHOT_KIND_MANIFEST,
-    )
-}
-
-pub(super) fn load_latest_snapshot_metadata_for_repository_and_kind(
-    conn: &Connection,
-    repository_id: &str,
-    kind: &str,
-) -> FriggResult<Option<RepositoryManifestMetadataSnapshot>> {
-    let mut statement = conn
-        .prepare(
-            r#"
-            WITH latest AS (
-                SELECT snapshot_id
-                FROM snapshot
-                WHERE repository_id = ?1 AND kind = ?2
-                ORDER BY created_at DESC, rowid DESC
-                LIMIT 1
-            )
-            SELECT latest.snapshot_id, file_manifest.path, file_manifest.size_bytes, file_manifest.mtime_ns
-            FROM latest
-            LEFT JOIN file_manifest ON file_manifest.snapshot_id = latest.snapshot_id
-            ORDER BY file_manifest.path ASC
-            "#,
-        )
-        .map_err(|err| {
-            FriggError::Internal(format!(
-                "failed to prepare latest manifest metadata query for repository '{repository_id}': {err}"
-            ))
-        })?;
-
-    let rows = statement
-        .query_map((repository_id, kind), |row| {
-            let snapshot_id: String = row.get(0)?;
-            let path: Option<String> = row.get(1)?;
-            let size_bytes_raw: Option<i64> = row.get(2)?;
-            let mtime_ns_raw: Option<i64> = row.get(3)?;
-            Ok((snapshot_id, path, size_bytes_raw, mtime_ns_raw))
-        })
-        .map_err(|err| {
-            FriggError::Internal(format!(
-                "failed to query latest manifest metadata rows for repository '{repository_id}': {err}"
-            ))
-        })?;
-
-    let mut snapshot_id = None;
-    let mut entries = Vec::new();
-    for row in rows {
-        let (row_snapshot_id, path, size_bytes_raw, mtime_ns_raw) = row
-            .map_err(|err| {
-                FriggError::Internal(format!(
-                    "failed to decode latest manifest metadata rows for repository '{repository_id}' and kind '{kind}': {err}"
-                ))
-            })?;
-        snapshot_id.get_or_insert(row_snapshot_id);
-        let Some(path) = path else {
-            continue;
-        };
-        let size_bytes_raw = size_bytes_raw.ok_or_else(|| {
-            FriggError::Internal(format!(
-                "latest manifest metadata row for repository '{repository_id}' missing size_bytes"
-            ))
-        })?;
-        entries.push(ManifestMetadataEntry {
-            path,
-            size_bytes: i64_to_u64(size_bytes_raw, "size_bytes").map_err(|err| {
-                FriggError::Internal(format!(
-                    "failed to decode latest manifest metadata size for repository '{repository_id}': {err}"
-                ))
-            })?,
-            mtime_ns: option_i64_to_option_u64(mtime_ns_raw, "mtime_ns").map_err(|err| {
-                FriggError::Internal(format!(
-                    "failed to decode latest manifest metadata mtime for repository '{repository_id}': {err}"
-                ))
-            })?,
-        });
-    }
-
-    Ok(
-        snapshot_id.map(|snapshot_id| RepositoryManifestMetadataSnapshot {
-            repository_id: repository_id.to_owned(),
-            snapshot_id,
-            entries,
-        }),
-    )
-}
-
 pub(super) fn u64_to_i64(value: u64, field_name: &str) -> FriggResult<i64> {
     i64::try_from(value).map_err(|_| {
         FriggError::Internal(format!(
@@ -804,34 +709,6 @@ mod tests {
         );
         assert_eq!(loaded.repository_id, "repo-1");
         assert_eq!(loaded.snapshot_id, "snapshot-new");
-        assert!(loaded.entries.is_empty());
-
-        let _ = std::fs::remove_file(&db_path);
-        Ok(())
-    }
-
-    #[test]
-    fn load_latest_manifest_metadata_uses_empty_manifest_rows_as_empty_metadata() -> FriggResult<()>
-    {
-        let db_path = temp_db_path("latest-manifest-metadata");
-        let conn = Connection::open(&db_path).map_err(|err| {
-            FriggError::Internal(format!(
-                "failed to open db for latest metadata helper test: {err}"
-            ))
-        })?;
-        ensure_core_storage_tables(&conn)?;
-
-        conn.execute(
-            "INSERT INTO snapshot (snapshot_id, repository_id, kind, revision, created_at) VALUES ('snapshot-empty', 'repo-1', 'manifest', NULL, '2026-01-01T00:00:00Z')",
-            [],
-        )
-        .map_err(|err| {
-            FriggError::Internal(format!("failed to seed metadata empty snapshot: {err}"))
-        })?;
-
-        let loaded = load_latest_manifest_metadata_snapshot_for_repository(&conn, "repo-1")?
-            .expect("expected metadata snapshot helper to preserve repository snapshot id");
-        assert_eq!(loaded.snapshot_id, "snapshot-empty");
         assert!(loaded.entries.is_empty());
 
         let _ = std::fs::remove_file(&db_path);

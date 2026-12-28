@@ -105,6 +105,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - With the watcher off, `search_text` and `search_symbol` on large repositories answer in about a
   second instead of ten. They walked the whole repository again for every file with a result.
 - Navigation tools find a name in a large SCIP index without comparing it with every symbol.
+- Navigation tools no longer load the list of all indexed files twice for each request.
+  `go_to_definition` on Ruff takes 5 ms instead of 63.
 - Navigation tools and `search_batch` no longer block other requests while a symbol corpus builds,
   and HTTP answers no longer wait for the client's delayed acknowledgement.
 - Attaching a workspace no longer waits for a precise generation that never started.

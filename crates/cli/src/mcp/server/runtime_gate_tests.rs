@@ -11,7 +11,7 @@ use crate::domain::FriggError;
 use crate::graph::scip::{
     ScipDocument, ScipMetadata, ScipOccurrence, ScipRange, ScipSymbol, ScipSymbolKind, ScipWriter,
 };
-use crate::indexer::{FileDigest, FileMetadataDigest, IndexMode, ManifestBuilder};
+use crate::indexer::{FileMetadataDigest, IndexMode, ManifestBuilder};
 use crate::mcp::server_cache::{
     HeuristicReferenceCacheKey, RuntimeCacheFamily, RuntimeCacheFreshnessContract,
     RuntimeCacheResidency, RuntimeCacheReuseClass,

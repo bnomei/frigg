@@ -6,7 +6,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
-#[cfg(test)]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rayon::prelude::*;
@@ -14,8 +13,8 @@ use rayon::prelude::*;
 use crate::domain::{FriggError, FriggResult};
 use crate::embeddings::provider_factory::canonical_provider_model;
 use crate::indexer::{
-    FileDigest, FileMetadataDigest, ManifestBuildDiagnostic, ManifestBuildOutput, ManifestBuilder,
-    ManifestMetadataBuildOutput, stream_file_blake3_digest,
+    FileMetadataDigest, ManifestBuildDiagnostic, ManifestBuilder, ManifestMetadataBuildOutput,
+    stream_file_blake3_digest,
 };
 use crate::languages::semantic_chunk_language_for_path;
 use crate::settings::SemanticRuntimeConfig;
@@ -54,32 +53,6 @@ fn validate_manifest_digests_against_live_output(
     (snapshot_digests == live_digests).then_some(snapshot_digests)
 }
 
-fn validate_manifest_file_digests_for_root(
-    root: &Path,
-    file_digests: &[FileDigest],
-) -> Option<Vec<FileDigest>> {
-    let live_output = ManifestBuilder::default()
-        .build_with_diagnostics(root)
-        .ok()?;
-    validate_manifest_file_digests_against_live_output(root, file_digests, live_output)
-}
-
-fn validate_manifest_file_digests_against_live_output(
-    root: &Path,
-    file_digests: &[FileDigest],
-    live_output: ManifestBuildOutput,
-) -> Option<Vec<FileDigest>> {
-    let snapshot_digests = normalized_manifest_file_digests_for_root(root, file_digests)?;
-    let snapshot_metadata = file_metadata_digests_from_file_digests(&snapshot_digests);
-    if manifest_diagnostics_invalidate_snapshot(root, &snapshot_metadata, &live_output.diagnostics)
-    {
-        return None;
-    }
-    let live_digests = normalized_manifest_file_digests_for_root(root, &live_output.entries)?;
-
-    (snapshot_digests == live_digests).then_some(snapshot_digests)
-}
-
 fn normalized_manifest_digests_for_root(
     root: &Path,
     file_digests: &[FileMetadataDigest],
@@ -97,33 +70,100 @@ fn normalized_manifest_digests_for_root(
     Some(normalized)
 }
 
-fn normalized_manifest_file_digests_for_root(
-    root: &Path,
-    file_digests: &[FileDigest],
-) -> Option<Vec<FileDigest>> {
-    let mut normalized = Vec::with_capacity(file_digests.len());
-    for digest in file_digests {
-        let path = normalize_manifest_path_for_root(root, &digest.path)?;
-        normalized.push(FileDigest {
-            path,
-            size_bytes: digest.size_bytes,
-            mtime_ns: digest.mtime_ns,
-            hash_blake3_hex: digest.hash_blake3_hex.clone(),
-        });
-    }
-    normalized.sort_by(file_digest_order);
-    Some(normalized)
+/// A manifest snapshot whose files have the recorded names, sizes, dates and contents.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CheckedManifest {
+    snapshot_id: String,
+    digests: Arc<Vec<FileMetadataDigest>>,
+    /// Content hash of each file of `digests`, and when the file had last changed as it was read.
+    contents: Vec<(String, Option<(i64, i64)>)>,
 }
 
-fn file_metadata_digests_from_file_digests(file_digests: &[FileDigest]) -> Vec<FileMetadataDigest> {
-    file_digests
-        .iter()
-        .map(|digest| FileMetadataDigest {
-            path: digest.path.clone(),
-            size_bytes: digest.size_bytes,
-            mtime_ns: digest.mtime_ns,
+impl CheckedManifest {
+    fn covers(&self, digest: &FileMetadataDigest, contents: &(String, Option<(i64, i64)>)) -> bool {
+        contents.1.is_some()
+            && self
+                .digests
+                .binary_search_by(|checked| checked.path.cmp(&digest.path))
+                .is_ok_and(|index| self.contents[index] == *contents)
+    }
+}
+
+/// When a file last changed in any way. Programs can set a modification time back, but not this one.
+///
+/// `None` for a change so recent that another one could get the same time.
+#[cfg(unix)]
+fn changed_at(path: &Path, now: i64) -> Option<(i64, i64)> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = path.metadata().ok()?;
+    (metadata.ctime() < now - 2).then(|| (metadata.ctime(), metadata.ctime_nsec()))
+}
+
+#[cfg(not(unix))]
+fn changed_at(_path: &Path, _now: i64) -> Option<(i64, i64)> {
+    None
+}
+
+/// Checks the live files of `root` against a snapshot. Files are read only once their names, sizes
+/// and dates all match, and only those that did not stay as they were since `checked`.
+fn check_manifest_snapshot(
+    root: &Path,
+    snapshot: RepositoryManifestSnapshot,
+    checked: Option<&CheckedManifest>,
+) -> Option<CheckedManifest> {
+    let mut live = ManifestBuilder::default()
+        .build_metadata_with_diagnostics(root)
+        .ok()?;
+    let mut stored = snapshot
+        .entries
+        .into_iter()
+        .map(|entry| {
+            let digest = FileMetadataDigest {
+                path: normalize_manifest_path_for_root(root, Path::new(&entry.path))?,
+                size_bytes: entry.size_bytes,
+                mtime_ns: entry.mtime_ns,
+            };
+            Some((digest, entry.sha256))
         })
-        .collect()
+        .collect::<Option<Vec<_>>>()?;
+    stored.sort_by(|left, right| file_metadata_digest_order(&left.0, &right.0));
+    let (digests, hashes): (Vec<_>, Vec<_>) = stored.into_iter().unzip();
+
+    if live.entries.len() > digests.len() {
+        // Indexing skips files it cannot read, so they do not make the snapshot stale.
+        live.entries.retain(|entry| {
+            digests
+                .binary_search_by(|digest| digest.path.cmp(&entry.path))
+                .is_ok()
+                || std::fs::File::open(&entry.path).is_ok()
+        });
+    }
+    if digests != live.entries
+        || manifest_diagnostics_invalidate_snapshot(root, &digests, &live.diagnostics)
+    {
+        return None;
+    }
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |now| now.as_secs() as i64);
+    let contents = digests
+        .par_iter()
+        .zip(hashes)
+        .map(|(digest, hash)| {
+            // Looked up before the contents, so a later write always shows up as a newer time.
+            let contents = (hash, changed_at(&digest.path, now));
+            let current = checked.is_some_and(|checked| checked.covers(digest, &contents))
+                || stream_file_blake3_digest(&digest.path)
+                    .is_ok_and(|(_, hash)| hash == contents.0);
+            current.then_some(contents)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(CheckedManifest {
+        snapshot_id: snapshot.snapshot_id,
+        digests: Arc::new(digests),
+        contents,
+    })
 }
 
 fn manifest_diagnostics_invalidate_snapshot(
@@ -169,13 +209,20 @@ fn file_metadata_digest_order(
         .then(left.mtime_ns.cmp(&right.mtime_ns))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ValidatedManifestCandidateCacheEntry {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum ValidatedManifestCandidateCacheState {
+    /// The live files must be checked again.
+    #[default]
+    Unchecked,
     Dirty,
-    Ready {
-        snapshot_id: String,
-        digests: Arc<Vec<FileDigest>>,
-    },
+    Ready,
+}
+
+#[derive(Debug, Default)]
+struct ValidatedManifestCandidateCacheEntry {
+    state: ValidatedManifestCandidateCacheState,
+    /// Last check that succeeded. The next one reads only files that changed after it.
+    checked: Option<Arc<CheckedManifest>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -194,7 +241,7 @@ pub(crate) struct ValidatedManifestCandidateCacheStats {
 /// Outcome of a validated manifest digest cache lookup for a workspace root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ValidatedManifestCandidateCacheLookup {
-    Hit(Arc<Vec<FileDigest>>),
+    Hit(Arc<CheckedManifest>),
     Miss,
     Dirty,
 }
@@ -212,80 +259,60 @@ impl ValidatedManifestCandidateCache {
         root: &Path,
         snapshot_id: &str,
     ) -> ValidatedManifestCandidateCacheLookup {
-        let key = Self::cache_key(root);
-        match self.entries.get(&key) {
-            Some(ValidatedManifestCandidateCacheEntry::Ready {
-                snapshot_id: cached_snapshot_id,
-                digests,
-            }) if cached_snapshot_id == snapshot_id => {
+        let entry = self.entries.get(&Self::cache_key(root));
+        match entry.map(|entry| (entry.state, &entry.checked)) {
+            Some((ValidatedManifestCandidateCacheState::Ready, Some(checked)))
+                if checked.snapshot_id == snapshot_id =>
+            {
                 self.stats.hits += 1;
-                ValidatedManifestCandidateCacheLookup::Hit(digests.clone())
+                ValidatedManifestCandidateCacheLookup::Hit(Arc::clone(checked))
             }
-            Some(ValidatedManifestCandidateCacheEntry::Dirty) => {
+            Some((ValidatedManifestCandidateCacheState::Dirty, _)) => {
                 self.stats.dirty_bypasses += 1;
                 ValidatedManifestCandidateCacheLookup::Dirty
             }
-            Some(ValidatedManifestCandidateCacheEntry::Ready { .. }) => {
-                self.entries.remove(&key);
-                self.stats.misses += 1;
-                ValidatedManifestCandidateCacheLookup::Miss
-            }
-            None => {
+            _ => {
+                self.set_state(root, ValidatedManifestCandidateCacheState::Unchecked);
                 self.stats.misses += 1;
                 ValidatedManifestCandidateCacheLookup::Miss
             }
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn store_validated(
-        &mut self,
-        root: &Path,
-        snapshot_id: &str,
-        digests: &[FileDigest],
-    ) {
-        self.store_validated_shared(root, snapshot_id, Arc::new(digests.to_vec()));
+    fn last_checked(&self, root: &Path) -> Option<Arc<CheckedManifest>> {
+        self.entries.get(&Self::cache_key(root))?.checked.clone()
     }
 
-    pub(crate) fn store_validated_shared(
-        &mut self,
-        root: &Path,
-        snapshot_id: &str,
-        digests: Arc<Vec<FileDigest>>,
-    ) -> bool {
-        let key = Self::cache_key(root);
-        if matches!(
-            self.entries.get(&key),
-            Some(ValidatedManifestCandidateCacheEntry::Dirty)
-        ) {
-            return false;
+    fn store_checked(&mut self, root: &Path, checked: Arc<CheckedManifest>) {
+        self.entries
+            .entry(Self::cache_key(root))
+            .or_default()
+            .checked = Some(checked);
+    }
+
+    /// Lets later lookups use the last check without looking at the live files.
+    fn trust_checked(&mut self, root: &Path) {
+        if !self.is_dirty_root(root) {
+            self.set_state(root, ValidatedManifestCandidateCacheState::Ready);
         }
-        self.entries.insert(
-            key,
-            ValidatedManifestCandidateCacheEntry::Ready {
-                snapshot_id: snapshot_id.to_owned(),
-                digests,
-            },
-        );
-        true
     }
 
     pub(crate) fn invalidate_root(&mut self, root: &Path) {
-        self.entries.remove(&Self::cache_key(root));
+        self.set_state(root, ValidatedManifestCandidateCacheState::Unchecked);
     }
 
     pub(crate) fn mark_dirty_root(&mut self, root: &Path) {
-        self.entries.insert(
-            Self::cache_key(root),
-            ValidatedManifestCandidateCacheEntry::Dirty,
-        );
+        self.set_state(root, ValidatedManifestCandidateCacheState::Dirty);
+    }
+
+    fn set_state(&mut self, root: &Path, state: ValidatedManifestCandidateCacheState) {
+        self.entries.entry(Self::cache_key(root)).or_default().state = state;
     }
 
     pub(crate) fn is_dirty_root(&self, root: &Path) -> bool {
-        matches!(
-            self.entries.get(&Self::cache_key(root)),
-            Some(ValidatedManifestCandidateCacheEntry::Dirty)
-        )
+        self.entries
+            .get(&Self::cache_key(root))
+            .is_some_and(|entry| entry.state == ValidatedManifestCandidateCacheState::Dirty)
     }
 
     pub(crate) fn bypass_if_dirty_root(&mut self, root: &Path) -> bool {
@@ -309,103 +336,106 @@ impl ValidatedManifestCandidateCache {
     }
 
     #[cfg(test)]
-    pub(crate) fn has_entry_for_root(&self, root: &Path) -> bool {
-        self.entries.contains_key(&Self::cache_key(root))
+    pub(crate) fn mark_ready_root(&mut self, root: &Path) {
+        self.set_state(root, ValidatedManifestCandidateCacheState::Ready);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_ready_root(&self, root: &Path) -> bool {
+        self.entries
+            .get(&Self::cache_key(root))
+            .is_some_and(|entry| entry.state == ValidatedManifestCandidateCacheState::Ready)
     }
 }
 
-/// Manifest snapshot with digests confirmed against the live workspace filesystem.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ValidatedManifestSnapshot {
-    pub snapshot_id: String,
-    pub digests: Vec<FileMetadataDigest>,
-}
-
-/// Shared validated manifest snapshot used to avoid cloning digest vectors on cache hits.
+/// Manifest snapshot whose digests were confirmed against the live workspace files.
 #[derive(Debug, Clone)]
-pub(crate) struct SharedValidatedManifestSnapshot {
+pub(crate) struct ValidatedManifestSnapshot {
     pub snapshot_id: String,
     pub digests: Arc<Vec<FileMetadataDigest>>,
 }
 
-/// Load the latest storage snapshot and return it only when live digests still validate.
+impl From<&CheckedManifest> for ValidatedManifestSnapshot {
+    fn from(checked: &CheckedManifest) -> Self {
+        Self {
+            snapshot_id: checked.snapshot_id.clone(),
+            digests: Arc::clone(&checked.digests),
+        }
+    }
+}
+
+type SharedValidatedManifestCandidateCache = Arc<RwLock<ValidatedManifestCandidateCache>>;
+
+/// Returns the latest snapshot when the live files still match it. A snapshot in `cache` counts as
+/// checked until its root is marked dirty or a newer snapshot is stored.
 pub(crate) fn latest_validated_manifest_snapshot(
     storage: &Storage,
     repository_id: &str,
     root: &Path,
-    cache: Option<&Arc<RwLock<ValidatedManifestCandidateCache>>>,
+    cache: &SharedValidatedManifestCandidateCache,
 ) -> FriggResult<Option<ValidatedManifestSnapshot>> {
-    let Some(shared) =
-        latest_validated_manifest_snapshot_shared(storage, repository_id, root, cache)?
-    else {
-        return Ok(None);
-    };
-    Ok(Some(ValidatedManifestSnapshot {
-        snapshot_id: shared.snapshot_id,
-        digests: shared.digests.as_ref().clone(),
-    }))
-}
-
-/// Shared-arc variant of [`latest_validated_manifest_snapshot`] for cache-friendly callers.
-pub(crate) fn latest_validated_manifest_snapshot_shared(
-    storage: &Storage,
-    repository_id: &str,
-    root: &Path,
-    cache: Option<&Arc<RwLock<ValidatedManifestCandidateCache>>>,
-) -> FriggResult<Option<SharedValidatedManifestSnapshot>> {
-    if let Some(cache) = cache
-        && cache
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .bypass_if_dirty_root(root)
+    if cache
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .bypass_if_dirty_root(root)
     {
         return Ok(None);
     }
-
-    let Some(latest) = storage.load_latest_manifest_for_repository(repository_id)? else {
+    let Some(snapshot_id) = storage.load_latest_manifest_snapshot_id(repository_id)? else {
         return Ok(None);
     };
-    let snapshot_id = latest.snapshot_id.clone();
-
-    if let Some(cache) = cache {
-        let lookup = cache
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .lookup(root, &snapshot_id);
-        match lookup {
-            ValidatedManifestCandidateCacheLookup::Hit(digests) => {
-                return Ok(Some(SharedValidatedManifestSnapshot {
-                    snapshot_id,
-                    digests: Arc::new(file_metadata_digests_from_file_digests(digests.as_ref())),
-                }));
-            }
-            ValidatedManifestCandidateCacheLookup::Dirty => return Ok(None),
-            ValidatedManifestCandidateCacheLookup::Miss => {}
-        }
+    let lookup = cache
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .lookup(root, &snapshot_id);
+    match lookup {
+        ValidatedManifestCandidateCacheLookup::Hit(checked) => return Ok(Some((&*checked).into())),
+        ValidatedManifestCandidateCacheLookup::Dirty => return Ok(None),
+        ValidatedManifestCandidateCacheLookup::Miss => {}
     }
 
-    let snapshot_digests = manifest_file_digests_from_entries(&latest.entries);
-    let Some(validated_file_digests) =
-        validate_manifest_file_digests_for_root(root, &snapshot_digests)
-    else {
-        return Ok(None);
-    };
-    let validated_file_digests = Arc::new(validated_file_digests);
-    let validated_digests = Arc::new(file_metadata_digests_from_file_digests(
-        validated_file_digests.as_ref(),
-    ));
-
-    if let Some(cache) = cache {
+    let checked = check_latest_manifest(storage, repository_id, root, cache)?;
+    if checked.is_some() {
         cache
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .store_validated_shared(root, &snapshot_id, Arc::clone(&validated_file_digests));
+            .trust_checked(root);
     }
+    Ok(checked.map(|checked| (&*checked).into()))
+}
 
-    Ok(Some(SharedValidatedManifestSnapshot {
-        snapshot_id,
-        digests: validated_digests,
-    }))
+/// Like [`latest_validated_manifest_snapshot`], but always looks at the live files.
+pub(crate) fn recheck_latest_manifest_snapshot(
+    storage: &Storage,
+    repository_id: &str,
+    root: &Path,
+    cache: &SharedValidatedManifestCandidateCache,
+) -> FriggResult<Option<ValidatedManifestSnapshot>> {
+    let checked = check_latest_manifest(storage, repository_id, root, cache)?;
+    Ok(checked.map(|checked| (&*checked).into()))
+}
+
+fn check_latest_manifest(
+    storage: &Storage,
+    repository_id: &str,
+    root: &Path,
+    cache: &SharedValidatedManifestCandidateCache,
+) -> FriggResult<Option<Arc<CheckedManifest>>> {
+    let Some(snapshot) = storage.load_latest_manifest_for_repository(repository_id)? else {
+        return Ok(None);
+    };
+    let last_checked = cache
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .last_checked(root);
+    let checked = check_manifest_snapshot(root, snapshot, last_checked.as_deref()).map(Arc::new);
+    if let Some(checked) = &checked {
+        cache
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .store_checked(root, Arc::clone(checked));
+    }
+    Ok(checked)
 }
 
 /// The files of a repository as they are now and how they differ from a snapshot.
@@ -471,36 +501,6 @@ pub(crate) fn changes_since_snapshot(
         files: live.entries.into_iter().map(|file| file.path).collect(),
         changed,
     }))
-}
-
-/// Return a cached validated snapshot without re-walking the workspace.
-///
-/// Callers must only use this when another runtime guard, such as an active
-/// watch lease plus dirty-root invalidation, is responsible for cache freshness.
-pub(crate) fn latest_cached_validated_manifest_snapshot_shared(
-    storage: &Storage,
-    repository_id: &str,
-    root: &Path,
-    cache: &Arc<RwLock<ValidatedManifestCandidateCache>>,
-) -> FriggResult<Option<SharedValidatedManifestSnapshot>> {
-    let Some(latest) = storage.load_latest_manifest_metadata_for_repository(repository_id)? else {
-        return Ok(None);
-    };
-    let snapshot_id = latest.snapshot_id.clone();
-    let lookup = cache
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .lookup(root, &snapshot_id);
-    match lookup {
-        ValidatedManifestCandidateCacheLookup::Hit(digests) => {
-            Ok(Some(SharedValidatedManifestSnapshot {
-                snapshot_id,
-                digests: Arc::new(file_metadata_digests_from_file_digests(digests.as_ref())),
-            }))
-        }
-        ValidatedManifestCandidateCacheLookup::Dirty
-        | ValidatedManifestCandidateCacheLookup::Miss => Ok(None),
-    }
 }
 
 /// Manifest snapshot freshness relative to the live workspace root.
@@ -583,26 +583,6 @@ pub(crate) fn manifest_digests_from_entries(entries: &[ManifestEntry]) -> Vec<Fi
             mtime_ns: entry.mtime_ns,
         })
         .collect()
-}
-
-fn manifest_file_digests_from_entries(entries: &[ManifestEntry]) -> Vec<FileDigest> {
-    entries
-        .iter()
-        .map(|entry| FileDigest {
-            path: entry.path.clone().into(),
-            size_bytes: entry.size_bytes,
-            mtime_ns: entry.mtime_ns,
-            hash_blake3_hex: entry.sha256.clone(),
-        })
-        .collect()
-}
-
-fn file_digest_order(left: &FileDigest, right: &FileDigest) -> std::cmp::Ordering {
-    left.path
-        .cmp(&right.path)
-        .then(left.size_bytes.cmp(&right.size_bytes))
-        .then(left.mtime_ns.cmp(&right.mtime_ns))
-        .then(left.hash_blake3_hex.cmp(&right.hash_blake3_hex))
 }
 
 /// Validate a full repository manifest snapshot against live root metadata.
@@ -871,20 +851,12 @@ mod tests {
         seed_manifest_snapshot(&storage, "repo-001", "snapshot-001", &file_path)?;
 
         let cache = Arc::new(RwLock::new(ValidatedManifestCandidateCache::default()));
-        let first = latest_validated_manifest_snapshot_shared(
-            &storage,
-            "repo-001",
-            &workspace_root,
-            Some(&cache),
-        )?
-        .expect("first shared manifest validation should succeed");
-        let second = latest_validated_manifest_snapshot_shared(
-            &storage,
-            "repo-001",
-            &workspace_root,
-            Some(&cache),
-        )?
-        .expect("second shared manifest validation should hit cache");
+        let first =
+            latest_validated_manifest_snapshot(&storage, "repo-001", &workspace_root, &cache)?
+                .expect("first shared manifest validation should succeed");
+        let second =
+            latest_validated_manifest_snapshot(&storage, "repo-001", &workspace_root, &cache)?
+                .expect("second shared manifest validation should hit cache");
 
         assert_eq!(first.digests, second.digests);
         let stats = cache
@@ -920,13 +892,9 @@ mod tests {
         seed_manifest_snapshot(&storage, "repo-001", "snapshot-001", &file_path)?;
 
         let cache = Arc::new(RwLock::new(ValidatedManifestCandidateCache::default()));
-        let first = latest_validated_manifest_snapshot_shared(
-            &storage,
-            "repo-001",
-            &workspace_root,
-            Some(&cache),
-        )?
-        .expect("initial shared manifest validation should populate cache");
+        let first =
+            latest_validated_manifest_snapshot(&storage, "repo-001", &workspace_root, &cache)?
+                .expect("initial shared manifest validation should populate cache");
         assert_eq!(first.snapshot_id, "snapshot-001");
         assert_eq!(first.digests.len(), 1);
 
@@ -946,13 +914,9 @@ mod tests {
             .collect::<Vec<_>>();
         storage.upsert_manifest("repo-001", "snapshot-002", &refreshed_entries)?;
 
-        let second = latest_validated_manifest_snapshot_shared(
-            &storage,
-            "repo-001",
-            &workspace_root,
-            Some(&cache),
-        )?
-        .expect("refreshed storage snapshot should validate and replace cache");
+        let second =
+            latest_validated_manifest_snapshot(&storage, "repo-001", &workspace_root, &cache)?
+                .expect("refreshed storage snapshot should validate and replace cache");
 
         assert_eq!(second.snapshot_id, "snapshot-002");
         assert_eq!(second.digests.len(), 2);
@@ -991,13 +955,8 @@ mod tests {
 
         let cache = Arc::new(RwLock::new(ValidatedManifestCandidateCache::default()));
         assert!(
-            latest_validated_manifest_snapshot_shared(
-                &storage,
-                "repo-001",
-                &workspace_root,
-                Some(&cache),
-            )?
-            .is_some(),
+            latest_validated_manifest_snapshot(&storage, "repo-001", &workspace_root, &cache,)?
+                .is_some(),
             "initial shared manifest validation should populate cache"
         );
 
@@ -1009,13 +968,8 @@ mod tests {
             .mark_dirty_root(&workspace_root);
 
         assert!(
-            latest_validated_manifest_snapshot_shared(
-                &storage,
-                "repo-001",
-                &workspace_root,
-                Some(&cache),
-            )?
-            .is_none(),
+            latest_validated_manifest_snapshot(&storage, "repo-001", &workspace_root, &cache,)?
+                .is_none(),
             "dirty roots must bypass Ready cache so callers fall back to walk/reindex"
         );
         assert!(
@@ -1064,13 +1018,8 @@ mod tests {
 
         let cache = Arc::new(RwLock::new(ValidatedManifestCandidateCache::default()));
         assert!(
-            latest_validated_manifest_snapshot_shared(
-                &storage,
-                "repo-001",
-                &workspace_root,
-                Some(&cache),
-            )?
-            .is_none(),
+            latest_validated_manifest_snapshot(&storage, "repo-001", &workspace_root, &cache,)?
+                .is_none(),
             "manifest snapshots with matching metadata but stale content hashes must be rejected"
         );
 
@@ -1100,13 +1049,8 @@ mod tests {
 
         let cache = Arc::new(RwLock::new(ValidatedManifestCandidateCache::default()));
         assert!(
-            latest_validated_manifest_snapshot_shared(
-                &storage,
-                "repo-001",
-                &workspace_root,
-                Some(&cache),
-            )?
-            .is_some(),
+            latest_validated_manifest_snapshot(&storage, "repo-001", &workspace_root, &cache,)?
+                .is_some(),
             "initial shared manifest validation should populate cache"
         );
         cache
@@ -1115,13 +1059,8 @@ mod tests {
             .mark_dirty_root(&workspace_root);
 
         assert!(
-            latest_validated_manifest_snapshot_shared(
-                &storage,
-                "repo-001",
-                &workspace_root,
-                Some(&cache),
-            )?
-            .is_none(),
+            latest_validated_manifest_snapshot(&storage, "repo-001", &workspace_root, &cache,)?
+                .is_none(),
             "dirty roots should bypass shared manifest snapshot reuse"
         );
         let stats = cache
@@ -1160,9 +1099,13 @@ mod tests {
         drop(conn);
 
         let storage = Storage::new(&db_path);
-        let err =
-            latest_validated_manifest_snapshot_shared(&storage, "repo-001", &workspace_root, None)
-                .expect_err("schema-incompatible storage should be propagated");
+        let err = latest_validated_manifest_snapshot(
+            &storage,
+            "repo-001",
+            &workspace_root,
+            &Default::default(),
+        )
+        .expect_err("schema-incompatible storage should be propagated");
         assert!(
             matches!(err, FriggError::StorageSchemaIncompatible { .. }),
             "expected typed storage schema error, got {err:?}"
@@ -1359,18 +1302,21 @@ mod tests {
     }
 
     #[test]
-    fn store_validated_shared_does_not_clobber_dirty_root() {
+    fn store_checked_does_not_clobber_dirty_root() {
         let workspace_root = temp_workspace_root("dirty-store-not-clobbered");
         let mut cache = ValidatedManifestCandidateCache::default();
         cache.mark_dirty_root(&workspace_root);
 
-        let stored = cache.store_validated_shared(
+        cache.store_checked(
             &workspace_root,
-            "snapshot-001",
-            Arc::new(Vec::<FileDigest>::new()),
+            Arc::new(CheckedManifest {
+                snapshot_id: "snapshot-001".to_owned(),
+                digests: Arc::default(),
+                contents: Vec::new(),
+            }),
         );
+        cache.trust_checked(&workspace_root);
 
-        assert!(!stored, "dirty roots must reject ready snapshot stores");
         assert!(cache.is_dirty_root(&workspace_root));
         assert!(matches!(
             cache.lookup(&workspace_root, "snapshot-001"),

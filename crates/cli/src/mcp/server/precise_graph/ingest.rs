@@ -450,7 +450,7 @@ impl FriggMcpServer {
         root: &Path,
     ) -> Result<Option<CachedPreciseGraph>, ErrorData> {
         let current_root_signature =
-            Self::current_root_signature_for_repository(root, repository_id)?;
+            self.current_root_signature_for_repository(root, repository_id)?;
         let cached = self
             .cache_state
             .latest_precise_graph_cache
@@ -623,7 +623,7 @@ impl FriggMcpServer {
         }
 
         let current_root_signature =
-            Self::current_root_signature_for_repository(root, repository_id)?;
+            self.current_root_signature_for_repository(root, repository_id)?;
         let scip_signature = Self::scip_signature(&discovery.artifact_digests);
         let cache_key = PreciseGraphCacheKey {
             repository_id: repository_id.to_owned(),

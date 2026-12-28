@@ -501,11 +501,11 @@ impl FriggMcpServer {
         if db_path.exists() {
             let storage = Storage::new(db_path.clone());
             if let Ok(Some(snapshot)) =
-                crate::manifest_validation::latest_validated_manifest_snapshot_shared(
+                crate::manifest_validation::latest_validated_manifest_snapshot(
                     &storage,
                     &workspace.runtime_repository_id,
                     &workspace.root,
-                    Some(&self.runtime_state.validated_manifest_candidate_cache),
+                    &self.runtime_state.validated_manifest_candidate_cache,
                 )
             {
                 return Some(snapshot.digests.len());
@@ -637,10 +637,9 @@ impl FriggMcpServer {
             Ok(freshness) => freshness,
             Err(err) => {
                 let snapshot_id = Storage::new(&workspace.db_path)
-                    .load_latest_manifest_for_repository(&workspace.runtime_repository_id)
+                    .load_latest_manifest_snapshot_id(&workspace.runtime_repository_id)
                     .ok()
-                    .flatten()
-                    .map(|manifest| manifest.snapshot_id);
+                    .flatten();
                 return WorkspaceIndexComponentSummary {
                     state: WorkspaceIndexComponentState::Error,
                     reason: Some(err),

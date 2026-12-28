@@ -563,28 +563,17 @@ fn workspace_attach_invalidates_validated_manifest_candidate_cache() {
     let root = workspace_root
         .canonicalize()
         .expect("workspace root should canonicalize");
-    let source_path = root.join("src/lib.rs");
-    let metadata = fs::metadata(&source_path).expect("source path should have metadata");
 
     let cache = Arc::new(RwLock::new(ValidatedManifestCandidateCache::default()));
     cache
         .write()
         .expect("validated manifest candidate cache should not be poisoned")
-        .store_validated(
-            &root,
-            "snapshot-001",
-            &[FileDigest {
-                path: source_path,
-                size_bytes: metadata.len(),
-                mtime_ns: None,
-                hash_blake3_hex: "fixture-hash".to_owned(),
-            }],
-        );
+        .mark_ready_root(&root);
     assert!(
         cache
             .read()
             .expect("validated manifest candidate cache should not be poisoned")
-            .has_entry_for_root(&root)
+            .is_ready_root(&root)
     );
 
     let server = FriggMcpServer::new_with_runtime(
@@ -604,7 +593,7 @@ fn workspace_attach_invalidates_validated_manifest_candidate_cache() {
         !cache
             .read()
             .expect("validated manifest candidate cache should not be poisoned")
-            .has_entry_for_root(&root)
+            .is_ready_root(&root)
     );
 
     let _ = fs::remove_dir_all(workspace_root);
