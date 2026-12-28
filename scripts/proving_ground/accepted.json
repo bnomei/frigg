@@ -6455,14 +6455,14 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "edited:incoming_calls/rust:location:StripAnsiMode",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index.",
-    "differences": "fcb1c85803357885"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index. Frigg's own index of Lua code no longer counts for Rust files, so one index less is listed. The rows are the same.",
+    "differences": "c7893561383e8814"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "edited:incoming_calls/rust:location:to_ansi_color",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index.",
-    "differences": "f856074d37a328e8"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index. Frigg's own index of Lua code no longer counts for Rust files, so one index less is listed. The rows are the same.",
+    "differences": "9682186d6f44bdcd"
   },
   {
     "corpus": "sharkdp/bat",
@@ -6497,14 +6497,14 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "find_references/rust:location:StripAnsiMode",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index.",
-    "differences": "6b14cfe7a19765ef"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index. Frigg's own index of Lua code no longer counts for Rust files, so one index less is listed. The rows are the same.",
+    "differences": "ae9beb9ddf9ed8ab"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "find_references/rust:location:to_ansi_color",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index.",
-    "differences": "30b485b0a52a525d"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index. Frigg's own index of Lua code no longer counts for Rust files, so one index less is listed. The rows are the same.",
+    "differences": "28aa8defb9822c89"
   },
   {
     "corpus": "sharkdp/bat",
@@ -6539,14 +6539,14 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "go_to_definition/rust:location:StripAnsiMode",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index.",
-    "differences": "5aab69684fffe3f9"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index. Frigg's own index of Lua code no longer counts for Rust files, so one index less is listed. The rows are the same.",
+    "differences": "6e581b6fae49836b"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "go_to_definition/rust:location:to_ansi_color",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index.",
-    "differences": "b4f390913b82f99f"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index. Frigg's own index of Lua code no longer counts for Rust files, so one index less is listed. The rows are the same.",
+    "differences": "b1c6217017d0c69f"
   },
   {
     "corpus": "sharkdp/bat",
@@ -6587,14 +6587,14 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "incoming_calls/rust:location:StripAnsiMode",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index.",
-    "differences": "5b54c73d26bc032e"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index. Frigg's own index of Lua code no longer counts for Rust files, so one index less is listed. The rows are the same.",
+    "differences": "5cdaa90a35b31eb3"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "incoming_calls/rust:location:to_ansi_color",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index.",
-    "differences": "d375f9649f8eacf2"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index. Frigg's own index of Lua code no longer counts for Rust files, so one index less is listed. The rows are the same.",
+    "differences": "af57e6f0015b11ef"
   },
   {
     "corpus": "sharkdp/bat",
@@ -6617,14 +6617,14 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "outgoing_calls/rust:location:StripAnsiMode",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index.",
-    "differences": "dad3fa5ac59ca310"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index. Frigg's own index of Lua code no longer counts for Rust files, so one index less is listed. The rows are the same.",
+    "differences": "66345705fde5c882"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "outgoing_calls/rust:location:to_ansi_color",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index.",
-    "differences": "dad3fa5ac59ca310"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index. Frigg's own index of Lua code no longer counts for Rust files, so one index less is listed. The rows are the same.",
+    "differences": "66345705fde5c882"
   },
   {
     "corpus": "sharkdp/bat",
@@ -6695,14 +6695,14 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "restored:incoming_calls/rust:location:StripAnsiMode",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index.",
-    "differences": "5b54c73d26bc032e"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index. Frigg's own index of Lua code no longer counts for Rust files, so one index less is listed. The rows are the same.",
+    "differences": "5cdaa90a35b31eb3"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "restored:incoming_calls/rust:location:to_ansi_color",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index.",
-    "differences": "d375f9649f8eacf2"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index. Frigg's own index of Lua code no longer counts for Rust files, so one index less is listed. The rows are the same.",
+    "differences": "af57e6f0015b11ef"
   },
   {
     "corpus": "sharkdp/bat",
@@ -6715,54 +6715,6 @@
     "answer": "restored:outgoing_calls/rust:symbol:to_ansi_color",
     "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
     "differences": "d3e2ea48bcd4a82e"
-  },
-  {
-    "corpus": "sharkdp/bat",
-    "answer": "precise:find_references/rust:location:StripAnsiMode",
-    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
-    "differences": "97ac670f4f96c4f3"
-  },
-  {
-    "corpus": "sharkdp/bat",
-    "answer": "precise:find_references/rust:location:to_ansi_color",
-    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
-    "differences": "97ac670f4f96c4f3"
-  },
-  {
-    "corpus": "sharkdp/bat",
-    "answer": "precise:go_to_definition/rust:location:StripAnsiMode",
-    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
-    "differences": "dbbc6d60efe9b003"
-  },
-  {
-    "corpus": "sharkdp/bat",
-    "answer": "precise:go_to_definition/rust:location:to_ansi_color",
-    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
-    "differences": "dbbc6d60efe9b003"
-  },
-  {
-    "corpus": "sharkdp/bat",
-    "answer": "precise:incoming_calls/rust:location:StripAnsiMode",
-    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
-    "differences": "c3e7a32816a6cb12"
-  },
-  {
-    "corpus": "sharkdp/bat",
-    "answer": "precise:incoming_calls/rust:location:to_ansi_color",
-    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
-    "differences": "c3e7a32816a6cb12"
-  },
-  {
-    "corpus": "sharkdp/bat",
-    "answer": "precise:outgoing_calls/rust:location:StripAnsiMode",
-    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
-    "differences": "c3e7a32816a6cb12"
-  },
-  {
-    "corpus": "sharkdp/bat",
-    "answer": "precise:outgoing_calls/rust:location:to_ansi_color",
-    "reason": "Lua names are resolved without a tool, so these answers are precise or count one more index.",
-    "differences": "c3e7a32816a6cb12"
   },
   {
     "corpus": "fatedier/frp",
