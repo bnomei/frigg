@@ -19,17 +19,17 @@ use super::super::super::query_terms::{
 };
 use super::super::super::surfaces::{
     HybridSourceClass, has_generic_runtime_anchor_stem, hybrid_source_class, is_bench_support_path,
-    is_ci_workflow_path, is_cli_test_support_path, is_entrypoint_build_workflow_path,
-    is_entrypoint_reference_doc_path, is_entrypoint_runtime_path, is_example_support_path,
-    is_frontend_runtime_noise_path, is_generic_runtime_witness_doc_path,
-    is_kotlin_android_ui_runtime_surface_path, is_loose_python_test_module_path,
-    is_navigation_reference_doc_path, is_navigation_runtime_path, is_non_code_test_doc_path,
-    is_non_prefix_python_test_module_path, is_python_entrypoint_runtime_path,
-    is_python_runtime_config_path, is_python_test_witness_path, is_repo_metadata_path,
-    is_root_scoped_runtime_config_path, is_runtime_adjacent_python_test_path,
-    is_runtime_anchor_test_support_path, is_runtime_config_artifact_path,
-    is_rust_workspace_config_path, is_scripts_ops_path, is_test_harness_path, is_test_support_path,
-    is_typescript_runtime_module_index_path,
+    is_ci_workflow_path, is_cli_command_entrypoint_path, is_cli_test_support_path,
+    is_entrypoint_build_workflow_path, is_entrypoint_reference_doc_path,
+    is_entrypoint_runtime_path, is_example_support_path, is_frontend_runtime_noise_path,
+    is_generic_runtime_witness_doc_path, is_kotlin_android_ui_runtime_surface_path,
+    is_loose_python_test_module_path, is_navigation_reference_doc_path, is_navigation_runtime_path,
+    is_non_code_test_doc_path, is_non_prefix_python_test_module_path,
+    is_python_entrypoint_runtime_path, is_python_runtime_config_path, is_python_test_witness_path,
+    is_repo_metadata_path, is_root_scoped_runtime_config_path,
+    is_runtime_adjacent_python_test_path, is_runtime_anchor_test_support_path,
+    is_runtime_config_artifact_path, is_rust_workspace_config_path, is_scripts_ops_path,
+    is_test_harness_path, is_test_support_path, is_typescript_runtime_module_index_path,
 };
 use super::super::super::{
     is_laravel_blade_component_path, is_laravel_bootstrap_entrypoint_path,
@@ -149,9 +149,7 @@ pub(crate) struct PolicyQueryContext {
 pub(crate) struct SharedPathQueryMatch {
     pub(crate) path_overlap: usize,
     pub(crate) specific_witness_path_overlap: usize,
-    pub(crate) blade_specific_path_overlap: usize,
     pub(crate) has_exact_query_term_match: bool,
-    pub(crate) canonical_match_multiplier: f32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -235,13 +233,16 @@ impl PolicyQueryContext {
                 path_terms,
                 &self.specific_witness_terms,
             ),
-            blade_specific_path_overlap: blade_component_specific_path_overlap_count(
-                path,
-                &self.blade_component_specific_terms,
-            ),
             has_exact_query_term_match: path_has_exact_query_term_match(path, &self.exact_terms),
-            canonical_match_multiplier: hybrid_canonical_match_multiplier(path, &self.exact_terms),
         }
+    }
+
+    pub(crate) fn blade_specific_path_overlap(&self, path: &str) -> usize {
+        blade_component_specific_path_overlap_count(path, &self.blade_component_specific_terms)
+    }
+
+    pub(crate) fn canonical_match_multiplier(&self, path: &str) -> f32 {
+        hybrid_canonical_match_multiplier(path, &self.exact_terms)
     }
 
     pub(crate) fn match_path(&self, path: &str) -> SharedPathQueryMatch {
@@ -251,23 +252,19 @@ impl PolicyQueryContext {
                 path,
                 &self.specific_witness_terms,
             ),
-            blade_specific_path_overlap: blade_component_specific_path_overlap_count(
-                path,
-                &self.blade_component_specific_terms,
-            ),
             has_exact_query_term_match: path_has_exact_query_term_match(path, &self.exact_terms),
-            canonical_match_multiplier: hybrid_canonical_match_multiplier(path, &self.exact_terms),
         }
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SharedPathFacts {
     pub(crate) class: HybridSourceClass,
     pub(crate) language: Option<SymbolLanguage>,
     pub(crate) path_depth: usize,
     pub(crate) is_root_readme: bool,
     pub(crate) is_entrypoint_runtime: bool,
+    pub(crate) is_cli_command_entrypoint: bool,
     pub(crate) is_entrypoint_build_workflow: bool,
     pub(crate) is_navigation_runtime: bool,
     pub(crate) is_navigation_reference_doc: bool,
@@ -341,6 +338,7 @@ impl SharedPathFacts {
             path_depth: path_depth(path),
             is_root_readme: normalized_path.eq_ignore_ascii_case("README.md"),
             is_entrypoint_runtime: is_entrypoint_runtime_path(path),
+            is_cli_command_entrypoint: is_cli_command_entrypoint_path(path),
             is_entrypoint_build_workflow: is_entrypoint_build_workflow_path(path),
             is_navigation_runtime: is_navigation_runtime_path(path),
             is_navigation_reference_doc: is_navigation_reference_doc_path(path),

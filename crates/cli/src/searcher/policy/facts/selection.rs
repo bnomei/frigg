@@ -17,6 +17,8 @@ pub(crate) struct SelectionPathFacts {
     pub(crate) shared_path: SharedPathFacts,
     workspace_segments: Vec<String>,
     path_match: SharedPathQueryMatch,
+    blade_specific_path_overlap: usize,
+    canonical_match_multiplier: f32,
     quality_multiplier: f32,
 }
 
@@ -36,6 +38,8 @@ impl SelectionPathFacts {
             shared_path,
             workspace_segments: SharedPathFacts::workspace_subtree_segments(path),
             path_match: query_context.match_path(path),
+            blade_specific_path_overlap: query_context.blade_specific_path_overlap(path),
+            canonical_match_multiplier: query_context.canonical_match_multiplier(path),
             quality_multiplier,
         }
     }
@@ -338,10 +342,7 @@ impl SelectionFacts {
             path_depth: candidate.static_features.path_depth,
             path_overlap: candidate.static_features.path_match.path_overlap,
             excerpt_overlap: candidate.static_features.excerpt_match.excerpt_overlap,
-            blade_specific_path_overlap: candidate
-                .static_features
-                .path_match
-                .blade_specific_path_overlap,
+            blade_specific_path_overlap: candidate.path_facts.blade_specific_path_overlap,
             specific_witness_path_overlap: candidate
                 .static_features
                 .path_match
@@ -355,10 +356,7 @@ impl SelectionFacts {
             seen_plain_test_support: coverage.seen_plain_test_support,
             seen_repo_root_runtime_configs: coverage.seen_repo_root_runtime_configs,
             seen_typescript_runtime_module_indexes: coverage.seen_typescript_runtime_module_indexes,
-            canonical_match_multiplier: candidate
-                .static_features
-                .path_match
-                .canonical_match_multiplier,
+            canonical_match_multiplier: candidate.path_facts.canonical_match_multiplier,
             runtime_witness_path_overlap_multiplier: candidate
                 .static_features
                 .runtime_witness_path_overlap_multiplier,

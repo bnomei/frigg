@@ -3,8 +3,8 @@
 
 use super::super::super::intent::HybridRankingIntent;
 use super::super::super::path_witness_projection::StoredPathWitnessProjection;
-use super::super::super::surfaces::{HybridSourceClass, is_cli_command_entrypoint_path};
-use super::{PolicyQueryContext, SharedIntentFacts, SharedPathFacts};
+use super::super::super::surfaces::HybridSourceClass;
+use super::{PolicyQueryContext, SharedIntentFacts};
 
 /// Facts for path-witness recall rules from projection, live path shape, and query overlap.
 pub(crate) struct PathWitnessFacts {
@@ -85,7 +85,7 @@ impl PathWitnessFacts {
         query_context: &PolicyQueryContext,
     ) -> Self {
         let shared_intent = SharedIntentFacts::from_intent(intent);
-        let shared_path = SharedPathFacts::from_path(path);
+        let shared_path = projection.path_facts();
         let path_match = query_context.match_projection_path(path, &projection.path_terms);
 
         Self {
@@ -98,7 +98,7 @@ impl PathWitnessFacts {
             },
             has_exact_query_term_match: path_match.has_exact_query_term_match,
             is_entrypoint: shared_path.is_entrypoint_runtime,
-            is_cli_command_entrypoint: is_cli_command_entrypoint_path(path),
+            is_cli_command_entrypoint: shared_path.is_cli_command_entrypoint,
             is_python_entrypoint_runtime: shared_path.is_python_entrypoint_runtime,
             is_typescript_runtime_module_index: shared_path.is_typescript_runtime_module_index,
             is_entrypoint_build_workflow: shared_intent.wants_entrypoint_build_flow

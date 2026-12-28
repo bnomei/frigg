@@ -4,6 +4,7 @@
 //! path-quality scoring, candidate supplements, and retrieval projection bundle assembly.
 
 use std::path::Path;
+use std::sync::OnceLock;
 
 use crate::domain::{FriggError, FriggResult, PathClass, SourceClass};
 use crate::path_class::classify_repository_path;
@@ -11,6 +12,7 @@ use crate::storage::PathWitnessProjection;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use super::policy::SharedPathFacts;
 use super::{
     coverage_subtree_root, hybrid_path_overlap_tokens, hybrid_source_class, is_bench_support_path,
     is_build_config_surface_path, is_ci_workflow_path, is_cli_test_support_path,
@@ -93,9 +95,17 @@ pub(crate) struct StoredPathWitnessProjection {
     pub(super) path_terms: Vec<String>,
     pub(super) subtree_root: Option<String>,
     pub(super) flags: PathWitnessProjectionFlags,
+    path_facts: OnceLock<SharedPathFacts>,
 }
 
 impl StoredPathWitnessProjection {
+    /// Facts that follow from the path alone. Classifying a path costs far more than scoring it, so
+    /// a cached projection keeps them for the queries after the first.
+    pub(super) fn path_facts(&self) -> &SharedPathFacts {
+        self.path_facts
+            .get_or_init(|| SharedPathFacts::from_path(&self.path))
+    }
+
     pub(super) fn from_path(path: &str) -> Self {
         Self {
             path: path.to_owned(),
@@ -105,6 +115,7 @@ impl StoredPathWitnessProjection {
             path_terms: hybrid_path_overlap_tokens(path),
             subtree_root: coverage_subtree_root(path),
             flags: build_path_witness_projection_flags(path),
+            path_facts: OnceLock::new(),
         }
     }
 }
@@ -255,6 +266,7 @@ pub(super) fn decode_path_witness_projection(
             coverage_subtree_root(&record.path)
         },
         flags,
+        path_facts: OnceLock::new(),
     })
 }
 
