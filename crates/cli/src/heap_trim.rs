@@ -11,7 +11,7 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(5);
 const TRIM_AFTER_CPU_TIME: Duration = Duration::from_millis(100);
 
 /// Starts the thread that trims the heap of a long-running server.
-pub(crate) fn start() -> std::io::Result<()> {
+pub fn start() -> std::io::Result<()> {
     release_arena_ends();
     std::thread::Builder::new()
         .name("frigg-heap-trim".to_owned())
@@ -45,8 +45,9 @@ fn release_arena_ends() {
     unsafe { libc::mallopt(libc::M_TRIM_THRESHOLD, 128 * 1024) };
 }
 
+/// Takes about 10 ms for a heap of 400 MB.
 #[allow(unsafe_code)]
-fn trim() {
+pub(crate) fn trim() {
     // SAFETY: malloc_trim takes no pointers and locks each arena while it works on it.
     unsafe { libc::malloc_trim(0) };
 }

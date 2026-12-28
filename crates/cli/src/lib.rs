@@ -29,6 +29,9 @@ pub mod embeddings;
 /// Symbol and relation graph primitives that power navigation-style retrieval on top of heuristic
 /// and precise artifact ingestion.
 pub mod graph;
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[doc(hidden)]
+pub mod heap_trim;
 /// Shared human-output block primitives used by CLI-facing renderers.
 #[doc(hidden)]
 pub mod human_output;

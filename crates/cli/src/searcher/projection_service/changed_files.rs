@@ -6,6 +6,7 @@
 //! that follow from file names are rebuilt when files were added or removed. Relations that follow
 //! from the content of files stay as the last index run stored them.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -31,6 +32,13 @@ use super::super::retrieval_projection::{
     normalize_path_relation_projection_records, read_file_rows, scip_anchors_by_path,
 };
 use super::{ProjectedGraphRelations, ProjectionStoreService};
+
+/// A syntax tree takes many times the memory of its file. When every thread parses a large file, the
+/// trees add up to hundreds of megabytes, so only a few threads do.
+const LARGE_FILE_BYTES: u64 = 200_000;
+const LARGE_FILES_AT_ONCE: usize = 3;
+/// Reading this many files leaves enough freed memory behind to be worth 10 ms for returning it.
+const TRIM_AFTER_FILES: usize = 500;
 
 /// How the files of a repository differ from the snapshot in use.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -108,22 +116,53 @@ impl ChangedFiles {
 
     /// Reads all changed files, on all threads.
     pub(super) fn read_all(&self) {
-        let files = self
-            .files
-            .iter()
-            .filter(|(_, rows)| rows.get().is_none())
-            .collect::<Vec<_>>();
-        if files.is_empty() {
+        let mut large = Vec::new();
+        let mut others = Vec::new();
+        for (path, rows) in &self.files {
+            if rows.get().is_some() {
+                continue;
+            }
+            match self.root.join(path).metadata() {
+                Ok(file) if file.len() >= LARGE_FILE_BYTES => {
+                    large.push((file.len(), path, rows));
+                }
+                _ => others.push((path, rows)),
+            }
+        }
+        if large.is_empty() && others.is_empty() {
             return;
         }
         // The anchors must be there before rayon gets the files. Whoever loads them holds a lock and
         // needs rayon for it. If all workers waited for that lock in `read`, nobody could do that
         // work, and every search in the process would hang.
         self.scip_anchors();
-        files
-            .par_iter()
-            .with_max_len(8)
-            .for_each(|(path, rows)| _ = self.read(path, rows));
+        let is_heavy = large.len() + others.len() >= TRIM_AFTER_FILES;
+        if is_heavy {
+            trim_heap();
+        }
+        large.sort_by_key(|(bytes, ..)| Reverse(*bytes));
+        rayon::join(
+            || {
+                (0..LARGE_FILES_AT_ONCE)
+                    .into_par_iter()
+                    .with_max_len(1)
+                    .for_each(|first| {
+                        for (_, path, rows) in large.iter().skip(first).step_by(LARGE_FILES_AT_ONCE)
+                        {
+                            self.read(path, rows);
+                        }
+                    });
+            },
+            || {
+                others
+                    .par_iter()
+                    .with_max_len(8)
+                    .for_each(|(path, rows)| _ = self.read(path, rows));
+            },
+        );
+        if is_heavy {
+            trim_heap();
+        }
     }
 
     pub(super) fn paths(&self) -> impl Iterator<Item = &str> {
@@ -176,6 +215,11 @@ impl ProjectionStoreService {
     pub(crate) fn forget_changed_files(&self, repository_id: &str) {
         lock(&self.changed_files).remove(repository_id);
     }
+}
+
+fn trim_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    crate::heap_trim::trim();
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
