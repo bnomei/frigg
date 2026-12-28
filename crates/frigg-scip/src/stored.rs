@@ -130,11 +130,29 @@ impl Out {
 pub struct In<'a> {
     pub(crate) bytes: &'a [u8],
     depth: u32,
+    /// How many more bytes of memory the values can take.
+    memory: usize,
 }
 
 impl<'a> In<'a> {
     pub(crate) fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, depth: 0 }
+        Self::with_memory(bytes, usize::MAX)
+    }
+
+    /// Reads only values that take no more memory than this. One byte can stand for a value that
+    /// takes a hundred.
+    pub(crate) fn with_memory(bytes: &'a [u8], memory: usize) -> Self {
+        Self {
+            bytes,
+            depth: 0,
+            memory,
+        }
+    }
+
+    /// Counts the memory of a value, with what the allocator needs for it.
+    fn take<T>(&mut self, allocator: usize) -> Option<()> {
+        self.memory = self.memory.checked_sub(size_of::<T>() + allocator)?;
+        Some(())
     }
 
     #[doc(hidden)]
@@ -188,6 +206,7 @@ impl<'a> In<'a> {
         // complete, only longer lists take more memory than they need.
         let mut values = Vec::with_capacity(count.min(4096));
         for _ in 0..count {
+            self.take::<T>(0)?;
             values.push(T::read(self)?);
         }
         Some(values)
@@ -492,6 +511,7 @@ macro_rules! pointers {
 
         impl<T: Stored> Stored for $pointer<T> {
             fn read(from: &mut In<'_>) -> Option<Self> {
+                from.take::<T>(16)?;
                 from.inside(T::read).map(Self::new)
             }
         }

@@ -120,8 +120,14 @@ fn declare<L: Language>(language: &L, path: &str, text: &str) -> Option<Vec<u8>>
     out.finish().filter(|_| !budget.is_spent())
 }
 
-fn read_facts<L: Language>(bytes: &[u8]) -> Option<L::Facts> {
-    let mut from = In::new(bytes);
+/// Reads the facts of a file with this many bytes, or returns `None` if they are damaged or take
+/// too much memory. Real ones need a sixth of the limit at most.
+fn read_facts<L: Language>(bytes: &[u8], file: u64) -> Option<L::Facts> {
+    let limit = facts_limit(file);
+    if bytes.len() > limit {
+        return None;
+    }
+    let mut from = In::with_memory(bytes, limit.saturating_mul(4));
     let facts = L::Facts::read(&mut from)?;
     from.bytes.is_empty().then_some(facts)
 }
@@ -279,8 +285,7 @@ where
         let same = |record: Record<'a>| {
             let facts = match record.facts {
                 // Facts that cannot be read are read from the source again.
-                Some(bytes) if bytes.len() > facts_limit(file.bytes) => return None,
-                Some(bytes) => Some(read_facts::<L>(bytes)?),
+                Some(bytes) => Some(read_facts::<L>(bytes, file.bytes)?),
                 None => None,
             };
             let current = Current {
@@ -317,7 +322,8 @@ where
         }
         // The next run only has the bytes, so this one uses nothing else.
         let bytes = declare(self.language, &file.path, &text);
-        let facts = bytes.as_deref().and_then(read_facts::<L>);
+        let facts = bytes.as_deref();
+        let facts = facts.and_then(|bytes| read_facts::<L>(bytes, text.len() as u64));
         let current = Current {
             file,
             is_source,
@@ -360,13 +366,14 @@ where
     fn library(&self) -> Vec<(Bytes<'a>, Source<L::Facts>)> {
         let files = self.language.library();
         let files = files.par_iter().enumerate().map(|(number, (path, text))| {
+            let read = |bytes: &[u8]| read_facts::<L>(bytes, text.len() as u64);
             let earlier = self.earlier.and_then(|earlier| {
                 let bytes = earlier.library[number]?;
-                Some((Some(Cow::Borrowed(bytes)), Some(read_facts::<L>(bytes)?)))
+                Some((Some(Cow::Borrowed(bytes)), Some(read(bytes)?)))
             });
             let (bytes, facts) = earlier.unwrap_or_else(|| {
                 let bytes = declare(self.language, path, text);
-                let facts = bytes.as_deref().and_then(read_facts::<L>);
+                let facts = bytes.as_deref().and_then(read);
                 (bytes.map(Cow::Owned), facts)
             });
             let source = Source {
@@ -672,6 +679,14 @@ mod tests {
         assert_eq!(read_with(Some(&copies(1))), Some(0));
         assert_eq!(read_with(None), Some(0));
         assert_eq!(read_with(Some(&copies(10_000))), Some(1));
+        // Empty ones are one byte each, but take sixteen bytes of memory.
+        let empty = |count: u16| {
+            let mut out = Out::new(usize::MAX);
+            vec![Box::<str>::from(""); count.into()].write(&mut out);
+            out.bytes
+        };
+        assert_eq!(read_with(Some(&empty(1_000))), Some(0));
+        assert_eq!(read_with(Some(&empty(2_000))), Some(1));
         assert_eq!(read_with(Some(&copies(1)[1..])), Some(1));
         assert_eq!(read_with(Some(&[copies(1), vec![0]].concat())), Some(1));
     }
