@@ -2345,7 +2345,7 @@ impl<'b, 'p> Body<'b, 'p> {
             return found;
         }
         match part {
-            // `{ "key": value }` in `json!`.
+            // `{ "key": value }`.
             [key, colon, value @ ..] if key.kind == TokenKind::Literal && colon.text == ":" => {
                 self.macro_argument(value);
             }
@@ -2357,6 +2357,29 @@ impl<'b, 'p> Body<'b, 'p> {
             _ => {}
         }
         Ty::Unknown
+    }
+
+    /// Reads a value of `json!`. The keys of an object are expressions like all other values.
+    fn json(&mut self, tokens: &[Token<'_>]) {
+        let group = tokens.first().filter(|open| {
+            open.kind == TokenKind::Open && open.length as usize + 1 == tokens.len()
+        });
+        match group.map(|open| open.text) {
+            Some("{") => {
+                for entry in split_tokens(inside(tokens), ",") {
+                    let colon = position(entry, ":").unwrap_or(entry.len());
+                    self.token_expression(&entry[..colon], &Ty::Unknown);
+                    self.json(entry.get(colon + 1..).unwrap_or_default());
+                }
+            }
+            // An array without objects is an expression.
+            _ if self.token_expression(tokens, &Ty::Unknown).is_some() => {}
+            Some("[") => {
+                let values = split_tokens(inside(tokens), ",").into_iter();
+                values.for_each(|value| self.json(value));
+            }
+            _ => {}
+        }
     }
 
     /// Reads what looks like a pattern in the arguments of an outside macro. The macro could declare
@@ -2569,6 +2592,10 @@ impl<'b, 'p> Body<'b, 'p> {
                     }
                     _ => Ty::Unknown,
                 }
+            }
+            "json" => {
+                self.json(tokens);
+                Ty::Unknown
             }
             "select" => {
                 self.select(tokens);

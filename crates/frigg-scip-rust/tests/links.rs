@@ -327,6 +327,30 @@ fn a_macro_from_outside_can_declare_the_names_in_its_call() {
 }
 
 #[test]
+fn keys_and_values_of_json_are_expressions() {
+    let found = links(&[(
+        "src/lib.rs",
+        "use outside::json;
+        const KEY: &str = \"key\"; struct A; struct B;
+        fn name(of: u8) -> String { todo!() }
+        fn pick<T, U>(of: u8) -> u8 { of }
+        fn run(one: u8) {
+            json!({
+                (<<name>>(one)): 1,
+                <<KEY>>: { \"in\": <<name>>(1), (<<KEY>>): [1, { <<KEY>>: <<name>>(2) }] },
+                \"list\": [<<pick>>::< <<A>>, <<B>> >(one), <<name>>(3)],
+            });
+            json!([{ \"a\": <<name>>(4) }, <<name>>(5)]);
+            json!(<<name>>(6));
+        }\n",
+    )]);
+    let (key, name) = ("lib/KEY.", "lib/name().");
+    let object = [name, key, name, key, key, name];
+    let list = ["lib/pick().", "lib/A#", "lib/B#", name];
+    assert_eq!(found, [&object[..], &list, &[name; 3]].concat());
+}
+
+#[test]
 fn a_type_that_is_not_known_proves_nothing() {
     let found = links_of(
         "trait P { fn p(&self) {} } impl P for Vec<A> { fn p(&self) {} } impl P for [B] { fn p(&self) {} }\n\
