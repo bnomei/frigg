@@ -65,16 +65,12 @@ impl ExternalScanner for Scanner {
         size
     }
 
-    /// C 0.24.2 never closes a heredoc here. Words beyond the saved ones stay open and are empty, and
-    /// that shows in the trees of files with errors.
     fn deserialize(&mut self, buffer: &[u8]) {
-        for word in &mut self.words {
-            word.clear();
-        }
+        self.words.clear();
         let Some((count, mut rest)) = buffer.split_first() else {
             return;
         };
-        for index in 0..usize::from(*count) {
+        for _ in 0..*count {
             let Some(([_, length @ ..], words)) = rest.split_first_chunk::<5>() else {
                 return;
             };
@@ -82,11 +78,9 @@ impl ExternalScanner for Scanner {
             let Some((word, after)) = words.split_at_checked(length) else {
                 return;
             };
-            if index == self.words.len() {
-                self.words.push(Vec::new());
-            }
             let characters = word.as_chunks::<4>().0.iter();
-            self.words[index].extend(characters.map(|bytes| i32::from_ne_bytes(*bytes)));
+            self.words
+                .push(characters.map(|bytes| i32::from_ne_bytes(*bytes)).collect());
             rest = after;
         }
     }

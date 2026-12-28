@@ -112,4 +112,7 @@ fn php_heredocs_end_where_php_ends_them() {
             assert_eq!(found, [heredoc], "{source}");
         }
     }
+    let nested = "<?php\n$a = <<<A\n{$b[<<<B\nc\nB]}\nA; $c = 1;\n";
+    let tree = parser.parse(nested).unwrap();
+    assert!(!tree.root_node().has_error(), "{nested}");
 }
