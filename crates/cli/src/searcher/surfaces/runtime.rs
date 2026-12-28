@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use crate::domain::PathClass;
-use crate::path_class::{classify_repository_path, lower_path};
+use crate::path_class::{classify_repository_path, lower_path, without_current_folder};
 
 use super::HybridSourceClass;
 use super::support::{
@@ -83,20 +83,18 @@ pub(in crate::searcher) fn is_lua_entrypoint_runtime_path(path: &str) -> bool {
 }
 
 pub(in crate::searcher) fn is_kotlin_android_entrypoint_runtime_path(path: &str) -> bool {
-    let normalized = &*lower_path(path);
-    if is_test_support_path(normalized) {
-        return false;
-    }
-
-    let candidate = Path::new(path.trim_start_matches("./"));
+    let candidate = Path::new(without_current_folder(path));
     let Some(extension) = candidate.extension().and_then(|ext| ext.to_str()) else {
         return false;
     };
-    if !matches!(extension.to_ascii_lowercase().as_str(), "java" | "kt") {
+    if !(extension.eq_ignore_ascii_case("java") || extension.eq_ignore_ascii_case("kt")) {
         return false;
     }
 
-    if !(normalized.starts_with("src/main/") || normalized.contains("/src/main/")) {
+    let normalized = &*lower_path(path);
+    if !(normalized.starts_with("src/main/") || normalized.contains("/src/main/"))
+        || is_test_support_path(normalized)
+    {
         return false;
     }
 
@@ -117,20 +115,18 @@ pub(in crate::searcher) fn is_kotlin_android_entrypoint_runtime_path(path: &str)
 }
 
 pub(in crate::searcher) fn is_kotlin_android_ui_runtime_surface_path(path: &str) -> bool {
-    let normalized = &*lower_path(path);
-    if is_test_support_path(normalized) {
-        return false;
-    }
-
-    let candidate = Path::new(path.trim_start_matches("./"));
+    let candidate = Path::new(without_current_folder(path));
     let Some(extension) = candidate.extension().and_then(|ext| ext.to_str()) else {
         return false;
     };
-    if !matches!(extension.to_ascii_lowercase().as_str(), "java" | "kt") {
+    if !(extension.eq_ignore_ascii_case("java") || extension.eq_ignore_ascii_case("kt")) {
         return false;
     }
 
-    if !(normalized.starts_with("src/main/") || normalized.contains("/src/main/")) {
+    let normalized = &*lower_path(path);
+    if !(normalized.starts_with("src/main/") || normalized.contains("/src/main/"))
+        || is_test_support_path(normalized)
+    {
         return false;
     }
 
@@ -152,10 +148,6 @@ pub(in crate::searcher) fn is_kotlin_android_ui_runtime_surface_path(path: &str)
 
 pub(in crate::searcher) fn is_typescript_entrypoint_runtime_path(path: &str) -> bool {
     let normalized = &*lower_path(path);
-    if is_test_support_path(normalized) {
-        return false;
-    }
-
     let candidate = Path::new(normalized);
     let Some(extension) = candidate.extension().and_then(|ext| ext.to_str()) else {
         return false;
@@ -163,7 +155,8 @@ pub(in crate::searcher) fn is_typescript_entrypoint_runtime_path(path: &str) -> 
     if !matches!(
         extension,
         "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "mts" | "cts"
-    ) {
+    ) || is_test_support_path(normalized)
+    {
         return false;
     }
 
@@ -310,7 +303,7 @@ pub(in crate::searcher) fn is_blood_or_goose_entrypoint_runtime_path(path: &str)
 }
 
 pub(in crate::searcher) fn is_navigation_runtime_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./");
+    let normalized = without_current_folder(path);
     let path_class = classify_repository_path(normalized);
     if !matches!(path_class, PathClass::Runtime | PathClass::Support) {
         return false;
@@ -350,12 +343,16 @@ pub(in crate::searcher) fn is_navigation_reference_doc_path(path: &str) -> bool 
 }
 
 pub(in crate::searcher) fn is_entrypoint_runtime_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./");
-    matches!(normalized, "src/main.rs" | "src/lib.rs")
+    let normalized = without_current_folder(path);
+    if matches!(normalized, "src/main.rs" | "src/lib.rs")
         || normalized.ends_with("/src/main.rs")
         || normalized.ends_with("/src/lib.rs")
-        || is_go_entrypoint_runtime_path(normalized)
         || is_kotlin_android_entrypoint_runtime_path(normalized)
+    {
+        return true;
+    }
+    let normalized = &*lower_path(normalized);
+    is_go_entrypoint_runtime_path(normalized)
         || is_roc_entrypoint_runtime_path(normalized)
         || is_blood_or_goose_entrypoint_runtime_path(normalized)
         || is_lua_entrypoint_runtime_path(normalized)
@@ -369,7 +366,7 @@ pub(in crate::searcher) fn is_entrypoint_reference_doc_path(path: &str) -> bool 
 }
 
 pub(in crate::searcher) fn is_ci_workflow_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./");
+    let normalized = without_current_folder(path);
     normalized.starts_with(".github/workflows/")
         && matches!(
             Path::new(normalized)
@@ -380,7 +377,7 @@ pub(in crate::searcher) fn is_ci_workflow_path(path: &str) -> bool {
 }
 
 pub(in crate::searcher) fn is_entrypoint_build_workflow_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./");
+    let normalized = without_current_folder(path);
     if !is_ci_workflow_path(normalized) {
         return false;
     }

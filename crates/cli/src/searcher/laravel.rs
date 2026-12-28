@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use crate::path_class::lower_path;
+use crate::path_class::{lower_path, without_current_folder};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum LaravelUiSurfaceClass {
@@ -16,20 +16,20 @@ pub(super) enum LaravelUiSurfaceClass {
 }
 
 pub(super) fn is_laravel_livewire_component_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./");
+    let normalized = without_current_folder(path);
     (normalized.starts_with("app/Livewire/") || normalized.starts_with("app/Http/Livewire/"))
         && normalized.ends_with(".php")
 }
 
 pub(super) fn is_laravel_command_or_middleware_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./");
+    let normalized = without_current_folder(path);
     (normalized.starts_with("app/Console/Commands/")
         || normalized.starts_with("app/Http/Middleware/"))
         && normalized.ends_with(".php")
 }
 
 pub(super) fn is_laravel_job_or_listener_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./");
+    let normalized = without_current_folder(path);
     (normalized.starts_with("app/Jobs/")
         || normalized.starts_with("app/Listeners/")
         || normalized.starts_with("app/Events/")
@@ -38,12 +38,12 @@ pub(super) fn is_laravel_job_or_listener_path(path: &str) -> bool {
 }
 
 pub(super) fn is_laravel_view_component_class_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./");
+    let normalized = without_current_folder(path);
     normalized.starts_with("app/View/Components/") && normalized.ends_with(".php")
 }
 
 pub(super) fn is_laravel_provider_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./");
+    let normalized = without_current_folder(path);
     normalized.starts_with("app/Providers/") && normalized.ends_with(".php")
 }
 
@@ -65,16 +65,16 @@ pub(super) fn is_laravel_core_provider_path(path: &str) -> bool {
 }
 
 pub(super) fn is_laravel_route_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./");
+    let normalized = without_current_folder(path);
     normalized.starts_with("routes/") && normalized.ends_with(".php")
 }
 
 pub(super) fn is_laravel_bootstrap_entrypoint_path(path: &str) -> bool {
-    path.trim_start_matches("./") == "bootstrap/app.php"
+    without_current_folder(path) == "bootstrap/app.php"
 }
 
 pub(super) fn is_laravel_blade_view_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./");
+    let normalized = without_current_folder(path);
     normalized.starts_with("resources/views/") && normalized.ends_with(".blade.php")
 }
 
@@ -92,7 +92,7 @@ pub(super) fn is_laravel_layout_blade_view_path(path: &str) -> bool {
 }
 
 pub(super) fn is_laravel_livewire_view_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./");
+    let normalized = without_current_folder(path);
     normalized.starts_with("resources/views/livewire/") && normalized.ends_with(".blade.php")
 }
 
@@ -103,7 +103,7 @@ pub(super) fn is_laravel_non_livewire_blade_view_path(path: &str) -> bool {
 }
 
 pub(super) fn is_laravel_blade_component_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./");
+    let normalized = without_current_folder(path);
     normalized.starts_with("resources/views/")
         && normalized.ends_with(".blade.php")
         && normalized
@@ -112,7 +112,7 @@ pub(super) fn is_laravel_blade_component_path(path: &str) -> bool {
 }
 
 pub(super) fn is_laravel_root_blade_component_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./");
+    let normalized = without_current_folder(path);
     normalized.starts_with("resources/views/components/") && normalized.ends_with(".blade.php")
 }
 

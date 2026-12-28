@@ -9,7 +9,7 @@ use crate::domain::{PathClass, SourceClass};
 use crate::languages::{
     LanguageCapability, is_blood_test_path, is_goose_test_path, supported_language_for_path,
 };
-use crate::path_class::{classify_repository_path, lower_path};
+use crate::path_class::{classify_repository_path, lower_path, without_current_folder};
 
 use super::artifacts::{
     is_build_config_surface_path, is_package_surface_path, is_python_named_test_module_path,
@@ -87,8 +87,7 @@ pub(in crate::searcher) fn coverage_subtree_root(path: &str) -> Option<String> {
         "src", "tests", "test", "pages", "routes", "api", "server", "cli", "bin",
     ];
 
-    let segments = path
-        .trim_start_matches("./")
+    let segments = without_current_folder(path)
         .split('/')
         .filter(|segment| !segment.is_empty())
         .collect::<Vec<_>>();
@@ -369,7 +368,7 @@ pub(in crate::searcher) fn is_generic_runtime_witness_doc_path(path: &str) -> bo
 }
 
 pub(in crate::searcher) fn is_repo_metadata_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./");
+    let normalized = without_current_folder(path);
     let Some(file_name) = Path::new(normalized)
         .file_name()
         .and_then(|name| name.to_str())

@@ -12,11 +12,24 @@ use crate::languages::{
     is_goose_test_path, supported_language_for_path,
 };
 
+/// The path without a leading `./`. The path predicates ask for this many times per file, and
+/// `trim_start_matches` prepares a text search each time.
+pub(crate) fn without_current_folder(mut path: &str) -> &str {
+    while let Some(rest) = path.strip_prefix("./") {
+        path = rest;
+    }
+    path
+}
+
 /// The path without a leading `./` and in lower case. Borrows a path that is so already, because
 /// the path predicates call each other and each one starts with this.
 pub(crate) fn lower_path(path: &str) -> Cow<'_, str> {
-    let path = path.trim_start_matches("./");
-    if path.bytes().any(|byte| byte.is_ascii_uppercase()) {
+    let path = without_current_folder(path);
+    // Looks at all bytes, because the compiler turns that into a few vector instructions.
+    let has_uppercase = path
+        .bytes()
+        .fold(false, |found, byte| found | byte.is_ascii_uppercase());
+    if has_uppercase {
         Cow::Owned(path.to_ascii_lowercase())
     } else {
         Cow::Borrowed(path)
@@ -28,7 +41,7 @@ pub(crate) fn lower_path(path: &str) -> Cow<'_, str> {
 /// Prefers support for tests/examples/vendor-like boundaries, runtime for `src/`, app/routes,
 /// and first-party language roots, and project for remaining non-support surfaces.
 pub(crate) fn classify_repository_path(relative_path: &str) -> PathClass {
-    let normalized = relative_path.trim_start_matches("./");
+    let normalized = without_current_folder(relative_path);
     let components = normalized
         .split('/')
         .filter(|component| !component.is_empty())

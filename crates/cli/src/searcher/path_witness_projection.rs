@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use crate::domain::{FriggError, FriggResult, PathClass, SourceClass};
-use crate::path_class::classify_repository_path;
+use crate::path_class::{classify_repository_path, lower_path};
 use crate::storage::PathWitnessProjection;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -302,38 +302,40 @@ fn file_stem_for_path(path: &str) -> String {
 }
 
 fn build_path_witness_projection_flags(path: &str) -> PathWitnessProjectionFlags {
+    // For the predicates that compare without regard to case, so that each does not convert it again.
+    let lower = &*lower_path(path);
     PathWitnessProjectionFlags {
         is_entrypoint_runtime: is_entrypoint_runtime_path(path),
         is_entrypoint_build_workflow: is_entrypoint_build_workflow_path(path),
         is_ci_workflow: is_ci_workflow_path(path),
-        is_runtime_config_artifact: is_runtime_config_artifact_path(path),
-        is_package_surface: is_package_surface_path(path),
-        is_build_config_surface: is_build_config_surface_path(path),
-        is_runtime_companion_surface: is_runtime_companion_surface_path(path),
-        is_workspace_config_surface: is_workspace_config_surface_path(path),
+        is_runtime_config_artifact: is_runtime_config_artifact_path(lower),
+        is_package_surface: is_package_surface_path(lower),
+        is_build_config_surface: is_build_config_surface_path(lower),
+        is_runtime_companion_surface: is_runtime_companion_surface_path(lower),
+        is_workspace_config_surface: is_workspace_config_surface_path(lower),
         is_kotlin_android_ui_runtime_surface: is_kotlin_android_ui_runtime_surface_path(path),
-        is_python_runtime_config: is_python_runtime_config_path(path),
-        is_python_test_witness: is_python_test_witness_path(path),
+        is_python_runtime_config: is_python_runtime_config_path(lower),
+        is_python_test_witness: is_python_test_witness_path(lower),
         is_example_support: is_example_support_path(path),
         is_bench_support: is_bench_support_path(path),
-        is_cli_test_support: is_cli_test_support_path(path),
-        is_test_harness: is_test_harness_path(path),
-        is_scripts_ops: is_scripts_ops_path(path),
-        is_frontend_runtime_noise: is_frontend_runtime_noise_path(path),
-        is_test_support: is_test_support_path(path),
+        is_cli_test_support: is_cli_test_support_path(lower),
+        is_test_harness: is_test_harness_path(lower),
+        is_scripts_ops: is_scripts_ops_path(lower),
+        is_frontend_runtime_noise: is_frontend_runtime_noise_path(lower),
+        is_test_support: is_test_support_path(lower),
         is_laravel_non_livewire_blade_view: is_laravel_non_livewire_blade_view_path(path),
         is_laravel_livewire_view: is_laravel_livewire_view_path(path),
         is_laravel_blade_component: is_laravel_blade_component_path(path),
         is_laravel_nested_blade_component: is_laravel_nested_blade_component_path(path),
-        is_laravel_form_action_blade: is_laravel_form_action_blade_path(path),
+        is_laravel_form_action_blade: is_laravel_form_action_blade_path(lower),
         is_laravel_livewire_component: is_laravel_livewire_component_path(path),
         is_laravel_view_component_class: is_laravel_view_component_class_path(path),
         is_laravel_command_or_middleware: is_laravel_command_or_middleware_path(path),
         is_laravel_job_or_listener: is_laravel_job_or_listener_path(path),
-        is_laravel_layout_blade_view: is_laravel_layout_blade_view_path(path),
+        is_laravel_layout_blade_view: is_laravel_layout_blade_view_path(lower),
         is_laravel_route: is_laravel_route_path(path),
         is_laravel_bootstrap_entrypoint: is_laravel_bootstrap_entrypoint_path(path),
-        is_laravel_core_provider: is_laravel_core_provider_path(path),
+        is_laravel_core_provider: is_laravel_core_provider_path(lower),
         is_laravel_provider: is_laravel_provider_path(path),
     }
 }
