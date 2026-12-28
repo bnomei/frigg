@@ -3,8 +3,9 @@
 //! Encodes test-subject and entrypoint-surface links with scored flags, then merges overlay
 //! bonuses into path-witness candidate frontiers during hybrid search.
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use crate::domain::{FriggError, FriggResult, PathClass, SourceClass};
@@ -31,6 +32,12 @@ use super::{
 
 const MAX_TEST_SUBJECT_LINKS_PER_TEST: usize = 6;
 const MAX_TEST_SUBJECT_LINKS_PER_SUBJECT: usize = 6;
+const SHARED_TERM_POINTS: usize = 10;
+const SAME_STEM_POINTS: usize = 6;
+const SAME_LANGUAGE_POINTS: usize = 3;
+const RUNTIME_SUBJECT_POINTS: usize = 2;
+/// The points of a pair that does not share its file stem, without those for shared terms.
+const MOST_PATH_POINTS: usize = SAME_LANGUAGE_POINTS + RUNTIME_SUBJECT_POINTS;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(in crate::searcher) struct PathOverlayBoost {
@@ -148,7 +155,11 @@ pub(crate) struct StoredEntrypointSurfaceProjection {
 pub(crate) fn build_test_subject_projection_records(
     paths: &[String],
 ) -> FriggResult<Vec<TestSubjectProjection>> {
-    encode_test_subject_projection_records(&link_tests_to_subjects(paths))
+    let candidates = paths
+        .par_iter()
+        .map(|path| TestSubjectCandidate::from_path(path))
+        .collect::<Vec<_>>();
+    encode_test_subject_projection_records(&link_test_subject_candidates(&candidates))
 }
 
 pub(crate) fn encode_test_subject_projection_records(
@@ -161,11 +172,50 @@ pub(crate) fn encode_test_subject_projection_records(
 }
 
 /// Finds the files that each test is probably about.
-pub(crate) fn link_tests_to_subjects(paths: &[String]) -> Vec<StoredTestSubjectProjection> {
-    let candidates = paths
+pub(crate) fn link_tests_to_subjects(
+    files: &[StoredPathWitnessProjection],
+) -> Vec<StoredTestSubjectProjection> {
+    let candidates = files
         .par_iter()
-        .map(|path| TestSubjectCandidate::from_path(path))
+        .map(TestSubjectCandidate::from_witness)
         .collect::<Vec<_>>();
+    link_test_subject_candidates(&candidates)
+}
+
+/// The subjects that have a term, by their numbers.
+enum SubjectsWithTerm {
+    Few(Vec<usize>),
+    /// A one for each subject that has the term, so that the counts of a test add up in blocks.
+    Many(Vec<u8>),
+}
+
+fn subjects_by_term<'a>(
+    subjects: &[&'a TestSubjectCandidate<'_>],
+) -> HashMap<&'a str, SubjectsWithTerm> {
+    let mut subjects_by_term = HashMap::<&str, Vec<usize>>::new();
+    for (index, subject) in subjects.iter().enumerate() {
+        for term in &subject.subject_terms {
+            subjects_by_term.entry(term).or_default().push(index);
+        }
+    }
+    subjects_by_term
+        .into_iter()
+        .map(|(term, with_term)| {
+            if with_term.len() < subjects.len() / 16 {
+                return (term, SubjectsWithTerm::Few(with_term));
+            }
+            let mut row = vec![0; subjects.len()];
+            for subject in with_term {
+                row[subject] = 1;
+            }
+            (term, SubjectsWithTerm::Many(row))
+        })
+        .collect()
+}
+
+fn link_test_subject_candidates(
+    candidates: &[TestSubjectCandidate<'_>],
+) -> Vec<StoredTestSubjectProjection> {
     let tests = candidates
         .iter()
         .filter(|candidate| candidate.is_testish)
@@ -175,51 +225,39 @@ pub(crate) fn link_tests_to_subjects(paths: &[String]) -> Vec<StoredTestSubjectP
         .iter()
         .filter(|candidate| candidate.is_subjectish)
         .collect::<Vec<_>>();
-    subjects.sort_by(|left, right| left.path.cmp(&right.path));
+    subjects.sort_by(|left, right| left.path.cmp(right.path));
 
-    let mut subjects_by_term = HashMap::<&str, Vec<usize>>::new();
-    for (index, subject) in subjects.iter().enumerate() {
-        for term in &subject.subject_terms {
-            subjects_by_term
-                .entry(term.as_str())
-                .or_default()
-                .push(index);
-        }
-    }
+    let subjects_by_term = subjects_by_term(&subjects);
+    let subject_stems = subjects
+        .iter()
+        .map(|subject| subject.file_stem_subject.as_str())
+        .collect::<HashSet<_>>();
 
     // Links stay index pairs until both caps are applied. Most tests share a term with most
     // subjects, so building a projection per pair would allocate tests x subjects rows.
     let links_by_test = tests
         .par_iter()
         .map_init(
-            || (vec![0usize; subjects.len()], Vec::<usize>::new()),
-            |(shared_term_counts, touched), test| {
-                for &subject in test
-                    .subject_terms
-                    .iter()
-                    .filter_map(|term| subjects_by_term.get(term.as_str()))
-                    .flatten()
-                {
-                    if shared_term_counts[subject] == 0 {
-                        touched.push(subject);
+            || vec![0u16; subjects.len()],
+            |shared_term_counts, test| {
+                shared_term_counts.fill(0);
+                for term in &test.subject_terms {
+                    match subjects_by_term.get(term.as_ref()) {
+                        Some(SubjectsWithTerm::Few(with_term)) => {
+                            for &subject in with_term {
+                                shared_term_counts[subject] += 1;
+                            }
+                        }
+                        Some(SubjectsWithTerm::Many(row)) => {
+                            for (count, has_term) in shared_term_counts.iter_mut().zip(row) {
+                                *count += u16::from(*has_term);
+                            }
+                        }
+                        None => {}
                     }
-                    shared_term_counts[subject] += 1;
                 }
-                let mut strongest = Vec::new();
-                for subject in touched.drain(..) {
-                    let shared_terms = std::mem::take(&mut shared_term_counts[subject]);
-                    if !test_subject_languages_compatible(test.language, subjects[subject].language)
-                    {
-                        continue;
-                    }
-                    let score = test_subject_score_hint(test, subjects[subject], shared_terms);
-                    insert_bounded(
-                        &mut strongest,
-                        (Reverse(score), subject),
-                        MAX_TEST_SUBJECT_LINKS_PER_TEST,
-                    );
-                }
-                strongest
+                let has_stem = subject_stems.contains(test.file_stem_subject.as_str());
+                strongest_subjects(test, &subjects, shared_term_counts, has_stem)
             },
         )
         .collect::<Vec<_>>();
@@ -228,10 +266,8 @@ pub(crate) fn link_tests_to_subjects(paths: &[String]) -> Vec<StoredTestSubjectP
     for (test, links) in tests.iter().zip(links_by_test) {
         for (score, subject) in links {
             insert_bounded(
-                links_by_subject
-                    .entry(subjects[subject].path.as_str())
-                    .or_default(),
-                (score, test.path.as_str(), subject),
+                links_by_subject.entry(subjects[subject].path).or_default(),
+                (score, test.path, subject),
                 MAX_TEST_SUBJECT_LINKS_PER_SUBJECT,
             );
         }
@@ -239,7 +275,7 @@ pub(crate) fn link_tests_to_subjects(paths: &[String]) -> Vec<StoredTestSubjectP
 
     let tests_by_path = tests
         .iter()
-        .map(|test| (test.path.as_str(), *test))
+        .map(|test| (test.path, *test))
         .collect::<HashMap<_, _>>();
     let mut retained = links_by_subject
         .into_values()
@@ -259,6 +295,49 @@ pub(crate) fn link_tests_to_subjects(paths: &[String]) -> Vec<StoredTestSubjectP
     });
 
     retained
+}
+
+/// The subjects with the best scores for one test, best first.
+fn strongest_subjects(
+    test: &TestSubjectCandidate<'_>,
+    subjects: &[&TestSubjectCandidate<'_>],
+    shared_term_counts: &[u16],
+    has_stem: bool,
+) -> Vec<(Reverse<usize>, usize)> {
+    const BLOCK: usize = 32;
+    let most_other_points = if has_stem {
+        SAME_STEM_POINTS + MOST_PATH_POINTS
+    } else {
+        MOST_PATH_POINTS
+    };
+    let mut strongest = Vec::new();
+    // Subjects with fewer shared terms cannot get among the best any more.
+    let mut fewest_shared_terms = 1;
+    for (block, counts) in shared_term_counts.chunks(BLOCK).enumerate() {
+        if counts.iter().fold(0, |most, &count| most.max(count)) < fewest_shared_terms {
+            continue;
+        }
+        for (offset, &shared_terms) in counts.iter().enumerate() {
+            let subject = block * BLOCK + offset;
+            if shared_terms < fewest_shared_terms
+                || !test_subject_languages_compatible(test.language, subjects[subject].language)
+            {
+                continue;
+            }
+            let score = test_subject_score_hint(test, subjects[subject], shared_terms.into());
+            insert_bounded(
+                &mut strongest,
+                (Reverse(score), subject),
+                MAX_TEST_SUBJECT_LINKS_PER_TEST,
+            );
+            if let Some((Reverse(weakest), _)) = strongest.get(MAX_TEST_SUBJECT_LINKS_PER_TEST - 1)
+                && let Some(points) = weakest.checked_sub(most_other_points)
+            {
+                fewest_shared_terms = (points / SHARED_TERM_POINTS) as u16 + 1;
+            }
+        }
+    }
+    strongest
 }
 
 pub(crate) fn decode_test_subject_projection_records(
@@ -1012,8 +1091,8 @@ fn encode_test_subject_projection_record(
 }
 
 fn build_test_subject_projection_from_candidates(
-    test_candidate: &TestSubjectCandidate,
-    subject_candidate: &TestSubjectCandidate,
+    test_candidate: &TestSubjectCandidate<'_>,
+    subject_candidate: &TestSubjectCandidate<'_>,
 ) -> Option<StoredTestSubjectProjection> {
     if test_candidate.path == subject_candidate.path {
         return None;
@@ -1029,7 +1108,7 @@ fn build_test_subject_projection_from_candidates(
         .subject_terms
         .iter()
         .filter(|term| subject_candidate.subject_terms.contains(*term))
-        .cloned()
+        .map(|term| term.as_ref().to_owned())
         .collect::<Vec<_>>();
     if shared_terms.is_empty() {
         return None;
@@ -1044,8 +1123,8 @@ fn build_test_subject_projection_from_candidates(
     let score_hint = test_subject_score_hint(test_candidate, subject_candidate, shared_terms.len());
 
     Some(StoredTestSubjectProjection {
-        test_path: test_candidate.path.clone(),
-        subject_path: subject_candidate.path.clone(),
+        test_path: test_candidate.path.to_owned(),
+        subject_path: subject_candidate.path.to_owned(),
         shared_terms,
         score_hint,
         flags: TestSubjectProjectionFlags {
@@ -1058,17 +1137,17 @@ fn build_test_subject_projection_from_candidates(
 }
 
 fn test_subject_score_hint(
-    test: &TestSubjectCandidate,
-    subject: &TestSubjectCandidate,
+    test: &TestSubjectCandidate<'_>,
+    subject: &TestSubjectCandidate<'_>,
     shared_terms: usize,
 ) -> usize {
     let exact_stem_match =
         test.file_stem_subject == subject.file_stem_subject && !test.file_stem_subject.is_empty();
     let same_language = test.language == subject.language && test.language.is_some();
-    shared_terms.saturating_mul(10)
-        + usize::from(exact_stem_match).saturating_mul(6)
-        + usize::from(same_language).saturating_mul(3)
-        + usize::from(subject.path_class == PathClass::Runtime).saturating_mul(2)
+    shared_terms * SHARED_TERM_POINTS
+        + usize::from(exact_stem_match) * SAME_STEM_POINTS
+        + usize::from(same_language) * SAME_LANGUAGE_POINTS
+        + usize::from(subject.path_class == PathClass::Runtime) * RUNTIME_SUBJECT_POINTS
         + usize::from(subject.path_class == PathClass::Support)
 }
 
@@ -1084,26 +1163,58 @@ fn test_subject_projection_order(
 }
 
 #[derive(Debug, Clone)]
-struct TestSubjectCandidate {
-    path: String,
+struct TestSubjectCandidate<'a> {
+    path: &'a str,
     path_class: PathClass,
     language: Option<SymbolLanguage>,
-    subject_terms: BTreeSet<String>,
+    subject_terms: BTreeSet<Cow<'a, str>>,
     file_stem_subject: String,
     is_testish: bool,
     is_subjectish: bool,
 }
 
-impl TestSubjectCandidate {
-    fn from_path(path: &str) -> Self {
-        let path_class = classify_repository_path(path);
-        let source_class = hybrid_source_class(path);
-        let language = SymbolLanguage::from_path(Path::new(path));
-        let subject_terms = normalized_test_subject_terms(path);
+impl<'a> TestSubjectCandidate<'a> {
+    fn from_path(path: &'a str) -> Self {
+        Self::new(
+            path,
+            classify_repository_path(path),
+            hybrid_source_class(path),
+            hybrid_path_overlap_tokens(path).into_iter().map(Cow::Owned),
+            is_test_support_path(path) || is_test_harness_path(path),
+        )
+    }
+
+    fn from_witness(witness: &'a StoredPathWitnessProjection) -> Self {
+        Self::new(
+            &witness.path,
+            witness.path_class,
+            witness.source_class,
+            witness
+                .path_terms
+                .iter()
+                .map(|term| Cow::Borrowed(term.as_str())),
+            witness.flags.is_test_support || witness.flags.is_test_harness,
+        )
+    }
+
+    fn new(
+        path: &'a str,
+        path_class: PathClass,
+        source_class: SourceClass,
+        path_terms: impl Iterator<Item = Cow<'a, str>>,
+        is_test_file: bool,
+    ) -> Self {
         let file_stem_subject = normalized_subject_stem(path);
+        let subject_terms = path_terms
+            .chain(
+                hybrid_identifier_tokens(&file_stem_subject)
+                    .into_iter()
+                    .map(Cow::Owned),
+            )
+            .filter(|term| !is_low_signal_test_subject_term(term))
+            .collect();
         let is_testish = matches!(source_class, SourceClass::Tests)
-            || is_test_support_path(path)
-            || is_test_harness_path(path)
+            || is_test_file
             || path_contains_test_signal(path);
         let is_subjectish = !is_testish
             && !matches!(
@@ -1118,9 +1229,9 @@ impl TestSubjectCandidate {
             );
 
         Self {
-            path: path.to_owned(),
+            path,
             path_class,
-            language,
+            language: SymbolLanguage::from_path(Path::new(path)),
             subject_terms,
             file_stem_subject,
             is_testish,
@@ -1213,21 +1324,6 @@ fn build_entrypoint_surface_terms(
     }
 
     terms.into_iter().collect()
-}
-
-fn normalized_test_subject_terms(path: &str) -> BTreeSet<String> {
-    let mut terms = BTreeSet::new();
-    for token in hybrid_path_overlap_tokens(path) {
-        if !is_low_signal_test_subject_term(&token) {
-            terms.insert(token);
-        }
-    }
-    for token in hybrid_identifier_tokens(&normalized_subject_stem(path)) {
-        if !is_low_signal_test_subject_term(&token) {
-            terms.insert(token);
-        }
-    }
-    terms
 }
 
 fn normalized_subject_stem(path: &str) -> String {
@@ -1339,6 +1435,42 @@ mod tests {
         assert_eq!(rows[0].test_path, "tests/unit/user_service_test.rs");
         assert_eq!(rows[0].subject_path, "src/user_service.rs");
         assert!(rows[0].score_hint > 0);
+    }
+
+    #[test]
+    fn a_test_gets_its_best_subjects_among_many_that_share_a_term() {
+        let mut paths = (0..200)
+            .map(|number| format!("src/cart/item{number:03}.rs"))
+            .collect::<Vec<_>>();
+        paths.extend(
+            [
+                "src/cart/other.py",
+                "src/zebra/cart.rs",
+                "tests/cart_test.rs",
+                "tests/zebra_test.rs",
+            ]
+            .map(str::to_owned),
+        );
+        let rows = build_test_subject_projection_records(&paths).expect("projection rows");
+        let subjects = |test: &str| {
+            rows.iter()
+                .filter(|row| row.test_path == test)
+                .map(|row| row.subject_path.as_str())
+                .collect::<Vec<_>>()
+        };
+        // The file with the same stem comes last by path and shares no more terms than the others.
+        assert_eq!(
+            subjects("tests/cart_test.rs"),
+            [
+                "src/zebra/cart.rs",
+                "src/cart/item000.rs",
+                "src/cart/item001.rs",
+                "src/cart/item002.rs",
+                "src/cart/item003.rs",
+                "src/cart/item004.rs",
+            ]
+        );
+        assert_eq!(subjects("tests/zebra_test.rs"), ["src/zebra/cart.rs"]);
     }
 
     #[test]

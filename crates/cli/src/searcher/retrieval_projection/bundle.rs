@@ -50,7 +50,7 @@ pub(crate) fn build_retrieval_projection_bundle(
             &path_witness,
         )?;
     let stored_test_subject =
-        super::super::overlay_projection::link_tests_to_subjects(manifest_paths);
+        super::super::overlay_projection::link_tests_to_subjects(&stored_path_witness);
     let test_subject = super::super::overlay_projection::encode_test_subject_projection_records(
         &stored_test_subject,
     )?;
