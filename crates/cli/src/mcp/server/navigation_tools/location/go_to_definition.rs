@@ -40,6 +40,18 @@ struct SelectedNavigationLocationArgs {
     precision: Option<String>,
 }
 
+/// The answer of [`FriggMcpServer::answer_at_place`], and what it says about its source.
+struct PlaceAnswer {
+    response: GoToDefinitionResponse,
+    /// The repository, if the answer is only about one.
+    repository_id: Option<String>,
+    precise_symbol: Option<String>,
+    precision: String,
+    resolution_source: &'static str,
+    precise_artifacts_ingested: usize,
+    precise_artifacts_failed: usize,
+}
+
 impl FriggMcpServer {
     fn selected_target_navigation_location(
         target_corpus: &RepositorySymbolCorpus,
@@ -152,6 +164,205 @@ impl FriggMcpServer {
             matches.truncate(limit);
         }
         matches
+    }
+
+    /// What a place refers to, as far as this is known without a search for symbols with the same
+    /// name. `go_to_definition` and `find_declarations` both ask this first, so that they agree.
+    /// Also returns the precise data that it loaded.
+    fn answer_at_place(
+        &self,
+        corpora: &[Arc<RepositorySymbolCorpus>],
+        (path, line, column): (&str, usize, Option<usize>),
+        location_hint: Option<&NavigationLocationTokenHint>,
+        include_follow_up_structural: bool,
+        freshness_basis: &Value,
+    ) -> Result<(Option<CachedPreciseGraph>, Option<PlaceAnswer>), ErrorData> {
+        let resource_budgets = self.find_references_resource_budgets();
+        let respond = |matches: Vec<NavigationLocation>,
+                       mode: NavigationMode,
+                       target_selection: NavigationTargetSelectionSummary,
+                       metadata: Value| {
+            let metadata = Self::metadata_with_freshness_basis(metadata, freshness_basis);
+            let (metadata, note) = Self::metadata_note_pair(metadata);
+            GoToDefinitionResponse {
+                completeness: Self::navigation_completeness(
+                    ResultUnit::Definition,
+                    matches.len(),
+                    Some(matches.len()),
+                    mode,
+                    false,
+                    None,
+                ),
+                matches,
+                result_handle: None,
+                handle_scope: None,
+                handle_expires: None,
+                mode,
+                target_selection: Some(target_selection),
+                metadata,
+                note,
+                location_warning: None,
+                ambiguous_location: None,
+                recovery: RecoveryFields::default(),
+            }
+        };
+
+        let helper =
+            location_hint.filter(|hint| hint.resolution_source == "location_token_php_helper");
+        if let Some(token_hint) = helper {
+            if let Some(helper_kind) = token_hint.helper_kind
+                && let Some(target) = self.select_direct_precise_navigation_target_for_php_helper(
+                    corpora,
+                    &token_hint.symbol_query,
+                    helper_kind,
+                    resource_budgets,
+                )?
+            {
+                let mut matches = Self::direct_precise_definition_matches_for_target(
+                    &target,
+                    &token_hint.symbol_query,
+                );
+                if include_follow_up_structural {
+                    Self::populate_navigation_location_follow_up_structural(
+                        &target.root,
+                        &mut matches,
+                    );
+                }
+                if !matches.is_empty() {
+                    let precision = Self::precise_resolution_precision(target.coverage_mode);
+                    let precise_symbol = target.precise_target.symbol.clone();
+                    let metadata = json!({
+                        "precision": precision,
+                        "heuristic": false,
+                        "target_precise_symbol": precise_symbol,
+                        "resolution_source": token_hint.resolution_source,
+                        "precise": Self::precise_note_with_count(
+                            target.coverage_mode,
+                            &target.ingest_stats,
+                            "definition_count",
+                            matches.len(),
+                        )
+                    });
+                    let selection = Self::navigation_target_selection_summary_for_direct(
+                        &token_hint.symbol_query,
+                        Some(precise_symbol.clone()),
+                        token_hint.resolution_source,
+                    );
+                    let mode = Self::navigation_mode_from_precision_label(Some(precision));
+                    let answer = PlaceAnswer {
+                        response: respond(matches, mode, selection, metadata),
+                        repository_id: None,
+                        precise_symbol: Some(precise_symbol),
+                        precision: precision.to_owned(),
+                        resolution_source: token_hint.resolution_source,
+                        precise_artifacts_ingested: target.ingest_stats.artifacts_ingested,
+                        precise_artifacts_failed: target.ingest_stats.artifacts_failed,
+                    };
+                    return Ok((None, Some(answer)));
+                }
+            }
+
+            if token_hint.helper_kind == Some(NavigationPhpHelperKind::Route) {
+                let matches = Self::route_helper_definition_matches(
+                    corpora,
+                    &token_hint.symbol_query,
+                    include_follow_up_structural,
+                    usize::MAX,
+                );
+                if !matches.is_empty() {
+                    let resolution_source = "location_token_php_helper_route_source";
+                    let metadata = json!({
+                        "precision": "heuristic",
+                        "heuristic": true,
+                        "fallback_reason": "route_helper_source",
+                        "resolution_source": resolution_source,
+                        "helper_kind": "route",
+                        "target_route_name": token_hint.symbol_query,
+                    });
+                    let selection = Self::navigation_target_selection_summary_for_direct(
+                        &token_hint.symbol_query,
+                        None,
+                        resolution_source,
+                    );
+                    let mode = NavigationMode::HeuristicNoPrecise;
+                    let answer = PlaceAnswer {
+                        response: respond(matches, mode, selection, metadata),
+                        repository_id: None,
+                        precise_symbol: None,
+                        precision: "heuristic".to_owned(),
+                        resolution_source,
+                        precise_artifacts_ingested: 0,
+                        precise_artifacts_failed: 0,
+                    };
+                    return Ok((None, Some(answer)));
+                }
+            }
+        }
+
+        let [corpus] = corpora else {
+            return Ok((None, None));
+        };
+        let precise_graph = self.precise_graph_for_corpus(corpus, resource_budgets).ok();
+        let found = precise_graph.clone().and_then(|precise_graph| {
+            Self::try_precise_definition_fast_path(
+                corpus,
+                precise_graph,
+                path,
+                line,
+                column,
+                include_follow_up_structural,
+                usize::MAX,
+                freshness_basis,
+            )
+        });
+        let Some((Json(mut response), repository_id, precise_symbol, precision)) = found else {
+            return Ok((precise_graph, None));
+        };
+        let resolution_source = "location_precise_cache";
+        response.target_selection = Some(Self::navigation_target_selection_summary_for_direct(
+            location_hint.map_or(precise_symbol.as_str(), |hint| hint.symbol_query.as_str()),
+            Some(precise_symbol.clone()),
+            resolution_source,
+        ));
+        let answer = PlaceAnswer {
+            response,
+            repository_id: Some(repository_id),
+            precise_symbol: Some(precise_symbol),
+            precision,
+            resolution_source,
+            precise_artifacts_ingested: 0,
+            precise_artifacts_failed: 0,
+        };
+        Ok((precise_graph, Some(answer)))
+    }
+
+    fn declarations_of(definitions: GoToDefinitionResponse) -> FindDeclarationsResponse {
+        let mut metadata = definitions.metadata.map_or_else(|| json!({}), Value::from);
+        metadata["declaration_mode"] = json!("definition_anchor_v1");
+        if let Some(precise) = metadata.get_mut("precise").and_then(Value::as_object_mut)
+            && let Some(count) = precise.remove("definition_count")
+        {
+            precise.insert("declaration_count".to_owned(), count);
+        }
+        let (metadata, note) = Self::metadata_note_pair(metadata);
+        let count = definitions.matches.len();
+        FindDeclarationsResponse {
+            completeness: Self::navigation_completeness(
+                ResultUnit::Declaration,
+                count,
+                Some(count),
+                definitions.mode,
+                false,
+                None,
+            ),
+            matches: definitions.matches,
+            result_handle: None,
+            mode: definitions.mode,
+            target_selection: definitions.target_selection,
+            metadata,
+            note,
+            recovery: RecoveryFields::default(),
+        }
     }
 
     /// Resolve definition anchors. Path+line without `symbol` always sets `ambiguous_location`
@@ -280,201 +491,27 @@ impl FriggMcpServer {
                                 )
                             });
 
-                            if let Some(token_hint) = location_hint.as_ref()
-                                && token_hint.resolution_source == "location_token_php_helper"
-                            {
-                                if let Some(helper_kind) = token_hint.helper_kind
-                                    && let Some(direct_precise_target) = server
-                                        .select_direct_precise_navigation_target_for_php_helper(
-                                            &corpora,
-                                            &token_hint.symbol_query,
-                                            helper_kind,
-                                            resource_budgets,
-                                        )?
-                                {
-                                    resolution_source =
-                                        Some(token_hint.resolution_source.to_owned());
-                                    selected_precise_symbol = Some(
-                                        direct_precise_target.precise_target.symbol.clone(),
-                                    );
-                                    precise_artifacts_ingested =
-                                        direct_precise_target.ingest_stats.artifacts_ingested;
-                                    precise_artifacts_failed =
-                                        direct_precise_target.ingest_stats.artifacts_failed;
-                                    let mut precise_matches =
-                                        Self::direct_precise_definition_matches_for_target(
-                                            &direct_precise_target,
-                                            &token_hint.symbol_query,
-                                        );
-                                    if precise_matches.len() > limit {
-                                        precise_matches.truncate(limit);
-                                    }
-                                    if include_follow_up_structural {
-                                        Self::populate_navigation_location_follow_up_structural(
-                                            &direct_precise_target.root,
-                                            &mut precise_matches,
-                                        );
-                                    }
-                                    if !precise_matches.is_empty() {
-                                        let precision = Self::precise_resolution_precision(
-                                            direct_precise_target.coverage_mode,
-                                        );
-                                        resolution_precision = Some(precision.to_owned());
-                                        match_count = precise_matches.len();
-                                        let target_selection = Some(
-                                            Self::navigation_target_selection_summary_for_direct(
-                                                &token_hint.symbol_query,
-                                                selected_precise_symbol.clone(),
-                                                "location_token_php_helper",
-                                            ),
-                                        );
-                                        let metadata = json!({
-                                            "precision": precision,
-                                            "heuristic": false,
-                                            "target_precise_symbol": selected_precise_symbol.clone(),
-                                            "resolution_source": resolution_source.clone(),
-                                            "precise": Self::precise_note_with_count(
-                                                direct_precise_target.coverage_mode,
-                                                &direct_precise_target.ingest_stats,
-                                                "definition_count",
-                                                precise_matches.len(),
-                                            )
-                                        });
-                                        let metadata = Self::metadata_with_freshness_basis(
-                                            metadata,
-                                            &cache_freshness.basis,
-                                        );
-                                        let (metadata, note) =
-                                            Self::metadata_note_pair(metadata);
-                                        return Ok(Json(GoToDefinitionResponse {
-                                            completeness: FriggMcpServer::navigation_completeness(
-                                                ResultUnit::Definition,
-                                                precise_matches.len(),
-                                                Some(precise_matches.len()),
-                                                FriggMcpServer::navigation_mode_from_precision_label(Some(precision)),
-                                                false,
-                                                None,
-                                            ),
-                                            matches: precise_matches,
-                                            result_handle: None,
-                    handle_scope: None,
-                    handle_expires: None,
-                                            mode: FriggMcpServer::navigation_mode_from_precision_label(
-                                                Some(precision),
-                                            ),
-                                            target_selection,
-                                            metadata,
-                                            note,
-                    location_warning: None,
-                    ambiguous_location: None,
-                    recovery: RecoveryFields::default(),
-                }));
-                                    }
-                                }
-
-                                if token_hint.helper_kind == Some(NavigationPhpHelperKind::Route) {
-                                    let route_matches = Self::route_helper_definition_matches(
-                                        &corpora,
-                                        &token_hint.symbol_query,
-                                        include_follow_up_structural,
-                                        limit,
-                                    );
-                                    if !route_matches.is_empty() {
-                                        resolution_source = Some(
-                                            "location_token_php_helper_route_source".to_owned(),
-                                        );
-                                        resolution_precision = Some("heuristic".to_owned());
-                                        match_count = route_matches.len();
-                                        let target_selection = Some(
-                                            Self::navigation_target_selection_summary_for_direct(
-                                                &token_hint.symbol_query,
-                                                None,
-                                                "location_token_php_helper_route_source",
-                                            ),
-                                        );
-                                        let metadata = json!({
-                                            "precision": "heuristic",
-                                            "heuristic": true,
-                                            "fallback_reason": "route_helper_source",
-                                            "resolution_source": resolution_source.clone(),
-                                            "helper_kind": "route",
-                                            "target_route_name": token_hint.symbol_query,
-                                        });
-                                        let metadata = Self::metadata_with_freshness_basis(
-                                            metadata,
-                                            &cache_freshness.basis,
-                                        );
-                                        let (metadata, note) =
-                                            Self::metadata_note_pair(metadata);
-                                        return Ok(Json(GoToDefinitionResponse {
-                                            completeness: FriggMcpServer::navigation_completeness(
-                                                ResultUnit::Definition,
-                                                route_matches.len(),
-                                                Some(route_matches.len()),
-                                                NavigationMode::HeuristicNoPrecise,
-                                                false,
-                                                None,
-                                            ),
-                                            matches: route_matches,
-                                            result_handle: None,
-                    handle_scope: None,
-                    handle_expires: None,
-                                            mode: NavigationMode::HeuristicNoPrecise,
-                                            target_selection,
-                                            metadata,
-                                            note,
-                    location_warning: None,
-                    ambiguous_location: None,
-                    recovery: RecoveryFields::default(),
-                }));
-                                    }
-                                }
-                            }
-
                             // What follows uses the same data, because Frigg can finish its own
                             // index in between.
-                            let corpus_and_precise_graph = match corpora.as_slice() {
-                                [corpus] => server
-                                    .precise_graph_for_corpus(corpus, resource_budgets)
-                                    .ok()
-                                    .map(|precise_graph| (corpus, precise_graph)),
-                                _ => None,
-                            };
-                            let fast_path = corpus_and_precise_graph.as_ref().and_then(
-                                |(corpus, precise_graph)| {
-                                    Self::try_precise_definition_fast_path(
-                                        corpus,
-                                        precise_graph.clone(),
-                                        path,
-                                        line,
-                                        params_for_blocking.column,
-                                        include_follow_up_structural,
-                                        limit,
-                                        &cache_freshness.basis,
-                                    )
-                                },
-                            );
-                            if let Some((mut response, repository_id, precise_symbol, precision)) =
-                                fast_path
-                            {
-                                scoped_repository_ids = vec![repository_id];
-                                response.0.target_selection = Some(
-                                    Self::navigation_target_selection_summary_for_direct(
-                                        location_hint
-                                            .as_ref()
-                                            .map(|hint| hint.symbol_query.as_str())
-                                            .unwrap_or(precise_symbol.as_str()),
-                                        Some(precise_symbol.clone()),
-                                        "location_precise_cache",
-                                    ),
-                                );
-                                selected_precise_symbol = Some(precise_symbol);
-                                resolution_source = Some("location_precise_cache".to_owned());
-                                resolution_precision = Some(precision);
-                                match_count = response.0.matches.len();
-                                response
+                            let (precise_graph, answer) = server.answer_at_place(
+                                &corpora,
+                                (path, line, params_for_blocking.column),
+                                location_hint.as_ref(),
+                                include_follow_up_structural,
+                                &cache_freshness.basis,
+                            )?;
+                            if let Some(answer) = answer {
+                                if let Some(repository_id) = answer.repository_id {
+                                    scoped_repository_ids = vec![repository_id];
+                                }
+                                selected_precise_symbol = answer.precise_symbol;
+                                resolution_source = Some(answer.resolution_source.to_owned());
+                                resolution_precision = Some(answer.precision);
+                                precise_artifacts_ingested = answer.precise_artifacts_ingested;
+                                precise_artifacts_failed = answer.precise_artifacts_failed;
+                                match_count = answer.response.matches.len();
+                                Json(answer.response)
                             } else {
-
                                 let resolved_target =
                                     Self::resolve_navigation_target_from_location_hint(
                                         &corpora,
@@ -548,7 +585,7 @@ impl FriggMcpServer {
                                 let target_corpus = target_resolution.corpus;
 
                                 let cached_precise_graph = server.precise_graph_for_symbol(
-                                    corpus_and_precise_graph.map(|(_, precise_graph)| precise_graph),
+                                    precise_graph,
                                     target_corpus.as_ref(),
                                     &target.symbol,
                                     resource_budgets,
@@ -1689,6 +1726,44 @@ impl FriggMcpServer {
                         .iter()
                         .map(|corpus| corpus.repository_id.clone())
                         .collect::<Vec<_>>();
+
+                    if params_for_blocking.target.is_none()
+                        && params_for_blocking.symbol.is_none()
+                        && let (Some(path), Some(line)) = (
+                            params_for_blocking.path.as_deref(),
+                            params_for_blocking.line,
+                        )
+                    {
+                        let column = params_for_blocking.column;
+                        let location_hint = column.and_then(|column| {
+                            Self::navigation_symbol_query_token_from_location(
+                                &corpora,
+                                params_for_blocking.repository_id.as_deref(),
+                                path,
+                                line,
+                                column,
+                            )
+                        });
+                        let (_, answer) = server.answer_at_place(
+                            &corpora,
+                            (path, line, column),
+                            location_hint.as_ref(),
+                            include_follow_up_structural,
+                            &cache_freshness.basis,
+                        )?;
+                        if let Some(answer) = answer {
+                            if let Some(repository_id) = answer.repository_id {
+                                scoped_repository_ids = vec![repository_id];
+                            }
+                            selected_precise_symbol = answer.precise_symbol;
+                            resolution_source = Some(answer.resolution_source.to_owned());
+                            resolution_precision = Some(answer.precision);
+                            precise_artifacts_ingested = answer.precise_artifacts_ingested;
+                            precise_artifacts_failed = answer.precise_artifacts_failed;
+                            match_count = answer.response.matches.len();
+                            return Ok(Json(Self::declarations_of(answer.response)));
+                        }
+                    }
 
                     let resolved_target = server.resolve_navigation_request(
                         &corpora,

@@ -3185,6 +3185,21 @@ fn rust_navigation_is_precise_without_rust_analyzer() {
             let places = places.map(|found| (found.path, found.line, found.precision));
             places.collect::<Vec<_>>()
         };
+        let declaration = |line: usize, column: usize| {
+            let params = FindDeclarationsParams {
+                path: Some("src/lib.rs".to_owned()),
+                line: Some(line),
+                column: Some(column),
+                ..Default::default()
+            };
+            let response = runtime
+                .block_on(server.find_declarations(Parameters(params)))
+                .expect("a declaration should be found")
+                .0;
+            let places = response.matches.into_iter();
+            let places = places.map(|found| (found.path, found.line, found.precision));
+            places.collect::<Vec<_>>()
+        };
         let index = workspace_root.join(".frigg/rust/index.sources");
         let made_from = || fs::read_to_string(&index).unwrap_or_default();
         let wait_for_another = |old: &str| {
@@ -3296,6 +3311,10 @@ fn rust_navigation_is_precise_without_rust_analyzer() {
         let both = [9, 17].map(|line| ("src/lib.rs".to_owned(), line, precise.clone()));
         assert_eq!(definition(17, 43), both);
         assert_eq!(definition(18, 48), both[..1]);
+        // Fields and variables are not in the corpus, where only other things can have these names.
+        assert_eq!(declaration(17, 43), both);
+        assert_eq!(declaration(11, 31), both[..1]);
+        assert_eq!(declaration(7, 2), variable);
         // The keywords before a name stand for what it declares.
         let around = [("src/lib.rs".to_owned(), 13, precise.clone())];
         assert_eq!(definition(13, 6), around);
