@@ -2,7 +2,9 @@
 
 use super::support::*;
 use crate::context_efficiency::clear_manifest_metadata_cache_for_tests;
+use crate::storage::ProjectionRows;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
 fn manifest_upsert_and_load_for_snapshot_roundtrip() -> FriggResult<()> {
@@ -874,6 +876,25 @@ fn snapshots_share_projection_blocks_until_the_last_one_is_deleted() -> FriggRes
     assert_eq!(blocks()?, first_blocks + 1);
     assert_eq!(load("snapshot-001")?, first);
     assert_eq!(load("snapshot-002")?, second);
+
+    // Whoever holds the rows of one snapshot reads only the changed block of the next one.
+    let decoded_blocks = AtomicUsize::new(0);
+    let load_after = |earlier: &ProjectionRows<_>, snapshot_id: &str| {
+        let decode = |rows: Vec<PathAnchorSketchProjection>| {
+            decoded_blocks.fetch_add(1, Ordering::Relaxed);
+            Ok(rows)
+        };
+        storage.load_projection_family("repo-1", snapshot_id, 1, earlier, decode)
+    };
+    let first_rows = load_after(&ProjectionRows::default(), "snapshot-001")?.expect("first rows");
+    assert_eq!(
+        decoded_blocks.swap(0, Ordering::Relaxed) as i64,
+        first_blocks
+    );
+    let second_rows = load_after(&first_rows, "snapshot-002")?.expect("second rows");
+    assert_eq!(decoded_blocks.load(Ordering::Relaxed), 1);
+    assert!(second_rows.iter().eq(&second));
+    assert!((0..second.len()).all(|row| second_rows[row] == second[row]));
 
     storage.delete_snapshot("snapshot-001")?;
     assert_eq!(blocks()?, first_blocks);

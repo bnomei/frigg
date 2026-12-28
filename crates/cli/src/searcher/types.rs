@@ -461,15 +461,6 @@ pub(crate) struct NormalizedSearchFilters {
     pub(crate) include_hidden: bool,
 }
 
-/// Cache key for durable path-witness projections keyed by snapshot and heuristic version.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct HybridPathWitnessProjectionCacheKey {
-    pub(crate) repository_id: String,
-    pub(crate) root: PathBuf,
-    pub(crate) snapshot_id: String,
-    pub(crate) heuristic_version: i64,
-}
-
 pub(crate) fn search_diagnostics_to_channel_diagnostics(
     diagnostics: &SearchExecutionDiagnostics,
 ) -> Vec<ChannelDiagnostic> {
@@ -498,27 +489,6 @@ pub(crate) fn empty_channel_result(
         Vec::new(),
         ChannelStats::default(),
     )
-}
-
-#[cfg(test)]
-mod projection_cache_key_tests {
-    use super::*;
-
-    #[test]
-    fn projection_cache_key_includes_heuristic_version() {
-        let base = HybridPathWitnessProjectionCacheKey {
-            repository_id: "repo-001".to_owned(),
-            root: PathBuf::from("/tmp/repo"),
-            snapshot_id: "snapshot-001".to_owned(),
-            heuristic_version: 1,
-        };
-        let upgraded = HybridPathWitnessProjectionCacheKey {
-            heuristic_version: 2,
-            ..base.clone()
-        };
-
-        assert_ne!(base, upgraded);
-    }
 }
 
 fn channel_result_by_channel(

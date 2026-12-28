@@ -392,7 +392,7 @@ impl TextSearcher {
         &self,
         repository: &RepositoryCandidateUniverse,
         snapshot_id: &str,
-    ) -> Option<Arc<Vec<StoredEntrypointSurfaceProjection>>> {
+    ) -> Option<Arc<crate::storage::ProjectionRows<StoredEntrypointSurfaceProjection>>> {
         self.projection_store_service
             .load_read_only_entrypoint_surface_projections_for_repository(repository, snapshot_id)
     }
@@ -425,7 +425,7 @@ impl TextSearcher {
         &self,
         repository: &RepositoryCandidateUniverse,
         snapshot_id: &str,
-    ) -> Option<Arc<Vec<StoredPathWitnessProjection>>> {
+    ) -> Option<Arc<crate::storage::ProjectionRows<StoredPathWitnessProjection>>> {
         self.projection_store_service
             .load_read_only_path_witness_projections_for_repository(repository, snapshot_id)
     }
@@ -922,61 +922,29 @@ fn normalize_search_filters(filters: SearchFilters) -> FriggResult<NormalizedSea
 
 #[cfg(test)]
 mod projection_store_tests {
-    use std::path::PathBuf;
-    use std::sync::Arc;
-
     use crate::searcher::projection_service::ProjectionStoreService;
-    use crate::searcher::retrieval_projection::PATH_RELATION_PROJECTION_HEURISTIC_VERSION;
-    use crate::searcher::types::HybridPathWitnessProjectionCacheKey;
     use crate::storage::PathRelationProjection;
 
     #[test]
-    fn projection_store_cache_skips_insert_after_invalidation_epoch_changes() {
+    fn rows_that_were_loaded_before_an_index_run_ended_are_not_cached_after_it() {
         let service = ProjectionStoreService::new();
-        let repository_id = "repo-001";
-        let cache_key = HybridPathWitnessProjectionCacheKey {
-            repository_id: repository_id.to_owned(),
-            root: PathBuf::from("/tmp/repo-001"),
-            snapshot_id: "snapshot-001".to_owned(),
-            heuristic_version: PATH_RELATION_PROJECTION_HEURISTIC_VERSION,
+        let cache = |load_epoch| {
+            service.cache_path_relations_loaded_in_epoch(
+                "repo-001",
+                "snapshot-001",
+                Vec::<PathRelationProjection>::new(),
+                load_epoch,
+            );
         };
-        let stale_projection = Arc::new(vec![PathRelationProjection {
-            src_path: "src/stale.rs".to_owned(),
-            dst_path: "src/other.rs".to_owned(),
-            relation_kind: "companion_surface".to_owned(),
-            evidence_source: "projection".to_owned(),
-            src_symbol_id: None,
-            dst_symbol_id: None,
-            src_family_bits: 0,
-            dst_family_bits: 0,
-            shared_terms: Vec::new(),
-            score_hint: 1,
-        }]);
 
-        service.insert_path_relation_cache_entry_observing_epoch(
-            cache_key.clone(),
-            Arc::clone(&stale_projection),
-            None,
-        );
+        cache(0);
         assert_eq!(service.path_relation_cache_len(), 1);
-
-        let stale_epoch = 0;
-        service.invalidate_repository(repository_id);
-        service.insert_path_relation_cache_entry_observing_epoch(
-            cache_key.clone(),
-            stale_projection,
-            Some(stale_epoch),
-        );
-        assert!(
-            service.path_relation_cache_len() == 0,
-            "stale in-flight projection loads must not repopulate after invalidation"
-        );
-        assert!(
-            service
-                .cached_path_relation_projections(&cache_key)
-                .is_none(),
-            "subsequent projection lookups must miss after stale insert is skipped"
-        );
+        service.invalidate_repository("repo-001");
+        assert_eq!(service.path_relation_cache_len(), 0);
+        cache(0);
+        assert_eq!(service.path_relation_cache_len(), 0);
+        cache(1);
+        assert_eq!(service.path_relation_cache_len(), 1);
     }
 }
 

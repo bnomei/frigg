@@ -34,6 +34,7 @@ use db_runtime::{
     option_u64_to_option_i64, read_schema_version, run_repository_roundtrip_probe,
     set_schema_version, table_exists, u64_to_i64, usize_to_i64,
 };
+pub(crate) use projection_store::{FileRow, ProjectionRow, ProjectionRows, RowsInOrder};
 pub use provenance_path::{
     ensure_provenance_db_parent_dir, resolve_provenance_db_path,
     resolve_workspace_relative_write_path,

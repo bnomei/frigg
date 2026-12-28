@@ -1,15 +1,16 @@
 //! Snapshot-scoped decoded retrieval projection caches.
 //!
 //! The projection service keeps decoded projection families in process-wide caches so repeated
-//! search and navigation requests can reuse them across requests. These caches are intentionally
-//! bounded and repository-invalidated to keep long-lived MCP servers memory-stable.
+//! search and navigation requests can reuse them across requests. An index run leaves most rows as
+//! they were, so the next question reloads only the blocks that changed.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use crate::storage::{
-    PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection,
+    PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection, ProjectionRows,
     SubtreeCoverageProjection,
 };
 
@@ -17,7 +18,6 @@ use super::graph_channel::HybridGraphStore;
 use super::overlay_projection::StoredEntrypointSurfaceProjection;
 use super::overlay_projection::StoredTestSubjectProjection;
 use super::path_witness_projection::StoredPathWitnessProjection;
-use super::types::HybridPathWitnessProjectionCacheKey;
 
 mod changed_files;
 mod loaders;
@@ -37,50 +37,29 @@ where
     }
 }
 
-#[allow(clippy::type_complexity)]
-#[derive(Clone, Default)]
+/// Repository id and root of a [`FamilyCache`] entry.
+type RepositoryKey = (String, PathBuf);
+
+/// Rows of one family by repository.
+type FamilyCache<T> = Arc<RwLock<BTreeMap<RepositoryKey, CachedRows<T>>>>;
+
+struct CachedRows<T> {
+    /// The snapshot that has these rows. `None` after an index run, until a question loads the rows
+    /// of the new snapshot, which takes over the blocks that did not change.
+    snapshot_id: Option<String>,
+    rows: Arc<ProjectionRows<T>>,
+}
+
 /// Shared decoded projection cache service reused by request-scoped searchers.
+#[derive(Clone, Default)]
 pub(crate) struct ProjectionStoreService {
-    path_witness_cache: Arc<
-        RwLock<
-            BTreeMap<HybridPathWitnessProjectionCacheKey, Arc<Vec<StoredPathWitnessProjection>>>,
-        >,
-    >,
-    test_subject_cache: Arc<
-        RwLock<
-            BTreeMap<HybridPathWitnessProjectionCacheKey, Arc<Vec<StoredTestSubjectProjection>>>,
-        >,
-    >,
-    entrypoint_surface_cache: Arc<
-        RwLock<
-            BTreeMap<
-                HybridPathWitnessProjectionCacheKey,
-                Arc<Vec<StoredEntrypointSurfaceProjection>>,
-            >,
-        >,
-    >,
-    path_relation_cache: Arc<
-        RwLock<BTreeMap<HybridPathWitnessProjectionCacheKey, Arc<Vec<PathRelationProjection>>>>,
-    >,
-    subtree_coverage_cache: Arc<
-        RwLock<BTreeMap<HybridPathWitnessProjectionCacheKey, Arc<Vec<SubtreeCoverageProjection>>>>,
-    >,
-    path_surface_term_cache: Arc<
-        RwLock<
-            BTreeMap<
-                HybridPathWitnessProjectionCacheKey,
-                Arc<BTreeMap<String, PathSurfaceTermProjection>>,
-            >,
-        >,
-    >,
-    path_anchor_sketch_cache: Arc<
-        RwLock<
-            BTreeMap<
-                HybridPathWitnessProjectionCacheKey,
-                Arc<BTreeMap<String, Vec<PathAnchorSketchProjection>>>,
-            >,
-        >,
-    >,
+    path_witness_cache: FamilyCache<StoredPathWitnessProjection>,
+    test_subject_cache: FamilyCache<StoredTestSubjectProjection>,
+    entrypoint_surface_cache: FamilyCache<StoredEntrypointSurfaceProjection>,
+    path_relation_cache: FamilyCache<PathRelationProjection>,
+    subtree_coverage_cache: FamilyCache<SubtreeCoverageProjection>,
+    path_surface_term_cache: FamilyCache<PathSurfaceTermProjection>,
+    path_anchor_sketch_cache: FamilyCache<Vec<PathAnchorSketchProjection>>,
     /// Changed files per repository, as the last question found them.
     changed_files: Arc<Mutex<BTreeMap<String, Arc<ChangedFiles>>>>,
     /// Graphs for queries that stored relations cannot answer.
@@ -101,7 +80,7 @@ pub(super) struct ProjectedGraphAdjacentRelation<'a> {
 #[derive(Clone)]
 /// Read-only projected graph view assembled from snapshot-scoped relation and surface families.
 pub(super) struct ProjectedGraphContext {
-    pub relations: Arc<Vec<PathRelationProjection>>,
+    pub relations: Arc<ProjectionRows<PathRelationProjection>>,
     pub surface_terms_by_path: RowsByPath<PathSurfaceTermProjection>,
     pub anchors_by_path: RowsByPath<Vec<PathAnchorSketchProjection>>,
 }
@@ -115,22 +94,25 @@ impl ProjectionStoreService {
         self.projection_cache_epoch.load(Ordering::Relaxed)
     }
 
-    fn insert_cached_projection_entry<V>(
+    fn cache_rows<T>(
         &self,
-        cache: &Arc<RwLock<BTreeMap<HybridPathWitnessProjectionCacheKey, Arc<V>>>>,
-        cache_key: HybridPathWitnessProjectionCacheKey,
-        value: Arc<V>,
+        cache: &FamilyCache<T>,
+        key: RepositoryKey,
+        snapshot_id: &str,
+        rows: Arc<ProjectionRows<T>>,
         load_epoch: u64,
-    ) -> Option<()> {
-        let mut cache = cache.write().ok()?;
-        // Invalidation raises the epoch before it clears the cache, so with the lock held either
-        // the new epoch is visible or this entry is still going to be cleared.
+    ) {
+        let Ok(mut cache) = cache.write() else {
+            return;
+        };
+        // Invalidation raises the epoch before it marks the entries, so with the lock held either
+        // the new epoch is visible or this entry is still going to be marked.
         if self.projection_cache_epoch.load(Ordering::Relaxed) != load_epoch {
-            return Some(());
+            return;
         }
-        cache.insert(cache_key, value);
+        let snapshot_id = Some(snapshot_id.to_owned());
+        cache.insert(key, CachedRows { snapshot_id, rows });
         trim_projection_cache(&mut cache);
-        Some(())
     }
 
     /// Drops the cached projections of a repository when its rows were built from other SCIP files.
@@ -156,17 +138,20 @@ impl ProjectionStoreService {
 
     /// Frees the stored rows about links between files. They are loaded again if a question needs them.
     fn forget_stored_links(&self, repository_id: &str) {
-        fn forget<V>(
-            cache: &RwLock<BTreeMap<HybridPathWitnessProjectionCacheKey, V>>,
-            repository_id: &str,
-        ) {
-            if let Ok(mut cache) = cache.write() {
-                cache.retain(|key, _| key.repository_id != repository_id);
-            }
-        }
-        forget(&self.test_subject_cache, repository_id);
-        forget(&self.path_relation_cache, repository_id);
-        forget(&self.subtree_coverage_cache, repository_id);
+        forget_rows(&self.test_subject_cache, repository_id);
+        forget_rows(&self.path_relation_cache, repository_id);
+        forget_rows(&self.subtree_coverage_cache, repository_id);
+    }
+
+    /// Frees everything about a repository that no session uses any more.
+    pub(crate) fn forget_repository(&self, repository_id: &str) {
+        // Raises the epoch first, so a question that is still loading rows does not cache them.
+        self.invalidate_repository(repository_id);
+        self.forget_stored_links(repository_id);
+        forget_rows(&self.path_witness_cache, repository_id);
+        forget_rows(&self.entrypoint_surface_cache, repository_id);
+        forget_rows(&self.path_surface_term_cache, repository_id);
+        forget_rows(&self.path_anchor_sketch_cache, repository_id);
     }
 
     /// Frees the graphs of a repository whose files changed. They describe the files, not the index.
@@ -174,77 +159,83 @@ impl ProjectionStoreService {
         self.hybrid_graphs.invalidate_repository(repository_id);
     }
 
+    /// Makes the next question look at the stored rows again.
     pub(crate) fn invalidate_repository(&self, repository_id: &str) {
+        fn expire<T>(cache: &FamilyCache<T>, repository_id: &str) {
+            if let Ok(mut cache) = cache.write() {
+                for ((id, _), cached) in cache.iter_mut() {
+                    if id == repository_id {
+                        cached.snapshot_id = None;
+                    }
+                }
+            }
+        }
         self.projection_cache_epoch.fetch_add(1, Ordering::Relaxed);
         self.hybrid_graphs.invalidate_repository(repository_id);
         self.forget_changed_files(repository_id);
-        self.forget_stored_links(repository_id);
-        let retain_repository =
-            |key: &HybridPathWitnessProjectionCacheKey| key.repository_id != repository_id;
-
-        if let Ok(mut cache) = self.path_witness_cache.write() {
-            cache.retain(|key, _| retain_repository(key));
-        }
-        if let Ok(mut cache) = self.entrypoint_surface_cache.write() {
-            cache.retain(|key, _| retain_repository(key));
-        }
-        if let Ok(mut cache) = self.path_surface_term_cache.write() {
-            cache.retain(|key, _| retain_repository(key));
-        }
-        if let Ok(mut cache) = self.path_anchor_sketch_cache.write() {
-            cache.retain(|key, _| retain_repository(key));
-        }
+        expire(&self.path_witness_cache, repository_id);
+        expire(&self.test_subject_cache, repository_id);
+        expire(&self.entrypoint_surface_cache, repository_id);
+        expire(&self.path_relation_cache, repository_id);
+        expire(&self.subtree_coverage_cache, repository_id);
+        expire(&self.path_surface_term_cache, repository_id);
+        expire(&self.path_anchor_sketch_cache, repository_id);
     }
 
     #[cfg(test)]
     pub(crate) fn entrypoint_surface_cache_len(&self) -> usize {
-        self.entrypoint_surface_cache
-            .read()
-            .map(|cache| cache.len())
-            .unwrap_or_default()
+        current_entries(&self.entrypoint_surface_cache)
     }
 
     #[cfg(test)]
     pub(crate) fn path_witness_cache_len(&self) -> usize {
-        self.path_witness_cache
-            .read()
-            .map(|cache| cache.len())
-            .unwrap_or_default()
+        current_entries(&self.path_witness_cache)
     }
 
     #[cfg(test)]
     pub(crate) fn path_relation_cache_len(&self) -> usize {
-        self.path_relation_cache
-            .read()
-            .map(|cache| cache.len())
-            .unwrap_or_default()
+        current_entries(&self.path_relation_cache)
     }
 
     #[cfg(test)]
-    pub(crate) fn insert_path_relation_cache_entry_observing_epoch(
+    pub(crate) fn holds_path_witness_rows(&self) -> bool {
+        !self
+            .path_witness_cache
+            .read()
+            .expect("cache lock")
+            .is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cache_path_relations_loaded_in_epoch(
         &self,
-        cache_key: HybridPathWitnessProjectionCacheKey,
-        value: Arc<Vec<crate::storage::PathRelationProjection>>,
-        load_epoch: Option<u64>,
+        repository_id: &str,
+        snapshot_id: &str,
+        relations: Vec<PathRelationProjection>,
+        load_epoch: u64,
     ) {
-        let load_epoch = load_epoch.unwrap_or_else(|| self.capture_projection_cache_epoch());
-        let _ = self.insert_cached_projection_entry(
+        self.cache_rows(
             &self.path_relation_cache,
-            cache_key,
-            value,
+            (repository_id.to_owned(), PathBuf::new()),
+            snapshot_id,
+            Arc::new(relations.into()),
             load_epoch,
         );
     }
+}
 
-    #[cfg(test)]
-    pub(crate) fn cached_path_relation_projections(
-        &self,
-        cache_key: &HybridPathWitnessProjectionCacheKey,
-    ) -> Option<Arc<Vec<crate::storage::PathRelationProjection>>> {
-        self.path_relation_cache
-            .read()
-            .ok()?
-            .get(cache_key)
-            .cloned()
+fn forget_rows<T>(cache: &FamilyCache<T>, repository_id: &str) {
+    if let Ok(mut cache) = cache.write() {
+        cache.retain(|(id, _), _| id != repository_id);
     }
+}
+
+/// Entries whose rows need no look at the stored ones.
+#[cfg(test)]
+fn current_entries<T>(cache: &FamilyCache<T>) -> usize {
+    let cache = cache.read().expect("cache lock");
+    cache
+        .values()
+        .filter(|cached| cached.snapshot_id.is_some())
+        .count()
 }

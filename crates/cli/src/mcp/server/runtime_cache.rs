@@ -23,7 +23,7 @@ impl FriggMcpCacheState {
         write(&runtime_state.validated_manifest_candidate_cache).forget_root(&workspace.root);
         runtime_state
             .searcher_projection_store_service
-            .invalidate_repository(repository_id);
+            .forget_repository(repository_id);
         let generation_prefix = format!("{repository_id}:");
         write(&runtime_state.precise_generation_status_cache)
             .retain(|key, _| !key.starts_with(&generation_prefix));

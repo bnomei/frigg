@@ -10,8 +10,8 @@ use rayon::iter::{IndexedParallelIterator, IntoParallelRefIterator, ParallelIter
 
 use crate::domain::EvidenceDocumentRef;
 use crate::storage::{
-    PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection, Storage,
-    SubtreeCoverageProjection, resolve_provenance_db_path,
+    PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection, ProjectionRows,
+    RowsInOrder, Storage, SubtreeCoverageProjection, resolve_provenance_db_path,
 };
 
 use super::super::intent::HybridRankingIntent;
@@ -31,9 +31,8 @@ use super::super::path_witness_projection::{
 use super::super::path_witness_search::{
     PathWitnessCandidate, PathWitnessProvenance, PathWitnessScores,
 };
-use super::super::retrieval_projection::PATH_RELATION_PROJECTION_HEURISTIC_VERSION;
 use super::super::surfaces::coverage_subtree_root;
-use super::super::types::{HybridPathWitnessProjectionCacheKey, RepositoryCandidateUniverse};
+use super::super::types::RepositoryCandidateUniverse;
 
 use super::changed_files::{FileLinks, QuestionTerms, RowsByPath};
 use super::{ProjectedGraphAdjacentRelation, ProjectedGraphContext, ProjectionStoreService};
@@ -87,7 +86,7 @@ impl ProjectionStoreService {
         &self,
         repository: &RepositoryCandidateUniverse,
         snapshot_id: &str,
-    ) -> Option<Arc<Vec<StoredTestSubjectProjection>>> {
+    ) -> Option<Arc<ProjectionRows<StoredTestSubjectProjection>>> {
         match self.file_links(repository, snapshot_id) {
             Some(links) => Some(Arc::clone(&links.test_subjects)),
             None => {
@@ -100,7 +99,7 @@ impl ProjectionStoreService {
         &self,
         repository: &RepositoryCandidateUniverse,
         snapshot_id: &str,
-    ) -> Option<Arc<Vec<PathRelationProjection>>> {
+    ) -> Option<Arc<ProjectionRows<PathRelationProjection>>> {
         match self.file_links(repository, snapshot_id) {
             Some(links) => Some(Arc::clone(&links.relations)),
             None => self
@@ -112,7 +111,7 @@ impl ProjectionStoreService {
         &self,
         repository: &RepositoryCandidateUniverse,
         snapshot_id: &str,
-    ) -> Option<Arc<Vec<SubtreeCoverageProjection>>> {
+    ) -> Option<Arc<ProjectionRows<SubtreeCoverageProjection>>> {
         match self.file_links(repository, snapshot_id) {
             Some(links) => Some(Arc::clone(&links.coverage)),
             None => self.load_read_only_subtree_coverage_projections_for_repository(
@@ -182,9 +181,9 @@ impl ProjectionStoreService {
                     base_repository,
                     snapshot_id,
                 )
-            });
-        let mut projections =
-            ProjectionsInOrder::new(projections.as_deref().map_or(&[], Vec::as_slice));
+            })
+            .unwrap_or_default();
+        let mut projections = RowsInOrder::new(&projections);
         let projections = repository
             .candidates
             .iter()
@@ -243,7 +242,7 @@ impl ProjectionStoreService {
                 .changed_files
                 .paths()
                 .collect::<HashSet<_>>();
-            let mut projections = ProjectionsInOrder::new(&projections);
+            let mut projections = RowsInOrder::new(&projections);
             if base_repository.candidates.iter().any(|candidate| {
                 let path = candidate.relative_path.as_str();
                 projections.get(path).is_none() && !changed_paths.contains(path)
@@ -299,7 +298,10 @@ impl ProjectionStoreService {
         surface_terms: Option<&QuestionTerms>,
         intent: &HybridRankingIntent,
         query_context: &HybridPathWitnessQueryContext,
-    ) -> (Vec<PathOverlayBoost>, Arc<Vec<PathRelationProjection>>) {
+    ) -> (
+        Vec<PathOverlayBoost>,
+        Arc<ProjectionRows<PathRelationProjection>>,
+    ) {
         let positions = repository
             .candidates
             .iter()
@@ -572,34 +574,6 @@ fn projected_graph_relation_order_key(relation: &PathRelationProjection) -> (usi
     )
 }
 
-/// Looks up projections, which are sorted by path, for files that mostly come in the same order. The
-/// next projection is then nearly always the right one, and no path has to be hashed.
-struct ProjectionsInOrder<'a> {
-    projections: &'a [StoredPathWitnessProjection],
-    next: usize,
-}
-
-impl<'a> ProjectionsInOrder<'a> {
-    fn new(projections: &'a [StoredPathWitnessProjection]) -> Self {
-        Self {
-            projections,
-            next: 0,
-        }
-    }
-
-    fn get(&mut self, path: &str) -> Option<&'a StoredPathWitnessProjection> {
-        let position = match self.projections.get(self.next) {
-            Some(projection) if projection.path == path => self.next,
-            _ => self
-                .projections
-                .binary_search_by(|projection| projection.path.as_str().cmp(path))
-                .ok()?,
-        };
-        self.next = position + 1;
-        Some(&self.projections[position])
-    }
-}
-
 /// The bonus of a file for its surface terms, and whether one of them is an exact query term.
 fn path_surface_term_bonus(
     projection: Option<&PathSurfaceTermProjection>,
@@ -631,12 +605,13 @@ fn coverage_row_relevant_relation_kind(relation_kind: &str) -> bool {
 
 fn live_path_witness_projections_for_repository(
     repository: &RepositoryCandidateUniverse,
-) -> Arc<Vec<StoredPathWitnessProjection>> {
+) -> Arc<ProjectionRows<StoredPathWitnessProjection>> {
     Arc::new(
         repository
             .candidates
             .iter()
             .map(|candidate| StoredPathWitnessProjection::from_path(&candidate.relative_path))
-            .collect(),
+            .collect::<Vec<_>>()
+            .into(),
     )
 }

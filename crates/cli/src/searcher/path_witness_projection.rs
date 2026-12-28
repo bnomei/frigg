@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::domain::{PathClass, SourceClass};
 use crate::path_class::{classify_repository_path, lower_path};
-use crate::storage::PathWitnessProjection;
+use crate::storage::{FileRow, PathWitnessProjection, ProjectionRows};
 use rayon::prelude::*;
 
 use super::policy::SharedPathFacts;
@@ -125,16 +125,19 @@ pub(crate) struct StoredPathWitnessProjection {
 
 /// Cached projections of the searched repositories, each sorted by path, as a source of path facts.
 #[derive(Default)]
-pub(crate) struct StoredPathFacts(pub(super) Vec<Arc<Vec<StoredPathWitnessProjection>>>);
+pub(crate) struct StoredPathFacts(pub(super) Vec<Arc<ProjectionRows<StoredPathWitnessProjection>>>);
+
+impl FileRow for StoredPathWitnessProjection {
+    fn path(&self) -> &str {
+        &self.path
+    }
+}
 
 impl StoredPathFacts {
     pub(super) fn get(&self, path: &str) -> Option<&StoredPathWitnessProjection> {
-        self.0.iter().find_map(|projections| {
-            let position = projections
-                .binary_search_by(|projection| projection.path.as_str().cmp(path))
-                .ok()?;
-            Some(&projections[position])
-        })
+        self.0
+            .iter()
+            .find_map(|projections| projections.of_file(path))
     }
 }
 

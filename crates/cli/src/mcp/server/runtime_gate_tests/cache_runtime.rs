@@ -119,7 +119,7 @@ fn runtime_text_searchers_share_projection_store_service_across_requests() {
             &snapshot_id,
         )
         .expect("second request should reuse entrypoint projections");
-    assert_eq!(&*first, &*second);
+    assert!(std::sync::Arc::ptr_eq(&first, &second));
     assert_eq!(
         server
             .runtime_state
@@ -1012,6 +1012,20 @@ async fn stored_rows_stay_cached_until_the_index_changes() {
         RepositoryCacheInvalidation::IndexChanged(&edited),
     );
     assert_eq!(cached(), 0);
+    let holds_rows = || {
+        server
+            .runtime_state
+            .searcher_projection_store_service
+            .holds_path_witness_rows()
+    };
+    assert!(holds_rows(), "the next question takes over unchanged rows");
+    server
+        .workspace_detach(Parameters(WorkspaceDetachParams {
+            repository_id: Some(workspace.repository_id.clone()),
+        }))
+        .await
+        .expect("the last session should detach");
+    assert!(!holds_rows(), "nobody is left to ask about these rows");
 
     let _ = fs::remove_dir_all(workspace_root);
 }

@@ -15,7 +15,7 @@ use crate::searcher::lexical_channel::HybridPathWitnessQueryContext;
 use crate::searcher::projection_service::QuestionTerms;
 use crate::searcher::retrieval_projection::{RETRIEVAL_PROJECTION_INPUT_MODE_SCIP, insert_bounded};
 use crate::storage::{
-    EntrypointSurfaceProjection, PathRelationProjection, PathSurfaceTermProjection,
+    EntrypointSurfaceProjection, PathRelationProjection, PathSurfaceTermProjection, ProjectionRows,
     TestSubjectProjection,
 };
 use rayon::prelude::*;
@@ -71,7 +71,7 @@ impl PathOverlayBoost {
     /// Where the bonus comes from. `relations` are those that the boosts were built from.
     pub(in crate::searcher) fn provenance_ids(
         &self,
-        relations: &[PathRelationProjection],
+        relations: &ProjectionRows<PathRelationProjection>,
     ) -> BTreeSet<String> {
         let mut ids = self.provenance_ids.clone();
         for lifting in &self.relations {
@@ -517,7 +517,7 @@ pub(in crate::searcher) fn entrypoint_surface_overlay_boost(
 }
 
 pub(in crate::searcher) fn accumulate_test_subject_overlay_boosts(
-    projections: &[StoredTestSubjectProjection],
+    projections: &ProjectionRows<StoredTestSubjectProjection>,
     intent: &HybridRankingIntent,
     query_context: &HybridPathWitnessQueryContext,
 ) -> BTreeMap<String, PathOverlayBoost> {
@@ -526,7 +526,7 @@ pub(in crate::searcher) fn accumulate_test_subject_overlay_boosts(
     }
 
     let mut boosts = BTreeMap::<String, PathOverlayBoost>::new();
-    for projection in projections {
+    for projection in projections.iter() {
         let shared_overlap =
             hybrid_overlap_count(&projection.shared_terms, &query_context.query_overlap_terms)
                 as u32;
@@ -612,7 +612,7 @@ pub(in crate::searcher) fn accumulate_test_subject_overlay_boosts(
 }
 
 pub(in crate::searcher) fn accumulate_companion_surface_overlay_boosts(
-    projections: &[StoredPathWitnessProjection],
+    projections: &ProjectionRows<StoredPathWitnessProjection>,
     intent: &HybridRankingIntent,
     query_context: &HybridPathWitnessQueryContext,
 ) -> BTreeMap<String, PathOverlayBoost> {
@@ -629,7 +629,7 @@ pub(in crate::searcher) fn accumulate_companion_surface_overlay_boosts(
     }
 
     let mut boosts = BTreeMap::<String, PathOverlayBoost>::new();
-    for projection in projections {
+    for projection in projections.iter() {
         let Some(subtree_root) = projection.subtree_root.as_deref() else {
             continue;
         };
@@ -731,7 +731,7 @@ struct RelatedFile<'r> {
 }
 
 pub(in crate::searcher) fn accumulate_relation_overlay_boosts<'r>(
-    relations: &'r [PathRelationProjection],
+    relations: &'r ProjectionRows<PathRelationProjection>,
     surface_terms_by_path: &QuestionTerms,
     intent: &HybridRankingIntent,
     query_context: &HybridPathWitnessQueryContext,
@@ -1535,7 +1535,8 @@ mod tests {
         let intent = HybridRankingIntent::from_query("user service tests");
         let query_context = HybridPathWitnessQueryContext::from_query_text("user service tests");
 
-        let boosts = accumulate_test_subject_overlay_boosts(&projections, &intent, &query_context);
+        let boosts =
+            accumulate_test_subject_overlay_boosts(&projections.into(), &intent, &query_context);
 
         assert!(
             boosts
@@ -1552,17 +1553,18 @@ mod tests {
     #[test]
     fn relation_overlay_boosts_add_up_except_for_scip() {
         let query = "editor ui runtime config main";
-        let surface_terms = BTreeMap::from(["src/a.rs", "src/b.rs"].map(|path| {
-            let terms = PathSurfaceTermProjection {
-                path: path.to_owned(),
-                term_weights: BTreeMap::from([("config".to_owned(), 3)]),
-                exact_terms: Vec::new(),
-            };
-            (path.to_owned(), terms)
-        }));
+        let surface_terms =
+            Vec::from(
+                ["src/a.rs", "src/b.rs"].map(|path| PathSurfaceTermProjection {
+                    path: path.to_owned(),
+                    term_weights: BTreeMap::from([("config".to_owned(), 3)]),
+                    exact_terms: Vec::new(),
+                }),
+            );
         let query_context = HybridPathWitnessQueryContext::from_query_text(query);
-        let surface_terms = RowsByPath::surface_terms(Arc::default(), Arc::new(surface_terms))
-            .for_question(&query_context);
+        let surface_terms =
+            RowsByPath::surface_terms(Arc::default(), Arc::new(surface_terms.into()))
+                .for_question(&query_context);
         let bonus = |evidence_source: &str, sources: &[(&str, usize)]| {
             let relations = sources
                 .iter()
@@ -1580,7 +1582,7 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             accumulate_relation_overlay_boosts(
-                &relations,
+                &relations.into(),
                 &surface_terms,
                 &HybridRankingIntent::from_query(query),
                 &query_context,
@@ -1613,8 +1615,11 @@ mod tests {
             "editor ui runtime config main tsconfig",
         );
 
-        let boosts =
-            accumulate_companion_surface_overlay_boosts(&projections, &intent, &query_context);
+        let boosts = accumulate_companion_surface_overlay_boosts(
+            &projections.into(),
+            &intent,
+            &query_context,
+        );
 
         assert!(
             boosts

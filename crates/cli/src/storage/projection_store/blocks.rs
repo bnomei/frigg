@@ -10,19 +10,22 @@ use crate::storage::{
     PathSurfaceTermProjection, PathWitnessProjection, RetrievalProjectionBundle, Storage,
     SubtreeCoverageProjection, TestSubjectProjection,
 };
+use std::sync::Arc;
+
 use rayon::prelude::*;
 use rusqlite::{OptionalExtension, Transaction};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::common::normalize_repository_snapshot_ids;
+use super::rows::{ProjectionRows, RowBlock};
 
 /// Average number of paths whose rows share a block. Smaller blocks repeat less after an edit but
 /// make the lists longer that every head stores.
 const PATHS_PER_BLOCK: u8 = 64;
 
 /// A row of one projection family. Rows are stored as JSON arrays of their columns.
-pub(super) trait ProjectionRow: Serialize + DeserializeOwned + Send + Sync {
+pub(crate) trait ProjectionRow: Serialize + DeserializeOwned + Send + Sync {
     const FAMILY: &'static str;
 
     /// Path that keeps the rows of one file together.
@@ -279,6 +282,88 @@ impl Storage {
         snapshot_id: &str,
     ) -> FriggResult<Vec<PathAnchorSketchProjection>> {
         self.load_projection_rows(repository_id, snapshot_id)
+    }
+
+    /// Loads the rows of a family, or `None` if the snapshot has no complete rows of this version.
+    ///
+    /// Reads and decodes only the blocks that `earlier` does not have yet.
+    pub(crate) fn load_projection_family<R: ProjectionRow, T: Send + Sync>(
+        &self,
+        repository_id: &str,
+        snapshot_id: &str,
+        heuristic_version: i64,
+        earlier: &ProjectionRows<T>,
+        decode: impl Fn(Vec<R>) -> FriggResult<Vec<T>> + Sync,
+    ) -> FriggResult<Option<ProjectionRows<T>>> {
+        enum Block<T> {
+            Decoded(Arc<RowBlock<T>>),
+            Stored { hash: [u8; 32], rows: String },
+        }
+
+        let (repository_id, snapshot_id) =
+            normalize_repository_snapshot_ids(repository_id, snapshot_id)?;
+        let failed = |err: &dyn std::fmt::Display| {
+            FriggError::Internal(format!(
+                "failed to load {} projections for repository '{repository_id}' snapshot '{snapshot_id}': {err}",
+                R::FAMILY
+            ))
+        };
+
+        // One transaction, so an index run cannot delete blocks between the statements.
+        let mut conn = self.open_current_schema_connection()?;
+        let tx = conn.transaction().map_err(|err| failed(&err))?;
+        let head = tx
+            .query_row(
+                "SELECT row_count, blocks FROM retrieval_projection_head
+                 WHERE repository_id = ?1 AND snapshot_id = ?2 AND family = ?3
+                   AND heuristic_version = ?4",
+                (&repository_id, &snapshot_id, R::FAMILY, heuristic_version),
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(|err| failed(&err))?;
+        let Some((row_count, ids)) = head else {
+            return Ok(None);
+        };
+        let ids = serde_json::from_str::<Vec<i64>>(&ids).map_err(|err| failed(&err))?;
+        let mut find_hash = tx
+            .prepare("SELECT hash FROM projection_block WHERE id = ?1")
+            .map_err(|err| failed(&err))?;
+        let mut read_rows = tx
+            .prepare("SELECT rows FROM projection_block WHERE id = ?1")
+            .map_err(|err| failed(&err))?;
+        let decoded = earlier.blocks_by_hash();
+        let blocks = ids
+            .into_iter()
+            .map(|id| {
+                let hash = find_hash.query_row([id], |row| row.get::<_, [u8; 32]>(0))?;
+                Ok(match decoded.get(&hash) {
+                    Some(block) => Block::Decoded(Arc::clone(block)),
+                    None => Block::Stored {
+                        hash,
+                        rows: read_rows.query_row([id], |row| row.get(0))?,
+                    },
+                })
+            })
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|err| failed(&err))?;
+
+        let blocks = blocks
+            .into_par_iter()
+            .map(|block| match block {
+                Block::Decoded(block) => Ok(block),
+                Block::Stored { hash, rows } => {
+                    let rows = serde_json::from_str::<Vec<R>>(&rows).map_err(|err| failed(&err))?;
+                    Ok(Arc::new(RowBlock {
+                        hash,
+                        stored_rows: rows.len(),
+                        rows: decode(rows)?,
+                    }))
+                }
+            })
+            .collect::<FriggResult<Vec<_>>>()?;
+        let rows = ProjectionRows::from_blocks(blocks);
+        Ok((rows.stored_rows() as i64 == row_count).then_some(rows))
     }
 
     fn load_projection_rows<R: ProjectionRow>(

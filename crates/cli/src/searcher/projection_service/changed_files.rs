@@ -15,8 +15,8 @@ use rayon::prelude::*;
 
 use crate::domain::FriggResult;
 use crate::storage::{
-    PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection,
-    SubtreeCoverageProjection,
+    FileRow, PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection,
+    ProjectionRows, SubtreeCoverageProjection,
 };
 
 use super::super::lexical_channel::HybridPathWitnessQueryContext;
@@ -75,9 +75,9 @@ impl Eq for ChangedFiles {}
 /// Rows about several files, for the files that exist now.
 #[derive(Debug)]
 pub(super) struct FileLinks {
-    pub(super) test_subjects: Arc<Vec<StoredTestSubjectProjection>>,
-    pub(super) coverage: Arc<Vec<SubtreeCoverageProjection>>,
-    pub(super) relations: Arc<Vec<PathRelationProjection>>,
+    pub(super) test_subjects: Arc<ProjectionRows<StoredTestSubjectProjection>>,
+    pub(super) coverage: Arc<ProjectionRows<SubtreeCoverageProjection>>,
+    pub(super) relations: Arc<ProjectionRows<PathRelationProjection>>,
 }
 
 impl ChangedFiles {
@@ -270,9 +270,9 @@ fn build_file_links(
     }));
     normalize_path_relation_projection_records(&mut relations);
     Ok(FileLinks {
-        test_subjects: Arc::new(test_subjects),
-        coverage: Arc::new(build_subtree_coverage_projection_records(&path_witness)),
-        relations: Arc::new(relations),
+        test_subjects: Arc::new(test_subjects.into()),
+        coverage: Arc::new(build_subtree_coverage_projection_records(&path_witness).into()),
+        relations: Arc::new(relations.into()),
     })
 }
 
@@ -281,15 +281,15 @@ fn build_file_links(
 pub(in crate::searcher) struct RowsByPath<T> {
     changed: Arc<ChangedFiles>,
     row_of_file: fn(&FileRows) -> &T,
-    stored: Arc<BTreeMap<String, T>>,
+    stored: Arc<ProjectionRows<T>>,
 }
 
-impl<T> RowsByPath<T> {
+impl<T: FileRow> RowsByPath<T> {
     /// Reads a changed file on first use.
     pub(in crate::searcher) fn get(&self, path: &str) -> Option<&T> {
         match self.changed.files.get(path) {
             Some(rows) => self.changed.read(path, rows).map(self.row_of_file),
-            None => self.stored.get(path),
+            None => self.stored.of_file(path),
         }
     }
 }
@@ -297,7 +297,7 @@ impl<T> RowsByPath<T> {
 impl RowsByPath<PathSurfaceTermProjection> {
     pub(in crate::searcher) fn surface_terms(
         changed: Arc<ChangedFiles>,
-        stored: Arc<BTreeMap<String, PathSurfaceTermProjection>>,
+        stored: Arc<ProjectionRows<PathSurfaceTermProjection>>,
     ) -> Self {
         Self {
             changed,
@@ -347,7 +347,7 @@ impl QuestionTerms {
 impl RowsByPath<Vec<PathAnchorSketchProjection>> {
     pub(super) fn anchors(
         changed: Arc<ChangedFiles>,
-        stored: Arc<BTreeMap<String, Vec<PathAnchorSketchProjection>>>,
+        stored: Arc<ProjectionRows<Vec<PathAnchorSketchProjection>>>,
     ) -> Self {
         Self {
             changed,

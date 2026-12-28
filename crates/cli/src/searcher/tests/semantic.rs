@@ -1317,7 +1317,7 @@ fn graph_channel_uses_the_relations_of_a_new_snapshot() -> FriggResult<()> {
     assert_eq!(searcher.projection_store_service.hybrid_graphs.len(), 0);
     assert_eq!(
         searcher.projection_store_service.path_relation_cache_len(),
-        2
+        1
     );
 
     cleanup_workspace(&root);

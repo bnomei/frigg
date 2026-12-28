@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::domain::{FriggResult, model::TextMatch};
-use crate::storage::PathRelationProjection;
+use crate::storage::{PathRelationProjection, ProjectionRows};
 
 use super::intent::HybridRankingIntent;
 use super::lexical_channel::{HybridPathWitnessQueryContext, best_path_witness_anchor_in_file};
@@ -41,7 +41,10 @@ pub(super) struct PathWitnessCandidate<'a> {
 pub(super) struct PathWitnessProvenance<'a> {
     pub(super) surface_term: bool,
     pub(super) exact_surface_term: bool,
-    pub(super) overlay: Option<(&'a PathOverlayBoost, &'a [PathRelationProjection])>,
+    pub(super) overlay: Option<(
+        &'a PathOverlayBoost,
+        &'a ProjectionRows<PathRelationProjection>,
+    )>,
 }
 
 impl PathWitnessCandidate<'_> {
@@ -114,7 +117,7 @@ pub(super) struct PathWitnessScores {
     /// Boost of each candidate, in candidate order.
     pub(super) overlay_boosts: Vec<PathOverlayBoost>,
     /// The relations that some of the boosts come from.
-    pub(super) relations: Arc<Vec<PathRelationProjection>>,
+    pub(super) relations: Arc<ProjectionRows<PathRelationProjection>>,
     pub(super) surface_terms: Option<QuestionTerms>,
 }
 

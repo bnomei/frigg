@@ -1226,7 +1226,7 @@ fn path_relations_include_scip_rows_whether_stored_or_rebuilt() -> FriggResult<(
             "snapshot-001",
         )
         .expect("path relations should be rebuilt");
-    assert_eq!(*rebuilt, stored);
+    assert!(rebuilt.iter().eq(&stored));
 
     cleanup_workspace(&root);
     Ok(())
