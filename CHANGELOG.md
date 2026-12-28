@@ -111,6 +111,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - `frigg serve` keeps up with a branch switch that changes thousands of files, and indexes once
   after it, not twice. In Kubernetes, with 18,000 changed files, the index is current after 10
   seconds.
+- `workspace` no longer keeps a processor busy for up to 10 seconds, and other requests waiting, when
+  a file is not indexed yet and a precise generator runs.
 - The index no longer depends on how the root is written. After `frigg index` inside a repository, a
   server or a command with the full path or a symlink took every unchanged file for a new one.
 - On Linux, the watcher no longer hears of files that are only read, so searches cost less CPU time.

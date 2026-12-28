@@ -1618,6 +1618,42 @@ fn repository_active_runtime_work_blocks_precise_generation_and_index() {
     let _ = fs::remove_dir_all(workspace_root);
 }
 
+#[tokio::test]
+async fn attach_of_an_unindexed_repository_leaves_the_thread_to_others_while_a_generator_runs() {
+    let workspace_root = temp_workspace_root("attach-during-precise-generation");
+    fs::create_dir_all(workspace_root.join("src")).expect("source directory");
+    fs::write(workspace_root.join("src/lib.rs"), "pub struct Waits;\n").expect("source");
+    let server = FriggMcpServer::new(
+        FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
+            .expect("workspace root must produce valid config"),
+    );
+    let workspace = server
+        .known_workspaces()
+        .into_iter()
+        .next()
+        .expect("startup roots should register globally known workspaces");
+    let Ok(mut generator) = server.try_start_repository_runtime_task(
+        &workspace,
+        RuntimeTaskKind::PreciseGenerate,
+        "precise_generation",
+        None,
+    ) else {
+        panic!("nothing else runs");
+    };
+
+    // Both share one thread, so the generator ends only when the attach gives the thread away.
+    let ((lifecycle, _), ()) = tokio::join!(
+        server.ensure_workspace_index_for_attach(&workspace, true, Duration::from_secs(5)),
+        async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            generator.finish(RuntimeTaskStatus::Succeeded, None);
+        }
+    );
+    assert_eq!(lifecycle.phase, WorkspaceIndexLifecyclePhase::Ready);
+
+    let _ = fs::remove_dir_all(workspace_root);
+}
+
 #[test]
 fn repository_runtime_task_atomic_start_rejects_active_work() {
     let workspace_root = temp_workspace_root("atomic-runtime-task-alias-conflict");

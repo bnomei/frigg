@@ -867,6 +867,9 @@ impl FriggMcpServer {
                             None,
                         );
                     }
+                    // A precise generator blocks the start as well, and the wait above does not
+                    // wait for it. Each round reads the state of all files.
+                    tokio::time::sleep(Duration::from_millis(250)).await;
                 }
             }
         };
