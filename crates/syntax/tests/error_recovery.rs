@@ -43,37 +43,20 @@ fn recovery_matches_c() {
     }
 }
 
-/// C goes on without end on these texts. They are not files, because `frigg index` of 0.11.0 and before
+/// C goes on without end on this text. It is no file, because `frigg index` of 0.11.0 and before
 /// would never finish on this repository.
 #[test]
 fn a_parse_without_an_end_gives_one_error() {
-    for (language, source) in [
-        (
-            frigg_grammar_typescript::LANGUAGE_TSX,
-            concat!(
-                "({\n",
-                "rn (\n",
-                "     <ol  gap-1\">       {ap((fram) => (\n",
-                "        <>\n",
-                "      <TraceCoble>\n",
-                "    </Trace>\n",
-                "  )\n",
-                "}\n",
-                "x:15:23)(node_mot.js:14985:8)t o t ",
-            ),
-        ),
-        (frigg_grammar_java::LANGUAGE, "($($(|$(|$(|n;"),
-    ] {
-        let mut parser = Parser::new(language.into());
-        let tree = parser.parse(source).unwrap();
-        assert_eq!(
-            shape(tree.root_node()),
-            format!("(ERROR 0-{})", source.len())
-        );
-        assert!(tree.root_node().has_error() && tree.parser_gave_up());
-        let empty = parser.parse("").unwrap();
-        assert!(!empty.root_node().has_error() && !empty.parser_gave_up());
-    }
+    let source = "($($(|$(|$(|n;";
+    let mut parser = Parser::new(frigg_grammar_java::LANGUAGE.into());
+    let tree = parser.parse(source).unwrap();
+    assert_eq!(
+        shape(tree.root_node()),
+        format!("(ERROR 0-{})", source.len())
+    );
+    assert!(tree.root_node().has_error() && tree.parser_gave_up());
+    let empty = parser.parse("").unwrap();
+    assert!(!empty.root_node().has_error() && !empty.parser_gave_up());
 }
 
 /// The parser copies the start of these lists again and again. The first one needs 6 KB of memory

@@ -1,6 +1,7 @@
 //! The Tree-sitter grammars for TypeScript and TSX, in Rust.
 //!
-//! `frigg-grammar-convert` writes each `tables.bin` from a C parser named in `UPSTREAM`.
+//! `grammar.js` is Frigg's own version of the grammar named in `UPSTREAM`. `crates/grammars/update.sh`
+//! generates two C parsers from it, from which `frigg-grammar-convert` writes each `tables.bin`.
 #![forbid(unsafe_code)]
 
 mod scanner;

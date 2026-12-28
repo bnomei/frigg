@@ -185,6 +185,11 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - Frigg parses nearly all code that Kotlin accepts. A line that starts with `(`, `[` or `::` after a
   statement, `catch` and `field` as names, `$$"…"`, or a class with an annotated constructor could
   cost the symbols of the rest of a file. A missing quote no longer hides the declarations after it.
+- Frigg parses nearly all code that TypeScript accepts, in `.ts` and `.tsx` files. Calls such as
+  ``sql<User[]>`…` ``, types from `import("a")`, `accessor` fields, `in` and `out` parameters and `&`
+  in JSX could miss symbols before. Without an error it also read some code wrong: `a < b!.c` as
+  `(a < b)!.c`, `a as B.C.D` as a member of `a as B.C`, `await f<T>(x)` as a call of `await f`, and
+  `using a = b()` as an assignment.
 - PHP files with thousands of nested brackets, joined strings or `if` blocks no longer end
   `frigg index` or a running server with a stack overflow.
 - `document_symbols` no longer ends the server on a file with thousands of nested functions or

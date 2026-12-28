@@ -24,13 +24,13 @@ Grammars, in `crates/grammars`. The commit of each is in its `UPSTREAM` file:
 | `frigg-grammar-python` | <https://github.com/tree-sitter/tree-sitter-python> | 2016 Max Brunsfeld | MIT |
 | `frigg-grammar-roc` | <https://github.com/faldor20/tree-sitter-roc> | 2024 Eli Dowling | MIT |
 | `frigg-grammar-rust` | <https://github.com/tree-sitter/tree-sitter-rust> | 2017 Maxim Sokolov | MIT |
-| `frigg-grammar-typescript` | <https://github.com/tree-sitter/tree-sitter-typescript> | 2017 Max Brunsfeld | MIT |
+| `frigg-grammar-typescript` | <https://github.com/tree-sitter/tree-sitter-typescript> and <https://github.com/tree-sitter/tree-sitter-javascript> | 2017 and 2014 Max Brunsfeld | MIT |
 
 The scanners of the Python, Rust and TypeScript grammars are Mesquite's translations.
 
-Frigg changed the Blood, Kotlin, PHP, Roc and Rust grammars, to read more of the code that each
-language's own compiler accepts. The changes are in `grammar.js`, and for Kotlin, PHP and Roc also in
-`src/scanner.rs`.
+Frigg changed the Blood, Kotlin, PHP, Roc, Rust and TypeScript grammars, to read more of the code
+that each language's own compiler accepts. The changes are in `grammar.js`, and for Kotlin, PHP, Roc
+and TypeScript also in `src/scanner.rs`.
 
 The source of the Nim grammar under MPL-2.0 is
 <https://github.com/bnomei/frigg/tree/main/crates/grammars/nim>: `grammar.js` and `src/scanner.rs`

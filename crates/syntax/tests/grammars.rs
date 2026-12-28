@@ -380,3 +380,81 @@ fn blood_strings_with_a_tag_catch_and_test_names() {
         assert_eq!(found.collect::<Vec<_>>(), expected, "{source}");
     }
 }
+
+/// TypeScript 5.9 parses each of these.
+#[test]
+fn typescript_that_typescript_accepts_parses_without_errors() {
+    let sources = [
+        // Calls and templates with types.
+        "const a = sql<{ id: number }>`select ${b}`, c = d ? e<F<G>>(h) : i;\n",
+        "const a = await f<typeof import(\"b\")>(\"b\"), c = new D<E>`f`;\n",
+        // Types.
+        "let a: import(\"b\").C.D<E>[], f: typeof import(\"b\").g, h: keyof import(\"b\").I;\n",
+        "let a = [b] as (typeof type)[], c: { new?: D; export: E };\n",
+        "type A = `\\u{200B}${B extends C ? D : E}${(f: G) => H}\\n`;\n",
+        "interface A<in out T, out U = V, in W extends X, const Y> {\n    (): T\n    <Z>(a: Z): Z\n    a: B\n    [b: string]: C\n}\n",
+        // Classes.
+        "class A<const in T> {\n    static accessor b = 1\n    override accessor c: D\n    a\n    <E>(f: E): void { }\n}\n",
+        // Modules and declarations.
+        "export type * as a from \"./a\";\nexport * from \"./b\" with { type: \"json\" };\n",
+        "async function f() { for (await using a of b) { using c = d(); } using(e); }\n",
+    ];
+    let mut parser = Parser::new(frigg_grammar_typescript::LANGUAGE_TYPESCRIPT.into());
+    let mut tsx = Parser::new(frigg_grammar_typescript::LANGUAGE_TSX.into());
+    for source in sources {
+        for parser in [&mut parser, &mut tsx] {
+            let tree = parser.parse(source).unwrap();
+            assert!(!tree.root_node().has_error(), "{source}");
+        }
+    }
+    let sources = [
+        // `&` starts a character reference only with a name and a `;`.
+        "let a = <b c=\"d&e&&\" f='&amp;&'>g & h &amp; i&</b>;\n",
+        // No comment, inside of a string.
+        "let a = <b c=\"<!--d-->\" e=\"//\">// f</b>;\nlet g;\n",
+        "let a = <B<C> d={<E,>(f: E) => f} />;\n",
+    ];
+    for source in sources {
+        let tree = tsx.parse(source).unwrap();
+        assert!(!tree.root_node().has_error(), "{source}");
+    }
+}
+
+/// All but the last had a tree without an error that was not the one of TypeScript. The last one looks
+/// like a call with types.
+#[test]
+fn typescript_expressions_bind_as_in_typescript() {
+    let sources = [
+        ("a < b!.c;", "member_expression", "b!.c"),
+        ("!a.b!.c;", "member_expression", "a.b!.c"),
+        ("a + b![0];", "subscript_expression", "b![0]"),
+        ("a as B.C.D;", "as_expression", "a as B.C.D"),
+        ("(c) => c as A.B.C;", "as_expression", "c as A.B.C"),
+        ("a && b as C;", "as_expression", "b as C"),
+        ("await a as B;", "await_expression", "await a"),
+        ("await a<B>(c);", "call_expression", "a<B>(c)"),
+        (
+            "a = styled.div<B>`c`;",
+            "call_expression",
+            "styled.div<B>`c`",
+        ),
+        ("using a = b();", "variable_declarator", "a = b()"),
+        ("a < b || c > (d);", "binary_expression", "c > (d)"),
+    ];
+    for language in [
+        frigg_grammar_typescript::LANGUAGE_TYPESCRIPT,
+        frigg_grammar_typescript::LANGUAGE_TSX,
+    ] {
+        let mut parser = Parser::new(language.into());
+        for (source, kind, text) in sources {
+            let tree = parser.parse(source).unwrap();
+            let root = tree.root_node();
+            assert!(!root.has_error(), "{source}");
+            assert!(
+                root.descendants()
+                    .any(|node| node.kind() == kind && &source[node.byte_range()] == text),
+                "{source}"
+            );
+        }
+    }
+}

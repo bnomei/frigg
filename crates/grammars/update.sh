@@ -30,7 +30,6 @@ update() {
   local commit="${2:-$(field "$1" commit)}" generator directory grammar scanner translated from to
   generator="$(field "$language" generator)"
   grammar="$(field "$language" grammar)"
-  directory="$(field "$language" directory)"
   scanner="$(field "$language" scanner)"
 
   git init --quiet "$source"
@@ -39,13 +38,15 @@ update() {
   commit="$(git -C "$source" rev-parse FETCH_HEAD)"
 
   if [[ -n "$generator" ]]; then
-    git -C "$source" checkout --quiet "$commit" -- "$directory"
-    if [[ -n "$grammar" ]]; then
-      [[ -e "$source/$directory/tree-sitter.json" ]] ||
-        git -C "$source" checkout --quiet "$commit" -- tree-sitter.json
-      cp "$crate/grammar.js" "$source/$directory/"
-    fi
-    (cd "$source/$directory" && npx --yes "$generator" generate --abi 15)
+    while read -r directory; do
+      git -C "$source" checkout --quiet "$commit" -- "$directory"
+      if [[ -n "$grammar" ]]; then
+        [[ -e "$source/$directory/tree-sitter.json" ]] ||
+          git -C "$source" checkout --quiet "$commit" -- tree-sitter.json
+        cp "$crate/grammar.js" "$source/$directory/"
+      fi
+      (cd "$source/$directory" && npx --yes "$generator" generate --abi 15)
+    done < <(field "$language" directory)
   fi
   while read -r from to; do
     [[ -n "$generator" ]] || git -C "$source" checkout --quiet "$commit" -- "$from"
