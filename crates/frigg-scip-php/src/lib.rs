@@ -23,6 +23,7 @@ mod expr;
 mod facts;
 mod flow;
 mod infer;
+mod inherit;
 mod lower;
 mod names;
 mod out;

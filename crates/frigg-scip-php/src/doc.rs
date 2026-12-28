@@ -690,6 +690,11 @@ impl<'t> TypeParser<'t, '_> {
                 Subject::Argument(_) => None,
             };
         }
+        self.condition(subject)
+    }
+
+    /// What comes after `is`.
+    fn condition(&mut self, subject: Subject) -> Option<Ty> {
         let is_negated = self.word("not");
         let before = self.at;
         let is_null = self.word("null");
@@ -719,13 +724,11 @@ impl<'t> TypeParser<'t, '_> {
         match self.rest().starts_with('$') && !self.rest().starts_with("$this") {
             true => self.inside_parentheses(),
             false => {
-                let before = self.at;
                 let ty = self.union()?;
-                if !self.word("is") {
-                    return Some(ty);
+                match self.word("is") {
+                    true => self.condition(Subject::Type(ty)),
+                    false => Some(ty),
                 }
-                self.at = before;
-                self.inside_parentheses()
             }
         }
     }

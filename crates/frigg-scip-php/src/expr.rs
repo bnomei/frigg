@@ -10,11 +10,12 @@ use crate::body::Body;
 use crate::facts::{Parameter, Space};
 use crate::flow::{Flow, VARIABLE};
 use crate::infer::{Bounds, Solution, Targets, has_object};
+use crate::inherit::Found;
 use crate::lower::{literal, literal_place, variable};
 use crate::names::{last_part, name_text};
 use crate::syntax::{Kind, NodeExt, Span};
 use crate::types::{Scope, Ty, class_name};
-use crate::view::{Choice, Found};
+use crate::view::Choice;
 
 /// The longest way to a property whose type is remembered, in bytes and in steps.
 const MAX_PATH: usize = 400;
@@ -1221,7 +1222,7 @@ impl<'v> Body<'v, '_, '_> {
             result: self.infer.member_type(found).unwrap_or(Ty::Unknown),
             receiver: receiver.clone(),
             bounds: bounds.collect(),
-            is_php: found.of.class.is_php,
+            is_php: found.is_php,
         }
     }
 
@@ -1268,7 +1269,7 @@ impl<'v> Body<'v, '_, '_> {
         let targets = self.members(&object, Space::Method, text);
         self.link_members(name.place(), &targets, Space::Method, text);
         let mut found = targets.found.iter();
-        self.view_method(node, text, found.any(|(found, _)| !found.of.class.is_php));
+        self.view_method(node, text, found.any(|(found, _)| !found.is_php));
         let ty = self.call_members(&targets, arguments);
         self.assert_class(text, arguments);
         ty

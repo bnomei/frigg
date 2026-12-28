@@ -6,8 +6,9 @@ use frigg_scip::Name;
 use rustc_hash::FxHashMap;
 
 use crate::facts::{ClassKind, Member, Parameter, Signature, Space};
+use crate::inherit::{Bindings, Found, Meaning};
 use crate::types::{Conditional, Scope, Subject, Ty, class_name};
-use crate::view::{Bindings, Choice, Found, Instance, Lookup, ProjectView};
+use crate::view::{Choice, Lookup, ProjectView};
 
 /// More members than this for one name say nothing.
 const MAX_TARGETS: usize = 8;
@@ -241,7 +242,7 @@ impl<'v, 'c> Infer<'v, 'c> {
     fn inherited<T: PartialEq>(
         &self,
         found: &Found<'v>,
-        of: impl Fn(&'v Member, &Instance<'v>) -> Option<T>,
+        of: impl Fn(&'v Member, &Meaning) -> Option<T>,
     ) -> Option<T> {
         let member = &found.member.facts;
         if let Some(own) = of(member, &found.of) {
@@ -253,26 +254,22 @@ impl<'v, 'c> Infer<'v, 'c> {
         // Parents come before interfaces, and none of several interfaces comes first.
         let mut inherited = None::<(T, Name)>;
         let mut is_unclear = false;
-        self.view.ancestors(&found.of, &mut |ancestor| {
-            let header = &ancestor.class.header;
-            if ancestor.class.key != found.of.class.key
-                && let Some(other) =
-                    self.view
-                        .declared_by(ancestor, member.space, found.member.name)
-                && let Some(new) = of(&other.member.facts, ancestor)
-            {
+        for other in self.view.replaced(found) {
+            if let Some(new) = of(&other.member.facts, &other.of) {
                 match &inherited {
                     Some((known, _)) if *known == new => {}
                     // An interface that extends another one is more exact.
-                    Some((_, from)) if self.is_a(*from, header.name) == Some(true) => {}
-                    Some((_, from)) if self.is_a(header.name, *from) != Some(true) => {
+                    Some((_, from)) if self.is_a(*from, other.class_name) == Some(true) => {}
+                    Some((_, from)) if self.is_a(other.class_name, *from) != Some(true) => {
                         is_unclear = true;
                     }
-                    _ => inherited = Some((new, header.name)),
+                    _ => inherited = Some((new, other.class_name)),
                 }
             }
-            inherited.is_none() || header.kind == ClassKind::Interface && !is_unclear
-        });
+            if is_unclear || inherited.is_some() && other.kind != ClassKind::Interface {
+                break;
+            }
+        }
         inherited.map(|(known, _)| known).filter(|_| !is_unclear)
     }
 
@@ -307,7 +304,8 @@ impl<'v, 'c> Infer<'v, 'c> {
     /// The types of the parameters of a method, seen from the class that it was found through.
     pub(crate) fn method_parameters(&self, found: &Found<'v>) -> Vec<Ty> {
         let parameters = &found.member.facts.signature.parameters;
-        if found.is_unsure || !self.view.budget.spend(parameters.len()) {
+        let work = parameters.iter().map(Parameter::work).sum();
+        if found.is_unsure || !self.view.budget.spend(work) {
             return Vec::new();
         }
         let types = parameters.iter().enumerate().map(|(number, parameter)| {
@@ -329,7 +327,8 @@ impl<'v, 'c> Infer<'v, 'c> {
     }
 
     pub(crate) fn parameters(&self, parameters: &[Parameter]) -> Vec<Ty> {
-        if !self.view.budget.spend(parameters.len()) {
+        let work = parameters.iter().map(Parameter::work).sum();
+        if !self.view.budget.spend(work) {
             return Vec::new();
         }
         let types = parameters.iter().map(|parameter| {
@@ -347,7 +346,7 @@ impl<'v, 'c> Infer<'v, 'c> {
         solution: &mut Solution,
         depth: usize,
     ) {
-        if depth > MAX_DEPTH || !self.view.budget.spend(1) {
+        if depth > MAX_DEPTH || !self.view.budget.spend(argument.work()) {
             return Self::give_up(parameter, solution);
         }
         match (parameter, argument) {
@@ -484,6 +483,9 @@ impl<'v, 'c> Infer<'v, 'c> {
         bounds: &Bounds,
         argument: &dyn Fn(Name) -> Option<Ty>,
     ) -> Ty {
+        if !self.view.budget.spend(ty.work()) {
+            return Ty::Unknown;
+        }
         let settled = ty.map(&mut |part| match part {
             Ty::Static(parts) => {
                 let parts = parts.iter();

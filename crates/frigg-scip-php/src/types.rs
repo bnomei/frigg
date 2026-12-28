@@ -160,6 +160,14 @@ impl Ty {
         }
     }
 
+    /// What it takes to copy the type, in steps of the budget. Most parts take memory of their own.
+    /// Of a type that is too large, only the first ones count.
+    pub(crate) fn work(&self) -> usize {
+        let mut size = 0;
+        self.add_size(&mut size);
+        size * 4
+    }
+
     pub(crate) fn is_small(&self) -> bool {
         let mut size = 0;
         self.add_size(&mut size);

@@ -1,5 +1,8 @@
 //! Everything that the files of a repository declare, and the answers about it.
 
+use std::rc::Rc;
+use std::sync::OnceLock;
+
 use frigg_scip::{Budget, Key, Name, Source, Suffix, Symbols, stored, written};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -8,6 +11,7 @@ use crate::composer::Autoload;
 use crate::facts::{
     Class, Code, Constant, Declares, Facts, Function, Header, Member, Space, constant_name,
 };
+use crate::inherit::{Bindings, Found, Inherited, MadeFrom};
 use crate::is_manifest;
 use crate::templates::{SetupKind, Templates};
 use crate::types::{Ty, class_name};
@@ -24,12 +28,25 @@ stored! {
         Choice { of: Global, name: Name, from: Name },
         /// What the class with a key says about itself.
         Class(Key),
-        /// What the class with a key itself says about one of its members.
-        Member { of: Key, space: Space, name: Name, is_doc: bool },
+        /// What the class with a key itself says about one of its members, in its code.
+        Member { of: Key, space: Space, name: Name },
+        /// What it has for a name, with everything that it is made from.
+        Inherited { of: Key, space: Space, name: Name },
+        /// The same member of the classes that it is made from.
+        Replaced { of: Key, space: Space, name: Name },
+        /// The classes and interfaces of the project that it is made from.
+        Implements(Key),
+        /// What its comments and theirs name with `@mixin`.
+        Mixins(Key),
+        /// Whether it is another class or has it as a parent.
+        IsA { of: Key, class: Name },
+        /// What the type parameters of a parent stand for in it.
+        Parent { of: Key, class: Name },
         /// Whether any class has a member with this name.
         Declared((Space, Name)),
-        /// The classes that use a trait.
-        Users(Name),
+        /// The classes that use the trait with a key. Traits are among them if they use it
+        /// themselves.
+        Users(Key),
         /// The template that a name means in the file at a path.
         Template { name: Name, from: Name },
         /// What code says about a name for components, for the file at a path. Asked for the classes
@@ -49,8 +66,11 @@ written! {
         Function(&'p FunctionEntry),
         Constant(&'p ConstantEntry),
         Member(&'p MemberEntry),
-        /// Traits are among them if they use the trait themselves.
-        Users(&'p Vec<Name>),
+        Inherited(Rc<Inherited<'p>>),
+        Replaced(Rc<Vec<Found<'p>>>),
+        Classes(Rc<Vec<Key>>),
+        Types(Rc<Vec<Ty>>),
+        Bindings(Rc<Bindings>),
         /// The class is another name for this one.
         Alias(Name),
         Template(Key),
@@ -60,6 +80,7 @@ written! {
         /// Nothing says what is meant.
         Unclear,
         Yes,
+        No,
     }
 
     /// The keys of what a file declares, in the order of the text.
@@ -110,12 +131,27 @@ written! {
 }
 
 /// A class of a file.
-struct Declared {
-    entry: ClassEntry,
+pub(crate) struct Declared {
+    pub entry: ClassEntry,
+    pub file: u32,
     /// The full name.
     text: Box<str>,
     /// Sorted by what a question about them says.
     members: Vec<MemberEntry>,
+    /// Whether it answers to every method, and to every property.
+    magic: [bool; 2],
+    pub made_from: OnceLock<MadeFrom>,
+}
+
+impl Declared {
+    /// Whether it has a method that PHP calls for a name that nothing declares.
+    pub(crate) fn answers_to(&self, space: Space) -> bool {
+        match space {
+            Space::Method => self.magic[0],
+            Space::Property => self.magic[1],
+            Space::Constant => false,
+        }
+    }
 }
 
 /// The place of a declaration in the lists of the project.
@@ -146,8 +182,8 @@ pub struct Project {
     /// Second names of classes.
     aliases: FxHashMap<Name, SmallVec<[Name; 1]>>,
     declared: FxHashSet<(Space, Name)>,
-    /// The classes that use a trait, by its name.
-    users: FxHashMap<Name, Vec<Name>>,
+    /// The numbers of the classes that use a trait, by its name.
+    users: FxHashMap<Name, Vec<u32>>,
     autoload: Autoload,
     templates: Templates,
     /// The names of the files of which nobody knows what they declare, without the ending. A class
@@ -161,6 +197,9 @@ const PHP: u32 = 0;
 fn member_order(member: &MemberEntry) -> (Space, Name, bool) {
     (member.facts.space, member.name, member.facts.is_doc)
 }
+
+/// An alias of an alias is rare, and they can go round in circles.
+pub(crate) const MAX_ALIASES: usize = 4;
 
 /// The last part of a full name.
 fn short(name: &str) -> &str {
@@ -333,14 +372,25 @@ impl Project {
             self.by_key.insert(key, number as u32);
             for used in &header.traits {
                 if let Ty::Class((used, _)) = used {
-                    let users = self.users.entry(*used).or_default();
-                    // A file can declare a class several times.
-                    if users.last() != Some(&header.name) {
-                        users.push(header.name);
-                    }
+                    self.users.entry(*used).or_default().push(number as u32);
                 }
             }
+            let has_one = |names: [&str; 2]| {
+                let names = names.map(class_name);
+                let mut rules = header.rules.iter().filter_map(|rule| rule.alias);
+                let mut methods = members
+                    .iter()
+                    .filter(|member| member.facts.space == Space::Method && !member.facts.is_doc);
+                methods.any(|member| names.contains(&member.name))
+                    || rules.any(|name| names.contains(&name))
+            };
             self.classes.push(Declared {
+                magic: [
+                    has_one(["__call", "__callStatic"]),
+                    has_one(["__get", "__set"]),
+                ],
+                file,
+                made_from: OnceLock::new(),
                 entry: ClassEntry {
                     key,
                     is_php,
@@ -443,10 +493,15 @@ impl Project {
     }
 
     /// Chooses the declaration that the code of a file gets.
-    fn choose(&self, of: Global, name: Name, from: Name, budget: &Budget) -> Option<Answer<'_>> {
+    fn choose(
+        &self,
+        of: Global,
+        name: Name,
+        from: u32,
+        spend: &dyn Fn(usize) -> bool,
+    ) -> Option<Answer<'_>> {
         let candidates = self.globals.get(&(of, name))?;
-        let from = self.files.get(&from).map(|(file, _)| *file)?;
-        if !budget.spend(candidates.len()) {
+        if !spend(candidates.len()) {
             return None;
         }
         let own = candidates.iter().find(|candidate| candidate.file == from);
@@ -476,35 +531,98 @@ impl Project {
             _ => None,
         };
         let class = class.map(|class| &*class.text);
-        match self.autoload.choose(class, path(from), &paths, budget) {
+        match self.autoload.choose(class, path(from), &paths, spend) {
             Some(at) => self.entry(of, others[at]),
             None => Some(Answer::Unclear),
         }
+    }
+
+    pub(crate) fn class(&self, number: u32) -> &Declared {
+        &self.classes[number as usize]
+    }
+
+    /// The number of the class with a key.
+    pub(crate) fn number(&self, class: Key) -> Option<u32> {
+        self.by_key.get(&class).copied()
+    }
+
+    /// Finds the class that a name means in a file.
+    pub(crate) fn find_class(
+        &self,
+        name: Name,
+        from: u32,
+        spend: &dyn Fn(usize) -> bool,
+    ) -> Option<u32> {
+        let mut name = name;
+        for _ in 0..MAX_ALIASES {
+            let mut answer = self.global(Global::Class, name)?;
+            if matches!(answer, Answer::Several) {
+                answer = self.choose(Global::Class, name, from, spend)?;
+            }
+            match answer {
+                Answer::Class(class) => return self.number(class.key),
+                Answer::Alias(class) => name = class,
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// What the class with a number itself says about a member.
+    pub(crate) fn member(
+        &self,
+        class: u32,
+        space: Space,
+        name: Name,
+        is_doc: bool,
+    ) -> Option<&MemberEntry> {
+        let members = &self.class(class).members;
+        let wanted = (space, name, is_doc);
+        let at = members.partition_point(|member| member_order(member) < wanted);
+        let member = members.get(at)?;
+        (member_order(member) == wanted).then_some(member)
     }
 
     pub(crate) fn answer(&self, question: Question, budget: &Budget) -> Option<Answer<'_>> {
         match question {
             Question::File(path) => self.files.get(&path).map(|(_, keys)| Answer::File(keys)),
             Question::Global((of, name)) => self.global(of, name),
-            Question::Choice { of, name, from } => self.choose(of, name, from, budget),
-            Question::Class(key) => {
-                let number = *self.by_key.get(&key)?;
-                Some(Answer::Class(&self.classes[number as usize].entry))
+            Question::Choice { of, name, from } => {
+                let (file, _) = self.files.get(&from)?;
+                self.choose(of, name, *file, &|steps| budget.spend(steps))
             }
-            Question::Member {
-                of,
-                space,
-                name,
-                is_doc,
-            } => {
-                let number = *self.by_key.get(&of)?;
-                let members = &self.classes[number as usize].members;
-                let wanted = (space, name, is_doc);
-                let at = members.partition_point(|member| member_order(member) < wanted);
-                let member = members.get(at)?;
-                (member_order(member) == wanted).then_some(Answer::Member(member))
+            Question::Class(key) => Some(Answer::Class(&self.class(self.number(key)?).entry)),
+            Question::Member { of, space, name } => {
+                let member = self.member(self.number(of)?, space, name, false);
+                member.map(Answer::Member)
             }
-            Question::Users(name) => self.users.get(&name).map(Answer::Users),
+            Question::Inherited { of, space, name } => {
+                let found = self.inherited(of, space, name, budget)?;
+                Some(Answer::Inherited(Rc::new(found)))
+            }
+            Question::Replaced { of, space, name } => {
+                let found = self.replaced(of, space, name, budget)?;
+                Some(Answer::Replaced(Rc::new(found)))
+            }
+            Question::Implements(of) => {
+                let found = self.implements(of, budget)?;
+                Some(Answer::Classes(Rc::new(found)))
+            }
+            Question::Mixins(of) => Some(Answer::Types(Rc::new(self.mixins(of, budget)?))),
+            Question::IsA { of, class } => match self.is_a(of, class, budget)? {
+                true => Some(Answer::Yes),
+                false => Some(Answer::No),
+            },
+            Question::Parent { of, class } => {
+                let found = self.as_parent(of, class, budget)?;
+                Some(Answer::Bindings(Rc::new(found)))
+            }
+            Question::Users(of) => {
+                let named = self
+                    .users
+                    .get(&self.class(self.number(of)?).entry.header.name)?;
+                Some(Answer::Classes(Rc::new(self.users(of, named, budget)?)))
+            }
             Question::Template { name, from } => {
                 let (number, _) = self.files.get(&from)?;
                 let path = self.paths.get(*number as usize)?;

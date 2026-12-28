@@ -7,7 +7,8 @@ use rustc_hash::FxHashMap;
 
 use crate::types::Ty;
 
-type Types = FxHashMap<Rc<str>, Ty>;
+/// Copies share the types, because one can be large and be in many variables.
+type Types = FxHashMap<Rc<str>, Rc<Ty>>;
 
 /// What it takes to copy or compare a variable with its type, in steps of the budget.
 pub(crate) const VARIABLE: usize = 4;
@@ -36,6 +37,17 @@ pub(crate) fn is_path(name: &str) -> bool {
     name.contains(['-', '[', ':'])
 }
 
+fn is_same(one: &Rc<Ty>, other: &Rc<Ty>) -> bool {
+    Rc::ptr_eq(one, other) || one == other
+}
+
+/// Makes a type any of two.
+fn either(known: &mut Rc<Ty>, other: &Rc<Ty>) {
+    if !is_same(known, other) {
+        *known = Rc::new((**known).clone().or((**other).clone()));
+    }
+}
+
 impl Flow {
     /// What is known where the code never gets.
     pub(crate) fn dead() -> Self {
@@ -47,8 +59,8 @@ impl Flow {
 
     pub(crate) fn get(&self, name: &str) -> Option<&Ty> {
         match is_path(name) {
-            true => self.paths.get(name),
-            false => self.variables.get(name),
+            true => self.paths.get(name).map(|ty| &**ty),
+            false => self.variables.get(name).map(|ty| &**ty),
         }
     }
 
@@ -63,13 +75,14 @@ impl Flow {
             true => &mut self.paths,
             false => &mut self.variables,
         };
-        if types.get(name) == Some(&ty) {
+        if types.get(name).is_some_and(|known| **known == ty) {
             return;
         }
         if Rc::strong_count(types) > 1 && !budget.spend(1 + types.len() * VARIABLE) {
             return self.forget_all();
         }
         let types = Rc::make_mut(types);
+        let ty = Rc::new(ty);
         match types.get_mut(name) {
             Some(known) => *known = ty,
             None => {
@@ -125,11 +138,7 @@ impl Flow {
             }
             for (name, ty) in &*other.variables {
                 match variables.get_mut(name) {
-                    Some(known) if known == ty => {}
-                    Some(known) => {
-                        let old = std::mem::replace(known, Ty::Never);
-                        *known = old.or(ty.clone());
-                    }
+                    Some(known) => either(known, ty),
                     None if joined.is_forgotten => {}
                     // Code that uses the variable expects that it was set.
                     None => {
@@ -147,8 +156,9 @@ impl Flow {
             }
             // What only one way has checked is not checked.
             let paths = joined.paths.iter().filter_map(|(path, ty)| {
-                let other = other.paths.get(path)?;
-                Some((path.clone(), ty.clone().or(other.clone())))
+                let mut ty = ty.clone();
+                either(&mut ty, other.paths.get(path)?);
+                Some((path.clone(), ty))
             });
             joined.paths = Rc::new(paths.collect());
         }
@@ -157,8 +167,10 @@ impl Flow {
 
     /// Whether this has other types than before for something that was known before.
     pub(crate) fn has_changed(&self, before: &Self) -> bool {
-        let is_other =
-            |now: &Types, before: &Types| before.iter().any(|(name, ty)| now.get(name) != Some(ty));
+        let is_other = |now: &Types, before: &Types| {
+            let mut before = before.iter();
+            before.any(|(name, ty)| now.get(name).is_none_or(|now| !is_same(now, ty)))
+        };
         !Rc::ptr_eq(&self.variables, &before.variables)
             && is_other(&self.variables, &before.variables)
             || !Rc::ptr_eq(&self.paths, &before.paths) && is_other(&self.paths, &before.paths)

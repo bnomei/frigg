@@ -6,7 +6,7 @@ use crate::facts::{ClassKind, Member, Space};
 use crate::infer::Infer;
 use crate::lower::Lowered;
 use crate::out::Out;
-use crate::project::{ClassEntry, Keys};
+use crate::project::Keys;
 use crate::types::class_name;
 use crate::view::{Instance, ProjectView};
 
@@ -54,12 +54,12 @@ pub(crate) fn define(
             continue;
         };
         let instance = Instance::itself(entry);
-        let ancestors = ancestors(view, entry);
         if let Some(name) = places.name {
-            let implements = ancestors.iter().map(|ancestor| ancestor.class);
-            let implements = implements.filter(|class| class.header.kind != ClassKind::Trait);
-            let implements = implements.filter(|_| view.budget.spend(RELATION));
-            let implements = implements.map(|class| class.key).collect::<Vec<_>>();
+            let implements = view.implements(*key);
+            let implements = match view.budget.spend(implements.len() * RELATION) {
+                true => &implements[..],
+                false => &[],
+            };
             let kind = match class.header.kind {
                 ClassKind::Class => SymbolKind::Class,
                 ClassKind::Interface => SymbolKind::Interface,
@@ -67,25 +67,23 @@ pub(crate) fn define(
                 ClassKind::Enum => SymbolKind::Enum,
             };
             let definition = Definition {
-                implements: &implements,
+                implements,
                 ..Definition::new(short(&class.text), kind)
             };
             out.define(name, *key, definition);
         }
         for ((member, place), key) in class.members.iter().zip(&places.members).zip(members) {
             let name = member.space.name(&member.text);
-            let mut implements = Vec::new();
-            let is_replacing =
-                !member.is_private() && !member.is_doc && name != class_name("__construct");
-            if is_replacing {
-                for ancestor in &ancestors {
-                    let replaced = view.declared_by(ancestor, member.space, name);
-                    let replaced = replaced.filter(|_| view.budget.spend(RELATION));
-                    implements.extend(replaced.map(|found| found.member.key));
-                }
-            }
-            let own = view.first_own(&instance, member.space, name);
+            let own = view.own_member(&instance, member.space, name);
             let own = own.filter(|found| found.member.key == *key);
+            let is_replacing = !member.is_private() && name != class_name("__construct");
+            let mut implements = Vec::new();
+            if let Some(own) = own.as_ref().filter(|_| is_replacing) {
+                let replaced = view.replaced(own).into_iter();
+                let replaced =
+                    replaced.filter(|other| !other.is_php && view.budget.spend(RELATION));
+                implements.extend(replaced.map(|other| other.member.key));
+            }
             let ty = own.and_then(|found| infer.member_type(&found));
             let definition = Definition {
                 implements: &implements,
@@ -121,18 +119,4 @@ pub(crate) fn define(
         };
         out.define(*place, *key, definition);
     }
-}
-
-/// Everything of the project that a class is made from, directly or through others. Classes that a
-/// file declares several times are not among them, because nobody knows which one it is.
-fn ancestors<'v>(view: ProjectView<'v, '_>, class: &'v ClassEntry) -> Vec<Instance<'v>> {
-    let mut found = Vec::new();
-    view.ancestors(&Instance::itself(class), &mut |ancestor| {
-        let is_certain = !ancestor.class.is_php && ancestor.class.others.is_empty();
-        if ancestor.class.key != class.key && is_certain {
-            found.push(ancestor.clone());
-        }
-        true
-    });
-    found
 }

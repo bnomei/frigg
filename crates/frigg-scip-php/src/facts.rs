@@ -146,6 +146,14 @@ stored! {
     }
 }
 
+impl Parameter {
+    /// What it takes to copy its types.
+    pub(crate) fn work(&self) -> usize {
+        let types = [&self.native, &self.doc].into_iter().flatten();
+        4 + types.map(Ty::work).sum::<usize>()
+    }
+}
+
 impl Member {
     /// Whether no other class knows the member, not even one that extends this one.
     pub(crate) fn is_private(&self) -> bool {

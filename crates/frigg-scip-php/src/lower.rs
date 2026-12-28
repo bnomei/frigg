@@ -771,6 +771,7 @@ impl<'c> Lowering<'c> {
                 Kind::ConstDeclaration => {
                     let native = node.field("type");
                     let native = native.map(|ty| context.native_type(ty, self.source));
+                    let modifiers = self.modifiers(node);
                     for element in node.children() {
                         if element.k() != Kind::ConstElement {
                             continue;
@@ -778,7 +779,7 @@ impl<'c> Lowering<'c> {
                         let parts = element.parts();
                         let Some(name) = parts.first() else { continue };
                         let value = parts.get(1);
-                        out(self.member(node, Space::Constant, *name, {
+                        out(self.member(modifiers, Space::Constant, *name, {
                             Signature {
                                 native: native.clone(),
                                 inferred: value.and_then(|v| self.value_type(*v, context)),
@@ -792,9 +793,10 @@ impl<'c> Lowering<'c> {
                         native: Some(Ty::class(header.name)),
                         ..Signature::default()
                     };
-                    let name = node.field("name");
-                    let member =
-                        name.and_then(|name| self.member(node, Space::Constant, name, signature));
+                    let modifiers = self.modifiers(node);
+                    let member = node
+                        .field("name")
+                        .and_then(|name| self.member(modifiers, Space::Constant, name, signature));
                     out(member.map(|(place, member)| {
                         (
                             place,
@@ -817,9 +819,22 @@ impl<'c> Lowering<'c> {
         }
     }
 
+    /// What is in front of the name of a member. A declaration can have many names, so this is read
+    /// once for all of them.
+    fn modifiers(&self, node: Node<'_>) -> (Visibility, bool) {
+        let visibility = node.part(Kind::VisibilityModifier);
+        let visibility = visibility.or_else(|| node.field("visibility"));
+        let visibility = match visibility.map(|node| node.text(self.source)) {
+            Some(text) if text.eq_ignore_ascii_case("private") => Visibility::Private,
+            Some(text) if text.eq_ignore_ascii_case("protected") => Visibility::Protected,
+            _ => Visibility::Public,
+        };
+        (visibility, node.part(Kind::StaticModifier).is_some())
+    }
+
     fn member(
         &self,
-        node: Node<'_>,
+        (visibility, is_static): (Visibility, bool),
         space: Space,
         name: Node<'_>,
         signature: Signature,
@@ -829,17 +844,11 @@ impl<'c> Lowering<'c> {
         if text.is_empty() {
             return None;
         }
-        let visibility = node.part(Kind::VisibilityModifier);
-        let visibility = visibility.or_else(|| node.field("visibility"));
         let member = Member {
             space,
             text: text.into(),
-            is_static: node.part(Kind::StaticModifier).is_some(),
-            visibility: match visibility.map(|node| node.text(self.source)) {
-                Some(text) if text.eq_ignore_ascii_case("private") => Visibility::Private,
-                Some(text) if text.eq_ignore_ascii_case("protected") => Visibility::Protected,
-                _ => Visibility::Public,
-            },
+            is_static,
+            visibility,
             is_abstract: false,
             is_doc: false,
             is_case: false,
@@ -875,11 +884,12 @@ impl<'c> Lowering<'c> {
                     doc: parameter.doc.clone(),
                     ..Signature::default()
                 };
-                out(name.and_then(|name| self.member(node, Space::Property, name, own)));
+                let modifiers = self.modifiers(node);
+                out(name.and_then(|name| self.member(modifiers, Space::Property, name, own)));
             }
         }
         let is_abstract = kind != ClassKind::Interface && node.field("body").is_none();
-        let member = self.member(node, Space::Method, name, signature);
+        let member = self.member(self.modifiers(node), Space::Method, name, signature);
         out(member.map(|(place, member)| {
             (
                 place,
@@ -901,6 +911,7 @@ impl<'c> Lowering<'c> {
         let native = native.map(|ty| context.native_type(ty, self.source));
         let (comment, start) = self.comment(node);
         let doc = Doc::parse(comment, start, context);
+        let modifiers = self.modifiers(node);
         for element in node.children() {
             let work = 1 + doc.variables.len() / 8;
             if element.k() != Kind::PropertyElement || !self.budget.spend(work) {
@@ -917,7 +928,7 @@ impl<'c> Lowering<'c> {
                 doc: doc.map(|(_, ty)| ty.clone()),
                 ..Signature::default()
             };
-            out(name_node.and_then(|name| self.member(node, Space::Property, name, signature)));
+            out(name_node.and_then(|name| self.member(modifiers, Space::Property, name, signature)));
         }
     }
 

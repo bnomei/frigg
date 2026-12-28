@@ -11,6 +11,7 @@ use crate::doc::Doc;
 use crate::facts::{Header, Space};
 use crate::flow::{Flow, VARIABLE, is_path};
 use crate::infer::{Bounds, Infer};
+use crate::inherit::{Found, Meaning};
 use crate::lower::{ClassInfo, Lowered, parameter_name, variable};
 use crate::names::{
     Context, ImportKind, Imports, builtin_type, is_relative_class, last_part, name_text,
@@ -19,7 +20,7 @@ use crate::out::Out;
 use crate::project::{ClassEntry, Keys};
 use crate::syntax::{Kind, NodeExt, Span};
 use crate::types::{Scope, Ty, class_name};
-use crate::view::{Choice, Found, Instance, ProjectView};
+use crate::view::{Choice, Instance, ProjectView};
 
 /// The variables of a function, by their names.
 #[derive(Default)]
@@ -377,7 +378,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
     }
 
     pub(crate) fn link_member(&mut self, place: Span, found: &Found<'v>) {
-        match found.of.class.is_php {
+        match found.is_php {
             true => self.link_outside(place),
             false => self.link(place, found.member.key),
         }
@@ -510,16 +511,18 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         let templates = inside.class.header.templates.iter();
         Instance {
             class: inside.class,
-            bindings: templates
-                .map(|template| (template.name, Ty::Parameter((Scope::Class, template.name))))
-                .collect(),
-            own: inside.info.around.name,
+            meaning: Meaning {
+                own: inside.info.around.name,
+                bindings: templates
+                    .map(|template| (template.name, Ty::Parameter((Scope::Class, template.name))))
+                    .collect(),
+            },
         }
     }
 
     pub(crate) fn own_type(&self) -> Option<Ty> {
         let inside = self.inside.as_ref()?;
-        let bindings = Self::own_instance(inside).bindings.into_iter();
+        let bindings = Self::own_instance(inside).meaning.bindings.into_iter();
         let arguments = bindings.map(|(_, ty)| ty).collect();
         Some(Ty::Class((inside.info.around.name, arguments)))
     }
@@ -1276,6 +1279,11 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         let Some(inside) = self.inside.clone() else {
             return;
         };
+        let templates = inside.class.header.templates.iter();
+        let bounds = templates.filter_map(|template| template.bound.as_ref());
+        if !self.view.budget.spend(bounds.map(Ty::work).sum()) {
+            return self.skip(node);
+        }
         self.frame.bounds = Self::class_bounds(&inside.class.header);
         match node.k() {
             Kind::MethodDeclaration => self.method(node, &inside),
@@ -1342,7 +1350,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         };
         let own = Self::own_instance(inside);
         let name = class_name(name.text(self.source));
-        let member = self.view.first_own(&own, Space::Method, name);
+        let member = self.view.own_member(&own, Space::Method, name);
         let types = member.map(|found| self.infer.method_parameters(&found));
         if node.part(Kind::StaticModifier).is_some() {
             // `static` still stands for the class.

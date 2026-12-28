@@ -200,7 +200,7 @@ impl Autoload {
         class: Option<&str>,
         from: &str,
         paths: &[&str],
-        budget: &Budget,
+        spend: &dyn Fn(usize) -> bool,
     ) -> Option<usize> {
         let loads = |manifest: &Manifest, path: &str| match class {
             Some(name) => manifest.loads_class(name, path),
@@ -209,7 +209,7 @@ impl Autoload {
         // `Err` if several files are loaded, or if that is not known.
         let only = |found: Option<usize>, manifest: &Option<Manifest>| {
             let manifest = manifest.as_ref().ok_or(())?;
-            if !budget.spend(manifest.work().saturating_mul(paths.len())) {
+            if !spend(manifest.work().saturating_mul(paths.len())) {
                 return Err(());
             }
             let mut loaded = (0..paths.len()).filter(|at| loads(manifest, paths[*at]));
@@ -218,7 +218,7 @@ impl Autoload {
                 _ => Ok(Some(at)),
             })
         };
-        if !budget.spend(self.0.len()) {
+        if !spend(self.0.len()) {
             return None;
         }
         let around = self
