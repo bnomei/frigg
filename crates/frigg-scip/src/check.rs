@@ -78,6 +78,9 @@ fn run_at<L: Language>(language: &L, texts: &Texts, earlier: Option<&Run>, time:
         },
     );
     let (state, summary) = updated.expect("nothing here can fail");
+    if let Some(earlier) = earlier.filter(|_| summary.is_unchanged) {
+        documents.clone_from(&earlier.documents);
+    }
     Run {
         documents,
         state,
@@ -153,7 +156,12 @@ pub fn edits<L: Language>(language: &L, files: &[(&str, &[&[&str]])], projects: 
 pub fn moves<L: Language>(language: &L, texts: &Texts) {
     let first = run(language, texts, None);
     let again = run_at(language, texts, Some(&first), 1);
-    assert_eq!((again.summary.read, again.summary.resolved), (0, 0));
+    assert!(again.summary.is_unchanged, "{:?}", again.summary);
+    assert_same(
+        &again,
+        &run_at(language, texts, None, 1),
+        "after a new time",
+    );
     for path in first.documents.keys() {
         let mut texts = texts.clone();
         if let Some(text) = texts.get_mut(path) {

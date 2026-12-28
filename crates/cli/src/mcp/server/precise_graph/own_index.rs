@@ -85,7 +85,9 @@ impl<'a> RepositoryFiles<'a> {
     /// Without a list, there is nothing to make an index of, and none is current.
     fn all(&self) -> &[FileMetadataDigest] {
         let listed = self.listed.get_or_init(|| live_files(self.root).ok());
-        listed.as_ref().map_or(&[], |files| files.entries.as_slice())
+        listed
+            .as_ref()
+            .map_or(&[], |files| files.entries.as_slice())
     }
 }
 
@@ -538,6 +540,17 @@ impl<'a> OwnIndex<'a> {
         )?;
         index.flush()?;
         drop(index);
+        if summary.is_unchanged {
+            // The index stays as it is, and so does what a server has loaded from it.
+            let sources = self.read_sources();
+            let sources = sources.ok_or_else(|| io::Error::other("there is no earlier index"))?;
+            parts = sources
+                .lines()
+                .skip(1)
+                .map(|line| format!("{line}\n"))
+                .collect();
+            fs::remove_file(self.unfinished(INDEX))?;
+        }
         self.create_unfinished(STATE)?.write_all(&state)?;
 
         // Without its sources an index counts as outdated, so stopping in between is safe.
@@ -545,7 +558,9 @@ impl<'a> OwnIndex<'a> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             removed => removed?,
         }
-        fs::rename(self.unfinished(INDEX), directory.join(INDEX))?;
+        if !summary.is_unchanged {
+            fs::rename(self.unfinished(INDEX), directory.join(INDEX))?;
+        }
         fs::rename(self.unfinished(STATE), directory.join(STATE))?;
         let mut sources = format!("{}\n{parts}", self.stamp(&signature)?);
         let hash = blake3::hash(sources.as_bytes()).to_hex();
@@ -558,6 +573,7 @@ impl<'a> OwnIndex<'a> {
             read,
             resolved,
             unfinished,
+            ..
         } = summary;
         let mut detail = format!("files={files} read={read} resolved={resolved}");
         if unfinished > 0 {
@@ -831,6 +847,24 @@ mod tests {
         // More code in one file, which no other file can notice.
         repository.write("one.toy", "type One\n  two : One\n  do missing\n");
         assert!(!repository.is_current());
+        assert_eq!(repository.run(), format!("files={files} read=1 resolved=1"));
+        assert!(repository.index() == repository.fresh_index());
+
+        // The same text with a new date leaves the index in place, so nobody has to load it again.
+        let written = |name| {
+            let metadata = fs::metadata(repository.file(name)).expect("the file exists");
+            metadata.modified().expect("it has a date")
+        };
+        let (index, state) = (written(INDEX), written(STATE));
+        for _ in 0..2 {
+            repository.write("one.toy", "type One\n  two : One\n  do missing\n");
+            assert!(!repository.is_current());
+            assert_eq!(repository.run(), format!("files={files} read=0 resolved=0"));
+            assert!(repository.is_current());
+        }
+        assert_eq!(written(INDEX), index);
+        assert!(written(STATE) > state);
+        repository.write("one.toy", "type One\n  two : One\n");
         assert_eq!(repository.run(), format!("files={files} read=1 resolved=1"));
         assert!(repository.index() == repository.fresh_index());
 

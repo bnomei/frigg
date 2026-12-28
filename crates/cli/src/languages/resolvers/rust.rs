@@ -59,6 +59,7 @@ impl Resolver for Rust {
             read: summary.read,
             resolved: summary.resolved,
             unfinished: 0,
+            is_unchanged: false,
         };
         Ok((state, summary))
     }

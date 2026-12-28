@@ -44,12 +44,16 @@ pub struct Summary {
     /// declarations are not known, a budget was spent, or the document became too large. If this
     /// happens with ordinary code, something takes more steps than it should.
     pub unfinished: usize,
+    /// Every file has the same text as before, so everything said earlier is still true.
+    pub is_unchanged: bool,
 }
 
 /// What is known about a file from an earlier run.
 #[derive(Debug, Clone, Copy)]
 struct Record<'a> {
     signature: u64,
+    /// Where the signature is in the state.
+    signature_at: usize,
     text: u64,
     facts: Option<&'a [u8]>,
     /// The positions of its questions, or `None` if the file has to be resolved again anyway.
@@ -57,6 +61,8 @@ struct Record<'a> {
 }
 
 struct Earlier<'a, L: Language> {
+    /// The state without its hash.
+    state: &'a [u8],
     /// Facts of the files that come with the language.
     library: Vec<Option<&'a [u8]>>,
     /// Questions, sorted by their bytes, with the prints and costs of their answers.
@@ -158,6 +164,7 @@ impl<'a, L: Language> Earlier<'a, L> {
         for _ in 0..from.count()? {
             let path = from.text()?;
             let record = Record {
+                signature_at: state.len() - from.bytes.len(),
                 signature: from.word()?,
                 text: from.word()?,
                 facts: from.option()?,
@@ -167,6 +174,7 @@ impl<'a, L: Language> Earlier<'a, L> {
         }
         let is_complete = from.bytes.is_empty() && library.len() == language.library().len();
         is_complete.then_some(Self {
+            state,
             library,
             questions,
             files,
@@ -215,7 +223,8 @@ impl<T, F: FnMut(usize, T) -> io::Result<()>> InOrder<T, F> {
 ///
 /// `encode` is called on several threads for every [`Role::Source`] that was resolved. `take` then
 /// gets the results in the order of `files`, and `None` for a file about which everything said
-/// earlier is still true.
+/// earlier is still true. When that is so for all files because no text changed, `take` is not called
+/// at all, and [`Summary::is_unchanged`] tells.
 pub fn update<L: Language, T: Send>(
     language: &L,
     threads: usize,
@@ -319,6 +328,35 @@ where
         Some((current, source(facts)))
     }
 
+    /// The state after a run in which all files have the same text as before, or `None` if one has
+    /// not or was not finished. Only signatures can differ then.
+    fn state_of_same_texts(&self, files: &[&File]) -> Option<Vec<u8>> {
+        let earlier = self
+            .earlier
+            .filter(|earlier| earlier.files.len() == files.len())?;
+        let is_same = |file: &&File| {
+            let record = self
+                .record(&file.path)
+                .filter(|record| record.asked.is_some());
+            record.is_some_and(|record| {
+                record.signature == file.signature
+                    || (self.read)(&file.path)
+                        .is_some_and(|text| hash_bytes(text.as_bytes()) == record.text)
+            })
+        };
+        if !files.par_iter().all(is_same) {
+            return None;
+        }
+        let mut state = earlier.state.to_vec();
+        for file in files {
+            let at = self.record(&file.path)?.signature_at;
+            state[at..at + 8].copy_from_slice(&file.signature.to_le_bytes());
+        }
+        let sum = hash_bytes(&state);
+        state.extend(sum.to_le_bytes());
+        Some(state)
+    }
+
     fn library(&self) -> Vec<(Bytes<'a>, Source<L::Facts>)> {
         let files = self.language.library();
         let files = files.par_iter().enumerate().map(|(number, (path, text))| {
@@ -345,6 +383,19 @@ where
         files: &'a [File],
         mut take: impl FnMut(&str, Option<T>) -> io::Result<()> + Send,
     ) -> io::Result<(Vec<u8>, Summary)> {
+        let with_role = files
+            .iter()
+            .filter(|file| self.language.role(&file.path).is_some());
+        let with_role = with_role.collect::<Vec<_>>();
+        if let Some(state) = self.state_of_same_texts(&with_role) {
+            let is_source = |file: &&&File| self.language.role(&file.path) == Some(Role::Source);
+            let summary = Summary {
+                files: with_role.iter().filter(is_source).count(),
+                is_unchanged: true,
+                ..Summary::default()
+            };
+            return Ok((state, summary));
+        }
         let (library, mut sources): (Vec<_>, Vec<_>) = self.library().into_iter().unzip();
         let (files, facts): (Vec<_>, Vec<_>) = files
             .par_iter()
