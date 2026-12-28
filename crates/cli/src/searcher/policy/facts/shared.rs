@@ -166,7 +166,12 @@ impl PolicyQueryContext {
         let exact_terms = hybrid_query_exact_terms(query_text);
         let query_overlap_terms = hybrid_query_overlap_terms(query_text);
         let specific_witness_terms = hybrid_specific_witness_query_terms(query_text);
-        let blade_component_specific_terms = blade_component_specific_query_terms(query_text);
+        // Only the Laravel UI rules read these, and looking for them splits every path into words.
+        let blade_component_specific_terms = if shared_intent.wants_laravel_ui_witnesses {
+            blade_component_specific_query_terms(query_text)
+        } else {
+            Vec::new()
+        };
         let query_mentions_cli = hybrid_query_mentions_cli_command(query_text);
         let query_has_identifier_anchor = query_overlap_terms.len() > exact_terms.len();
         let query_has_specific_blade_anchors =
