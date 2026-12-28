@@ -247,7 +247,7 @@ pub(crate) fn apply(
 
     let facts = PostSelectionPipelineFacts::from_context(ctx);
     for rule in RULES {
-        if !predicate_matches(&facts, rule.when) {
+        if !predicate_matches(&facts, &rule.when) {
             continue;
         }
         matches = (rule.apply)(matches, ctx, rule.meta());

@@ -680,7 +680,7 @@ pub(crate) fn evaluate(
     ctx: &PathWitnessFacts,
     trace: bool,
 ) -> Option<super::super::trace::PolicyEvaluation> {
-    if !predicate_matches(ctx, PATH_WITNESS_ELIGIBILITY) {
+    if !predicate_matches(ctx, &PATH_WITNESS_ELIGIBILITY) {
         return None;
     }
 

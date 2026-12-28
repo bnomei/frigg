@@ -85,40 +85,21 @@ impl<Ctx: 'static> ScoreRuleSet<Ctx> {
     }
 }
 
-fn matched_predicate_ids<Ctx: 'static>(
-    ctx: &Ctx,
-    predicate: &Predicate<Ctx>,
-) -> Option<Vec<&'static str>> {
-    let mut matched = Vec::new();
-
-    for leaf in predicate.all {
-        if !(leaf.eval)(ctx) {
-            return None;
-        }
-        matched.push(leaf.id);
-    }
-
-    if !predicate.any.is_empty() {
-        let any_matches = predicate
-            .any
-            .iter()
-            .filter_map(|leaf| (leaf.eval)(ctx).then_some(leaf.id))
-            .collect::<Vec<_>>();
-        if any_matches.is_empty() {
-            return None;
-        }
-        matched.extend(any_matches);
-    }
-
-    if predicate.none.iter().any(|leaf| (leaf.eval)(ctx)) {
-        return None;
-    }
-
-    Some(matched)
+/// The leaves that a trace names for a predicate that matches.
+fn matched_predicate_ids<Ctx: 'static>(ctx: &Ctx, predicate: &Predicate<Ctx>) -> Vec<&'static str> {
+    predicate
+        .all
+        .iter()
+        .chain(predicate.any)
+        .filter(|leaf| (leaf.eval)(ctx))
+        .map(|leaf| leaf.id)
+        .collect()
 }
 
-pub(crate) fn predicate_matches<Ctx: 'static>(ctx: &Ctx, predicate: Predicate<Ctx>) -> bool {
-    matched_predicate_ids(ctx, &predicate).is_some()
+pub(crate) fn predicate_matches<Ctx: 'static>(ctx: &Ctx, predicate: &Predicate<Ctx>) -> bool {
+    predicate.all.iter().all(|leaf| (leaf.eval)(ctx))
+        && (predicate.any.is_empty() || predicate.any.iter().any(|leaf| (leaf.eval)(ctx)))
+        && !predicate.none.iter().any(|leaf| (leaf.eval)(ctx))
 }
 
 /// Apply score rules in order; returns whether any rule matched and applied an effect.
@@ -129,12 +110,14 @@ pub(crate) fn apply_score_rules<Ctx: 'static>(
 ) -> bool {
     let mut applied = false;
     for rule in rules {
-        let Some(predicate_ids) = matched_predicate_ids(ctx, &rule.when) else {
+        if !predicate_matches(ctx, &rule.when) {
             continue;
-        };
+        }
         if let Some(effect) = (rule.eval)(ctx) {
             applied = true;
-            program.apply_effect(rule.id, rule.stage, &predicate_ids, effect);
+            program.apply_effect(rule.id, rule.stage, effect, || {
+                matched_predicate_ids(ctx, &rule.when)
+            });
         }
     }
     applied
@@ -217,14 +200,14 @@ mod tests {
                 enabled: true,
                 multiplier: 1.0,
             },
-            predicate,
+            &predicate,
         ));
         assert!(!predicate_matches(
             &TestCtx {
                 enabled: false,
                 multiplier: 1.0,
             },
-            predicate,
+            &predicate,
         ));
     }
 }

@@ -32,13 +32,14 @@ impl PolicyProgram {
         }
     }
 
-    /// Applies one additive or multiplicative rule effect in declaration order.
+    /// Applies one additive or multiplicative rule effect in declaration order. Only a trace asks
+    /// for the ids, because a query applies millions of effects.
     pub(crate) fn apply_effect(
         &mut self,
         rule_id: &'static str,
         stage: PolicyStage,
-        predicate_ids: &[&'static str],
         effect: PolicyEffect,
+        predicate_ids: impl FnOnce() -> Vec<&'static str>,
     ) {
         let before = self.score;
         match effect {
@@ -49,7 +50,7 @@ impl PolicyProgram {
             trace.push(PolicyRuleTrace {
                 rule_id,
                 stage,
-                predicate_ids: predicate_ids.to_vec(),
+                predicate_ids: predicate_ids(),
                 effect,
                 before,
                 after: self.score,
@@ -76,14 +77,14 @@ mod tests {
         program.apply_effect(
             "test.add",
             PolicyStage::PathQuality,
-            &[],
             PolicyEffect::Add(3.0),
+            Vec::new,
         );
         program.apply_effect(
             "test.mul",
             PolicyStage::PathQuality,
-            &[],
             PolicyEffect::Multiply(2.0),
+            Vec::new,
         );
         let evaluation = program.finish();
         let trace = evaluation.trace.expect("trace");
