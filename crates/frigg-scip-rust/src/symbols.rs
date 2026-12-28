@@ -51,7 +51,7 @@ impl Project {
             | ItemData::Alias { .. } => Suffix::Type,
             ItemData::Function { .. } => Suffix::Method,
             ItemData::Const(_) | ItemData::Static(_) => Suffix::Term,
-            ItemData::MacroRules { .. } => Suffix::Macro,
+            ItemData::Macro | ItemData::MacroRules { .. } => Suffix::Macro,
             ItemData::Impl { .. } => {
                 let around = symbols.share(around, Suffix::Type, "impl");
                 return symbols.add(around, Suffix::TypeParameter, &self.impl_name(id));
@@ -357,7 +357,7 @@ fn kind(view: &View<'_>, id: DefId, item: &Item) -> SymbolKind {
         ItemData::Static(_) => SymbolKind::StaticVariable,
         ItemData::Alias { .. } if is_member => SymbolKind::AssociatedType,
         ItemData::Alias { .. } => SymbolKind::TypeAlias,
-        ItemData::MacroRules { .. } => SymbolKind::Macro,
+        ItemData::Macro | ItemData::MacroRules { .. } => SymbolKind::Macro,
         ItemData::Module { .. }
         | ItemData::Block
         | ItemData::Use(_)

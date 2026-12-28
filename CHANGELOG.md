@@ -178,6 +178,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   whatever follows, as in `YAML]);`. Before, it could swallow the rest of the file, whose symbols
   were then missing. Keywords as names of arguments, constants, methods and traits, a cast before
   `match`, `clone` with changes and data after `__halt_compiler();` work too.
+- Frigg parses nearly all code that rustc accepts. Files with const traits, `macro` definitions,
+  default field values, `safe fn`, or an attribute in a tuple or closure could miss symbols before.
 - PHP files with thousands of nested brackets, joined strings or `if` blocks no longer end
   `frigg index` or a running server with a stack overflow.
 - `document_symbols` no longer ends the server on a file with thousands of nested functions or

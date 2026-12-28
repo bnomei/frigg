@@ -209,3 +209,33 @@ fn roc_that_roc_accepts_parses_without_errors() {
         assert!(!tree.root_node().has_error(), "{source}");
     }
 }
+
+/// rustc accepts each of these, some only on nightly.
+#[test]
+fn rust_that_rustc_accepts_parses_without_errors() {
+    let sources = [
+        // Attributes and macros.
+        "fn f() { (1, #[cfg(x)] 2, #[a] #[b] 3); let S { #[cfg(x)] a, .. } = d; g(|#[a] b| b, |c,| c); }",
+        "fn f() -> u8 { bool!(a); u8! { b } + 1 }",
+        "macro_rules! t { [$] => { $crate::A }; [~] => { $crate::B }; ($a:ident, $) => { 1 }; }",
+        "pub macro m($a:expr, $($b:tt)*) { $a } macro n { ($a:ty) => { a }, () => { b } }",
+        // `safe` is a name nearly everywhere.
+        "unsafe extern \"C\" { safe fn f(); pub safe static A: u8; pub unsafe static mut B: u8; }",
+        "mod safe; fn safe(safe: bool) { if safe { safe::<u8>() } match a { safe @ 1 => S { safe }, safe => 3 } }",
+        // Types, patterns and bounds.
+        "type A = Box<dyn 'a + Send>; type B = A<-1>; type C = d::<E::<F>>; fn f() -> impl 'a + Send {}",
+        "fn f<T>(&_: &u8) where T:, 'a:, u8: 'a + B { let a: &_ = b; let c = d as fn(&_) -> _; g(|&_| 1); }",
+        "fn f() { let S { 0: a, 1: ref b } = c; let A::<B> { c } = d; } trait A: {} struct B<T:>(T);",
+        "struct A where B: C; pub impl T for u8 {} pub unsafe extern \"C\" { fn f(); }",
+        // Nightly.
+        "struct S { a: u8 = 1, pub b: Option<u8> = None } fn f() { S { .. }; S { a, .. }; }",
+        "pub const unsafe trait T: [const] A + [const] B<C = u8> {} const impl<A: [const] B> T for A {}",
+        "impl const T for u8 {} const fn f<A: ~const B + const C>(a: impl [const] D, b: &dyn [const] E) {}",
+        "pub impl(crate) trait T {} impl(in a::b) unsafe trait U {} impl (A, B) {}",
+    ];
+    let mut parser = Parser::new(frigg_grammar_rust::LANGUAGE.into());
+    for source in sources {
+        let tree = parser.parse(source).unwrap();
+        assert!(!tree.root_node().has_error(), "{source}");
+    }
+}

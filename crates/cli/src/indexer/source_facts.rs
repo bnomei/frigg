@@ -26,7 +26,7 @@ use crate::storage::{SourceFactsRecord, Storage, StorageSession, resolve_provena
 
 /// Raise this when symbol or evidence extraction, a grammar, or the encoding changes what a file
 /// yields. The crate version is part of the key too, so a release never reads older facts.
-const SOURCE_FACTS_VERSION: u32 = 8;
+const SOURCE_FACTS_VERSION: u32 = 9;
 
 const PHP_DECLARATION_KINDS: [RelationKind; 2] = [RelationKind::Extends, RelationKind::Implements];
 const PHP_TYPE_KINDS: [PhpTypeEvidenceKind; 5] = [

@@ -1738,6 +1738,7 @@ impl Builder<'_> {
                     let found = self.project.extern_crate(krate, *name);
                     Meaning::ty(found.unwrap_or(Res::External))
                 }
+                ItemData::Macro => Meaning::from([None, None, Some(Res::Def(id))]),
                 ItemData::MacroRules { is_exported, .. } => {
                     let is_exported = *is_exported;
                     let place = self.project.place_of(id);

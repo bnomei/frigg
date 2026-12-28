@@ -158,7 +158,8 @@ stored!(enum ItemData {
     10 Use(imports),
     11 ExternCrate { name },
     12 MacroRules { rules, is_exported },
-    13 MacroCall { path, arguments }
+    13 MacroCall { path, arguments },
+    14 Macro
 });
 
 impl Written for FileItems {
@@ -372,6 +373,7 @@ impl Extents<'_> {
                 | ItemData::Block
                 | ItemData::Trait
                 | ItemData::ExternCrate { .. }
+                | ItemData::Macro
                 | ItemData::MacroRules { .. } => true,
             }
     }

@@ -428,6 +428,8 @@ pub(crate) enum ItemData {
         rules: Snippet,
         is_exported: bool,
     },
+    /// `macro name { .. }`. A path leads to it, and names in it mean what they mean there.
+    Macro,
     MacroCall {
         path: PathId,
         /// The arguments with their delimiters.

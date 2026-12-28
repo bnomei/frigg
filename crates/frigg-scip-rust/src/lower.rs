@@ -923,6 +923,9 @@ impl ItemReader<'_> {
                 },
                 None => return,
             },
+            Kind::MacroDefinition if !node.text(self.lower.text).starts_with("macro_rules!") => {
+                ItemData::Macro
+            }
             Kind::MacroDefinition => {
                 let mut snippet = self.lower.snippet(node);
                 // The rules start with the delimiter after the name.

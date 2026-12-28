@@ -238,6 +238,20 @@ fn a_macro_counts_from_its_declaration_on() {
 }
 
 #[test]
+fn a_macro_item_is_found_by_its_path() {
+    let found = links_of(
+        "fn early() { <<pick>>!(A); inner::<<make>>!(B); }\n\
+         pub macro pick { ($e:expr) => { $e }, () => {} }\n\
+         mod inner {\n\
+             pub(crate) macro make($name:ident) { struct $name; }\n\
+             fn run() { <<pick>>!(1); super::<<pick>>!(2); <<make>>!(C); }\n\
+         }\n",
+    );
+    let (pick, make) = ("lib/pick!", "lib/inner/make!");
+    assert_eq!(found, [pick, make, "open", pick, make]);
+}
+
+#[test]
 fn a_macro_in_a_function_sees_the_variables_before_it() {
     let found = links_of(
         "fn one() -> B { B }\n\
