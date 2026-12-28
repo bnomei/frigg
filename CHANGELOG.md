@@ -9,6 +9,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 
 - Added Blood: symbols, dotted names, navigation, structural search, and ranking of entry points
   and tests.
+- Added Goose: symbols, full names such as `image::blur`, navigation that follows imports, scopes and
+  overloads, structural search, and ranking of entry points and tests.
 - `frigg serve` uses far less memory under searches and edits. Requests share one symbol corpus and
   one PHP and Blade graph per repository, matched lines are copied only for the rows that are
   returned, file-open events stay out of the watch queue, and on Linux with glibc freed memory goes

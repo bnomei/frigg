@@ -428,6 +428,23 @@ mod tests {
     }
 
     #[test]
+    fn goose_paths_are_classified_by_file_name() {
+        for path in ["main.goose", "tools/show/main.goose"] {
+            assert!(is_entrypoint_runtime_path(path), "{path}");
+        }
+        for path in [
+            "domain.goose",
+            "examples/counter/main.goose",
+            "tests/apps/main.goose",
+        ] {
+            assert!(!is_entrypoint_runtime_path(path), "{path}");
+        }
+        for path in ["src/tests.goose", "bank/test_account.goose"] {
+            assert_eq!(hybrid_source_class(path), SourceClass::Tests, "{path}");
+        }
+    }
+
+    #[test]
     fn python_test_witness_paths_include_loose_test_modules() {
         for path in [
             "autogpt_platform/backend/backend/api/test_helpers.py",

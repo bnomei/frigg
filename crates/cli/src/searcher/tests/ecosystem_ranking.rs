@@ -6,6 +6,7 @@ mod blood;
 mod cli_workflows;
 mod firecrawl;
 mod go;
+mod goose;
 mod n8n;
 mod nim;
 mod python;
