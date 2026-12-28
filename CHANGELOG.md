@@ -92,10 +92,13 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - Semantic search scans embeddings in Rust instead of sqlite-vec. An embedding without a usable
   length is refused when it is written. `frigg index --validate-embeddings` checks that every chunk
   has a usable embedding, and the hidden `repair-storage` command is gone.
-- Building Frigg from source needs Rust 1.92 or newer. Frigg cuts text into tokens itself and calls
-  ONNX Runtime directly, without fastembed, tokenizers and the C library `onig`. On macOS and Windows
-  it links ONNX Runtime 1.31.0, which changes the last digits of local embeddings. Linux keeps
-  1.24.2 and its vectors.
+- Building Frigg from source needs Rust 1.92 or newer.
+- Local embeddings need no library any more. Frigg cuts text into tokens and runs all-MiniLM-L6-v2
+  itself, in the new crate `frigg-embed`. This replaces ONNX Runtime, fastembed, tokenizers and the C
+  library `onig`. Linux archives contain only `frigg`, `cargo install frigg` works without
+  `ORT_DYLIB_PATH`, and `ORT_DYLIB_PATH` has no effect. Vectors differ from 0.11.0 in the last digits.
+  A full index of `sharkdp/bat` takes 9 s instead of 15 s on 8 Linux cores and 5 s instead of 12 s on
+  an Apple M6, and needs about 240 MB instead of 690 to 750 MB.
 - A new cache of the local model is filled at a fixed revision, and each file is checked against its
   SHA-256. Existing caches keep their files. When one is damaged, the error names it, and
   `frigg index` downloads that file again. The download uses the certificates of the system, as all

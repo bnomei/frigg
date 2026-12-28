@@ -86,8 +86,9 @@ rust-analyzer would otherwise change navigation answers from one machine to the 
 
 ### Semantic search
 
-`--semantic` is off by default. The first run downloads the ONNX runtime (8 MB) and Frigg downloads
-the MiniLM model (87 MB), both into `~/frigg-corpora/semantic`.
+`--semantic` is off by default. The first run downloads the ONNX runtime (8 MB), which
+Frigg up to 0.11.0 needs, and Frigg downloads the MiniLM model (87 MB), both into
+`~/frigg-corpora/semantic`.
 The phases ask every hybrid and batch question three more times. On 0.11.0 and a busy 8-CPU machine
 that added 11 s for roc-pg, 24 s for Cachet, 40 s for gson and 200 s for frp.
 

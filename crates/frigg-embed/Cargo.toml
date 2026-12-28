@@ -1,0 +1,15 @@
+[package]
+name = "frigg-embed"
+description = "Turns text into the embeddings of all-MiniLM-L6-v2 on the CPU, without an inference runtime."
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license = "MIT"
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rayon.workspace = true
+
+[lints]
+workspace = true

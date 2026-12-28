@@ -127,6 +127,7 @@ main() {
   mkdir -p "$install_dir" || die "failed to create install directory '$install_dir'"
   cp "$tmp/$bin" "$install_dir/$bin" || die "failed to install $bin"
   chmod 755 "$install_dir/$bin" || die "failed to mark $bin executable"
+  # Linux archives up to 0.11.0 bring a library that Frigg loads.
   for runtime_library in "$tmp"/libonnxruntime.so.*; do
     [ -f "$runtime_library" ] || continue
     cp "$runtime_library" "$install_dir/" || die "failed to install ONNX Runtime"

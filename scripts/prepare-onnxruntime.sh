@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Downloads the library that Frigg up to 0.11.0 loads on Linux. The proving ground runs such binaries.
 set -euo pipefail
 
 : "${TARGET:?TARGET is required}"

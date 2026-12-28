@@ -1,67 +1,29 @@
 //! Local embedding provider.
 //!
-//! Runs prepared on-disk models in ONNX Runtime and rejects unsafe cache overrides so
+//! Runs the prepared on-disk model in `frigg-embed` and rejects unsafe cache overrides so
 //! offline semantic indexing and recall stay reproducible across hosts.
 
-#[cfg(target_os = "linux")]
-use std::path::Path;
-use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use async_trait::async_trait;
-use ort::environment::Environment;
+use frigg_embed::Model;
 
 use super::local_model::{
     DEFAULT_LOCAL_EMBEDDING_MODEL, FRIGG_SEMANTIC_MODEL_CACHE_ENV, LocalModelArtifact,
     LocalModelError, complete_snapshot, damaged_file, require_prepared_local_model,
     resolve_model_alias,
 };
-use super::local_session::LocalSession;
+use super::local_tokenizer::LocalTokenizer;
 use super::*;
 use crate::storage::DEFAULT_VECTOR_DIMENSIONS;
 
 /// Texts that the model reads at once.
 const LOCAL_BATCH_SIZE: usize = 256;
 const HF_HOME_ENV: &str = "HF_HOME";
-#[cfg(target_os = "linux")]
-const ONNX_RUNTIME_LIBRARY: &str = "libonnxruntime.so.1.24.2";
-
-static ONNX_RUNTIME: OnceLock<Result<Environment, String>> = OnceLock::new();
-
-/// The one ONNX Runtime environment that a process can have.
-fn onnx_runtime() -> Result<Environment, String> {
-    ONNX_RUNTIME.get_or_init(start_onnx_runtime).clone()
-}
-
-#[cfg(target_os = "linux")]
-fn start_onnx_runtime() -> Result<Environment, String> {
-    let sibling = std::env::current_exe()
-        .ok()
-        .and_then(|executable| executable.parent().map(Path::to_path_buf))
-        .map(|directory| directory.join(ONNX_RUNTIME_LIBRARY))
-        .filter(|path| path.is_file());
-    let library = sibling
-        .or_else(|| std::env::var_os("ORT_DYLIB_PATH").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("libonnxruntime.so"));
-    ort::init_from(&library)
-        .map_err(|error| error.to_string())
-        .and_then(|builder| builder.build().map_err(|error| error.to_string()))
-        .map_err(|error| {
-            format!(
-                "failed to load ONNX Runtime from '{}': {error}",
-                library.display()
-            )
-        })
-}
-
-/// Other platforms link ONNX Runtime into the binary.
-#[cfg(not(target_os = "linux"))]
-fn start_onnx_runtime() -> Result<Environment, String> {
-    ort::init().build().map_err(|error| error.to_string())
-}
 
 /// Loads the model of a prepared `artifact`.
-pub(super) fn load_model(artifact: &LocalModelArtifact) -> Result<LocalSession, String> {
+pub(super) fn load_model(artifact: &LocalModelArtifact) -> Result<LocalModel, String> {
     let snapshot = complete_snapshot(artifact)
         .map_err(|error| error.to_string())?
         .ok_or("no complete snapshot of the model")?;
@@ -71,16 +33,44 @@ pub(super) fn load_model(artifact: &LocalModelArtifact) -> Result<LocalSession, 
             file.display()
         ));
     }
-    LocalSession::load(&onnx_runtime()?, &snapshot.join(&artifact.model_file))
+    LocalModel::load(&snapshot.join(&artifact.model_file))
 }
 
 pub(super) trait LocalEmbeddingBackend: Send {
     fn embed(&mut self, input: &[String]) -> Result<Vec<Vec<f32>>, String>;
 }
 
-impl LocalEmbeddingBackend for LocalSession {
+/// The model and its tokenizer, ready to embed texts.
+pub(super) struct LocalModel {
+    tokenizer: LocalTokenizer,
+    model: Model,
+}
+
+impl LocalModel {
+    /// Loads `model_file` and the tokenizer files beside it.
+    fn load(model_file: &Path) -> Result<Self, String> {
+        let failed = |path: &Path, error| format!("failed to read {}: {error}", path.display());
+        let read = |name| {
+            let path = model_file.with_file_name(name);
+            std::fs::read_to_string(&path).map_err(|error| failed(&path, error))
+        };
+        Ok(Self {
+            tokenizer: LocalTokenizer::from_json(
+                &read("tokenizer.json")?,
+                &read("tokenizer_config.json")?,
+            )?,
+            model: Model::load(model_file).map_err(|error| failed(model_file, error))?,
+        })
+    }
+}
+
+impl LocalEmbeddingBackend for LocalModel {
     fn embed(&mut self, input: &[String]) -> Result<Vec<Vec<f32>>, String> {
-        LocalSession::embed(self, input)
+        let texts = input
+            .iter()
+            .map(|text| self.tokenizer.encode(text))
+            .collect::<Vec<_>>();
+        Ok(self.model.embed(&texts))
     }
 }
 
@@ -94,22 +84,13 @@ pub struct LocalEmbeddingProvider {
 impl LocalEmbeddingProvider {
     /// Loads a prepared on-disk model; fails if artifacts are missing or HF_HOME is set.
     pub fn new(model: impl Into<String>) -> EmbeddingResult<Self> {
-        onnx_runtime().map_err(|message| {
-            EmbeddingError::Provider(ProviderFailure::non_retryable(
-                EmbeddingProviderKind::Local,
-                message,
-                Some("onnx_runtime_load_failed".to_owned()),
-                None,
-                None,
-            ))
-        })?;
         let model = normalize_local_model(model.into());
         let alias = resolve_model_alias(&model).map_err(local_model_error_to_embedding_error)?;
         let artifact =
             require_prepared_local_model(&model).map_err(local_model_error_to_embedding_error)?;
         reject_hf_home_override_for_provider(&artifact, hf_home_from_process_env())?;
         let backend = load_model(&artifact)
-            .map(|session| Box::new(session) as _)
+            .map(|model| Box::new(model) as _)
             .map_err(|error| {
                 EmbeddingError::Provider(ProviderFailure::non_retryable(
                     EmbeddingProviderKind::Local,

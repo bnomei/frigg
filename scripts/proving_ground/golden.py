@@ -163,7 +163,7 @@ def index_answer(result: dict) -> list:
 
 
 def semantic_environment(env: dict, home: pathlib.Path) -> dict:
-    """Fetch the ONNX runtime once. Frigg downloads the model itself when it is missing."""
+    """Fetch the ONNX runtime once, which Frigg up to 0.11.0 loads. Frigg downloads a missing model."""
     script = pathlib.Path(__file__).resolve().parent.parent / "prepare-onnxruntime.sh"
     library = subprocess.run(
         ["bash", str(script)],

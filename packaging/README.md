@@ -9,13 +9,10 @@ Frigg's release assets are the source of truth for binary installers:
 
 The npm publish job is skipped unless the release environment provides `NPM_TOKEN`.
 
-GNU Linux artifacts are cross-built against an old glibc baseline and bundle the official ONNX
-Runtime 1.24 shared library (glibc 2.27 baseline) for local embeddings. Release smoke coverage
-runs them on Debian Bookworm. The Docker image uses these same assets; its default runtime is
+GNU Linux artifacts are cross-built against an old glibc baseline. Release smoke coverage runs
+them on Debian Bookworm. The Docker image uses these same assets; its default runtime is
 `gcr.io/distroless/cc-debian13:nonroot` and contains no shell. Bind-mounted workspaces must be
 writable by uid 65532, or callers must pass a matching `--user <uid>:<gid>`.
-Source-installed GNU Linux binaries can point to a compatible ONNX Runtime shared library with
-`ORT_DYLIB_PATH`; packaged binaries prefer the bundled library beside the Frigg executable.
 Packaged GNU and musl MCP smoke tests also build a semantic fixture through a loopback-only,
 dummy-key OpenAI-compatible stub and require a healthy full `search_hybrid` response. The harness
 removes ambient OpenAI and Gemini credentials before starting Frigg.

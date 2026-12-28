@@ -413,8 +413,6 @@ mod local_download;
 /// Feature-gated local model download and readiness checks.
 pub mod local_model;
 #[cfg(feature = "local-embeddings")]
-mod local_session;
-#[cfg(feature = "local-embeddings")]
 mod local_tokenizer;
 mod openai;
 /// Factory that selects and caches embedding providers from semantic runtime configuration.

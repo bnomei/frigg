@@ -136,11 +136,6 @@ async function installRelease(binaryPath, release) {
     if (process.platform !== "win32") {
       fs.chmodSync(binaryPath, 0o755);
     }
-    for (const entry of fs.readdirSync(tmp)) {
-      if (entry.startsWith("libonnxruntime.so.")) {
-        fs.copyFileSync(path.join(tmp, entry), path.join(path.dirname(binaryPath), entry));
-      }
-    }
   } finally {
     fs.rmSync(tmp, { force: true, recursive: true });
   }

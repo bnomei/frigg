@@ -16,8 +16,7 @@ use serde_json::Value;
 const MAX_POSITIONS: u64 = 512;
 /// A longer word becomes one `[UNK]`.
 const MAX_WORD_CHARS: usize = 100;
-/// Fills the ids of a batch up to its longest text.
-pub(super) const PADDING: u32 = 0;
+const PADDING: u32 = 0;
 const UNKNOWN: u32 = 100;
 const START: u32 = 101;
 const END: u32 = 102;

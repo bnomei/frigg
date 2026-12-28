@@ -23,6 +23,7 @@ axum.workspace = true
 blake3.workspace = true
 chrono.workspace = true
 clap.workspace = true
+frigg-embed = { workspace = true, optional = true }
 icu_normalizer = { workspace = true, optional = true }
 ignore.workspace = true
 indicatif.workspace = true
@@ -59,18 +60,12 @@ zip.workspace = true
 
 [features]
 default = ["local-embeddings"]
-local-embeddings = ["dep:icu_normalizer", "dep:ort", "dep:ring"]
+local-embeddings = ["dep:frigg-embed", "dep:icu_normalizer", "dep:ring"]
 futura-bench = []
 playbook = []
 
-[target.'cfg(target_os = "linux")'.dependencies]
-ort = { workspace = true, features = ["load-dynamic"], optional = true }
-
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
 libc = "0.2"
-
-[target.'cfg(not(target_os = "linux"))'.dependencies]
-ort = { workspace = true, features = ["download-binaries", "std", "tls-rustls"], optional = true }
 
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/v{ version }/frigg-v{ version }-{ target }.tar.gz"

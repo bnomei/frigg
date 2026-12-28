@@ -68,7 +68,7 @@ Other install surfaces:
 | Docker image | `docker run --rm ghcr.io/bnomei/frigg:0.11.0 --version` |
 | Scoop | `scoop bucket add frigg https://github.com/bnomei/scoop-frigg && scoop install frigg` |
 
-The prebuilt paths are the point: one local binary, no Python 3.11+ runtime, no local C compiler, and no ONNX model download unless you explicitly enable the local semantic runtime.
+The prebuilt paths are the point: one local binary, no Python 3.11+ runtime, no local C compiler, and no model download unless you explicitly enable the local semantic runtime.
 
 Build from a local checkout:
 
