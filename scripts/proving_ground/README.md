@@ -56,8 +56,9 @@ continuation pages, filters, zero-hit queries and targets passed from one tool t
 | semantic, semantic-edited, semantic-restored | Do hybrid and batch answers match with the local embedding model, on a fresh index, after an edit and after undoing it? Only with `--semantic`. |
 
 An answer that changed on purpose is listed in `accepted.json` with its reason, and with the kind,
-place and detail of every difference as `compare` prints them. It passes only when it differs in
-exactly that way. Add an entry only when the owner of the change confirms it.
+place and detail of every difference as `compare` prints them. An entry for a long list holds the
+digest that `compare` prints above it instead. An answer passes only when it differs in exactly that
+way. Add an entry only when the owner of the change confirms it.
 
 After the totals, the comparison lists hybrid answers that return fewer files although the old answer
 had filled its limit. It lists them even when the change is in `accepted.json`.

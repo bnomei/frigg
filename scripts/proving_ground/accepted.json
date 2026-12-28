@@ -22,5 +22,173 @@
       {"kind": "changed", "where": "[0].note.capture_rows_total", "detail": "2243 -> 2253"},
       {"kind": "changed", "where": "[0].note.grouped_rows_total", "detail": "2243 -> 2253"}
     ]
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:search_hybrid/showcase-default:cli-pager-and-diagnostics-flow",
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
+    "differences": "41a3401b48809bf4"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:search_hybrid/showcase-default:config-completions-and-manual-flow",
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. The names of SCIP symbols are no search terms anymore (c8c4a89).",
+    "differences": "460e9c324a33223d"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:search_hybrid/showcase-default:syntax-assets-and-mapping-flow",
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. The names of SCIP symbols are no search terms anymore (c8c4a89).",
+    "differences": "c88cf791f982fa18"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:search_hybrid/showcase:cli-pager-and-diagnostics-flow",
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
+    "differences": "48a947d7082e78b4"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:search_hybrid/showcase:config-completions-and-manual-flow",
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
+    "differences": "123b63eb2214c5ed"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:search_hybrid/showcase:syntax-assets-and-mapping-flow",
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. The names of SCIP symbols are no search terms anymore (c8c4a89).",
+    "differences": "8e7970fe20b1d058"
+  },
+  {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "precise:search_batch/rust:mixed",
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
+    "differences": "5ed4f3ff6766e76c"
+  },
+  {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "precise:search_batch/typescript:mixed",
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
+    "differences": "7cc03d6cca89d43d"
+  },
+  {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "precise:search_hybrid/showcase-default:config-and-workflows",
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
+    "differences": "24aef4941ff1fd5c"
+  },
+  {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "precise:search_hybrid/showcase-default:core-engine-and-node-packages",
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
+    "differences": "5eeb5570e133e213"
+  },
+  {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "precise:search_hybrid/showcase-default:runtime-entrypoints",
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
+    "differences": "dd87d89823ac2104"
+  },
+  {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "precise:search_hybrid/showcase-default:standalone-tests-and-example-plugin",
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
+    "differences": "af37f8253762737b"
+  },
+  {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "precise:search_hybrid/showcase:config-and-workflows",
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
+    "differences": "6c067f9c957f9ec0"
+  },
+  {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "precise:search_hybrid/showcase:core-engine-and-node-packages",
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
+    "differences": "493f19bc4f13a516"
+  },
+  {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "precise:search_hybrid/showcase:runtime-entrypoints",
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
+    "differences": "a89749195ebf226b"
+  },
+  {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "precise:search_hybrid/showcase:standalone-tests-and-example-plugin",
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
+    "differences": "fea4a9eaa0f33db9"
+  },
+  {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "precise:search_hybrid/tests:rust",
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
+    "differences": "5f9da010933ddd57"
+  },
+  {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "precise:search_hybrid/tests:typescript",
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
+    "differences": "8a76ae72c251233c"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "precise:search_hybrid/entrypoint:go",
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
+    "differences": "0cf4efc48ca69e6d"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "precise:search_hybrid/showcase-default:build-release-and-workflows",
+    "reason": "The names of SCIP symbols are no search terms anymore (c8c4a89).",
+    "differences": "ba6c22dfb94f39f5"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "precise:search_hybrid/showcase-default:cli-bus-and-logging",
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
+    "differences": "0993ef774c2c944e"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "precise:search_hybrid/showcase-default:image-layers-and-filetree",
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
+    "differences": "00f82689a2abd2bb"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "precise:search_hybrid/showcase-default:testdata-runtime-and-workflows",
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them. The names of SCIP symbols are no search terms anymore (c8c4a89).",
+    "differences": "f45b9db29dd60b40"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "precise:search_hybrid/showcase:build-release-and-workflows",
+    "reason": "The names of SCIP symbols are no search terms anymore (c8c4a89).",
+    "differences": "00bcaaf504b17eb4"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "precise:search_hybrid/showcase:cli-bus-and-logging",
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
+    "differences": "0b4244622453885d"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "precise:search_hybrid/showcase:image-layers-and-filetree",
+    "reason": "SCIP relations count in ranking, but only the strongest one of a file (42a4e66). 0.11.0 ranked without them.",
+    "differences": "0b4244622453885d"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "precise:search_hybrid/showcase:testdata-runtime-and-workflows",
+    "reason": "The names of SCIP symbols are no search terms anymore (c8c4a89).",
+    "differences": "12aad817888e371b"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "precise:search_hybrid/tests:go",
+    "reason": "The names of SCIP symbols are no search terms anymore (c8c4a89).",
+    "differences": "c68a77ff02e60040"
   }
 ]

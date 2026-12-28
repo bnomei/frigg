@@ -244,6 +244,8 @@ def compare_directories(old_dir: pathlib.Path, new_dir: pathlib.Path, show_drift
             shown = found if show_drift else strict
             if shown:
                 print(f"{slug}  {query}\n  args {json.dumps((before or after)['args'])}")
+                if strict:
+                    print(f"  digest {digest(strict)}")
                 for entry in shown:
                     label = "drift" if entry["diagnostic"] else entry["kind"]
                     print(f"    {label:<8} {entry['where']}  {entry['detail']}")
@@ -298,10 +300,17 @@ def accepted_reason(slug: str, query: str, strict: list[dict]) -> str | None:
     """Return why this answer may differ, but only when it differs in exactly the listed way."""
     for entry in json.loads((HERE / "accepted.json").read_text()):
         if (entry["corpus"], entry["answer"]) == (slug, query):
-            seen = [{key: found[key] for key in ("kind", "where", "detail")} for found in strict]
-            if seen == entry["differences"]:
+            if entry["differences"] in (listed(strict), digest(strict)):
                 return entry["reason"]
     return None
+
+
+def listed(strict: list[dict]) -> list[dict]:
+    return [{key: found[key] for key in ("kind", "where", "detail")} for found in strict]
+
+
+def digest(strict: list[dict]) -> str:
+    return hashlib.sha256(json.dumps(listed(strict)).encode()).hexdigest()[:16]
 
 
 def compare(args) -> int:
