@@ -522,6 +522,8 @@ def diff(old, new, where: str = "", diagnostic: bool = False) -> list[dict]:
                 found += diff(old[index], new[index], place, diagnostic)
         return found
     if isinstance(old, str) and isinstance(new, str):
+        if where.endswith(".excerpt") and _is_cut(old, new):
+            return []
         # Start long strings shortly before the first difference, or it could be cut off.
         same = next((i for i, (a, b) in enumerate(zip(old, new)) if a != b), min(len(old), len(new)))
         old, new = old[max(0, same - 40) :], new[max(0, same - 40) :]
@@ -573,6 +575,18 @@ def _without(value, chunks: set[str]):
             if not (isinstance(item, dict) and chunks & set(item.get("semantic_sources") or []))
         ]
     return value
+
+
+def _is_cut(old: str, new: str) -> bool:
+    """Tell whether an excerpt differs only because a newer Frigg cuts lines above 500 bytes."""
+    before, after = old.split("\n"), new.split("\n")
+
+    def shows(line: str, cut: str) -> bool:
+        kept = cut.removeprefix("…").removesuffix("…")
+        # Up to three bytes are missing when the limit is inside a character.
+        return cut != kept and kept in line and 497 <= len(kept.encode()) <= 500
+
+    return len(before) == len(after) and all(a == b or shows(a, b) for a, b in zip(before, after))
 
 
 def _absent(kind: str, value, where: str, diagnostic: bool) -> list[dict]:

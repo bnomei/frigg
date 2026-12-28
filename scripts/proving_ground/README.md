@@ -61,6 +61,9 @@ place and detail of every difference as `compare` prints them. An entry for a lo
 digest that `compare` prints above it instead. An answer passes only when it differs in exactly that
 way. Add an entry only when the owner of the change confirms it.
 
+Since `94119eb`, search rows show at most 500 bytes of a line. A row that shows such a part of the
+line in an older recording counts as equal.
+
 After the totals, the comparison lists hybrid answers that return fewer files although the old answer
 had filled its limit. It lists them even when the change is in `accepted.json`.
 
