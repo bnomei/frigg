@@ -50,6 +50,13 @@ from its source, and Frigg reads them to find what Go code refers to:
   - Copyright 2009 The Go Authors
   - License: BSD-3-Clause
 
+Declarations of the types that come with Roc, in `crates/frigg-scip-roc/src/library.roc`. They are
+generated from the compiler's `Builtin.roc`, and Frigg reads them to find what Roc code refers to:
+
+- Roc, <https://github.com/roc-lang/roc>
+  - Copyright © 2019 Richard Feldman and subsequent Roc authors
+  - License: UPL-1.0
+
 Signatures of the Rust standard library, in `crates/frigg-scip-rust/std/std.rs`. They are generated
 from its published documentation, and Frigg reads them to find what Rust code refers to:
 
@@ -105,3 +112,4 @@ License texts shipped with this crate:
 - `LICENSES/BSD-3-Clause-Go.txt`
 - `LICENSES/MIT.txt`
 - `LICENSES/MPL-2.0.txt`
+- `LICENSES/UPL-1.0-Roc.txt`

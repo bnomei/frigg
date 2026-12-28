@@ -96,7 +96,7 @@ async fn attach_session_repositories(server: &FriggMcpServer) {
                 .expect("failed to create the directory for the precise configuration");
             fs::write(
                 config,
-                r#"{"precise": {"disabled_generators": ["rust", "go", "lua", "goose", "php", "python", "blood"]}}"#,
+                r#"{"precise": {"disabled_generators": ["rust", "go", "lua", "goose", "roc", "php", "python", "blood"]}}"#,
             )
             .expect("failed to write the precise configuration");
         }
