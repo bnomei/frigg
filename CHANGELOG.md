@@ -44,7 +44,7 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - `frigg serve` uses far less memory under searches and edits. Requests share one symbol corpus and
   one PHP and Blade graph per repository, matched lines are copied only for the rows that are
   returned, file-open events stay out of the watch queue, and on Linux with glibc freed memory goes
-  back to the system.
+  back to the system, also during `frigg index`.
 - Upgraded `rmcp`, the MCP library, from 2.2.0 to 3.17.0. The old version kept about 4 KB per
   request until the session ended. The upgrade changes no tool name, description, input schema or
   tool answer. Clients can notice this:

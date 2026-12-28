@@ -6,19 +6,37 @@
 
 use std::time::{Duration, Instant};
 
-const CHECK_INTERVAL: Duration = Duration::from_secs(5);
+const SERVER_INTERVAL: Duration = Duration::from_secs(5);
+/// An index run is over in seconds and frees most of its memory on the way.
+const INDEX_INTERVAL: Duration = Duration::from_millis(500);
 /// RSS does not show how much was freed, but only work frees memory. An idle server is left alone.
 const TRIM_AFTER_CPU_TIME: Duration = Duration::from_millis(100);
 
 /// Starts the thread that trims the heap of a long-running server.
-pub fn start() -> std::io::Result<()> {
-    release_arena_ends();
+pub fn start_for_server() -> std::io::Result<()> {
+    // malloc_trim skips the free block at the end of every arena but the first. glibc returns such
+    // a block itself above a threshold, but raises the threshold to as much as 64 MB unless it is
+    // set.
+    set(libc::M_TRIM_THRESHOLD, 128 << 10);
+    start(SERVER_INTERVAL)
+}
+
+/// Starts the thread that trims the heap of a command that indexes and then ends.
+pub fn start_for_index_run() -> std::io::Result<()> {
+    // Setting anything stops glibc from raising its limits, so blocks from 128 KB on are returned
+    // when they are free. A few megabytes at the end of every arena save the time of asking for
+    // memory in small steps.
+    set(libc::M_TOP_PAD, 8 << 20);
+    start(INDEX_INTERVAL)
+}
+
+fn start(interval: Duration) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("frigg-heap-trim".to_owned())
-        .spawn(|| {
+        .spawn(move || {
             let mut trimmed_at = cpu_time();
             loop {
-                std::thread::sleep(CHECK_INTERVAL);
+                std::thread::sleep(interval);
                 if cpu_time() < trimmed_at + TRIM_AFTER_CPU_TIME {
                     continue;
                 }
@@ -37,12 +55,10 @@ pub fn start() -> std::io::Result<()> {
     Ok(())
 }
 
-/// malloc_trim skips the free block at the end of every arena but the first. glibc returns such a
-/// block itself above a threshold, but raises the threshold to as much as 64 MB unless it is set.
 #[allow(unsafe_code)]
-fn release_arena_ends() {
+fn set(parameter: libc::c_int, value: libc::c_int) {
     // SAFETY: mallopt takes no pointers and locks the allocator while it changes the setting.
-    unsafe { libc::mallopt(libc::M_TRIM_THRESHOLD, 128 * 1024) };
+    unsafe { libc::mallopt(parameter, value) };
 }
 
 /// Takes about 10 ms for a heap of 400 MB.
