@@ -43,23 +43,22 @@ fn recovery_matches_c() {
     }
 }
 
-/// C goes on without end on the first three files, and takes four times as long for twice as many
-/// `return`.
+/// C goes on without end on these files.
 #[test]
-fn a_parse_that_takes_too_much_memory_gives_one_error() {
-    let tsx = frigg_grammar_typescript::LANGUAGE_TSX;
-    let kotlin = frigg_grammar_kotlin::LANGUAGE;
-    let java = frigg_grammar_java::LANGUAGE;
-    let blood = frigg_grammar_blood::LANGUAGE;
-    let nested = |depth| format!("fn a() {{ {}1 }}\n", "return ".repeat(depth));
+fn a_parse_without_an_end_gives_one_error() {
     for (language, source) in [
-        (tsx, include_str!("endless.tsx").to_owned()),
-        (kotlin, "n(!()!I>I<!(}/*();}/* */ */".to_owned()),
-        (java, "($($(|$(|$(|n;".to_owned()),
-        (blood, nested(2_000)),
+        (
+            frigg_grammar_typescript::LANGUAGE_TSX,
+            include_str!("endless.tsx"),
+        ),
+        (
+            frigg_grammar_kotlin::LANGUAGE,
+            "n(!()!I>I<!(}/*();}/* */ */",
+        ),
+        (frigg_grammar_java::LANGUAGE, "($($(|$(|$(|n;"),
     ] {
         let mut parser = Parser::new(language.into());
-        let tree = parser.parse(&source).unwrap();
+        let tree = parser.parse(source).unwrap();
         assert_eq!(
             shape(tree.root_node()),
             format!("(ERROR 0-{})", source.len())
@@ -67,18 +66,91 @@ fn a_parse_that_takes_too_much_memory_gives_one_error() {
         assert!(tree.root_node().has_error());
         assert!(!parser.parse("").unwrap().root_node().has_error());
     }
-    let tree = Parser::new(blood.into()).parse(nested(200)).unwrap();
-    assert!(!tree.root_node().has_error());
 }
 
-/// It takes 850 bytes of memory for each byte.
+/// The parser copies the start of these lists again and again. The first one needs 6 KB of memory
+/// for each byte, and has to free it on the way.
 #[test]
-fn a_file_with_an_error_on_every_line_has_a_tree() {
-    let source = "fn f(){g(1);}\n ) ".repeat(3_000);
-    let tree = Parser::new(frigg_grammar_rust::LANGUAGE.into())
-        .parse(&source)
-        .unwrap();
-    let functions = tree.root_node().descendants();
-    let functions = functions.filter(|node| node.kind() == "function_item");
-    assert_eq!(functions.count(), 3_000);
+fn a_parse_that_copies_much_has_a_tree() {
+    let constants: String = (0..200)
+        .map(|i| format!("const N_{i}* = cint({i})\n"))
+        .collect();
+    for (language, source, kind, count) in [
+        (
+            frigg_grammar_nim::LANGUAGE,
+            format!("const A* = cint(5\n{constants}"),
+            "call",
+            200,
+        ),
+        // The tokens of strings have states of the scanner.
+        (
+            frigg_grammar_python::LANGUAGE,
+            format!(
+                "class A:\n  def f(self:\n{}",
+                "    y = f\"{a}b\"\n    if y: z\n".repeat(50)
+            ),
+            "string",
+            50,
+        ),
+        // Errors on every line.
+        (
+            frigg_grammar_rust::LANGUAGE,
+            "fn f(){g(1);}\n ) ".repeat(3_000),
+            "function_item",
+            3_000,
+        ),
+        // No error, but the grammar can read it in two ways.
+        (
+            frigg_grammar_blood::LANGUAGE,
+            format!("fn a() {{ {}1 }}\n", "return ".repeat(1_000)),
+            "return_expr",
+            1_000,
+        ),
+    ] {
+        let tree = Parser::new(language.into()).parse(&source).unwrap();
+        let nodes = tree.root_node().descendants();
+        assert_eq!(nodes.filter(|node| node.kind() == kind).count(), count);
+    }
+}
+
+/// The scanners of these grammars keep the open blocks and strings, which the parser has to find
+/// again after it went back.
+#[test]
+fn recovery_restores_the_state_of_the_scanner() {
+    for (language, source, expected) in [
+        (
+            frigg_grammar_python::LANGUAGE,
+            "def f():\n  if a:\n    b = f\"{c\n    d = \"e\"\n  g\n",
+            "(module 0-46 (function_definition 0-45 (def 0-3) (identifier 4-5) (parameters \
+             5-7 (( 5-6) () 6-7)) (: 7-8) (block 11-45 (if_statement 11-45 (if 11-13) \
+             (identifier 14-15) (: 15-16) (ERROR 21-45 (identifier 21-22) (= 23-24) \
+             (string_start 25-27) ({ 27-28) (ERROR 28-37 (identifier 28-29) (identifier \
+             34-35) (= 36-37)) (string 38-41 (string_start 38-39) (string_content 39-40) \
+             (string_end 40-41)) (identifier 44-45)) (block 45-45)))))",
+        ),
+        (
+            frigg_grammar_kotlin::LANGUAGE,
+            "val a = \"${f(1}\"\nval b = \"\"\"c$d\"\"\"\n",
+            "(source_file 0-35 (property_declaration 0-16 (binding_pattern_kind 0-3 (val \
+             0-3)) (variable_declaration 4-5 (simple_identifier 4-5)) (= 6-7) \
+             (string_literal 8-16 (${ 9-11) (interpolated_expression 11-14 (call_expression \
+             11-14 (simple_identifier 11-12) (call_suffix 12-14 (value_arguments 12-14 (( \
+             12-13) (value_argument 13-14 (integer_literal 13-14)) (MISSING ) 14-14))))) (} \
+             14-15))) (property_declaration 17-34 (binding_pattern_kind 17-20 (val 17-20)) \
+             (variable_declaration 21-22 (simple_identifier 21-22)) (= 23-24) \
+             (string_literal 25-34 (string_content 28-29) ($ 29-30) \
+             (interpolated_identifier 30-31))))",
+        ),
+        (
+            frigg_grammar_nim::LANGUAGE,
+            "if a:\n  if b:\n    c)\n  d\ne\n",
+            "(source_file 0-27 (if 0-19 (if 0-2) (identifier 3-4) (: 4-5) (statement_list \
+             5-19 (if 8-19 (if 8-10) (identifier 11-12) (: 12-13) (statement_list 13-19 \
+             (identifier 18-19))))) (ERROR 19-24 () 19-20) (identifier 23-24)) (identifier \
+             25-26))",
+        ),
+    ] {
+        let tree = Parser::new(language.into()).parse(source).unwrap();
+        assert_eq!(shape(tree.root_node()), expected, "{source}");
+    }
 }

@@ -35,21 +35,35 @@ const NO_LOOKAHEAD: u16 = u16::MAX;
 /// words.
 const MAX_SOURCE_LENGTH: usize = 256 << 20;
 
-/// The memory that a parse can use for its arena and its stack: so much, and more for each byte of
-/// the file. Both keep the nodes of versions that the parser gave up.
-///
-/// Some files with errors need more, because the parser goes on without end, as in C. So do files
-/// that nest deep where the grammar is ambiguous: 4,000 nested `return` in Blood are 28 KB and would
-/// take 1 GB. Of 13,500 real files none needs a third of this, and of 135,000 damaged copies none
-/// needs half.
+/// The memory that the arena and the stack may take: so much, and more for each byte of the file.
+/// Nodes that no version of the stack has any more do not count, see [`Parse::free_unused`]. Text
+/// that nests deep where the grammar is ambiguous needs the most: 220 MB for 400 KB of `a<a<` in
+/// Kotlin.
 const FREE_BYTES: usize = 16 << 20;
-/// An error on every line can take 850 bytes for each byte.
 const BYTES_PER_SOURCE_BYTE: usize = 1024;
 /// What the bytes of a file behind the first [`DENSE_LENGTH`] add.
 const BYTES_PER_LATER_BYTE: usize = 256;
 const DENSE_LENGTH: usize = 256 << 10;
 /// Keeps offsets into the arena below 32 bits.
 const MAX_BYTES: usize = 3 << 30;
+
+/// The parser looks for unused nodes when the arena and the stack take this much, and then each time
+/// they take twice what was in use. Tests look earlier, because few files take 4 MiB.
+const MIN_BYTES_TO_CHECK: usize = if cfg!(debug_assertions) {
+    1 << 10
+} else {
+    4 << 20
+};
+
+/// The most bytes that a parse may read and free. It limits the time to about 10 seconds. After some
+/// errors, each item of a list makes a new copy of the list before it, so that 12 KB need 600 MB. In
+/// other files, the lexer reads to the end of the file for each `/*`, because nothing closes it.
+const MAX_WORK: usize = 3 << 29;
+
+/// How often all versions may go on without one that gets further in the file. For some texts of a
+/// few bytes, C goes on without end. Others need many rounds: 800 classes after an open quote in Java
+/// need 2,400, and then [`MAX_WORK`] ends the parse.
+const MAX_ROUNDS_WITHOUT_PROGRESS: usize = 1 << 13;
 
 /// Parses files of one grammar.
 pub struct Parser {
@@ -123,8 +137,12 @@ struct Parse<'a> {
     cached: CachedToken,
     finished: Option<NodeId>,
     accept_count: usize,
-    /// The parser gives up when the arena and the stack take more. 0 if it already has to.
+    /// The memory that the arena and the stack may take. 0 if the parser has to give up.
     max_bytes: usize,
+    /// The arena and the stack take this much at the next [`Parse::free_unused`].
+    next_check: usize,
+    /// How many bytes the parser has read and freed so far.
+    work: usize,
 }
 
 fn max_bytes(source_length: usize) -> usize {
@@ -159,8 +177,8 @@ impl Parser {
     }
 
     /// Parses a file. Text that the grammar does not allow becomes `ERROR` nodes. A file that takes
-    /// too much memory is one `ERROR` node without children. Returns `None` for a file of more than
-    /// 256 MiB.
+    /// too much memory or time is one `ERROR` node without children. Returns `None` for a file of
+    /// more than 256 MiB.
     #[must_use]
     pub fn parse(&mut self, source: impl AsRef<[u8]>) -> Option<Tree> {
         self.parse_bytes(source.as_ref())
@@ -192,6 +210,8 @@ impl Parser {
             finished: None,
             accept_count: 0,
             max_bytes: max_bytes(source.len()),
+            next_check: MIN_BYTES_TO_CHECK,
+            work: 0,
         };
         let root = parse.run();
         let lines = parse.lines.finish();
@@ -212,17 +232,22 @@ impl Parser {
 impl Parse<'_> {
     fn run(&mut self) -> NodeId {
         let mut last_position = 0;
-        loop {
+        let mut rounds = 0;
+        while rounds < MAX_ROUNDS_WITHOUT_PROGRESS {
+            rounds += 1;
             let mut version = 0;
             while version < self.stack.version_count() {
                 while self.stack.is_active(version) {
-                    if self.bytes_left() == 0 {
+                    if self.bytes() >= self.next_check && !self.free_unused() {
                         return self.push_error_for_file();
                     }
                     self.advance(version);
                     let position = self.stack.position(version);
-                    if position > last_position || (version > 0 && position == last_position) {
-                        last_position = position;
+                    if position > last_position {
+                        (last_position, rounds) = (position, 0);
+                        break;
+                    }
+                    if version > 0 && position == last_position {
                         break;
                     }
                 }
@@ -236,14 +261,54 @@ impl Parse<'_> {
                 return finished;
             }
             if version == 0 {
-                return self.finished.expect("each version ends in a tree");
+                // Each version ended in a tree, or the parser gave up in the last one.
+                let finished = self.finished;
+                return finished.unwrap_or_else(|| self.push_error_for_file());
             }
+        }
+        self.push_error_for_file()
+    }
+
+    /// The memory that the arena and the stack take.
+    #[inline]
+    fn bytes(&self) -> usize {
+        self.arena.bytes() + self.stack.bytes()
+    }
+
+    /// Frees the nodes that only versions had that the parser gave up. Returns `false` if the file
+    /// takes too much memory or time.
+    #[cold]
+    fn free_unused(&mut self) -> bool {
+        let before = self.bytes();
+        self.stack.free_unused();
+        let trees = self.stack.trees().chain([self.cached.token]);
+        let states = self.stack.scanner_states();
+        let renames = self.arena.free_unused(
+            trees.chain(self.finished),
+            states.chain([self.cached.scanner_state]),
+        );
+        self.stack.rename(&renames);
+        self.cached.token = renames.node(self.cached.token);
+        self.cached.scanner_state = renames.scanner_state(self.cached.scanner_state);
+        self.finished = self.finished.map(|tree| renames.node(tree));
+        let bytes = self.bytes();
+        self.work += before - bytes;
+        self.next_check = (2 * bytes).max(MIN_BYTES_TO_CHECK).min(self.max_bytes);
+        // With less space left, the parser would have to look for unused nodes again and again.
+        bytes < self.max_bytes / 8 * 7 && self.work < MAX_WORK
+    }
+
+    fn count_read_bytes(&mut self, count: usize) {
+        self.work += count;
+        if self.work >= MAX_WORK {
+            self.give_up();
         }
     }
 
-    fn bytes_left(&self) -> usize {
-        self.max_bytes
-            .saturating_sub(self.arena.bytes() + self.stack.bytes())
+    /// Makes the next step the last one.
+    #[cold]
+    fn give_up(&mut self) {
+        (self.max_bytes, self.next_check, self.finished) = (0, 0, None);
     }
 
     // ---- Versions
@@ -426,6 +491,7 @@ impl Parse<'_> {
             position => position as usize,
         };
         let found = self.language.lexer.run(self.source, start, mode.lex_state);
+        self.count_read_bytes(found.position - start);
         if found.is_token() {
             self.finish_token(found.symbol, state, (found.start, found.end))
         } else {
@@ -481,11 +547,11 @@ impl Parse<'_> {
         self.lexer.reset(position as usize);
         self.lexer.start();
         scanner.deserialize(self.arena.scanner_states.get(before));
-        if !scanner.scan(&mut self.lexer, valid) {
-            return None;
-        }
-        let length = scanner.serialize(&mut self.scratch.serialized);
-        let bytes = &self.scratch.serialized[..length];
+        let length = scanner
+            .scan(&mut self.lexer, valid)
+            .then(|| scanner.serialize(&mut self.scratch.serialized));
+        self.count_read_bytes(self.lexer.position() - position as usize);
+        let bytes = &self.scratch.serialized[..length?];
         let is_new_state = self.arena.scanner_states.get(before) != bytes;
         let (start, end) = self.lexer.finish();
         let symbol = tables.symbol_map[usize::from(self.lexer.result_symbol())];
@@ -519,7 +585,7 @@ impl Parse<'_> {
         let mode = lex_mode(self.language, ERROR_STATE);
         let mut skipped: Option<(u32, u32)> = None;
         let mut position = start;
-        loop {
+        while self.max_bytes > 0 {
             if mode.external_lex_state != 0
                 && let Some(token) =
                     self.scan(version, state, position, mode.external_lex_state, true)
@@ -531,6 +597,7 @@ impl Parse<'_> {
                 position => position as usize,
             };
             let found = self.language.lexer.run(self.source, from, mode.lex_state);
+            self.count_read_bytes(found.position - from);
             if found.is_token() {
                 return match skipped {
                     Some(span) => self.push_error_token(span),
@@ -541,8 +608,7 @@ impl Parse<'_> {
             position = found.position as u32;
             if position == *end {
                 if position as usize >= self.source.len() {
-                    let span = skipped.unwrap_or_default();
-                    return self.push_error_token(span);
+                    break;
                 }
                 self.lexer.reset(position as usize);
                 self.lexer.advance(false);
@@ -550,6 +616,7 @@ impl Parse<'_> {
             }
             *end = position;
         }
+        self.push_error_token(skipped.unwrap_or((start, start)))
     }
 
     fn push_error_token(&mut self, span: (u32, u32)) -> NodeId {
@@ -857,9 +924,8 @@ impl Parse<'_> {
     /// Finishes a tree with all that is on the stack of `version`.
     fn accept(&mut self, version: usize, lookahead: NodeId) {
         self.stack.push(self.arena, version, lookahead, START_STATE);
-        let bytes_left = self.bytes_left();
-        let Some(slices) = self.stack.pop_all(self.arena, version, bytes_left) else {
-            self.max_bytes = 0;
+        let Some(slices) = self.stack.pop_all(self.arena, version, self.max_bytes) else {
+            self.give_up();
             return;
         };
         let popped_version = slices[0].version;

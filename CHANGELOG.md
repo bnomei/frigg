@@ -138,13 +138,18 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   before, but parsing takes about half the time and a tree a fifth of the memory. Building Frigg no
   longer compiles C grammars, and a checkout is 100 MB smaller.
 - `frigg index` always ends. On some files with syntax errors, among them a Kotlin file of 27 bytes
-  and a TSX file of 132, the parser went on without end. It now gives up on a file when the parse
-  takes more than 16 MiB of memory, 1,024 bytes for each of the first 256 KiB of the file and 256
-  for each byte after them. Such a file has no symbols and structural search finds nothing in it,
-  but text search does. This also affects files that the parser did read before: code that nests
-  very deep where the grammar can read it in two ways, from about 500 arrow functions, `return` or
-  `break` inside each other in Blood, 1,000 unclosed `<` in Blood and Java and 7,000 `a, ` outside a
-  list in Roc, and files of more than 370 KB with a stray bracket on every line.
+  and a TSX file of 132, the parser went on without end. It now gives up on a file when it gets no
+  further, when the parse needs more than 16 MiB of memory, 1,024 bytes for each of the first 256 KiB
+  of the file and 256 for each byte after them, or when it has read and freed 1.5 GiB, which takes up
+  to about 10 seconds. Such a file has no symbols and structural search finds nothing in it, but text
+  search does. This also affects files that the parser did read before:
+  - A Python file with more than about 350 KB of comment lines in one run, although it has no syntax
+    error.
+  - Code that nests very deep where the grammar can read it in two ways, from about 5,000 `return` or
+    `break` inside each other in Blood.
+  - Long lists after a bracket that nothing closes, from about 1,400 constants in Nim, 1,100 unclosed
+    `A<B<` in Blood and 2,300 unclosed `a<` in Java.
+  - Files of more than about 70 KB that open a comment or a string again and again and close none.
 - With the watcher off, `search_text` and `search_symbol` on large repositories answer in about a
   second instead of ten. They walked the whole repository again for every file with a result.
 - Navigation tools find a name in a large SCIP index without comparing it with every symbol.

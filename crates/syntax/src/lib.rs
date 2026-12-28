@@ -4,6 +4,7 @@
 mod arena;
 mod language;
 mod lines;
+mod moves;
 mod parser;
 mod query;
 mod stack;

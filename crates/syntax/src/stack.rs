@@ -11,8 +11,9 @@
 
 use frigg_syntax_tables::{BUILTIN_SYM_ERROR, StateId};
 
-use crate::arena::{Arena, NodeId, Totals, clear};
+use crate::arena::{Arena, NodeId, Renames, Totals, clear};
 use crate::language::{ERROR_COST_PER_RECOVERY, ERROR_STATE};
+use crate::moves::Moves;
 
 const MAX_LINK_COUNT: usize = 8;
 const MAX_ITERATOR_COUNT: usize = 64;
@@ -73,7 +74,7 @@ pub(crate) struct Slice {
     pub(crate) trees: Vec<NodeId>,
 }
 
-struct Iterator {
+struct Path {
     node: u32,
     trees: Vec<NodeId>,
     count: u32,
@@ -96,7 +97,7 @@ pub(crate) struct Stack {
     mark: u32,
     /// The nodes that a merge changed.
     changed: Vec<u32>,
-    iterators: Vec<Iterator>,
+    iterators: Vec<Path>,
     /// Empty arrays for trees.
     spare: Vec<Vec<NodeId>>,
 }
@@ -158,6 +159,81 @@ impl Stack {
     #[inline]
     pub(crate) fn bytes(&self) -> usize {
         size_of_val(&self.nodes[..]) + size_of_val(&self.links[..])
+    }
+
+    /// Frees the nodes that no version can reach.
+    pub(crate) fn free_unused(&mut self) {
+        let mut moves = Moves::new(self.nodes.len());
+        let mut pending = vec![BASE];
+        pending.extend(self.heads.iter().map(|head| head.node));
+        while let Some(index) = pending.pop() {
+            if moves.keep(index, 1) {
+                let node = &self.nodes[index as usize];
+                pending.extend(self.links_of(node).map(|link| link.node));
+            }
+        }
+        moves.count();
+
+        let mut links = Vec::new();
+        let (mut next, mut count) = (0, 0);
+        while let Some(index) = moves.next_used(next) {
+            let mut node = self.nodes[index as usize];
+            node.below = moves.new_place(node.below);
+            if node.link_count > 1 {
+                let mut others = self.links[node.more_links as usize];
+                for link in &mut others[..usize::from(node.link_count) - 1] {
+                    link.node = moves.new_place(link.node);
+                }
+                node.more_links = links.len() as u32;
+                links.push(others);
+            }
+            self.nodes[count] = node;
+            count += 1;
+            next = index + 1;
+        }
+        self.nodes.truncate(count);
+        self.links = links;
+        self.changed.retain(|&node| moves.is_used(node));
+        for node in &mut self.changed {
+            *node = moves.new_place(*node);
+        }
+        self.changed.sort_unstable();
+        self.changed.dedup();
+        for head in &mut self.heads {
+            head.node = moves.new_place(head.node);
+        }
+        self.after_removal();
+    }
+
+    /// The trees that the nodes and the versions have. Unused nodes count too.
+    pub(crate) fn trees(&self) -> impl Iterator<Item = NodeId> {
+        let links = self.nodes.iter().flat_map(|node| self.links_of(node));
+        let paused = self.heads.iter().map(|head| head.lookahead_when_paused);
+        links.map(|link| link.tree).chain(paused)
+    }
+
+    pub(crate) fn scanner_states(&self) -> impl Iterator<Item = u32> {
+        self.heads.iter().map(|head| head.scanner_state)
+    }
+
+    pub(crate) fn rename(&mut self, renames: &Renames) {
+        for node in &mut self.nodes {
+            node.tree = renames.node(node.tree);
+            if node.link_count > 1 {
+                let others = &mut self.links[node.more_links as usize];
+                for link in &mut others[..usize::from(node.link_count) - 1] {
+                    link.tree = renames.node(link.tree);
+                }
+            }
+        }
+        for head in &mut self.heads {
+            head.scanner_state = renames.scanner_state(head.scanner_state);
+            head.lookahead_when_paused = renames.node(head.lookahead_when_paused);
+        }
+    }
+
+    fn links_of(&self, node: &StackNode) -> impl Iterator<Item = Link> {
+        (0..usize::from(node.link_count)).map(|index| self.link_at(node, index))
     }
 
     pub(crate) fn remove_all_versions(&mut self) {
@@ -299,7 +375,7 @@ impl Stack {
         });
     }
 
-    fn link(&self, node: &StackNode, index: usize) -> Link {
+    fn link_at(&self, node: &StackNode, index: usize) -> Link {
         match index.checked_sub(1) {
             None => Link {
                 node: node.below,
@@ -432,7 +508,7 @@ impl Stack {
         }
         let (target, source) = (self.heads[left].node, *self.head_node(right));
         for index in 0..usize::from(source.link_count) {
-            self.add_link(arena, target, self.link(&source, index));
+            self.add_link(arena, target, self.link_at(&source, index));
         }
         let node = self.nodes[target as usize];
         if node.state == ERROR_STATE {
@@ -461,7 +537,7 @@ impl Stack {
         let link_totals = arena.optional_totals(link.tree);
         let from_position = self.nodes[link.node as usize].position;
         for index in 0..usize::from(self.nodes[target as usize].link_count) {
-            let existing = self.link(&self.nodes[target as usize], index);
+            let existing = self.link_at(&self.nodes[target as usize], index);
             if !arena.is_equivalent(
                 (existing.tree, self.nodes[existing.node as usize].position),
                 (link.tree, from_position),
@@ -493,7 +569,7 @@ impl Stack {
             {
                 let mut index = 0;
                 while index < usize::from(self.nodes[link.node as usize].link_count) {
-                    let link = self.link(&self.nodes[link.node as usize], index);
+                    let link = self.link_at(&self.nodes[link.node as usize], index);
                     self.add_link(arena, existing.node, link);
                     index += 1;
                 }
@@ -582,7 +658,8 @@ impl Stack {
     pub(crate) fn pop_error(&mut self, arena: &Arena, version: usize) -> Option<Vec<NodeId>> {
         let node = *self.head_node(version);
         let is_error = |tree: NodeId| !tree.is_none() && arena.symbol(tree) == BUILTIN_SYM_ERROR;
-        (0..usize::from(node.link_count)).find(|&index| is_error(self.link(&node, index).tree))?;
+        (0..usize::from(node.link_count))
+            .find(|&index| is_error(self.link_at(&node, index).tree))?;
         let mut found = false;
         let slices = self.iterate(arena, version, |_, _, trees| match trees {
             [] => Action::Continue,
@@ -669,7 +746,7 @@ impl Stack {
     ) -> Vec<Slice> {
         let mut slices: Vec<Slice> = Vec::new();
         let mut iterators = std::mem::take(&mut self.iterators);
-        iterators.push(Iterator {
+        iterators.push(Path {
             node: self.heads[version].node,
             trees: self.spare_trees(),
             count: 0,
@@ -705,7 +782,7 @@ impl Stack {
                 }
                 for link in 1..=usize::from(node.link_count) {
                     let (link, next) = if link == usize::from(node.link_count) {
-                        (self.link(&node, 0), index)
+                        (self.link_at(&node, 0), index)
                     } else {
                         if iterators.len() >= MAX_ITERATOR_COUNT {
                             continue;
@@ -713,12 +790,12 @@ impl Stack {
                         let mut trees = self.spare_trees();
                         trees.extend_from_slice(&iterators[index].trees);
                         let count = iterators[index].count;
-                        iterators.push(Iterator {
+                        iterators.push(Path {
                             node: node_id,
                             trees,
                             count,
                         });
-                        (self.link(&node, link), iterators.len() - 1)
+                        (self.link_at(&node, link), iterators.len() - 1)
                     };
                     let next = &mut iterators[next];
                     next.node = link.node;

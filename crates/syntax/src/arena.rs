@@ -27,6 +27,7 @@ use crate::language::{
     alias_sequence,
 };
 use crate::lines::Lines;
+use crate::moves::Moves;
 
 /// The node has a place in the tree that callers see.
 pub(crate) const VISIBLE: u16 = 1;
@@ -159,6 +160,70 @@ impl Arena {
     #[inline]
     pub(crate) fn bytes(&self) -> usize {
         size_of_val(&self.words[..]) + self.scanner_states.bytes.len()
+    }
+
+    /// Frees the nodes and the scanner states that none of the given ones needs. The others move, so
+    /// the caller has to change its own copies of them.
+    pub(crate) fn free_unused(
+        &mut self,
+        nodes: impl Iterator<Item = NodeId>,
+        scanner_states: impl Iterator<Item = u32>,
+    ) -> Renames {
+        let mut renames = Renames {
+            nodes: Moves::new(self.words.len()),
+            scanner_states: Moves::new(self.scanner_states.ends.len()),
+        };
+        // The first word is no node, and state 0 is empty.
+        renames.nodes.keep(0, 1);
+        renames.scanner_states.keep(0, 1);
+        for state in scanner_states {
+            renames.scanner_states.keep(state, 1);
+        }
+        let mut pending: Vec<NodeId> = nodes.collect();
+        while let Some(node) = pending.pop() {
+            if node.is_none() || !renames.nodes.keep(node.0, self.size(node)) {
+                continue;
+            }
+            renames.scanner_states.keep(self.scanner_state(node), 1);
+            pending.extend_from_slice(self.children(node));
+        }
+        renames.nodes.count();
+        renames.scanner_states.count();
+
+        let (mut end, mut new_end) = (1, 1);
+        while let Some(node) = renames.nodes.next_used(end) {
+            let (first, size) = (node as usize, self.size(NodeId(node)) as usize);
+            let flags = self.flags(NodeId(node));
+            if flags & PARENT != 0 {
+                for child in &mut self.words[first + parent_words(flags)..first + size] {
+                    *child = renames.nodes.new_place(*child);
+                }
+            } else if flags & EXTERNAL != 0 {
+                let state = &mut self.words[first + 3];
+                *state = renames.scanner_states.new_place(*state);
+            }
+            self.words.copy_within(first..first + size, new_end);
+            new_end += size;
+            end = node + size as u32;
+        }
+        self.words.truncate(new_end);
+        let counts = std::mem::take(&mut self.visible_child_counts).into_iter();
+        let counts = counts.filter(|(node, _)| renames.nodes.is_used(node.0));
+        self.visible_child_counts = counts.map(|(n, count)| (renames.node(n), count)).collect();
+        self.scanner_states.free_unused(&renames.scanner_states);
+        renames
+    }
+
+    /// The number of words that a node takes.
+    fn size(&self, node: NodeId) -> u32 {
+        let flags = self.flags(node);
+        if flags & PARENT != 0 {
+            parent_words(flags) as u32 + self.word(node, 3)
+        } else if flags & EXTERNAL != 0 {
+            4
+        } else {
+            3
+        }
     }
 
     #[inline]
@@ -531,6 +596,22 @@ fn node_ids(words: &[u32]) -> &[NodeId] {
     unsafe { std::slice::from_raw_parts(words.as_ptr().cast(), words.len()) }
 }
 
+/// The new names of all nodes and scanner states that [`Arena::free_unused`] kept.
+pub(crate) struct Renames {
+    nodes: Moves,
+    scanner_states: Moves,
+}
+
+impl Renames {
+    pub(crate) fn node(&self, node: NodeId) -> NodeId {
+        NodeId(self.nodes.new_place(node.0))
+    }
+
+    pub(crate) fn scanner_state(&self, state: u32) -> u32 {
+        self.scanner_states.new_place(state)
+    }
+}
+
 /// The states of the external scanner that the tokens of a file have.
 pub(crate) struct ScannerStates {
     bytes: Vec<u8>,
@@ -550,6 +631,24 @@ impl ScannerStates {
         clear(&mut self.bytes);
         clear(&mut self.ends);
         self.ends.push(0);
+    }
+
+    fn free_unused(&mut self, moves: &Moves) {
+        let (mut state, mut count, mut end) = (0, 0, 0);
+        while let Some(used) = moves.next_used(state) {
+            let start = used
+                .checked_sub(1)
+                .map_or(0, |before| self.ends[before as usize]);
+            let bytes = start as usize..self.ends[used as usize] as usize;
+            let length = bytes.len();
+            self.bytes.copy_within(bytes, end);
+            end += length;
+            self.ends[count] = end as u32;
+            count += 1;
+            state = used + 1;
+        }
+        self.bytes.truncate(end);
+        self.ends.truncate(count);
     }
 
     pub(crate) fn get(&self, state: u32) -> &[u8] {
