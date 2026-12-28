@@ -2315,80 +2315,80 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-edited:search_hybrid/showcase-default:binary-entrypoint-and-config",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "f8fb2579da363b45"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "65566c012af6f6db"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-edited:search_hybrid/showcase-default:config-env-and-help",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "79c6be87c568f97c"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "92b61b62a2166098"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-edited:search_hybrid/showcase-default:dispatch-argparse-and-conversion",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "9ac967c514515722"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "0bf418b2604eec2d"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-edited:search_hybrid/showcase-default:examples-subcommands-and-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "b8e754ff1e8c20ed"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "093e9fe815a78392"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-edited:search_hybrid/showcase-default:result-print-and-parse-runtime",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "a8d31b709663e750"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "4192f18ff0e98523"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-edited:search_hybrid/showcase:binary-entrypoint-and-config",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "a050cc058e71a47c"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "37d744ce60c6bf27"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-edited:search_hybrid/showcase:config-env-and-help",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "d3605464a0b4cca0"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "3f2c4ea7b9ad0e78"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-edited:search_hybrid/showcase:dispatch-argparse-and-conversion",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "7d5a8633419be32b"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "0a90b9e165637fc8"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-edited:search_hybrid/showcase:examples-subcommands-and-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "bff2f59e38c0511f"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "35aee6d3becd0b75"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-edited:search_hybrid/showcase:result-print-and-parse-runtime",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "e3052086926e80f4"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "4223f928573478b0"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-edited:search_hybrid/tests:nim",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "2e5af5ebebaf6495"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "f1f55c86540934d8"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-edited:search_hybrid/ties",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "f92ea390cf5eddc8"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "b80ec7cba8321461"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-edited:search_hybrid/weights",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "0a300008a43353aa"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "63a459b4fbc18af7"
   },
   {
     "corpus": "c-blake/cligen",
@@ -2405,80 +2405,80 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-restored:search_hybrid/showcase-default:binary-entrypoint-and-config",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "577e15c73a9ccd2d"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "9a422a9456bcf7c0"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-restored:search_hybrid/showcase-default:config-env-and-help",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "79c6be87c568f97c"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "92b61b62a2166098"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-restored:search_hybrid/showcase-default:dispatch-argparse-and-conversion",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "9ac967c514515722"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "0bf418b2604eec2d"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-restored:search_hybrid/showcase-default:examples-subcommands-and-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "35dab0340aea2852"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "82539c43ef503e91"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-restored:search_hybrid/showcase-default:result-print-and-parse-runtime",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "cdb7ee029e9ab783"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "1161566dba035c53"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-restored:search_hybrid/showcase:binary-entrypoint-and-config",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "3f71dce1d02d361a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "a36997c09178ab28"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-restored:search_hybrid/showcase:config-env-and-help",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "d3605464a0b4cca0"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "3f2c4ea7b9ad0e78"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-restored:search_hybrid/showcase:dispatch-argparse-and-conversion",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "7d5a8633419be32b"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "0a90b9e165637fc8"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-restored:search_hybrid/showcase:examples-subcommands-and-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "bff2f59e38c0511f"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "35aee6d3becd0b75"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-restored:search_hybrid/showcase:result-print-and-parse-runtime",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "e3052086926e80f4"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "4223f928573478b0"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-restored:search_hybrid/tests:nim",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "c5fdafed9164ccab"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "4db18c83271c7790"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-restored:search_hybrid/ties",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "fb1a3c616db2d7c6"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "a8d2a3daa9d63efd"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-restored:search_hybrid/weights",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "0a300008a43353aa"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "63a459b4fbc18af7"
   },
   {
     "corpus": "c-blake/cligen",
@@ -2495,80 +2495,80 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic:search_hybrid/showcase-default:binary-entrypoint-and-config",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "577e15c73a9ccd2d"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "9a422a9456bcf7c0"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic:search_hybrid/showcase-default:config-env-and-help",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "79c6be87c568f97c"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "92b61b62a2166098"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic:search_hybrid/showcase-default:dispatch-argparse-and-conversion",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "9ac967c514515722"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "0bf418b2604eec2d"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic:search_hybrid/showcase-default:examples-subcommands-and-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "35dab0340aea2852"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "82539c43ef503e91"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic:search_hybrid/showcase-default:result-print-and-parse-runtime",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "cdb7ee029e9ab783"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "1161566dba035c53"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic:search_hybrid/showcase:binary-entrypoint-and-config",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "3f71dce1d02d361a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "a36997c09178ab28"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic:search_hybrid/showcase:config-env-and-help",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "d3605464a0b4cca0"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "3f2c4ea7b9ad0e78"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic:search_hybrid/showcase:dispatch-argparse-and-conversion",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "7d5a8633419be32b"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "0a90b9e165637fc8"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic:search_hybrid/showcase:examples-subcommands-and-tests",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "bff2f59e38c0511f"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "35aee6d3becd0b75"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic:search_hybrid/showcase:result-print-and-parse-runtime",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "e3052086926e80f4"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "4223f928573478b0"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic:search_hybrid/tests:nim",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "c5fdafed9164ccab"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "4db18c83271c7790"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic:search_hybrid/ties",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "fb1a3c616db2d7c6"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "a8d2a3daa9d63efd"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic:search_hybrid/weights",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "0a300008a43353aa"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "63a459b4fbc18af7"
   },
   {
     "corpus": "fatedier/frp",
@@ -2591,50 +2591,50 @@
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-edited:search_hybrid/showcase-default:client-server-and-config",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "b299e17e7d4bfa40"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "36536134271fb963"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-edited:search_hybrid/showcase-default:dashboard-metrics-and-web",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "819841d9cbeaf07e"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "ff3dbdfc65fa6c4d"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-edited:search_hybrid/showcase-default:plugins-nathole-and-transport",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1f42d53e17f4cc9c"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "dd81f6ea07ce5fd6"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-edited:search_hybrid/showcase:build-release-and-workflows",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "58ecd436a9846794"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-edited:search_hybrid/showcase:client-server-and-config",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "ad837a02fd2ad1b0"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "de27bdbd14638404"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-edited:search_hybrid/showcase:dashboard-metrics-and-web",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "aaf45ec7dc9ed880"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "f26379b81f1871d5"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-edited:search_hybrid/showcase:plugins-nathole-and-transport",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "39420db28c8deda4"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "ad85c71a316a1645"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-edited:search_hybrid/tests:go",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
-    "differences": "7e3f960229b301ca"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "99f23ac87df5319b"
   },
   {
     "corpus": "fatedier/frp",
@@ -2645,14 +2645,14 @@
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-edited:search_hybrid/ties",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "f92ea390cf5eddc8"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "b80ec7cba8321461"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-edited:search_hybrid/weights",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "2a08a4a55fdc5851"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "e8c3d32862853f75"
   },
   {
     "corpus": "fatedier/frp",
@@ -2675,50 +2675,50 @@
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-restored:search_hybrid/showcase-default:client-server-and-config",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "b299e17e7d4bfa40"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "36536134271fb963"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-restored:search_hybrid/showcase-default:dashboard-metrics-and-web",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "819841d9cbeaf07e"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "ff3dbdfc65fa6c4d"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-restored:search_hybrid/showcase-default:plugins-nathole-and-transport",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1f42d53e17f4cc9c"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "dd81f6ea07ce5fd6"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-restored:search_hybrid/showcase:build-release-and-workflows",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "58ecd436a9846794"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-restored:search_hybrid/showcase:client-server-and-config",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "ad837a02fd2ad1b0"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "de27bdbd14638404"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-restored:search_hybrid/showcase:dashboard-metrics-and-web",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "aaf45ec7dc9ed880"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "f26379b81f1871d5"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-restored:search_hybrid/showcase:plugins-nathole-and-transport",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "39420db28c8deda4"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "ad85c71a316a1645"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-restored:search_hybrid/tests:go",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
-    "differences": "7e3f960229b301ca"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "2b946bb3e1be9df3"
   },
   {
     "corpus": "fatedier/frp",
@@ -2729,14 +2729,14 @@
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-restored:search_hybrid/ties",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "c02b7bbd03e4658c"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "cc13bada4b6e03dd"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-restored:search_hybrid/weights",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "2a08a4a55fdc5851"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "e8c3d32862853f75"
   },
   {
     "corpus": "fatedier/frp",
@@ -2759,50 +2759,50 @@
   {
     "corpus": "fatedier/frp",
     "answer": "semantic:search_hybrid/showcase-default:client-server-and-config",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "b299e17e7d4bfa40"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "36536134271fb963"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic:search_hybrid/showcase-default:dashboard-metrics-and-web",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "819841d9cbeaf07e"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "ff3dbdfc65fa6c4d"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic:search_hybrid/showcase-default:plugins-nathole-and-transport",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1f42d53e17f4cc9c"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "dd81f6ea07ce5fd6"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic:search_hybrid/showcase:build-release-and-workflows",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "1ae6b3d65a880f0a"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "58ecd436a9846794"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic:search_hybrid/showcase:client-server-and-config",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "ad837a02fd2ad1b0"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "de27bdbd14638404"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic:search_hybrid/showcase:dashboard-metrics-and-web",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "aaf45ec7dc9ed880"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "f26379b81f1871d5"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic:search_hybrid/showcase:plugins-nathole-and-transport",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "39420db28c8deda4"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "ad85c71a316a1645"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic:search_hybrid/tests:go",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026.",
-    "differences": "7e3f960229b301ca"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. A row of search_hybrid names at most three pairs of related files in lexical_sources. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "2b946bb3e1be9df3"
   },
   {
     "corpus": "fatedier/frp",
@@ -2813,14 +2813,14 @@
   {
     "corpus": "fatedier/frp",
     "answer": "semantic:search_hybrid/ties",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "c02b7bbd03e4658c"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "cc13bada4b6e03dd"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic:search_hybrid/weights",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "2a08a4a55fdc5851"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "e8c3d32862853f75"
   },
   {
     "corpus": "google/gson",
@@ -2837,14 +2837,14 @@
   {
     "corpus": "google/gson",
     "answer": "semantic-edited:search_hybrid/ties",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "f92ea390cf5eddc8"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "b80ec7cba8321461"
   },
   {
     "corpus": "google/gson",
     "answer": "semantic-edited:search_hybrid/weights",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "4b1fc2cd44974152"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "83b19eae4872578b"
   },
   {
     "corpus": "google/gson",
@@ -2861,14 +2861,14 @@
   {
     "corpus": "google/gson",
     "answer": "semantic-restored:search_hybrid/ties",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "aaf8954473407231"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "24d3ff1b614512a6"
   },
   {
     "corpus": "google/gson",
     "answer": "semantic-restored:search_hybrid/weights",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "4b1fc2cd44974152"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "83b19eae4872578b"
   },
   {
     "corpus": "google/gson",
@@ -2885,14 +2885,14 @@
   {
     "corpus": "google/gson",
     "answer": "semantic:search_hybrid/ties",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "aaf8954473407231"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "24d3ff1b614512a6"
   },
   {
     "corpus": "google/gson",
     "answer": "semantic:search_hybrid/weights",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "4b1fc2cd44974152"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "83b19eae4872578b"
   },
   {
     "corpus": "wagoodman/dive",
@@ -5153,14 +5153,14 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "find_references/python:target:Hailuo03RegenerationRequest",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "0e26e4db8f9c9714"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "faba4559bcc7ca6f"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "find_references/python:target:get_mask",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "18513c2281d94327"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "4fc71605b47950b1"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
@@ -6215,44 +6215,44 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "edited:impact_bundle/python:symbol:get_mask",
-    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
-    "differences": "c4c39b925426dbad"
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "60dd862b275617a7"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "edited:impact_bundle/python:symbol:set_attr",
-    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
-    "differences": "9dd5f7339cdab4a9"
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "b5463f51975e4a88"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "impact_bundle/python:symbol:Hailuo03RegenerationRequest",
-    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
-    "differences": "526fbecab8e2e629"
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "c73d8ebc2bd4aff9"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "impact_bundle/python:symbol:get_mask",
-    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
-    "differences": "c4c39b925426dbad"
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "60dd862b275617a7"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "impact_bundle/python:symbol:set_attr",
-    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
-    "differences": "9dd5f7339cdab4a9"
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "b5463f51975e4a88"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "restored:impact_bundle/python:symbol:get_mask",
-    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
-    "differences": "c4c39b925426dbad"
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "60dd862b275617a7"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "restored:impact_bundle/python:symbol:set_attr",
-    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
-    "differences": "9dd5f7339cdab4a9"
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "b5463f51975e4a88"
   },
   {
     "corpus": "android/architecture-samples",
@@ -6456,13 +6456,13 @@
     "corpus": "sharkdp/bat",
     "answer": "edited:incoming_calls/rust:location:StripAnsiMode",
     "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index. Frigg's own index of Lua code no longer counts for Rust files, so one index less is listed. The rows are the same.",
-    "differences": "c7893561383e8814"
+    "differences": "d25dc4dcd2d7299c"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "edited:incoming_calls/rust:location:to_ansi_color",
     "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index. Frigg's own index of Lua code no longer counts for Rust files, so one index less is listed. The rows are the same.",
-    "differences": "9682186d6f44bdcd"
+    "differences": "642ab6dc67f67011"
   },
   {
     "corpus": "sharkdp/bat",
@@ -6498,13 +6498,13 @@
     "corpus": "sharkdp/bat",
     "answer": "find_references/rust:location:StripAnsiMode",
     "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index. Frigg's own index of Lua code no longer counts for Rust files, so one index less is listed. The rows are the same.",
-    "differences": "ae9beb9ddf9ed8ab"
+    "differences": "78defae030dc35c7"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "find_references/rust:location:to_ansi_color",
     "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index. Frigg's own index of Lua code no longer counts for Rust files, so one index less is listed. The rows are the same.",
-    "differences": "28aa8defb9822c89"
+    "differences": "4491c5eba76d751d"
   },
   {
     "corpus": "sharkdp/bat",
@@ -6540,13 +6540,13 @@
     "corpus": "sharkdp/bat",
     "answer": "go_to_definition/rust:location:StripAnsiMode",
     "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index. Frigg's own index of Lua code no longer counts for Rust files, so one index less is listed. The rows are the same.",
-    "differences": "6e581b6fae49836b"
+    "differences": "18d7c9391a6815c8"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "go_to_definition/rust:location:to_ansi_color",
     "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index. Frigg's own index of Lua code no longer counts for Rust files, so one index less is listed. The rows are the same.",
-    "differences": "b1c6217017d0c69f"
+    "differences": "07f687657e0a5a97"
   },
   {
     "corpus": "sharkdp/bat",
@@ -6588,13 +6588,13 @@
     "corpus": "sharkdp/bat",
     "answer": "incoming_calls/rust:location:StripAnsiMode",
     "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index. Frigg's own index of Lua code no longer counts for Rust files, so one index less is listed. The rows are the same.",
-    "differences": "5cdaa90a35b31eb3"
+    "differences": "d25dc4dcd2d7299c"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "incoming_calls/rust:location:to_ansi_color",
     "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index. Frigg's own index of Lua code no longer counts for Rust files, so one index less is listed. The rows are the same.",
-    "differences": "af57e6f0015b11ef"
+    "differences": "642ab6dc67f67011"
   },
   {
     "corpus": "sharkdp/bat",
@@ -6618,13 +6618,13 @@
     "corpus": "sharkdp/bat",
     "answer": "outgoing_calls/rust:location:StripAnsiMode",
     "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index. Frigg's own index of Lua code no longer counts for Rust files, so one index less is listed. The rows are the same.",
-    "differences": "66345705fde5c882"
+    "differences": "26f20584450554dc"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "outgoing_calls/rust:location:to_ansi_color",
     "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index. Frigg's own index of Lua code no longer counts for Rust files, so one index less is listed. The rows are the same.",
-    "differences": "66345705fde5c882"
+    "differences": "26f20584450554dc"
   },
   {
     "corpus": "sharkdp/bat",
@@ -6696,13 +6696,13 @@
     "corpus": "sharkdp/bat",
     "answer": "restored:incoming_calls/rust:location:StripAnsiMode",
     "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index. Frigg's own index of Lua code no longer counts for Rust files, so one index less is listed. The rows are the same.",
-    "differences": "5cdaa90a35b31eb3"
+    "differences": "d25dc4dcd2d7299c"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "restored:incoming_calls/rust:location:to_ansi_color",
     "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index. Frigg's own index of Lua code no longer counts for Rust files, so one index less is listed. The rows are the same.",
-    "differences": "af57e6f0015b11ef"
+    "differences": "642ab6dc67f67011"
   },
   {
     "corpus": "sharkdp/bat",
@@ -8381,8 +8381,8 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-edited:search_hybrid/named:nim:runtime:requireSep",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "e20748eeefe312b9"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "a5f1b8b563a4f1c3"
   },
   {
     "corpus": "c-blake/cligen",
@@ -8393,8 +8393,8 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-restored:search_hybrid/named:nim:runtime:requireSep",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "e20748eeefe312b9"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "a5f1b8b563a4f1c3"
   },
   {
     "corpus": "c-blake/cligen",
@@ -8405,8 +8405,8 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic:search_hybrid/named:nim:runtime:requireSep",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "e20748eeefe312b9"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "a5f1b8b563a4f1c3"
   },
   {
     "corpus": "c-blake/cligen",
@@ -8417,109 +8417,787 @@
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-edited:search_hybrid/named:go:runtime:startCommonTCPListenersHandler",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "1649f2f66d99342a"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "2065d3eeae6e2398"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-edited:search_hybrid/named:go:tests:GetProxiesByTypeAndName",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "d93350b2c55216a5"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "ed0d83be866228cb"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-edited:search_hybrid/named:typescript:runtime:TrafficPoint",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "c64d30e9f94b6438"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "973a38a2f9a20c81"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-edited:search_hybrid/named:typescript:tests:ProxyStatus",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "e3473fd343bae29c"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "a2749499f9bb6eed"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-restored:search_hybrid/named:go:runtime:startCommonTCPListenersHandler",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "1649f2f66d99342a"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "2065d3eeae6e2398"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-restored:search_hybrid/named:go:tests:GetProxiesByTypeAndName",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "d93350b2c55216a5"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "ed0d83be866228cb"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-restored:search_hybrid/named:typescript:runtime:TrafficPoint",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "c64d30e9f94b6438"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "973a38a2f9a20c81"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-restored:search_hybrid/named:typescript:tests:ProxyStatus",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "e3473fd343bae29c"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "a2749499f9bb6eed"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic:search_hybrid/named:go:runtime:startCommonTCPListenersHandler",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "1649f2f66d99342a"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "2065d3eeae6e2398"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic:search_hybrid/named:go:tests:GetProxiesByTypeAndName",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "d93350b2c55216a5"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "ed0d83be866228cb"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic:search_hybrid/named:typescript:runtime:TrafficPoint",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "c64d30e9f94b6438"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "973a38a2f9a20c81"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "semantic:search_hybrid/named:typescript:tests:ProxyStatus",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "e3473fd343bae29c"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "a2749499f9bb6eed"
   },
   {
     "corpus": "google/gson",
     "answer": "semantic-edited:search_hybrid/named:java:runtime:isExcludedByStrategy",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "8be477d4a3b2c191"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "cd2b43e85cb07d44"
   },
   {
     "corpus": "google/gson",
     "answer": "semantic-edited:search_hybrid/named:java:tests:MyEnum",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "a09f45978ab2fc6c"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "819a3b131c6e8cdb"
   },
   {
     "corpus": "google/gson",
     "answer": "semantic-restored:search_hybrid/named:java:runtime:isExcludedByStrategy",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "abf6f576d72e9a08"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "9dfdc395c446b177"
   },
   {
     "corpus": "google/gson",
     "answer": "semantic-restored:search_hybrid/named:java:tests:MyEnum",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "a09f45978ab2fc6c"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "819a3b131c6e8cdb"
   },
   {
     "corpus": "google/gson",
     "answer": "semantic:search_hybrid/named:java:runtime:isExcludedByStrategy",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "abf6f576d72e9a08"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "9dfdc395c446b177"
   },
   {
     "corpus": "google/gson",
     "answer": "semantic:search_hybrid/named:java:tests:MyEnum",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "a09f45978ab2fc6c"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "819a3b131c6e8cdb"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "edited:find_declarations/python:symbol:get_mask",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "de1ff54914846a2e"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "edited:find_declarations/python:symbol:set_attr",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "153a726da8596a4c"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "edited:find_references/python:symbol:Hailuo03RegenerationRequest",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "106ccc148afcc4b6"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "edited:find_references/python:symbol:set_attr",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "c6fb7bde9fac147b"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "edited:go_to_definition/python:location:get_mask",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "dbf003e55445d71b"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "edited:go_to_definition/python:symbol:set_attr",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "153a726da8596a4c"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "edited:incoming_calls/python:location:Hailuo03RegenerationRequest",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "441f5b7726b1a49c"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "edited:incoming_calls/python:symbol:Hailuo03RegenerationRequest",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "f3792d4cee7f8969"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "edited:incoming_calls/python:symbol:get_mask",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "1bfedcfb5a576d76"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "edited:incoming_calls/python:symbol:set_attr",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "7b0012c6a51d0637"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "edited:outgoing_calls/python:symbol:Hailuo03RegenerationRequest",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "d3e2ea48bcd4a82e"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "edited:outgoing_calls/python:symbol:get_mask",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "d3e2ea48bcd4a82e"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "edited:outgoing_calls/python:symbol:set_attr",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "25219a893209b37f"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "find_declarations/python:symbol:Hailuo03RegenerationRequest",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "d7906e8a680097d3"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "find_declarations/python:symbol:get_mask",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "de1ff54914846a2e"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "find_declarations/python:symbol:set_attr",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "153a726da8596a4c"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "find_references/python:location:Hailuo03RegenerationRequest",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "f6e17ee5e1422502"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "find_references/python:location:get_mask",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "dedbbd1ed579669b"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "find_references/python:symbol:Hailuo03RegenerationRequest",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "106ccc148afcc4b6"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "find_references/python:symbol:get_mask",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "7de4ef3ed7c99925"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "find_references/python:symbol:set_attr",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "c6fb7bde9fac147b"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "go_to_definition/python:location:Hailuo03RegenerationRequest",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "0e3be0212651a4bd"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "go_to_definition/python:location:get_mask",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "dbf003e55445d71b"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "go_to_definition/python:symbol:Hailuo03RegenerationRequest",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "d7906e8a680097d3"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "go_to_definition/python:symbol:get_mask",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "de1ff54914846a2e"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "go_to_definition/python:symbol:set_attr",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "153a726da8596a4c"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "incoming_calls/python:location:Hailuo03RegenerationRequest",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "441f5b7726b1a49c"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "incoming_calls/python:location:get_mask",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "174b8e1217f67caf"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "incoming_calls/python:symbol:Hailuo03RegenerationRequest",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "f3792d4cee7f8969"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "incoming_calls/python:symbol:get_mask",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "1bfedcfb5a576d76"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "incoming_calls/python:symbol:set_attr",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "7b0012c6a51d0637"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "outgoing_calls/python:location:Hailuo03RegenerationRequest",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "914e2ca8a6a86898"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "outgoing_calls/python:location:get_mask",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "914e2ca8a6a86898"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "outgoing_calls/python:symbol:Hailuo03RegenerationRequest",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "d3e2ea48bcd4a82e"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "outgoing_calls/python:symbol:get_mask",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "d3e2ea48bcd4a82e"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "outgoing_calls/python:symbol:set_attr",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "25219a893209b37f"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "restored:find_declarations/python:symbol:get_mask",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "de1ff54914846a2e"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "restored:find_declarations/python:symbol:set_attr",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "153a726da8596a4c"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "restored:find_references/python:symbol:Hailuo03RegenerationRequest",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "106ccc148afcc4b6"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "restored:find_references/python:symbol:set_attr",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "c6fb7bde9fac147b"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "restored:go_to_definition/python:location:get_mask",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "dbf003e55445d71b"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "restored:go_to_definition/python:symbol:set_attr",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "153a726da8596a4c"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "restored:incoming_calls/python:location:Hailuo03RegenerationRequest",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "441f5b7726b1a49c"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "restored:incoming_calls/python:symbol:Hailuo03RegenerationRequest",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "f3792d4cee7f8969"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "restored:incoming_calls/python:symbol:get_mask",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "1bfedcfb5a576d76"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "restored:incoming_calls/python:symbol:set_attr",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "7b0012c6a51d0637"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "restored:outgoing_calls/python:symbol:Hailuo03RegenerationRequest",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "d3e2ea48bcd4a82e"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "restored:outgoing_calls/python:symbol:get_mask",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "d3e2ea48bcd4a82e"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "restored:outgoing_calls/python:symbol:set_attr",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "25219a893209b37f"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "edited:find_declarations/php:symbol:withPersonalCompany",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "751c5caf4b4bb752"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "edited:find_references/php:location:PhoneBuilder",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "b48278faffcf462e"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "edited:find_references/php:location:withPersonalCompany",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "6f7725fef1cb87eb"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "edited:find_references/php:symbol:DocumentHeaderSection",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "a970ea345eaf6b96"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "edited:find_references/php:symbol:PhoneBuilder",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "df0ac0692acda19d"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "edited:find_references/php:target:PhoneBuilder",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "df0ac0692acda19d"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "edited:impact_bundle/php:symbol:DocumentHeaderSection",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "cd4d47168dfb6d13"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "edited:impact_bundle/php:symbol:PhoneBuilder",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "1f17223d30831e53"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "edited:impact_bundle/php:symbol:withPersonalCompany",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "8864ed98bc489a48"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "edited:incoming_calls/php:location:withPersonalCompany",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "f77d201075d755d1"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "edited:incoming_calls/php:symbol:DocumentHeaderSection",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "6e0ebb50292c0e16"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "edited:outgoing_calls/php:location:PhoneBuilder",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "5f8d05133cdda317"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "find_declarations/php:symbol:DocumentHeaderSection",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "f2e7d9c6ab679b7e"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "find_declarations/php:symbol:PhoneBuilder",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "2b4059166a5994da"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "find_declarations/php:symbol:withPersonalCompany",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "751c5caf4b4bb752"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "find_references/php:location:PhoneBuilder",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "b53e9f77698e3ed2"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "find_references/php:location:withPersonalCompany",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "6f7725fef1cb87eb"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "find_references/php:symbol:DocumentHeaderSection",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "a970ea345eaf6b96"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "find_references/php:symbol:PhoneBuilder",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "df0ac0692acda19d"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "find_references/php:symbol:withPersonalCompany",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "ee37ec97ae1e855b"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "find_references/php:target:PhoneBuilder",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "df0ac0692acda19d"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "find_references/php:target:withPersonalCompany",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "ee37ec97ae1e855b"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "go_to_definition/php:location:PhoneBuilder",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "9eaf68f525a1d9b0"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "go_to_definition/php:location:withPersonalCompany",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "baca1bae8734c7ab"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "go_to_definition/php:symbol:DocumentHeaderSection",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "f2e7d9c6ab679b7e"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "go_to_definition/php:symbol:PhoneBuilder",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "2b4059166a5994da"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "go_to_definition/php:symbol:withPersonalCompany",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "751c5caf4b4bb752"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "impact_bundle/php:symbol:DocumentHeaderSection",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "cd4d47168dfb6d13"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "impact_bundle/php:symbol:PhoneBuilder",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "1f17223d30831e53"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "impact_bundle/php:symbol:withPersonalCompany",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "8864ed98bc489a48"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "incoming_calls/php:location:PhoneBuilder",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "f4e8509d1b36463b"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "incoming_calls/php:location:withPersonalCompany",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "f77d201075d755d1"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "incoming_calls/php:symbol:DocumentHeaderSection",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "6e0ebb50292c0e16"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "incoming_calls/php:symbol:PhoneBuilder",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "c7d27e95941e082e"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "incoming_calls/php:symbol:withPersonalCompany",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "957dab9fdd7b5f0f"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "outgoing_calls/php:location:PhoneBuilder",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "5f8d05133cdda317"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "outgoing_calls/php:location:withPersonalCompany",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "f77d201075d755d1"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "outgoing_calls/php:symbol:DocumentHeaderSection",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "d3e2ea48bcd4a82e"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "outgoing_calls/php:symbol:PhoneBuilder",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "d3e2ea48bcd4a82e"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "outgoing_calls/php:symbol:withPersonalCompany",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "957dab9fdd7b5f0f"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "restored:find_declarations/php:symbol:withPersonalCompany",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "751c5caf4b4bb752"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "restored:find_references/php:location:PhoneBuilder",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "b53e9f77698e3ed2"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "restored:find_references/php:location:withPersonalCompany",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "6f7725fef1cb87eb"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "restored:find_references/php:symbol:DocumentHeaderSection",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "a970ea345eaf6b96"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "restored:find_references/php:symbol:PhoneBuilder",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "df0ac0692acda19d"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "restored:find_references/php:target:PhoneBuilder",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "df0ac0692acda19d"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "restored:impact_bundle/php:symbol:DocumentHeaderSection",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "cd4d47168dfb6d13"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "restored:impact_bundle/php:symbol:PhoneBuilder",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "1f17223d30831e53"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "restored:impact_bundle/php:symbol:withPersonalCompany",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "8864ed98bc489a48"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "restored:incoming_calls/php:location:withPersonalCompany",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "f77d201075d755d1"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "restored:incoming_calls/php:symbol:DocumentHeaderSection",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "6e0ebb50292c0e16"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "restored:outgoing_calls/php:location:PhoneBuilder",
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
+    "differences": "5f8d05133cdda317"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "semantic-edited:search_hybrid/zero",
+    "reason": "Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "ddb9708d25b32bd3"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "semantic-restored:search_hybrid/zero",
+    "reason": "Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "b1701ab04e02b5d6"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "semantic:search_hybrid/zero",
+    "reason": "Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "b1701ab04e02b5d6"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "semantic-edited:search_hybrid/showcase-default:build-release-and-workflows",
+    "reason": "Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "8ca6d0a5393709ab"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "semantic-edited:search_hybrid/zero",
+    "reason": "Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "f608711bab765ffb"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "semantic-restored:search_hybrid/showcase-default:build-release-and-workflows",
+    "reason": "Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "8ca6d0a5393709ab"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "semantic-restored:search_hybrid/zero",
+    "reason": "Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "6cdcc150cef18c26"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "semantic:search_hybrid/showcase-default:build-release-and-workflows",
+    "reason": "Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "8ca6d0a5393709ab"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "semantic:search_hybrid/zero",
+    "reason": "Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "6cdcc150cef18c26"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "semantic-edited:search_hybrid/zero",
+    "reason": "Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "b80ec7cba8321461"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "semantic-restored:search_hybrid/zero",
+    "reason": "Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "53e7acb7681a4d88"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "semantic:search_hybrid/zero",
+    "reason": "Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
+    "differences": "53e7acb7681a4d88"
   }
 ]

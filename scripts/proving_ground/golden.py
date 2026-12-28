@@ -34,8 +34,15 @@ VOLATILE = {
     "runtime_cache_contract",
 }
 # Work counters. A faster search may legitimately touch fewer candidates, so these are reported
-# as drift and do not fail a comparison.
-DIAGNOSTIC = {"stage_attribution", "lexical_backend", "lexical_backend_note"}
+# as drift and do not fail a comparison. So are the sizes of SCIP files, because Frigg writes some of
+# them itself and may store the same links in another way.
+DIAGNOSTIC = {
+    "stage_attribution",
+    "lexical_backend",
+    "lexical_backend_note",
+    "artifacts_discovered_bytes",
+    "artifacts_ingested_bytes",
+}
 ROW_IDENTITY = (
     "path",
     "line",
