@@ -950,6 +950,40 @@ fn other_files_see_what_a_module_holds_at_its_end() {
 }
 
 #[test]
+fn strings_in_all_are_names_of_the_module() {
+    check(
+        &[
+            ("one.py", "def a(): pass\ndef b(): pass\n"),
+            (
+                "pkg/__init__.py",
+                "__all__ = ['<<a>>', '<<late>>', '<<gone>>', '<<sub>>', '<<print>>', 'not a name']\n\
+                 from one import *\n\
+                 def late(): pass\n\
+                 def gone(): pass\n\
+                 def late(): pass\n\
+                 del gone\n\
+                 __all__ += ('<<b>>',)\n\
+                 __all__.extend(['<<Task>>'])\n\
+                 class Task: pass\n\
+                 def inside():\n\
+                 \x20   __all__ = ['<<a>>']\n",
+            ),
+            ("pkg/sub.py", "def gone(): pass\n"),
+        ],
+        &[
+            "one.py/a().",
+            "pkg/__init__.py/late(+1).",
+            "?",
+            "?",
+            "-",
+            "one.py/b().",
+            "pkg/__init__.py/Task#",
+            "-",
+        ],
+    );
+}
+
+#[test]
 fn a_star_replaces_what_was_there_before() {
     check(
         &[
@@ -1212,6 +1246,18 @@ fn classes_below_have_a_say_in_what_self_has() {
              Q.x.<<run>>(); Q().x.<<run>>(); R().x.<<run>>(); T().x.<<run>>()\n",
             "B#run(). | A#run(). B#run(). | B#run(). | B#run().",
         ),
+        // A class has what its metaclass has if it does not always have its own.
+        (
+            "class M(type):\n\
+             \x20   def one(cls): return A()\n\
+             \x20   def two(cls): return A()\n\
+             class P(metaclass=M):\n\
+             \x20   if name:\n\
+             \x20       def one(self): return B()\n\
+             \x20   def two(self): return B()\n\
+             P.<<one>>; P.<<two>>; P().<<one>>\n",
+            "M#one(). P#one(). | P#two(). | P#one().",
+        ),
         // Code that needs the old value does not define it.
         (
             "class One:\n\
@@ -1328,6 +1374,23 @@ fn headers_and_classes_see_names_in_their_own_way() {
              \x20       T = B()\n\
              \x20       [(x.<<run>>(), <<T>>) for one in [1]]\n",
             "B#run(). | f().C#[T]",
+        ),
+        // The name of an exception is gone after the code that handles it.
+        (
+            "def e(): pass\n\
+             try: pass\n\
+             except A as e:\n\
+             \x20   def f(a=<<e>>): <<e>>.<<run>>()\n\
+             except E as e:\n\
+             \x20   e = B()\n\
+             \x20   lambda: <<e>>.<<run>>()\n\
+             def f():\n\
+             \x20   try: pass\n\
+             \x20   except A as e:\n\
+             \x20       one = lambda: e.<<run>>()\n\
+             \x20       e = B()\n\
+             \x20       one()\n",
+            "e. | e. | A#run(). | e. | B#run(). | A#run(). B#run().",
         ),
         // `global` counts for the functions inside of a function, but not for those of a class.
         (

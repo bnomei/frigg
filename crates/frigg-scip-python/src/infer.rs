@@ -339,6 +339,7 @@ impl<'v, 'p> Infer<'v, 'p> {
     }
 
     fn of_class(&self, class: ScopeId, arguments: List, own: Ty, name: Name) -> Found {
+        let mut own_found = None;
         if let Some(member) = self.view.member(class, name, false) {
             let info = self.view.class(class);
             // The members of an enum are its instances.
@@ -354,12 +355,27 @@ impl<'v, 'p> Infer<'v, 'p> {
                     is_open: false,
                 };
             }
-            return self.bind(class, arguments, member, own, false);
+            let found = self.bind(class, arguments, member, own, false);
+            if !member.can_be_absent {
+                return found;
+            }
+            own_found = Some(found);
         }
         let metaclass = self.view.class(class).and_then(|info| info.metaclass);
         let metaclass = metaclass.unwrap_or(self.known().type_);
         if let Some(member) = self.view.member(metaclass, name, false) {
-            return self.bind(metaclass, List::EMPTY, member, own, true);
+            let found = self.bind(metaclass, List::EMPTY, member, own, true);
+            return match own_found {
+                Some(own) => Found {
+                    ty: self.join(own.ty, found.ty),
+                    sources: self.types().join_sources(own.sources, found.sources),
+                    is_open: own.is_open || found.is_open,
+                },
+                None => found,
+            };
+        }
+        if let Some(found) = own_found {
+            return found;
         }
         match self.project().is_standard(class) {
             true => Found::OUTSIDE,

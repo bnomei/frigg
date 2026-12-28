@@ -130,8 +130,6 @@ pub(crate) struct Machine<'v, 'p, 'c> {
     names: &'c [Name],
     id: ScopeId,
     scope: &'c Scope,
-    /// This runs where the scope is defined.
-    is_early: bool,
     /// The class around the code.
     class: Option<ScopeId>,
 
@@ -187,7 +185,6 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
             names,
             id,
             scope,
-            is_early: false,
             class: None,
             stack: Vec::new(),
             values: Vec::new(),
@@ -234,7 +231,6 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
 
     fn go(&mut self, is_header: bool) {
         self.class = self.class_around(is_header);
-        self.is_early = is_header || self.scope.kind == ScopeKind::Class;
         let program = match is_header {
             true => &self.scope.header,
             false => &self.scope.body,
@@ -1136,7 +1132,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         if self.id != module
             && let Some(number) = self.project().find(module, name)
         {
-            return Some(self.outer_value(0, number));
+            return Some(self.outer_value(0, number, true));
         }
         match self.global_value(name) {
             Exported::Found(binding) => Some(binding),
@@ -1150,11 +1146,19 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
     }
 
     /// The value of a variable of a scope around this one, or what its name means elsewhere.
-    fn outer_value(&self, scope: u32, variable: u32) -> Binding {
+    /// `is_early` asks for what it held where this scope is defined, if that is noted.
+    fn outer_value(&self, scope: u32, variable: u32, is_early: bool) -> Binding {
         let Some(id) = self.scope_id(scope).filter(|_| !self.is_exhausted()) else {
             return Binding::UNKNOWN;
         };
-        self.or_elsewhere(self.value_around(id, scope, variable), || {
+        let early = is_early.then(|| self.early_value(scope, variable));
+        let value = early.flatten().unwrap_or_else(|| {
+            self.infer.outer(VariableId {
+                scope: id,
+                number: variable,
+            })
+        });
+        self.or_elsewhere(value, || {
             let own = self.project().scope(id).variables.get(variable as usize)?;
             let name = self.file.names.get(own.name as usize)?;
             match self.global_value(*name) {
@@ -1164,22 +1168,13 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         })
     }
 
-    fn value_around(&self, id: ScopeId, scope: u32, variable: u32) -> Binding {
-        if self.is_early
-            && let Ok(place) = self.scope.early.binary_search(&(scope, variable))
-        {
-            let early = self.infer.view.early(self.id, place as u32);
-            if early != Binding::NOTHING {
-                return early;
-            }
-        }
-        self.infer.outer(VariableId {
-            scope: id,
-            number: variable,
-        })
+    fn early_value(&self, scope: u32, variable: u32) -> Option<Binding> {
+        let place = self.scope.early.binary_search(&(scope, variable)).ok()?;
+        let early = self.infer.view.early(self.id, place as u32);
+        (early != Binding::NOTHING).then_some(early)
     }
 
-    /// Notes what the header and the class body of a scope see that is defined here.
+    /// Notes what a scope that is defined here sees early.
     fn write_early(&mut self, id: ScopeId) {
         let project = self.project();
         let own = self.id.0 - self.file.first;
@@ -1189,13 +1184,13 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
             }
             let value = match *scope == own {
                 true => self.held_early(*variable),
-                false => self.outer_value(*scope, *variable),
+                false => self.outer_value(*scope, *variable, true),
             };
             self.write(project.early_slot(id, number), value, false);
         }
     }
 
-    /// What the headers of definitions here see in a variable of this scope.
+    /// What a scope that is defined here sees early in a variable of this one.
     fn held_early(&self, variable: u32) -> Binding {
         let held = self.held_or_elsewhere(variable);
         let held = held.or_else(|| match self.scope.kind {
@@ -1205,8 +1200,8 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         held.unwrap_or(Binding::NOTHING)
     }
 
-    fn outer(&mut self, scope: u32, variable: u32, at: At) -> Ty {
-        let binding = self.outer_value(scope, variable);
+    fn outer(&mut self, scope: u32, variable: u32, at: At, is_early: bool) -> Ty {
+        let binding = self.outer_value(scope, variable, is_early);
         self.link_binding(at, binding);
         binding.ty
     }
@@ -1608,7 +1603,15 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
                 variable,
                 at,
             } => {
-                let ty = self.outer(scope, variable, at);
+                let ty = self.outer(scope, variable, at, false);
+                self.push(ty);
+            }
+            Op::Early {
+                scope,
+                variable,
+                at,
+            } => {
+                let ty = self.outer(scope, variable, at, true);
                 self.push(ty);
             }
             Op::Global { name, at } => {

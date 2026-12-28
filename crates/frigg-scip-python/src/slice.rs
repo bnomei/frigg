@@ -90,6 +90,13 @@ impl Renumber<'_> {
             }
             Op::Super { .. } => Op::Super { at },
             Op::Store { variable, .. } => Op::Store { variable, at },
+            Op::Early {
+                scope, variable, ..
+            } => Op::Early {
+                scope,
+                variable,
+                at,
+            },
             Op::StoreOuter {
                 scope, variable, ..
             } => Op::StoreOuter {

@@ -87,7 +87,7 @@ const COMMON_ATTRIBUTES: &str = "\
 
 impl Language for Python {
     const NAME: &'static str = "python";
-    const VERSION: u64 = 1;
+    const VERSION: u64 = 2;
 
     type Facts = code::FileCode;
     type Project = project::Project;

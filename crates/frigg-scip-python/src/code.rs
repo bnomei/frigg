@@ -95,6 +95,8 @@ stored! {
         Local { variable: u32, at: At },
         /// A variable of a scope around this one.
         Outer { scope: u32, variable: u32, at: At },
+        /// The same for what it held where the scope is defined, see [`Scope::early`].
+        Early { scope: u32, variable: u32, at: At },
         /// A name that no scope of the file binds.
         Global { name: u32, at: At },
         /// The value of an earlier definition of the same property.
@@ -309,7 +311,8 @@ stored! {
         pub parameters: Vec<Parameter>,
         /// Variables of scopes around this one, as pairs of both numbers in order, that get several
         /// values. The header of a scope and the body of a class run where the definition is, so
-        /// they see the value from there.
+        /// they see the value from there. A function sees the name of an exception like this, because
+        /// that is gone after the code that handles it.
         pub early: Vec<(u32, u32)>,
         pub chains: Vec<Chain>,
         /// The attributes that a function assigns to on any object.

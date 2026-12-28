@@ -101,6 +101,14 @@ enum Part {
     Body,
 }
 
+/// A name means this variable, whatever else has that name.
+struct Hint {
+    /// The scope and the number of the variable.
+    owner: (u32, u32),
+    /// How often it was bound before.
+    count: u32,
+}
+
 struct Building {
     scope: Scope,
     /// Where it is in the scope around it.
@@ -151,11 +159,15 @@ struct Lower<'t, 'b> {
     added: usize,
     /// How often `__all__` is in the code, and how often it is known what that does.
     mentions: (u32, u32),
+    /// Reads what `__all__` lists, for the end of the module.
+    listed: Vec<Op>,
     /// How many blocks are around the current place.
     blocks: u32,
     /// The names that comprehensions around the current place bind.
     hidden: FxHashMap<u32, Vec<(u32, u32)>>,
-    hints: Vec<(u32, u32)>,
+    hints: Vec<Hint>,
+    /// The names that `except ... as` binds around the current place.
+    caught: FxHashMap<u32, Vec<(u32, u32)>>,
     /// The last names of the lists and dictionaries that code puts something into.
     growing: FxHashSet<&'t str>,
     /// The imports behind names, with the name that `from` takes from the module.
@@ -206,9 +218,11 @@ pub(crate) fn lower(text: &str, tree: &Tree, budget: &Budget) -> Lowered {
         is_cut: tree.parser_gave_up(),
         added: 0,
         mentions: (0, 0),
+        listed: Vec::new(),
         blocks: 0,
         hidden: FxHashMap::default(),
         hints: Vec::new(),
+        caught: FxHashMap::default(),
         growing: FxHashSet::default(),
         imported: FxHashMap::default(),
         set_names: BTreeSet::new(),
@@ -217,8 +231,18 @@ pub(crate) fn lower(text: &str, tree: &Tree, budget: &Budget) -> Lowered {
     lower.find_growing(tree.root_node());
     lower.add_scope(ScopeKind::Module, NONE, At::NONE);
     lower.block(tree.root_node());
+    let listed = std::mem::take(&mut lower.listed);
+    lower.statement(|this| this.ops.extend(listed));
     lower.scopes[0].scope.body = std::mem::take(&mut lower.ops);
     lower.finish()
+}
+
+/// Whether a string has nothing but a name in it.
+fn is_name(text: &str) -> bool {
+    let mut bytes = text.bytes();
+    !text.starts_with(|first: char| first.is_ascii_digit())
+        && !text.is_empty()
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
 impl<'t> Lower<'t, '_> {
@@ -716,6 +740,11 @@ impl<'t> Lower<'t, '_> {
             };
             let name = self.name_of(content);
             names.push(name);
+            if is_name(self.text_of(content)) {
+                let at = self.at(content);
+                let hint = NONE;
+                self.listed.extend([Op::Name { name, at, hint }, Op::Pop]);
+            }
             true
         })
     }
@@ -1262,7 +1291,26 @@ impl<'t> Lower<'t, '_> {
                 }
             });
         }
-        self.clause(node);
+        let name = alias.map(|alias| self.name_of(alias));
+        let variable = name.and_then(|name| self.here().named.get(&name).copied());
+        if let (Some(name), Some(variable)) = (name, variable) {
+            let caught = (self.current, variable);
+            self.caught.entry(name).or_default().push(caught);
+            let first = self.hints.len();
+            self.clause(node);
+            if let Some(entries) = self.caught.get_mut(&name) {
+                entries.pop();
+            }
+            // Functions see another value that the name gets here after them.
+            let count = self.here().bindings[variable as usize].count;
+            _ = self.budget.spend(self.hints.len() - first);
+            self.hints[first..]
+                .iter_mut()
+                .filter(|hint| hint.owner == caught && hint.count != count)
+                .for_each(|hint| hint.owner = (NONE, NONE));
+        } else {
+            self.clause(node);
+        }
         // `del` runs at its end.
         if let Some(alias) = alias {
             self.statement(|this| this.unbind(alias));
@@ -2450,6 +2498,14 @@ impl<'t> Lower<'t, '_> {
         });
     }
 
+    /// Tells [`Self::look_up`] which variable a name means.
+    fn hint(&mut self, owner: (u32, u32)) -> u32 {
+        let (scope, variable) = owner;
+        let count = self.scopes[scope as usize].bindings[variable as usize].count;
+        self.hints.push(Hint { owner, count });
+        self.hints.len() as u32 - 1
+    }
+
     fn name(&mut self, node: Node<'_>) -> Option<Place> {
         let name = self.name_of(node);
         let at = self.at(node);
@@ -2459,8 +2515,7 @@ impl<'t> Lower<'t, '_> {
                 self.ops.push(Op::Local { variable, at });
                 return Some(Place::Variable(variable));
             }
-            self.hints.push((scope, variable));
-            let hint = self.hints.len() as u32 - 1;
+            let hint = self.hint((scope, variable));
             self.ops.push(Op::Name { name, at, hint });
             return Some(Place::Name(name));
         }
@@ -2480,6 +2535,10 @@ impl<'t> Lower<'t, '_> {
             {
                 hint = NOT_YET_IN_CLASS;
             }
+        }
+        let caught = self.caught.get(&name).and_then(|all| all.last()).copied();
+        if let Some(caught) = caught.filter(|(scope, _)| hint == NONE && *scope != self.current) {
+            hint = self.hint(caught);
         }
         self.ops.push(Op::Name { name, at, hint });
         Some(Place::Name(name))
@@ -2721,13 +2780,6 @@ impl<'t> Lower<'t, '_> {
         let text = whole.trim_start();
         let start = self.base + content.start_byte() + (whole.len() - text.len());
         // Most of them are a name.
-        let is_name = |text: &str| {
-            !text.is_empty()
-                && !text.as_bytes()[0].is_ascii_digit()
-                && text
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        };
         if text.split('.').all(is_name) {
             if text == "None" {
                 self.ops.push(Op::Const(Const::None));
@@ -3331,14 +3383,16 @@ impl<'t> Lower<'t, '_> {
         scope.variables[variable as usize].is_shared = true;
     }
 
-    /// Notes that a scope needs the value that a variable has where the scope is defined.
-    fn note_early(&mut self, start: u32, owner: u32, variable: u32) {
+    /// Notes that a scope needs the value that a variable has where the scope is defined. Returns
+    /// false if any value will do or if the scope sees a later one. That is so in functions, unless
+    /// the variable is a caught exception.
+    fn note_early(&mut self, start: u32, owner: u32, variable: u32, is_caught: bool) -> bool {
         let building = &self.scopes[owner as usize];
         let is_parameter = (variable as usize) < building.scope.parameters.len();
         let count = building.bindings[variable as usize].count + u32::from(is_parameter);
         // In a class, the only value of a name can be missing. Then the module has another one.
         if count < 2 && building.scope.kind != ScopeKind::Class {
-            return;
+            return false;
         }
         // All classes and headers on the way there run at the same time. A body of a function runs
         // later.
@@ -3346,25 +3400,27 @@ impl<'t> Lower<'t, '_> {
         let Building { part, scope, .. } = &self.scopes[start as usize];
         let (mut part, mut parent) = (*part, scope.parent);
         while parent != owner {
-            let runs_now =
-                |around: &Building| part != Part::Body || around.scope.kind == ScopeKind::Class;
+            let runs_now = |around: &Building| {
+                is_caught || part != Part::Body || around.scope.kind == ScopeKind::Class
+            };
             let around = self.scopes.get(parent as usize);
             let Some(around) = around.filter(|around| runs_now(around)) else {
-                return;
+                return false;
             };
             if !self.budget.spend(1) {
-                return;
+                return false;
             }
             inner.push(parent);
             (part, parent) = (around.part, around.scope.parent);
         }
         // An entry takes as much as a few steps.
         if !self.add(4 * inner.len()) {
-            return;
+            return false;
         }
         for scope in inner {
             self.scopes[scope as usize].early.insert((owner, variable));
         }
+        true
     }
 
     /// Finds the variable that a name means in a part of a scope.
@@ -3400,7 +3456,7 @@ impl<'t> Lower<'t, '_> {
                         if let Some(outer) = module.filter(|_| start != 0)
                             && self.scopes[start as usize].scope.kind == ScopeKind::Class
                         {
-                            self.note_early(start, 0, outer);
+                            self.note_early(start, 0, outer, false);
                         }
                         return Op::Local { variable, at };
                     }
@@ -3412,7 +3468,7 @@ impl<'t> Lower<'t, '_> {
         }
         let hinted = match hint {
             NONE | NOT_IN_CLASS | NOT_YET_IN_CLASS => None,
-            hint => self.hints.get(hint as usize).copied(),
+            hint => self.hints.get(hint as usize).map(|hint| hint.owner),
         };
         let mut is_first = is_header;
         // The part of the next scope that everything so far is in.
@@ -3420,16 +3476,19 @@ impl<'t> Lower<'t, '_> {
         while let Some(building) = self.scopes.get(scope as usize)
             && self.budget.spend(1)
         {
-            if let Some((_, variable)) = hinted.filter(|(owner, _)| *owner == scope) {
-                self.share(scope, variable);
-                return found(scope, variable);
-            }
             let is_visible = match building.scope.kind {
                 _ if part != Part::Body => false,
                 ScopeKind::Class => is_first && hint != NOT_IN_CLASS,
                 _ => true,
             };
-            let variable = building.named.get(&name).copied().filter(|_| is_visible);
+            let named = building.named.get(&name).copied();
+            let hinted = hinted.filter(|(owner, _)| *owner == scope);
+            let is_caught = hinted.is_some_and(|(_, variable)| named == Some(variable));
+            if let Some((_, variable)) = hinted.filter(|_| !is_caught) {
+                self.share(scope, variable);
+                return found(scope, variable);
+            }
+            let variable = named.filter(|_| is_visible);
             let is_later = variable.is_some() && hint == NOT_YET_IN_CLASS && is_first;
             // `global` counts for the functions inside as well.
             let is_global = is_visible && building.redirected.get(&name) == Some(&true);
@@ -3440,8 +3499,15 @@ impl<'t> Lower<'t, '_> {
             }
             if let Some(variable) = variable {
                 self.share(scope, variable);
-                if is_header || self.scopes[start as usize].scope.kind == ScopeKind::Class {
-                    self.note_early(start, scope, variable);
+                let is_class = self.scopes[start as usize].scope.kind == ScopeKind::Class;
+                if (is_header || is_class || is_caught)
+                    && self.note_early(start, scope, variable, is_caught)
+                {
+                    return Op::Early {
+                        scope,
+                        variable,
+                        at,
+                    };
                 }
                 return found(scope, variable);
             }

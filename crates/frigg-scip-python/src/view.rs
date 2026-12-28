@@ -77,6 +77,8 @@ pub(crate) struct Member {
     pub is_own: bool,
     pub is_assigned: bool,
     pub is_declared: bool,
+    /// The class can also be without it.
+    pub can_be_absent: bool,
 }
 
 /// A parameter as callers see it.
@@ -155,6 +157,7 @@ impl Written for Answer<'_> {
                     is_own,
                     is_assigned,
                     is_declared,
+                    can_be_absent,
                 } = member;
                 binding(found, out);
                 types.hash(in_object).write(out);
@@ -162,6 +165,7 @@ impl Written for Answer<'_> {
                 types.variable_hash(variable).write(out);
                 types.list_hash(arguments).write(out);
                 (is_own, is_assigned, is_declared).write(out);
+                can_be_absent.write(out);
             }
             Content::Class(info) => {
                 let ClassInfo {
@@ -666,6 +670,7 @@ impl Project {
                 is_own: variable.kind == VariableKind::Member,
                 is_assigned: variable.is_assigned,
                 is_declared: variable.is_declared,
+                can_be_absent: false,
             };
             // A base that nobody knows can have the attribute too, unless an instance has its own.
             if place >= gap && *owner != self.known.object {
@@ -715,6 +720,9 @@ impl Project {
                 }
                 _ => join(&mut known.binding.ty),
             }
+        }
+        if let Some(known) = &mut first {
+            known.can_be_absent = !is_settled;
         }
         (first, steps)
     }
