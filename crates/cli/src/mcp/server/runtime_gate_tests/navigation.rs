@@ -71,6 +71,64 @@ fn precise_graph_prewarm_populates_latest_precise_cache() {
     let _ = fs::remove_dir_all(workspace_root);
 }
 
+#[tokio::test]
+async fn hybrid_search_finds_symbols_of_its_results_without_a_corpus() {
+    let workspace_root = temp_workspace_root("hybrid-without-corpus");
+    let write = |path: &str, source: &str| {
+        let path = workspace_root.join(path);
+        fs::create_dir_all(path.parent().expect("fixture parent"))
+            .expect("failed to create fixture directory");
+        fs::write(path, source).expect("failed to write source fixture");
+    };
+    write("src/lib.rs", "// Totals\npub fn parse_invoice() {}\n");
+    write(
+        "src/Invoice.php",
+        "<?php\nnamespace App\\Billing;\n\nclass Invoice {}\n",
+    );
+    // Text search finds this file although Git ignores it. The index does not have it.
+    write(".gitignore", "/setup.py\n");
+    write("setup.py", "def parse_invoice(): pass\n");
+    let config = FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
+        .expect("workspace root must produce valid config");
+    let server = FriggMcpServer::new_with_runtime_options(config, false);
+    let workspace = server.known_workspaces().remove(0);
+    server
+        .adopt_workspace(&workspace, true)
+        .expect("server should adopt known workspace");
+
+    for (query, found) in [
+        ("Parse_Invoice", ["setup.py", "src/lib.rs"].as_slice()),
+        ("App\\Billing\\Invoice", ["src/Invoice.php"].as_slice()),
+    ] {
+        let params = serde_json::json!({ "query": query, "response_mode": "full" });
+        let response = server
+            .search_hybrid_impl(serde_json::from_value(params).expect("valid parameters"))
+            .await
+            .expect("search_hybrid should succeed")
+            .0;
+        for path in found {
+            assert!(
+                response.matches.iter().any(|row| row.path == *path),
+                "{query} should find {path}"
+            );
+        }
+        let symbol_hits = response
+            .metadata
+            .and_then(|metadata| metadata.exact_pivot_assistance)
+            .expect("a name should be looked up as a symbol")
+            .exact_symbol_hit_count;
+        assert_eq!(symbol_hits, 1, "{query}");
+    }
+    assert!(
+        server
+            .take_cached_symbol_corpus(&workspace.repository_id)
+            .is_none(),
+        "a search must not wait for the symbols of the whole repository"
+    );
+
+    let _ = fs::remove_dir_all(workspace_root);
+}
+
 #[test]
 fn precise_definition_fast_path_resolves_location_without_symbol_corpus_rebuild() {
     let workspace_root = temp_workspace_root("precise-fast-path");

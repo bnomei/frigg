@@ -66,6 +66,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - `search_text` no longer reads all symbols of a repository to suggest a next step. It looks up only
   the files of its rows, so the first call answers sooner and a server that only searches text needs
   a fraction of the memory.
+- `search_hybrid` looks up a name from the question only in the files it found. It used to read all
+  symbols of the repository first, so a question right after a branch switch waited for them. The
+  first `search_symbol`, `go_to_definition` or other navigation call now does that reading.
 - `search_hybrid` in PHP repositories answers much faster while files differ from the last index
   run, and so do `find_implementations` and the first `find_references`. They parsed every PHP file
   again; now they read the stored parse results.

@@ -362,13 +362,13 @@ impl FriggMcpServer {
                     let database = databases
                         .entry(workspace.repository_id.clone())
                         .or_insert_with(|| StoredSourceFacts::open(&workspace.root));
-                    let symbols = Self::current_file_symbols(
+                    let symbols = Self::current_file_facts(
                         database.as_ref(),
-                        &workspace.root,
-                        &workspace.runtime_repository_id,
+                        workspace,
                         &path,
-                        &anchor.revision.blake3,
-                    );
+                        Some(&anchor.revision.blake3),
+                    )
+                    .map_or_else(Vec::new, |facts| facts.symbols);
                     let named = match (&anchor.stable_symbol_id, anchor.column) {
                         (Some(id), _) => symbols.iter().any(|symbol| symbol.stable_id == *id),
                         (None, Some(column)) => {

@@ -525,30 +525,20 @@ impl FriggMcpServer {
             + 1
     }
 
-    /// The symbols that a corpus has for one file with this content. `stored` is the database of
-    /// the repository, if it has one.
-    pub(super) fn current_file_symbols(
+    /// What a corpus knows about one file, if the file has the expected content. `stored` is the
+    /// database of the repository, if it has one.
+    pub(super) fn current_file_facts(
         stored: Option<&StorageSession>,
-        root: &Path,
-        runtime_repository_id: &str,
+        workspace: &AttachedWorkspace,
         path: &Path,
-        expected_hash: &blake3::Hash,
-    ) -> Vec<SymbolDefinition> {
-        if supported_language_for_path(path, LanguageCapability::SymbolCorpus).is_none() {
-            return Vec::new();
-        }
-        let relative_path = Self::relative_display_path(root, path);
-        read_source(path)
-            .filter(|(_, hash)| hash == expected_hash)
-            .and_then(|(source, hash)| {
-                StoredSourceFacts::load_file(stored, runtime_repository_id, &relative_path).current(
-                    path,
-                    &relative_path,
-                    &source,
-                    &hash,
-                )
-            })
-            .map_or_else(Vec::new, |facts| facts.symbols)
+        expected_hash: Option<&blake3::Hash>,
+    ) -> Option<SourceFacts> {
+        supported_language_for_path(path, LanguageCapability::SymbolCorpus)?;
+        let relative_path = Self::relative_display_path(&workspace.root, path);
+        let (source, hash) = read_source(path)
+            .filter(|(_, hash)| expected_hash.is_none_or(|expected| expected == hash))?;
+        StoredSourceFacts::load_file(stored, &workspace.runtime_repository_id, &relative_path)
+            .current(path, &relative_path, &source, &hash)
     }
 
     /// Returns the current symbol corpus, building it at most once for all waiting requests.

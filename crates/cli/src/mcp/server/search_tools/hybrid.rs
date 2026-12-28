@@ -7,6 +7,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
+use crate::indexer::{SourceEvidence, StoredSourceFacts};
 use crate::mcp::types::{
     ResultCompleteness, ResultIncompleteReason, ResultTruncationReason, ResultUnit,
     SearchHybridExactPivotAssistance, SearchHybridQueryShape, SearchHybridRankReason,
@@ -825,47 +826,49 @@ impl FriggMcpServer {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(|value| value.to_ascii_lowercase());
-        let query_lower = query.to_ascii_lowercase();
         let query_looks_canonical =
             query.contains('\\') || query.contains("::") || query.contains('$');
 
-        for corpus in server.collect_repository_symbol_corpora(repository_id)? {
-            let mut matched_indices = BTreeSet::new();
-            if query_looks_canonical {
-                if let Some(indices) = corpus.symbol_indices_by_canonical_name.get(query) {
-                    matched_indices.extend(indices.iter().copied());
+        for workspace in server.attached_workspaces_for_repository(repository_id)? {
+            let database = StoredSourceFacts::open(&workspace.root);
+            for key in &relevant_paths {
+                if key.0 != workspace.repository_id {
+                    continue;
                 }
-                if let Some(indices) = corpus
-                    .symbol_indices_by_lower_canonical_name
-                    .get(&query_lower)
+                let path = workspace.root.join(&key.1);
+                let Some(facts) =
+                    Self::current_file_facts(database.as_ref(), &workspace, &path, None)
+                else {
+                    continue;
+                };
+                let full_names = match &facts.evidence {
+                    Some(SourceEvidence::Php(evidence)) if query_looks_canonical => {
+                        Some(&evidence.canonical_names_by_stable_id)
+                    }
+                    _ => None,
+                };
+                let lines = facts
+                    .symbols
+                    .iter()
+                    .filter(|symbol| {
+                        Self::search_hybrid_symbol_matches_language(
+                            symbol.language,
+                            normalized_language.as_deref(),
+                        )
+                    })
+                    .filter(|symbol| {
+                        let full_name = full_names.and_then(|names| names.get(&symbol.stable_id));
+                        symbol.name.eq_ignore_ascii_case(query)
+                            || full_name.is_some_and(|name| name.eq_ignore_ascii_case(query))
+                    })
+                    .map(|symbol| symbol.line)
+                    .collect::<BTreeSet<_>>();
+                // Search also finds some configuration files that Git ignores.
+                if !lines.is_empty()
+                    && ManifestBuilder::default().lists_file(&workspace.root, &path)
                 {
-                    matched_indices.extend(indices.iter().copied());
-                }
-            }
-            if let Some(indices) = corpus.symbol_indices_by_name.get(query) {
-                matched_indices.extend(indices.iter().copied());
-            }
-            if let Some(indices) = corpus.symbol_indices_by_lower_name.get(&query_lower) {
-                matched_indices.extend(indices.iter().copied());
-            }
-
-            for symbol_index in matched_indices {
-                let symbol = &corpus.symbols[symbol_index];
-                if !Self::search_hybrid_symbol_matches_language(
-                    symbol.language,
-                    normalized_language.as_deref(),
-                ) {
-                    continue;
-                }
-                let path = Self::relative_display_path(&corpus.root, &symbol.path);
-                let key = (corpus.repository_id.clone(), path);
-                if !relevant_paths.contains(&key) {
-                    continue;
-                }
-                let lines = assistance.symbol_hit_lines.entry(key).or_default();
-                if lines.insert(symbol.line) {
-                    assistance.exact_symbol_hit_count =
-                        assistance.exact_symbol_hit_count.saturating_add(1);
+                    assistance.exact_symbol_hit_count += lines.len();
+                    assistance.symbol_hit_lines.insert(key.clone(), lines);
                 }
             }
         }
