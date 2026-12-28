@@ -1,4 +1,5 @@
-//! The external scanner of the PHP grammar, translated from the `scanner.h` named in `UPSTREAM`.
+//! The external scanner of the PHP grammar, translated from the `scanner.h` named in `UPSTREAM`, and
+//! changed so that heredocs and nowdocs end where they do in PHP.
 //!
 //! It reads the text of strings around variables and escapes, heredocs and nowdocs up to their
 //! closing word, and the semicolon that `?>` stands for.
@@ -16,8 +17,10 @@ const EOF_TOKEN: u16 = 7;
 const HEREDOC_START: u16 = 8;
 const HEREDOC_END: u16 = 9;
 const NOWDOC_STRING: u16 = 10;
+const NEW_LINE: u16 = 11;
+const LAST_NEW_LINE: u16 = 12;
 /// Valid only while the parser recovers from an error, when it allows every token.
-const SENTINEL_ERROR: u16 = 11;
+const SENTINEL_ERROR: u16 = 13;
 
 /// The closing words of the heredocs that are open here, innermost last.
 #[derive(Default)]
@@ -118,6 +121,12 @@ fn is_indentation(c: i32) -> bool {
     matches!(c, 0x09 | 0x20)
 }
 
+fn blank_lines(lexer: &mut Lexer<'_>) {
+    while is_indentation(lexer.lookahead()) || is_line_break(lexer.lookahead()) {
+        lexer.advance(false);
+    }
+}
+
 /// Reads the indentation of a line, and returns whether there was any.
 fn indentation(lexer: &mut Lexer<'_>) -> bool {
     let mut found = false;
@@ -161,33 +170,6 @@ fn is_escape(lexer: &mut Lexer<'_>) -> bool {
     }
 }
 
-/// How far a closing word was found at the start of a line.
-struct Closing {
-    /// It is all there, and no longer name starts with it. PHP then ends the heredoc whatever follows,
-    /// but C 0.24.2 only before `;`, `,`, `)` or a line break.
-    found: bool,
-    /// Something was read.
-    advanced: bool,
-}
-
-fn closing_word(lexer: &mut Lexer<'_>, word: &[i32]) -> Closing {
-    let mut advanced = false;
-    for c in word {
-        if lexer.lookahead() != *c {
-            return Closing {
-                found: false,
-                advanced,
-            };
-        }
-        lexer.advance(false);
-        advanced = true;
-    }
-    Closing {
-        found: !word.is_empty() && !is_name(lexer.lookahead()),
-        advanced,
-    }
-}
-
 impl Scanner {
     fn token(&mut self, lexer: &mut Lexer<'_>, valid_symbols: &[bool]) -> Option<u16> {
         let valid = |token: u16| valid_symbols[usize::from(token)];
@@ -195,6 +177,9 @@ impl Scanner {
             return None;
         }
         lexer.mark_end();
+        if (valid(NEW_LINE) || valid(LAST_NEW_LINE)) && is_line_break(lexer.lookahead()) {
+            return self.line_break(lexer, valid(NOWDOC_STRING));
+        }
         for (token, after_variable, kind) in [
             (ENCAPSED_STRING_CHARS_AFTER_VARIABLE, true, Kind::String),
             (ENCAPSED_STRING_CHARS, false, Kind::String),
@@ -208,16 +193,12 @@ impl Scanner {
             (ENCAPSED_STRING_CHARS_HEREDOC, false, Kind::Heredoc),
         ] {
             if valid(token) {
-                // The grammar allows the end of a heredoc after a variable or an escape, but not after
-                // a line break in the text. So a line starts here if the end is not valid.
-                let line_start = !valid(HEREDOC_END);
-                return self
-                    .string_text(lexer, after_variable, line_start, kind)
-                    .then_some(token);
+                return string_text(lexer, after_variable, kind).then_some(token);
             }
         }
         if valid(NOWDOC_STRING) {
-            return self.nowdoc_text(lexer).then_some(NOWDOC_STRING);
+            blank_lines(lexer);
+            return nowdoc_text(lexer).then_some(NOWDOC_STRING);
         }
         if valid(HEREDOC_END) {
             return self.heredoc_end(lexer).then_some(HEREDOC_END);
@@ -271,106 +252,101 @@ impl Scanner {
         true
     }
 
-    /// One line of a nowdoc.
-    fn nowdoc_text(&self, lexer: &mut Lexer<'_>) -> bool {
-        let Some(word) = self.words.last() else {
-            return false;
-        };
-        let mut has_text = false;
-        while is_indentation(lexer.lookahead()) || is_line_break(lexer.lookahead()) {
+    /// A line break in a heredoc or nowdoc. The last one also stands for the blank lines after it.
+    ///
+    /// PHP ends the text at the first line that starts with the closing word, whatever follows,
+    /// unless a longer name starts with it.
+    fn line_break(&self, lexer: &mut Lexer<'_>, in_nowdoc: bool) -> Option<u16> {
+        while is_line_break(lexer.lookahead()) {
             lexer.advance(false);
-            has_text = true;
         }
-        let closing = closing_word(lexer, word);
-        if closing.found {
-            return false;
-        }
-        has_text |= closing.advanced;
-        loop {
-            let c = lexer.lookahead();
-            if is_line_break(c) {
-                lexer.mark_end();
-                return has_text;
+        lexer.mark_end();
+        blank_lines(lexer);
+        let word = self.words.last()?;
+        let is_last = word.iter().all(|c| {
+            let same = lexer.lookahead() == *c;
+            if same {
+                lexer.advance(false);
             }
-            if c == 0 && lexer.eof() {
-                return false;
-            }
-            lexer.advance(false);
-            has_text = true;
+            same
+        });
+        if is_last && !is_name(lexer.lookahead()) {
+            Some(LAST_NEW_LINE)
+        } else if in_nowdoc {
+            // Here a line break is a part of the text.
+            nowdoc_text(lexer).then_some(NOWDOC_STRING)
+        } else {
+            Some(NEW_LINE)
         }
     }
+}
 
-    /// Text up to the next variable, escape or end of the string.
-    fn string_text(
-        &self,
-        lexer: &mut Lexer<'_>,
-        mut after_variable: bool,
-        line_start: bool,
-        kind: Kind,
-    ) -> bool {
-        let mut has_text = false;
-        if kind == Kind::Heredoc
-            && let Some(word) = self.words.last()
-        {
-            has_text = indentation(lexer);
-            let closing = closing_word(lexer, word);
-            if closing.found && line_start {
-                return false;
-            }
-            has_text |= closing.advanced;
+/// The rest of a line of a nowdoc.
+fn nowdoc_text(lexer: &mut Lexer<'_>) -> bool {
+    while !is_line_break(lexer.lookahead()) {
+        if lexer.eof() {
+            return false;
         }
-        loop {
-            // The text ends before the character here, unless the arm goes on.
-            let c = ascii(lexer.lookahead());
-            let may_end = matches!(
-                c,
-                Some(b'"' | b'`' | b'\n' | b'\r' | b'\\' | b'$' | b'-' | b'[' | b'{')
-            );
-            if may_end {
-                lexer.mark_end();
-            }
-            match c {
-                Some(b'"') if kind == Kind::String => return has_text,
-                Some(b'`') if kind == Kind::Command => return has_text,
-                Some(b'\n' | b'\r') if kind == Kind::Heredoc => return has_text,
-                Some(b'\\') => {
-                    lexer.advance(false);
-                    let next = ascii(lexer.lookahead());
-                    if next == Some(b'{') || (kind == Kind::Heredoc && next == Some(b'\\')) {
-                        lexer.advance(false);
-                    } else if (kind == Kind::Command && next == Some(b'`')) || is_escape(lexer) {
-                        return has_text;
-                    }
-                }
-                Some(b'$') => {
-                    lexer.advance(false);
-                    let next = lexer.lookahead();
-                    if (is_name(next) && !is_digit(next)) || sees(lexer, b'{') {
-                        return has_text;
-                    }
-                }
-                Some(b'-') if after_variable => {
-                    lexer.advance(false);
-                    if sees(lexer, b'>') {
-                        lexer.advance(false);
-                        if is_name(lexer.lookahead()) {
-                            return has_text;
-                        }
-                    }
-                }
-                Some(b'[') if after_variable => return has_text,
-                Some(b'{') => {
-                    lexer.advance(false);
-                    if sees(lexer, b'$') {
-                        return has_text;
-                    }
-                }
-                Some(0) if lexer.eof() => return false,
-                _ => lexer.advance(false),
-            }
-            after_variable = false;
-            has_text = true;
+        lexer.advance(false);
+    }
+    lexer.mark_end();
+    true
+}
+
+/// Text up to the next variable, escape or end of the string, and in a heredoc up to the line break.
+fn string_text(lexer: &mut Lexer<'_>, mut after_variable: bool, kind: Kind) -> bool {
+    let mut has_text = kind == Kind::Heredoc && indentation(lexer);
+    loop {
+        // The text ends before the character here, unless the arm goes on.
+        let c = ascii(lexer.lookahead());
+        let may_end = matches!(
+            c,
+            Some(b'"' | b'`' | b'\n' | b'\r' | b'\\' | b'$' | b'-' | b'[' | b'{')
+        );
+        if may_end {
+            lexer.mark_end();
         }
+        match c {
+            Some(b'"') if kind == Kind::String => return has_text,
+            Some(b'`') if kind == Kind::Command => return has_text,
+            Some(b'\n' | b'\r') if kind == Kind::Heredoc => return has_text,
+            Some(b'\\') => {
+                lexer.advance(false);
+                let next = ascii(lexer.lookahead());
+                if next == Some(b'{') || (kind == Kind::Heredoc && next == Some(b'\\')) {
+                    lexer.advance(false);
+                } else if (kind == Kind::Command && next == Some(b'`')) || is_escape(lexer) {
+                    return has_text;
+                }
+            }
+            Some(b'$') => {
+                lexer.advance(false);
+                let next = lexer.lookahead();
+                if (is_name(next) && !is_digit(next)) || sees(lexer, b'{') {
+                    return has_text;
+                }
+            }
+            Some(b'-') if after_variable => {
+                lexer.advance(false);
+                if sees(lexer, b'>') {
+                    lexer.advance(false);
+                    if is_name(lexer.lookahead()) {
+                        return has_text;
+                    }
+                }
+            }
+            Some(b'[') if after_variable => return has_text,
+            Some(b'{') => {
+                lexer.advance(false);
+                if sees(lexer, b'$') {
+                    return has_text;
+                }
+            }
+            Some(0) if lexer.eof() => return false,
+            _ => lexer.advance(false),
+        }
+        after_variable = false;
+        has_text = true;
     }
 }
 

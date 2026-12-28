@@ -150,6 +150,10 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   were never indexed, and its rows and `read_file` could name or open the other repository.
 - A file that is not valid UTF-8 no longer stops semantic indexing of the whole repository.
   `frigg index` leaves it out, counts it in `diagnostics_read` and names it with `--verbose`.
+- Frigg parses nearly all code that PHP accepts, up to PHP 8.6. A heredoc or nowdoc ends at its word
+  whatever follows, as in `YAML]);`. Before, it could swallow the rest of the file, whose symbols
+  were then missing. Keywords as names of arguments, constants, methods and traits, a cast before
+  `match`, `clone` with changes and data after `__halt_compiler();` work too.
 - PHP files with thousands of nested brackets, joined strings or `if` blocks no longer end
   `frigg index` or a running server with a stack overflow.
 - `document_symbols` no longer ends the server on a file with thousands of nested functions or

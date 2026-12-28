@@ -28,6 +28,9 @@ Grammars, in `crates/grammars`. The commit of each is in its `UPSTREAM` file:
 
 The scanners of the Python, Rust and TypeScript grammars are Mesquite's translations.
 
+Frigg changed the PHP grammar, in `grammar.js` and `src/scanner.rs`, to read more of the code that PHP
+accepts.
+
 The source of the Nim grammar under MPL-2.0 is
 <https://github.com/bnomei/frigg/tree/main/crates/grammars/nim>: `grammar.js` and `src/scanner.rs`
 are the editable source, `src/tables.bin` is generated.

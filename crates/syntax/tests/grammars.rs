@@ -116,3 +116,42 @@ fn php_heredocs_end_where_php_ends_them() {
     let tree = parser.parse(nested).unwrap();
     assert!(!tree.root_node().has_error(), "{nested}");
 }
+
+/// PHP 8.6 compiles each of these.
+#[test]
+fn php_that_php_accepts_parses_without_errors() {
+    let sources = [
+        // Keywords as names.
+        "f(list: 1, new: 2, null: 3, true: 4, static: 5, enum: 6, print: 7, yield: 8, if: 9);",
+        "class A { function &print() {} function &list() {} const int LIST = 1, class_ = 2; }",
+        "class A { const string|int PRINT = 1, NULL = 2, Enum = 3; const null = 4, true = 5; }",
+        "function readonly(Enum $a): Enum { return readonly(Enum::from(Enum)); } class Enum {}",
+        "use Enum\\A; use List\\B\\{C, D,}; use \\Match\\{E}; $a = new Fn\\F; Enum\\f();",
+        "Enum: self: null: goto Enum;",
+        // Traits.
+        "class A { use B, C, D { B::f insteadof C, \\D; f as private; g as list; h as final; } }",
+        "class A { use B { list as protected; self as public default; B::print as fn; } }",
+        // Parameters, arguments and declarations.
+        "class A { function __construct(public private(set) int $a, final $b, readonly C $d) {} }",
+        "$f = f(?, 1, ...); $g = f(a: ?); $h = f(...,);",
+        "declare(strict_types=1, TICKS=1);",
+        "switch ($a) { ; case 1: } switch ($a): ; default: endswitch;",
+        "$a = match ($b) { 1, 2 => 3, default, => 4 };",
+        // Operands.
+        "$a = (int) match ($b) { 1 => 2 }; $c = (array) include 'd'; $e = !match ($f) {};",
+        "$a = clone $b = clone $c ??= new D; $e = clone($f, ['g' => 1]); $h = clone(object: $i);",
+        "(void) f(); exit(status: 1); $a = die(...);",
+        "null->a; true['a']; false?->b(); NULL::class;",
+        "function f() { yield\n  from g(); $a = (bool) yield 1; }",
+        // Strings and numbers.
+        "$a = b<<<A\n# b\n// c\n/* d\n\n#e $f\nA . B<<<'G'\n# h\nG;",
+        "\"$a[list] $a->class\"; $b = 1_0.5_0e1_0 . .5 . 6.;",
+        "f(); __halt_compiler(); {{{ \"a <?php '",
+    ];
+    let mut parser = Parser::new(frigg_grammar_php::LANGUAGE.into());
+    for source in sources {
+        let source = format!("<?php\n{source}\n");
+        let tree = parser.parse(&source).unwrap();
+        assert!(!tree.root_node().has_error(), "{source}");
+    }
+}
