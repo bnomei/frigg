@@ -426,14 +426,13 @@ fn frigg_walk_builder(root: &Path, follow_symlinks: bool) -> WalkBuilder {
 
 /// Size and content hash of a file, as a manifest records them.
 pub(crate) fn stream_file_blake3_digest(path: &Path) -> std::io::Result<(u64, String)> {
-    let file = File::open(path)?;
-    let mut reader = BufReader::new(file);
+    let mut file = File::open(path)?;
     let mut hasher = Hasher::new();
     let mut buffer = [0_u8; 64 * 1024];
     let mut total_bytes = 0_u64;
 
     loop {
-        let bytes_read = reader.read(&mut buffer)?;
+        let bytes_read = file.read(&mut buffer)?;
         if bytes_read == 0 {
             break;
         }

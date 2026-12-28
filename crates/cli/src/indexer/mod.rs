@@ -3,7 +3,7 @@
 //! search, graph, and MCP layers can reuse instead of rescanning the filesystem on every request.
 
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};

@@ -713,18 +713,12 @@ fn class_string_target_name(
     context: &PhpNameResolutionContext,
     current_class_canonical_name: Option<&str>,
 ) -> Option<String> {
-    let named_children = named_children(node);
-    if named_children.len() != 2 {
-        return None;
-    }
-    let name = named_children[1]
-        .utf8_text(source.as_bytes())
-        .ok()
-        .map(str::trim)?;
+    let (scope, name) = only_two(node.named_children())?;
+    let name = name.utf8_text(source.as_bytes()).ok().map(str::trim)?;
     if !name.eq_ignore_ascii_case("class") {
         return None;
     }
-    let raw_scope = named_children[0].utf8_text(source.as_bytes()).ok()?.trim();
+    let raw_scope = scope.utf8_text(source.as_bytes()).ok()?.trim();
     context.resolve_class_like_name(raw_scope, current_class_canonical_name)
 }
 
@@ -734,8 +728,7 @@ fn instantiation_target_name(
     context: &PhpNameResolutionContext,
     current_class_canonical_name: Option<&str>,
 ) -> Option<String> {
-    let named_children = named_children(node);
-    let first = named_children.first()?;
+    let first = node.named_children().next()?;
     if first.kind() == "anonymous_class" {
         return None;
     }
@@ -752,15 +745,12 @@ fn callable_literal_target(
     context: &PhpNameResolutionContext,
     current_class_canonical_name: Option<&str>,
 ) -> Option<(String, String)> {
-    let initializers = named_children(node)
-        .into_iter()
-        .filter(|child| child.kind() == "array_element_initializer")
-        .collect::<Vec<_>>();
-    if initializers.len() != 2 {
-        return None;
-    }
-    let first = named_children(initializers[0]).into_iter().next()?;
-    let second = named_children(initializers[1]).into_iter().next()?;
+    let initializers = node
+        .named_children()
+        .filter(|child| child.kind() == "array_element_initializer");
+    let (first, second) = only_two(initializers)?;
+    let first = first.named_children().next()?;
+    let second = second.named_children().next()?;
     let target_name =
         class_string_target_name(source, first, context, current_class_canonical_name)?;
     let target_member_name = string_literal_value(source, second)?;
@@ -783,15 +773,14 @@ fn string_literal_value(source: &str, node: Node<'_>) -> Option<String> {
 
 fn literal_array_keys(source: &str, node: Node<'_>) -> Option<Vec<String>> {
     let mut keys = BTreeSet::new();
-    for initializer in named_children(node)
-        .into_iter()
+    for initializer in node
+        .named_children()
         .filter(|child| child.kind() == "array_element_initializer")
     {
-        let children = named_children(initializer);
-        if children.len() < 2 {
-            continue;
-        }
-        if let Some(key) = literal_key_text(source, children[0]) {
+        let mut children = initializer.named_children();
+        if let (Some(key), Some(_)) = (children.next(), children.next())
+            && let Some(key) = literal_key_text(source, key)
+        {
             keys.insert(key);
         }
     }
@@ -821,8 +810,8 @@ fn literal_key_text(source: &str, node: Node<'_>) -> Option<String> {
 
 fn named_argument_keys(source: &str, node: Node<'_>) -> Option<Vec<String>> {
     let mut keys = BTreeSet::new();
-    for argument in named_children(node)
-        .into_iter()
+    for argument in node
+        .named_children()
         .filter(|child| child.kind() == "argument")
     {
         let Some(name) = argument
@@ -923,6 +912,7 @@ fn normalize_source_evidence(evidence: &mut PhpSourceEvidence) {
     evidence.literal_evidence.dedup();
 }
 
-fn named_children(node: Node<'_>) -> Vec<Node<'_>> {
-    node.named_children().collect()
+fn only_two<T>(mut items: impl Iterator<Item = T>) -> Option<(T, T)> {
+    let two = (items.next()?, items.next()?);
+    items.next().is_none().then_some(two)
 }

@@ -154,42 +154,39 @@ pub(super) fn collect_declaration_relations(
     node: Node<'_>,
     relations: &mut Vec<PhpDeclarationRelation>,
 ) {
-    if let Some((source_kind, source_name)) = symbol_from_node(source, node) {
-        let relation_kind = match source_kind {
-            SymbolKind::Class | SymbolKind::Interface | SymbolKind::PhpEnum => Some(source_kind),
-            _ => None,
+    if !matches!(
+        node.kind(),
+        "class_declaration" | "interface_declaration" | "enum_declaration"
+    ) {
+        return;
+    }
+    let Some((source_kind, source_name)) = symbol_from_node(source, node) else {
+        return;
+    };
+    let source_line = source_span(node).start_line;
+    for child in node.named_children() {
+        let relation = match child.kind() {
+            "base_clause" => RelationKind::Extends,
+            "class_interface_clause" => RelationKind::Implements,
+            _ => continue,
         };
-        if let Some(source_kind) = relation_kind {
-            let source_line = source_span(node).start_line;
-            for child in node.named_children() {
-                let relation = match child.kind() {
-                    "base_clause" => Some(RelationKind::Extends),
-                    "class_interface_clause" => Some(RelationKind::Implements),
-                    _ => None,
-                };
-                let Some(relation) = relation else {
-                    continue;
-                };
-
-                for target in child.named_children() {
-                    let Some(target_name) = target
-                        .utf8_text(source.as_bytes())
-                        .ok()
-                        .map(str::trim)
-                        .filter(|text| !text.is_empty())
-                        .map(ToOwned::to_owned)
-                    else {
-                        continue;
-                    };
-                    relations.push(PhpDeclarationRelation {
-                        source_kind,
-                        source_name: source_name.clone(),
-                        source_line,
-                        target_name,
-                        relation,
-                    });
-                }
-            }
+        for target in child.named_children() {
+            let Some(target_name) = target
+                .utf8_text(source.as_bytes())
+                .ok()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(ToOwned::to_owned)
+            else {
+                continue;
+            };
+            relations.push(PhpDeclarationRelation {
+                source_kind,
+                source_name: source_name.clone(),
+                source_line,
+                target_name,
+                relation,
+            });
         }
     }
 }

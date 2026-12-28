@@ -242,8 +242,7 @@ fn collect_php_namespace_use_clause(
     let alias = alias_node
         .and_then(|node| node.utf8_text(source.as_bytes()).ok())
         .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(ToOwned::to_owned);
+        .filter(|text| !text.is_empty());
 
     let mut referenced_name = None;
     for child in clause.named_children() {
@@ -254,8 +253,7 @@ fn collect_php_namespace_use_clause(
             .utf8_text(source.as_bytes())
             .ok()
             .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .map(ToOwned::to_owned);
+            .filter(|text| !text.is_empty());
         if referenced_name.is_some() {
             break;
         }
@@ -267,13 +265,12 @@ fn collect_php_namespace_use_clause(
     let canonical = grouped_prefix
         .filter(|prefix| !prefix.is_empty())
         .map(|prefix| format!("{prefix}\\{referenced_name}"))
-        .unwrap_or_else(|| referenced_name.clone());
+        .unwrap_or_else(|| referenced_name.to_owned());
     let alias = alias.unwrap_or_else(|| {
         referenced_name
             .rsplit('\\')
             .next()
-            .unwrap_or(&referenced_name)
-            .to_owned()
+            .unwrap_or(referenced_name)
     });
     if alias.trim().is_empty() || canonical.trim().is_empty() {
         return;

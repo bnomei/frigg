@@ -217,7 +217,8 @@ fn collect_symbols_from_tree(
         if let Some((kind, name)) = symbol_from_node(language, source, node) {
             let span = source_span(node);
             symbols.push(SymbolDefinition {
-                stable_id: stable_symbol_id(language, kind, path, &name, &span),
+                // The caller sets it from the path in the repository.
+                stable_id: String::new(),
                 language,
                 kind,
                 name,
@@ -271,15 +272,17 @@ fn stable_symbol_id(
     hasher.update(&[0]);
     hasher.update(kind.as_str().as_bytes());
     hasher.update(&[0]);
-    let normalized_identity_path = path.to_string_lossy().replace('\\', "/");
-    hasher.update(normalized_identity_path.as_bytes());
+    for (index, part) in path.to_string_lossy().split('\\').enumerate() {
+        if index > 0 {
+            hasher.update(b"/");
+        }
+        hasher.update(part.as_bytes());
+    }
     hasher.update(&[0]);
     hasher.update(name.as_bytes());
     hasher.update(&[0]);
-    hasher.update(span.start_byte.to_string().as_bytes());
-    hasher.update(&[0]);
-    hasher.update(span.end_byte.to_string().as_bytes());
-    format!("sym-{}", hasher.finalize().to_hex())
+    hasher.update(format!("{}\0{}", span.start_byte, span.end_byte).as_bytes());
+    ["sym-", &hasher.finalize().to_hex()].concat()
 }
 
 fn symbol_definition_order(
