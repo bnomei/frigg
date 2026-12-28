@@ -22,8 +22,8 @@ use super::types::{
     SearchCandidateUniverse,
 };
 use super::{
-    ProjectionStoreService, SearchExecutionOutput, SearchFilters, SearchTextQuery, TextSearcher,
-    normalize_search_filters,
+    HybridRankedEvidence, ProjectionStoreService, SearchExecutionOutput, SearchFilters,
+    SearchTextQuery, TextSearcher, normalize_search_filters,
 };
 
 #[derive(Debug)]
@@ -77,6 +77,35 @@ pub(super) struct PathWitnessInputs {
     universe: SearchCandidateUniverse,
     /// One entry per repository of `universe`.
     scores: Vec<PathWitnessScores>,
+}
+
+/// The rows that the recall found, and the candidate behind each row in the same order.
+#[derive(Default)]
+pub(super) struct PathWitnessRecall<'a> {
+    pub(super) output: SearchExecutionOutput,
+    candidates: Vec<PathWitnessCandidate<'a>>,
+}
+
+impl PathWitnessRecall<'_> {
+    /// Names in `rows` what lifted their files. A file can have thousands of such ids, so only the
+    /// rows of the answer carry them, and nothing may rank by them.
+    pub(super) fn name_witness_sources(&self, rows: &mut [HybridRankedEvidence]) {
+        for row in rows
+            .iter_mut()
+            .filter(|row| !row.witness_sources.is_empty())
+        {
+            let candidate = self.candidates.iter().find(|candidate| {
+                candidate.repository_id == row.document.repository_id
+                    && candidate.rel_path == row.document.path
+            });
+            if let Some(candidate) = candidate {
+                row.witness_sources
+                    .extend(candidate.witness_provenance_ids());
+                row.witness_sources.sort();
+                row.witness_sources.dedup();
+            }
+        }
+    }
 }
 
 pub(super) struct PathWitnessScores {
@@ -140,23 +169,24 @@ impl TextSearcher {
             intent,
             &HybridPathWitnessQueryContext::from_query_text(query_text),
         );
-        self.search_path_witness_recall_in_universe(
+        let recall = self.search_path_witness_recall_in_universe(
             query_text,
             &candidate_universe,
-            inputs,
+            &inputs,
             limit,
             intent,
-        )
+        );
+        Ok(recall.output)
     }
 
-    pub(super) fn search_path_witness_recall_in_universe(
+    pub(super) fn search_path_witness_recall_in_universe<'a>(
         &self,
         query_text: &str,
         candidate_universe: &SearchCandidateUniverse,
-        inputs: PathWitnessInputs,
+        inputs: &'a PathWitnessInputs,
         limit: usize,
         intent: &HybridRankingIntent,
-    ) -> FriggResult<SearchExecutionOutput> {
+    ) -> PathWitnessRecall<'a> {
         let frontier = policy::plan_path_witness_frontier(intent, limit);
         let top_k = frontier.top_k;
         let materialized_limit = frontier.materialized_limit;
@@ -204,19 +234,17 @@ impl TextSearcher {
 
         // Loaded once per question, because the shared cache can be cleared at any time.
         let mut anchors_by_repository = BTreeMap::new();
-        let mut matches = Vec::with_capacity(materialized_limit);
-        for candidate in best_candidates(candidates, top_k, path_witness_candidate_order)
-            .into_iter()
-            .take(materialized_limit)
-        {
-            let witness_provenance_ids = candidate.witness_provenance_ids();
+        let mut candidates = best_candidates(candidates, top_k, path_witness_candidate_order);
+        candidates.truncate(materialized_limit);
+        let mut matches = Vec::with_capacity(candidates.len());
+        for candidate in &candidates {
             let PathWitnessCandidate {
                 score,
                 repository_id,
                 rel_path,
                 path,
                 ..
-            } = candidate;
+            } = *candidate;
             let projected_anchor = anchors_by_repository
                 .entry(repository_id)
                 .or_insert_with(|| {
@@ -259,19 +287,20 @@ impl TextSearcher {
                 column: 1,
                 excerpt: excerpt.into(),
                 witness_score_hint_millis: Some(path_witness_score_hint_millis(score)),
-                witness_provenance_ids: (!witness_provenance_ids.is_empty())
-                    .then_some(witness_provenance_ids),
             });
         }
 
-        Ok(SearchExecutionOutput {
-            total_matches: matches.len(),
-            matches,
-            file_matches: Default::default(),
-            diagnostics: inputs.universe.diagnostics,
-            lexical_backend: None,
-            lexical_backend_note: None,
-        })
+        PathWitnessRecall {
+            output: SearchExecutionOutput {
+                total_matches: matches.len(),
+                matches,
+                file_matches: Default::default(),
+                diagnostics: inputs.universe.diagnostics.clone(),
+                lexical_backend: None,
+                lexical_backend_note: None,
+            },
+            candidates,
+        }
     }
 
     pub(super) fn projected_path_witness_candidates_for_repository<'a>(

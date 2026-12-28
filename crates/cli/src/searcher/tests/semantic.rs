@@ -1027,7 +1027,6 @@ fn graph_channel_falls_back_to_exact_stem_candidates_when_lexical_paths_have_no_
             column: 1,
             excerpt: "OrderHandler handle listener overview".into(),
             witness_score_hint_millis: None,
-            witness_provenance_ids: None,
         }],
         5,
     )?;

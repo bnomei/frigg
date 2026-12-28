@@ -163,7 +163,6 @@ mod tests {
             column,
             excerpt: format!("{path}:{line}:{column}").into(),
             witness_score_hint_millis: None,
-            witness_provenance_ids: None,
         }
     }
 

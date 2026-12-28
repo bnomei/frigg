@@ -21,6 +21,7 @@ use crate::searcher::lexical_channel::{
     build_hybrid_lexical_hits_with_features, candidate_universe_delta,
 };
 use crate::searcher::lexical_recall::{build_hybrid_lexical_recall_regex_from_terms, code_names};
+use crate::searcher::path_witness_search::PathWitnessRecall;
 use crate::searcher::policy;
 use crate::searcher::{
     HYBRID_LEXICAL_RECALL_MAX_TOKENS, HybridChannelWeights, HybridRankedEvidence,
@@ -146,7 +147,7 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
         .as_ref()
         .unwrap_or(&candidate_universe);
     let mut witness_scoring_elapsed_us = 0_u64;
-    let mut witness_output = SearchExecutionOutput::default();
+    let mut witness_recall = PathWitnessRecall::default();
     let lexical_seeded_with_terms = !lexical_seed_terms.is_empty();
     let initial_lexical_seed_is_full_literal =
         !lexical_seeded_with_terms && !prefers_compact_seed_set;
@@ -363,15 +364,15 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
             }
         }
 
-        if let Some(inputs) = path_witness_inputs {
+        if let Some(inputs) = &path_witness_inputs {
             let witness_started_at = Instant::now();
-            witness_output = searcher.search_path_witness_recall_in_universe(
+            witness_recall = searcher.search_path_witness_recall_in_universe(
                 &query_text,
                 &candidate_universe,
                 inputs,
                 path_witness_working_limit,
                 &ranking_intent,
-            )?;
+            );
             witness_scoring_elapsed_us = witness_started_at
                 .elapsed()
                 .as_micros()
@@ -390,6 +391,7 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
         .as_micros()
         .try_into()
         .unwrap_or(u64::MAX);
+    let witness_output = &witness_recall.output;
     let lexical_hits = build_hybrid_lexical_hits_with_features(
         &lexical_output.matches,
         &ranking_intent,
@@ -501,7 +503,7 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
         semantic_channel_result.health.status,
         semantic_channel_result.hits.len(),
     );
-    let (matches, post_selection_trace) = if capture_post_selection_trace {
+    let (mut matches, post_selection_trace) = if capture_post_selection_trace {
         apply_post_selection_guardrails_with_trace(
             fusion_result.matches,
             &fusion_result.coverage_grouped_pool,
@@ -527,6 +529,7 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
             None,
         )
     };
+    witness_recall.name_witness_sources(&mut matches);
     let matches = lead_with_definitions(
         matches,
         &named.defining_files,

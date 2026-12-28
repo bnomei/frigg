@@ -2181,7 +2181,6 @@ mod tests {
                         column: 8,
                         excerpt: "secret_token".into(),
                         witness_score_hint_millis: None,
-                        witness_provenance_ids: None,
                     }],
                     completeness: ResultCompleteness::complete(ResultUnit::Occurrence, 1, 1)
                         .expect("complete fixture"),
@@ -2264,7 +2263,6 @@ mod tests {
             column: 1,
             excerpt: "needle".into(),
             witness_score_hint_millis: None,
-            witness_provenance_ids: None,
         }
     }
 

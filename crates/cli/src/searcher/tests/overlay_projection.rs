@@ -272,14 +272,16 @@ fn path_witness_recall_frontier_matches_full_sort_under_crowding() -> FriggResul
         &query_context,
         frontier.materialized_limit,
     );
-    let output = searcher.search_path_witness_recall_in_universe(
+    let inputs = searcher.path_witness_inputs(&universe, &filters, &intent, &query_context);
+    let recall = searcher.search_path_witness_recall_in_universe(
         "build pipeline automation",
         &universe,
-        searcher.path_witness_inputs(&universe, &filters, &intent, &query_context),
+        &inputs,
         5,
         &intent,
-    )?;
-    let actual_paths = output
+    );
+    let actual_paths = recall
+        .output
         .matches
         .into_iter()
         .map(|entry| entry.path)
@@ -1339,60 +1341,26 @@ fn hybrid_search_recalls_ci_workflows_for_build_pipeline_queries() -> FriggResul
         semantic: Some(false),
     })?;
 
-    assert!(
-        output
-            .matches
-            .iter()
-            .any(|entry| entry.document.path == ".github/workflows/ci.yml"),
-        "overlay-aware hybrid search should retain CI workflows for build pipeline queries: {:?}",
-        output
-            .matches
-            .iter()
-            .map(|entry| entry.document.path.clone())
-            .collect::<Vec<_>>()
+    let workflow = output
+        .matches
+        .iter()
+        .find(|entry| entry.document.path == ".github/workflows/ci.yml")
+        .expect(
+            "overlay-aware hybrid search should retain CI workflows for build pipeline queries",
+        );
+    assert_eq!(
+        workflow.witness_sources,
+        [
+            "overlay:entrypoint_surface:ci:.github/workflows/ci.yml",
+            "overlay:entrypoint_surface:exact:.github/workflows/ci.yml",
+            "overlay:entrypoint_surface:terms:.github/workflows/ci.yml",
+            "path_witness:.github/workflows/ci.yml:4:1",
+        ],
+        "an answer row should name everything that lifted its file"
     );
 
     cleanup_workspace(&root);
     Ok(())
-}
-
-#[test]
-fn path_witness_hits_preserve_score_hints_and_overlay_provenance() {
-    let intent = HybridRankingIntent::from_query("runtime config manifest settings");
-    let hits = build_hybrid_path_witness_hits_with_intent(
-        &[TextMatch {
-            match_id: None,
-            target_ref: None,
-            repository_id: "repo-001".to_owned(),
-            path: "Cargo.toml".to_owned(),
-            line: 1,
-            column: 1,
-            excerpt: "[package]".into(),
-            witness_score_hint_millis: Some(1750),
-            witness_provenance_ids: Some(vec![
-                "overlay:entrypoint_surface:config:Cargo.toml".to_owned(),
-            ]),
-        }],
-        &intent,
-        "runtime config manifest settings",
-    );
-
-    assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].raw_score, 1.75);
-    assert!(
-        hits[0]
-            .provenance_ids
-            .iter()
-            .any(|id| id == "path_witness:Cargo.toml:1:1"),
-        "path witness hits must keep the canonical witness provenance marker"
-    );
-    assert!(
-        hits[0]
-            .provenance_ids
-            .iter()
-            .any(|id| id == "overlay:entrypoint_surface:config:Cargo.toml"),
-        "path witness hits should append overlay provenance instead of replacing it"
-    );
 }
 
 #[test]

@@ -162,7 +162,6 @@ impl FileMatch {
             column: self.column,
             excerpt: Arc::clone(&self.excerpt),
             witness_score_hint_millis: None,
-            witness_provenance_ids: None,
         }
     }
 }

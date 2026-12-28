@@ -50,9 +50,6 @@ pub struct TextMatch {
     /// Internal path-witness score hint (not serialized on the wire).
     #[serde(skip, default)]
     pub witness_score_hint_millis: Option<u32>,
-    /// Provenance ids from path-surface witnesses that contributed to this hit.
-    #[serde(skip, default)]
-    pub witness_provenance_ids: Option<Vec<String>>,
 }
 
 /// Planner strategy for a generated structural follow-up search.

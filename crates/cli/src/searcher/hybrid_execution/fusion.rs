@@ -178,7 +178,7 @@ pub(super) fn run_hybrid_fusion(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_hybrid_channel_results(
     lexical_output: SearchExecutionOutput,
-    witness_output: SearchExecutionOutput,
+    witness_output: &SearchExecutionOutput,
     lexical_hits: Vec<crate::domain::EvidenceHit>,
     witness_hits: Vec<crate::domain::EvidenceHit>,
     graph_hits: Vec<crate::domain::EvidenceHit>,

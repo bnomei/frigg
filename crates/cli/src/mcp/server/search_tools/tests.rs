@@ -221,7 +221,6 @@ fn search_text_context_efficiency_metadata_uses_manifest_and_excerpts_without_st
             column: 1,
             excerpt: "alpha".into(),
             witness_score_hint_millis: None,
-            witness_provenance_ids: None,
         },
         TextMatch {
             match_id: None,
@@ -232,7 +231,6 @@ fn search_text_context_efficiency_metadata_uses_manifest_and_excerpts_without_st
             column: 1,
             excerpt: "beta".into(),
             witness_score_hint_millis: None,
-            witness_provenance_ids: None,
         },
     ];
 
@@ -297,7 +295,6 @@ fn context_efficiency_metadata_uses_runtime_repository_id_for_manifest_lookup() 
         column: 1,
         excerpt: "alpha".into(),
         witness_score_hint_millis: None,
-        witness_provenance_ids: None,
     }];
 
     let text_metadata = FriggMcpServer::search_text_context_efficiency_metadata(
@@ -374,7 +371,6 @@ fn search_text_context_efficiency_matches_absolute_manifest_paths() {
         column: 1,
         excerpt: "alpha".into(),
         witness_score_hint_millis: None,
-        witness_provenance_ids: None,
     }];
 
     let metadata =
@@ -428,7 +424,6 @@ fn search_text_context_efficiency_falls_back_to_returned_bytes_for_unindexed_pat
         column: 1,
         excerpt: "live".into(),
         witness_score_hint_millis: None,
-        witness_provenance_ids: None,
     }];
 
     let metadata =
@@ -562,7 +557,6 @@ fn context_efficiency_env_only_metric_failure_degrades_to_no_metadata() {
         column: 1,
         excerpt: "alpha".into(),
         witness_score_hint_millis: None,
-        witness_provenance_ids: None,
     }];
 
     let env_only = FriggMcpServer::context_efficiency_metadata_for_controls(None, true, || {

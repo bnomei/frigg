@@ -26,7 +26,6 @@ use crate::storage::{
 };
 use regex::Regex;
 
-use super::build_hybrid_path_witness_hits_with_intent;
 use super::lexical_channel::{
     HybridPathWitnessQueryContext, hybrid_path_witness_recall_score,
     hybrid_path_witness_recall_score_for_projection,
@@ -428,7 +427,6 @@ fn text_match(
         column,
         excerpt: excerpt.into(),
         witness_score_hint_millis: None,
-        witness_provenance_ids: None,
     }
 }
 

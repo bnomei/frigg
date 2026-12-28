@@ -344,7 +344,6 @@ fn run_ripgrep_batch(
                 column,
                 excerpt: Arc::clone(&matched_line.excerpt),
                 witness_score_hint_millis: None,
-                witness_provenance_ids: None,
             });
         }
     }

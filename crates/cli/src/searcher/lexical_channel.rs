@@ -108,12 +108,6 @@ pub(super) fn build_hybrid_path_witness_hits_with_intent(
         if let Some(score_hint_millis) = found.witness_score_hint_millis {
             hit.raw_score = score_hint_millis as f32 / 1000.0;
         }
-        if let Some(extra_provenance_ids) = &found.witness_provenance_ids {
-            hit.provenance_ids
-                .extend(extra_provenance_ids.iter().cloned());
-            hit.provenance_ids.sort();
-            hit.provenance_ids.dedup();
-        }
     }
     hits
 }
@@ -599,7 +593,7 @@ mod tests {
     }
 
     #[test]
-    fn path_witness_hits_preserve_score_hints_and_overlay_provenance() {
+    fn path_witness_hits_preserve_score_hints() {
         let hits = build_hybrid_path_witness_hits_with_intent(
             &[TextMatch {
                 match_id: None,
@@ -610,10 +604,6 @@ mod tests {
                 column: 1,
                 excerpt: "fn user_service_test() {}".into(),
                 witness_score_hint_millis: Some(4_200),
-                witness_provenance_ids: Some(vec![
-                    "overlay:test_subject:tests/unit/user_service_test.rs->src/user_service.rs"
-                        .to_owned(),
-                ]),
             }],
             &HybridRankingIntent::from_query("user service tests"),
             "user service tests",
@@ -621,15 +611,10 @@ mod tests {
 
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].raw_score, 4.2);
-        assert!(
-            hits[0]
-                .provenance_ids
-                .iter()
-                .any(|id| id == "path_witness:tests/unit/user_service_test.rs:7:1")
+        assert_eq!(
+            hits[0].provenance_ids,
+            ["path_witness:tests/unit/user_service_test.rs:7:1"]
         );
-        assert!(hits[0].provenance_ids.iter().any(|id| {
-            id == "overlay:test_subject:tests/unit/user_service_test.rs->src/user_service.rs"
-        }));
     }
 
     #[test]
