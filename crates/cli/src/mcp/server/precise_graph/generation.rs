@@ -603,7 +603,10 @@ impl FriggMcpServer {
                 if version.is_empty() {
                     version = String::from_utf8_lossy(&output.stderr).trim().to_owned();
                 }
-                if !output.status.success() && version.is_empty() {
+                // rustup puts a `rust-analyzer` there that only prints an error until the component
+                // is installed. Frigg stands in for a tool that fails like this, if it can.
+                let is_replaceable = resolver_for(spec.language).is_some();
+                if !output.status.success() && (version.is_empty() || is_replaceable) {
                     continue;
                 }
                 if version.is_empty() {

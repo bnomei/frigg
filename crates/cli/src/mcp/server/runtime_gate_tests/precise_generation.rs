@@ -2765,6 +2765,13 @@ fn rust_navigation_is_precise_without_rust_analyzer() {
     let workspace_root = temp_workspace_root("own-rust-index");
     let bin_dir = temp_workspace_root("own-rust-index-bin");
     fs::create_dir_all(workspace_root.join("src")).expect("failed to create source fixture");
+    fs::create_dir_all(&bin_dir).expect("failed to create fake bin dir");
+    // What rustup puts there as long as the component is not installed.
+    write_fake_precise_generator_script_with_body(
+        &bin_dir,
+        "rust-analyzer",
+        "#!/bin/sh\necho \"error: Unknown binary 'rust-analyzer' in official toolchain\" >&2\nexit 1\n",
+    );
     for (path, contents) in [
         ("Cargo.toml", "[package]\nname = \"demo\"\n"),
         (
