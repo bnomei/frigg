@@ -27,7 +27,7 @@ uv run $P compare ~/frigg-corpora/recordings/base ~/frigg-corpora/recordings/pat
 | --- | --- |
 | `--corpus bat` | One corpus, repeatable. Start here while you iterate. |
 | `--tier quick` | The default: small corpora that cover every language of 0.11.0. |
-| `--tier large` | Django, Symfony, VS Code and n8n, with at most four questions per tool. Use `--jobs 1`. |
+| `--tier large` | Django, Symfony, VS Code and n8n, with at most four questions per tool, plus those that name a symbol. Use `--jobs 1`. |
 | `--tier full` | Every repository in `corpora.json`. Blood and Goose are only here: 0.11.0 does not know them, so compare them with a newer build. |
 | `--fresh-only` | Run only the first of the phases below. |
 | `--semantic` | Add the semantic phases. Combine it with `--fresh-only` to skip the others. |
@@ -46,6 +46,11 @@ asks Frigg, so a broken binary cannot change its own exam. The questions cover `
 `search_symbol`, `search_hybrid`, `search_batch`, `document_symbols`, `search_structural`,
 `inspect_syntax_tree`, `list_files`, `read_match`, `impact_bundle` and the navigation tools, with
 continuation pages, filters, zero-hit queries and targets passed from one tool to the next.
+
+Per language, two `search_hybrid` questions name a symbol inside a sentence, such as "how does
+`print_file` work". One symbol occurs only in runtime code, the other also in tests, defined there if
+possible. Frigg ranks such a question by a rule of its own, which the other questions hardly reach. A
+language without a name in snake_case or camelCase gets fewer of these questions.
 
 | Phase | Question it answers |
 | --- | --- |

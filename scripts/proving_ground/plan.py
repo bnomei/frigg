@@ -111,6 +111,9 @@ SUPPORT_PATH = re.compile(
     re.IGNORECASE,
 )
 
+# search_hybrid reads such a word in a question as a name from the code: snake_case or camelCase.
+CODE_NAME = re.compile(r"[A-Za-z0-9]_+[A-Za-z0-9]|[a-z][A-Z]")
+
 
 def language_of(path: str) -> str | None:
     if path.endswith(".blade.php"):
@@ -180,6 +183,13 @@ def build(root: pathlib.Path, corpus: dict, showcase: dict | None) -> list[dict]
         for text in files.values():
             frequency.update(re.findall(r"[A-Za-z_]\w{3,}", text))
 
+    places = _places(sources)
+    mentions = collections.Counter()
+    for files in sources.values():
+        for path, text in files.items():
+            if SUPPORT_PATH.search(path):
+                mentions.update(set(re.findall(r"[A-Za-z_]\w{2,}", text)))
+
     queries: list[dict] = []
 
     def add(name: str, tool: str, args: dict, **extra) -> None:
@@ -196,6 +206,7 @@ def build(root: pathlib.Path, corpus: dict, showcase: dict | None) -> list[dict]
             definitions = _definitions(language, files)
         _text(add, language, files, definitions, frequency)
         _symbols(add, language, definitions, frequency)
+        _named(add, language, definitions, places, mentions)
         _outlines(add, language, files)
         _navigation(add, language, definitions, frequency)
     _batches(add, languages, queries, showcase)
@@ -217,9 +228,15 @@ def build(root: pathlib.Path, corpus: dict, showcase: dict | None) -> list[dict]
 
 
 def thin(queries: list[dict]) -> list[dict]:
-    """Keep a few questions per tool, because one can take half a minute on a large repository."""
+    """Keep a few questions per tool, because one can take half a minute on a large repository.
+
+    Questions that name a symbol stay as well: a ranking rule of their own decides their answers.
+    """
     kept, taken = [], collections.Counter()
     for query in sorted(queries, key=lambda q: ("/pinned:" not in q["id"], _order(q["id"]))):
+        if "/named:" in query["id"]:
+            kept.append(query)
+            continue
         taken[query["tool"]] += 1
         if "/pinned:" in query["id"] or taken[query["tool"]] <= LARGE_QUERIES_PER_TOOL:
             kept.append(query)
@@ -384,6 +401,37 @@ def _symbols(add, language, definitions, frequency) -> None:
             f"{language}:scoped:{name}",
             "search_symbol",
             {"query": name, "path_regex": LANGUAGE_PATH_REGEX[language], "limit": 30},
+        )
+
+
+def _places(sources) -> dict[str, set]:
+    """Every file that defines a name, tests included."""
+    places = collections.defaultdict(set)
+    for language, files in sources.items():
+        if language != "blade":
+            for name, found in _definitions(language, files).items():
+                places[name] |= {path for path, _, _ in found}
+    return places
+
+
+def _named(add, language, definitions, places, mentions) -> None:
+    """Name a symbol inside a sentence: one from runtime code, and one that also exists in tests."""
+    if language == "blade":
+        return
+    names = [n for n, found in definitions.items() if len(found) == 1 and CODE_NAME.search(n)]
+    in_tests = {n: sum(bool(SUPPORT_PATH.search(path)) for path in places[n]) for n in names}
+    alone = [n for n in names if len(places[n]) == 1]
+    unseen = [n for n in alone if mentions[n] == in_tests[n]]
+    defined = [n for n in names if len(places[n]) > 1 and in_tests[n]]
+    used = [n for n in alone if mentions[n] > in_tests[n]]
+    for label, name in (
+        *(("runtime", name) for name in _pick(unseen or alone, 1)),
+        *(("tests", name) for name in _pick(defined or used, 1)),
+    ):
+        add(
+            f"named:{language}:{label}:{name}",
+            "search_hybrid",
+            {"query": f"how does {name} work", "limit": 20, "response_mode": "full"},
         )
 
 
