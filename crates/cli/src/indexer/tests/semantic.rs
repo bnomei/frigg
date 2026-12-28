@@ -985,6 +985,7 @@ fn semantic_indexing_leaves_out_files_that_are_not_utf8() -> FriggResult<()> {
             "repo-001",
             &workspace_root,
             &semantic_runtime,
+            &Default::default(),
             |_| false,
         )?;
         Ok((

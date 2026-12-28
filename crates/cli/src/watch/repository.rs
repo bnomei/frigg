@@ -2,9 +2,11 @@
 //! that decide whether the supervisor should queue an initial index after a lease is acquired.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 use std::time::SystemTime;
 
 use crate::domain::{FriggError, FriggResult};
+use crate::manifest_validation::ValidatedManifestCandidateCache;
 use crate::mcp::workspace_registry::AttachedWorkspace;
 use crate::settings::{FriggConfig, SemanticRuntimeConfig, SemanticRuntimeCredentials};
 use crate::storage::{Storage, resolve_provenance_db_path};
@@ -123,6 +125,7 @@ pub(super) fn startup_refresh_status(
     repository: &WatchedRepository,
     semantic_runtime: &SemanticRuntimeConfig,
     credentials: &SemanticRuntimeCredentials,
+    validated_manifest_candidate_cache: &Arc<RwLock<ValidatedManifestCandidateCache>>,
 ) -> FriggResult<StartupRefreshStatus> {
     semantic_runtime
         .validate_startup(credentials)
@@ -133,6 +136,7 @@ pub(super) fn startup_refresh_status(
         &repository.storage_repository_id,
         &repository.root,
         semantic_runtime,
+        validated_manifest_candidate_cache,
         |path| should_ignore_watch_path(repository, path),
     )?;
     let missing_retrieval_projection_families = if matches!(

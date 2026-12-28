@@ -708,6 +708,7 @@ async fn run_supervisor(
                             now,
                             &semantic_runtime,
                             &semantic_credentials,
+                            &validated_manifest_candidate_cache,
                             watch_config.debounce_ms,
                             &reporter,
                         );
@@ -1235,16 +1236,15 @@ pub(crate) fn reconcile_validated_manifest_cache_after_manifest_fast_success(
     scheduler: &WatchSchedulerState,
     repository_id: &str,
     root: &std::path::Path,
+    summary: &crate::indexer::IndexSummary,
     validated_manifest_candidate_cache: &Arc<RwLock<ValidatedManifestCandidateCache>>,
 ) {
-    let mut cache = validated_manifest_candidate_cache
+    let changed_since =
+        scheduler.repository_pending(repository_id, WatchRefreshClass::ManifestFast);
+    validated_manifest_candidate_cache
         .write()
-        .expect("validated manifest candidate cache poisoned");
-    if scheduler.repository_pending(repository_id, WatchRefreshClass::ManifestFast) {
-        cache.mark_dirty_root(root);
-    } else {
-        cache.invalidate_root(root);
-    }
+        .expect("validated manifest candidate cache poisoned")
+        .end_index_run(root, summary, changed_since);
 }
 
 fn invalidate_caches_for_stale_completion(
@@ -1312,6 +1312,7 @@ fn handle_index_completed(
                     scheduler,
                     repository_id,
                     &repository.root,
+                    &summary,
                     validated_manifest_candidate_cache,
                 );
             }
@@ -1342,6 +1343,7 @@ fn handle_index_completed(
                     now,
                     semantic_runtime,
                     semantic_credentials,
+                    validated_manifest_candidate_cache,
                     reporter,
                 );
             }
@@ -1397,12 +1399,14 @@ fn handle_index_completed(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn queue_startup_refresh_if_needed(
     repository: &WatchedRepository,
     scheduler: &mut WatchSchedulerState,
     now: Instant,
     semantic_runtime: &SemanticRuntimeConfig,
     semantic_credentials: &SemanticRuntimeCredentials,
+    validated_manifest_candidate_cache: &Arc<RwLock<ValidatedManifestCandidateCache>>,
     debounce_ms: u64,
     reporter: &Option<WatchEventReporter>,
 ) {
@@ -1410,6 +1414,7 @@ fn queue_startup_refresh_if_needed(
         repository,
         semantic_runtime,
         semantic_credentials,
+        validated_manifest_candidate_cache,
     ) {
         Ok(status) => status,
         Err(error) => {
@@ -1497,9 +1502,15 @@ pub(super) fn queue_semantic_followup_if_needed(
     now: Instant,
     semantic_runtime: &SemanticRuntimeConfig,
     semantic_credentials: &SemanticRuntimeCredentials,
+    validated_manifest_candidate_cache: &Arc<RwLock<ValidatedManifestCandidateCache>>,
     reporter: &Option<WatchEventReporter>,
 ) {
-    let status = match startup_refresh_status(repository, semantic_runtime, semantic_credentials) {
+    let status = match startup_refresh_status(
+        repository,
+        semantic_runtime,
+        semantic_credentials,
+        validated_manifest_candidate_cache,
+    ) {
         Ok(status) => status,
         Err(error) => {
             if startup_refresh_error_blocks_retry(&error) {
@@ -1652,6 +1663,7 @@ mod tests {
             files_scanned: 1,
             files_changed: 1,
             files_deleted: 0,
+            files: Default::default(),
             changed_paths: vec!["src/lib.rs".to_owned()],
             deleted_paths: Vec::new(),
             semantic_refresh_mode: crate::indexer::SemanticRefreshMode::Disabled,
@@ -1933,6 +1945,7 @@ mod tests {
             now,
             &semantic_runtime,
             &credentials,
+            &Default::default(),
             0,
             &None,
         );

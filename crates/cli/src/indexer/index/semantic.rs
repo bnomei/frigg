@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
 use crate::domain::{FriggError, FriggResult};
@@ -439,6 +439,7 @@ fn index_repository_with_semantic_executor_and_dirty_paths(
         files_scanned: plan.files_scanned,
         files_changed: plan.files_changed,
         files_deleted: plan.files_deleted,
+        files: Arc::new(plan.current_manifest),
         changed_paths: plan.changed_paths,
         deleted_paths: plan.deleted_paths,
         semantic_refresh_mode: plan.semantic_refresh.mode,

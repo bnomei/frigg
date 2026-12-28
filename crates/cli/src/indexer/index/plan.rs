@@ -4,6 +4,7 @@
 //! and whether semantic embedding work stays incremental or must run as a full refresh.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::domain::{FriggError, FriggResult};
 use crate::settings::SemanticRuntimeConfig;
@@ -55,6 +56,8 @@ pub struct IndexSummary {
     pub files_scanned: usize,
     pub files_changed: usize,
     pub files_deleted: usize,
+    /// Every file of the snapshot, as the run found it.
+    pub files: Arc<Vec<FileDigest>>,
     pub changed_paths: Vec<String>,
     pub deleted_paths: Vec<String>,
     pub semantic_refresh_mode: SemanticRefreshMode,

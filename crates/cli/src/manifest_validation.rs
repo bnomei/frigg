@@ -14,7 +14,7 @@ use rayon::prelude::*;
 use crate::domain::{FriggError, FriggResult};
 use crate::embeddings::provider_factory::canonical_provider_model;
 use crate::indexer::{
-    FileMetadataDigest, IndexPlan, ManifestBuildDiagnostic, ManifestBuilder,
+    FileMetadataDigest, IndexPlan, IndexSummary, ManifestBuildDiagnostic, ManifestBuilder,
     ManifestDiagnosticKind, stream_file_blake3_digest,
 };
 use crate::languages::semantic_chunk_language_for_path;
@@ -225,12 +225,51 @@ pub(crate) struct CheckedManifest {
 }
 
 impl CheckedManifest {
+    /// Takes over the files of an index run that read all files which differ from `last`.
+    fn from_index_run(root: &Path, run: &IndexSummary, last: Option<&Self>) -> Option<Self> {
+        let digests = run
+            .files
+            .iter()
+            .map(|file| {
+                Some(FileMetadataDigest {
+                    path: normalize_manifest_path_for_root(root, &file.path)?,
+                    size_bytes: file.size_bytes,
+                    mtime_ns: file.mtime_ns,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let mut not_listed = run.diagnostics.entries.clone();
+        not_listed.retain(|diagnostic| diagnostic.kind != ManifestDiagnosticKind::Parse);
+        if manifest_diagnostics_invalidate_snapshot(root, &digests, &not_listed) {
+            return None;
+        }
+        let contents = digests
+            .iter()
+            .zip(run.files.iter())
+            .map(|(digest, file)| {
+                last.and_then(|last| last.contents_of(&digest.path))
+                    .filter(|(hash, _)| *hash == file.hash_blake3_hex)
+                    .cloned()
+                    .unwrap_or_else(|| (file.hash_blake3_hex.clone(), None))
+            })
+            .collect();
+        Some(Self {
+            snapshot_id: run.snapshot_id.clone(),
+            digests: Arc::new(digests),
+            contents,
+        })
+    }
+
+    fn contents_of(&self, path: &Path) -> Option<&(String, Option<(i64, i64)>)> {
+        let index = self
+            .digests
+            .binary_search_by(|checked| checked.path.as_path().cmp(path))
+            .ok()?;
+        Some(&self.contents[index])
+    }
+
     fn covers(&self, digest: &FileMetadataDigest, contents: &(String, Option<(i64, i64)>)) -> bool {
-        contents.1.is_some()
-            && self
-                .digests
-                .binary_search_by(|checked| checked.path.cmp(&digest.path))
-                .is_ok_and(|index| self.contents[index] == *contents)
+        contents.1.is_some() && self.contents_of(&digest.path) == Some(contents)
     }
 }
 
@@ -368,6 +407,8 @@ struct ValidatedManifestCandidateCacheEntry {
     watched: bool,
     /// Last check that succeeded. The next one reads only files that changed after it.
     checked: Option<Arc<CheckedManifest>>,
+    /// Whether the watcher has reported every change since `checked`.
+    changes_reported: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -411,22 +452,15 @@ impl ValidatedManifestCandidateCache {
             self.stats.misses += 1;
             return ValidatedManifestCandidateCacheLookup::Unwatched;
         }
-        match entry.map(|entry| (entry.state, &entry.checked)) {
-            Some((ValidatedManifestCandidateCacheState::Ready, Some(checked)))
-                if checked.snapshot_id == snapshot_id =>
-            {
-                self.stats.hits += 1;
-                ValidatedManifestCandidateCacheLookup::Hit(Arc::clone(checked))
-            }
-            Some((ValidatedManifestCandidateCacheState::Dirty, _)) => {
-                self.stats.dirty_bypasses += 1;
-                ValidatedManifestCandidateCacheLookup::Dirty
-            }
-            _ => {
-                self.set_state(root, ValidatedManifestCandidateCacheState::Unchecked);
-                self.stats.misses += 1;
-                ValidatedManifestCandidateCacheLookup::Miss
-            }
+        if let Some(checked) = self.trusted(root, snapshot_id) {
+            self.stats.hits += 1;
+            ValidatedManifestCandidateCacheLookup::Hit(checked)
+        } else if self.bypass_if_dirty_root(root) {
+            ValidatedManifestCandidateCacheLookup::Dirty
+        } else {
+            self.set_state(root, ValidatedManifestCandidateCacheState::Unchecked);
+            self.stats.misses += 1;
+            ValidatedManifestCandidateCacheLookup::Miss
         }
     }
 
@@ -435,17 +469,57 @@ impl ValidatedManifestCandidateCache {
     }
 
     fn store_checked(&mut self, root: &Path, checked: Arc<CheckedManifest>) {
-        self.entries
-            .entry(Self::cache_key(root))
-            .or_default()
-            .checked = Some(checked);
+        let entry = self.entries.entry(Self::cache_key(root)).or_default();
+        entry.checked = Some(checked);
+        entry.changes_reported = false;
     }
 
     /// Lets later lookups use the last check without looking at the live files.
     fn trust_checked(&mut self, root: &Path) {
         if !self.is_dirty_root(root) {
-            self.set_state(root, ValidatedManifestCandidateCacheState::Ready);
+            let entry = self.entries.entry(Self::cache_key(root)).or_default();
+            entry.state = ValidatedManifestCandidateCacheState::Ready;
+            entry.changes_reported = true;
         }
+    }
+
+    /// Takes over the files that an index run of the watcher found. Later lookups use them without
+    /// looking at the live files, unless some have `changed_since` the run began.
+    pub(crate) fn end_index_run(&mut self, root: &Path, run: &IndexSummary, changed_since: bool) {
+        self.set_state(
+            root,
+            if changed_since {
+                ValidatedManifestCandidateCacheState::Dirty
+            } else {
+                ValidatedManifestCandidateCacheState::Unchecked
+            },
+        );
+        let entry = self.entries.entry(Self::cache_key(root)).or_default();
+        // The run took over the files that nobody reported from the snapshot before it, without
+        // reading them. So that one must have been checked, unless there was none.
+        let previous = run.previous_snapshot_id.as_ref();
+        let last = entry
+            .checked
+            .as_deref()
+            .filter(|last| entry.changes_reported && Some(&last.snapshot_id) == previous);
+        if previous.is_some() && last.is_none() {
+            return;
+        }
+        if let Some(checked) = CheckedManifest::from_index_run(root, run, last) {
+            entry.checked = Some(Arc::new(checked));
+            entry.changes_reported = true;
+            if !changed_since {
+                entry.state = ValidatedManifestCandidateCacheState::Ready;
+            }
+        }
+    }
+
+    /// The last check, if it is one of `snapshot_id` and still counts.
+    fn trusted(&self, root: &Path, snapshot_id: &str) -> Option<Arc<CheckedManifest>> {
+        let entry = self.entries.get(&Self::cache_key(root))?;
+        let ready = entry.watched && entry.state == ValidatedManifestCandidateCacheState::Ready;
+        let checked = entry.checked.as_ref()?;
+        (ready && checked.snapshot_id == snapshot_id).then(|| Arc::clone(checked))
     }
 
     /// Tells whether changes to the files of `root` mark it dirty from now on. What was checked
@@ -453,6 +527,7 @@ impl ValidatedManifestCandidateCache {
     pub(crate) fn set_watched(&mut self, root: &Path, watched: bool) {
         let entry = self.entries.entry(Self::cache_key(root)).or_default();
         entry.watched = watched;
+        entry.changes_reported = false;
         entry.state = ValidatedManifestCandidateCacheState::Unchecked;
     }
 
@@ -783,18 +858,62 @@ pub(crate) fn validate_manifest_snapshot_for_root(
     validate_manifest_digests_for_root(root, &digests)
 }
 
-/// Compute manifest and semantic freshness for one repository relative to the live tree.
+/// The latest snapshot as `cache` has it, if it still counts as checked.
+fn trusted_manifest(
+    storage: &Storage,
+    repository_id: &str,
+    root: &Path,
+    cache: &SharedValidatedManifestCandidateCache,
+) -> FriggResult<Option<Arc<CheckedManifest>>> {
+    let Some(snapshot_id) = storage.load_latest_manifest_snapshot_id(repository_id)? else {
+        return Ok(None);
+    };
+    Ok(cache
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .trusted(root, &snapshot_id))
+}
+
+/// Compute manifest and semantic freshness for one repository. Looks at the live files, unless a
+/// watcher reports changes and `cache` has a check of the latest snapshot.
 pub(crate) fn repository_freshness_status<F>(
     storage: &Storage,
     repository_id: &str,
     root: &Path,
     semantic_runtime: &SemanticRuntimeConfig,
+    cache: &SharedValidatedManifestCandidateCache,
     should_ignore_path: F,
 ) -> FriggResult<RepositoryFreshnessStatus>
 where
     F: Fn(&Path) -> bool,
 {
-    let Some(snapshot) = latest_manifest(storage, repository_id, root)? else {
+    let trusted = trusted_manifest(storage, repository_id, root, cache)?;
+    let loaded = match &trusted {
+        Some(_) => None,
+        None => latest_manifest(storage, repository_id, root)?,
+    };
+    let can_be_embedded =
+        |path: &Path| !should_ignore_path(path) && semantic_chunk_language_for_path(path).is_some();
+    let (snapshot_id, file_count, matches) = if let Some(checked) = &trusted {
+        (checked.snapshot_id.clone(), checked.digests.len(), true)
+    } else if let Some(snapshot) = &loaded {
+        let known = in_request(root, |checks| {
+            checks.matches_latest.get(repository_id).copied()
+        });
+        let matches = known.flatten().unwrap_or_else(|| {
+            let matches = validate_manifest_snapshot_for_root(root, snapshot).is_some();
+            in_request(root, |checks| {
+                let matches_latest = &mut checks.matches_latest;
+                matches_latest.insert(repository_id.to_owned(), matches)
+            });
+            matches
+        });
+        (
+            snapshot.snapshot_id.clone(),
+            snapshot.entries.len(),
+            matches,
+        )
+    } else {
         return Ok(RepositoryFreshnessStatus {
             snapshot_id: None,
             manifest_entry_count: None,
@@ -808,19 +927,7 @@ where
         });
     };
 
-    let snapshot_id = snapshot.snapshot_id.clone();
-    let manifest_entry_count = Some(snapshot.entries.len());
-    let matches = in_request(root, |checks| {
-        checks.matches_latest.get(repository_id).copied()
-    });
-    let matches = matches.flatten().unwrap_or_else(|| {
-        let matches = validate_manifest_snapshot_for_root(root, &snapshot).is_some();
-        in_request(root, |checks| {
-            let matches_latest = &mut checks.matches_latest;
-            matches_latest.insert(repository_id.to_owned(), matches)
-        });
-        matches
-    });
+    let manifest_entry_count = Some(file_count);
     if !matches {
         return Ok(RepositoryFreshnessStatus {
             snapshot_id: Some(snapshot_id),
@@ -862,10 +969,13 @@ where
         model,
     };
 
-    let has_semantic_eligible_entries = snapshot.entries.iter().any(|entry| {
-        let path = Path::new(&entry.path);
-        !should_ignore_path(path) && semantic_chunk_language_for_path(path).is_some()
-    });
+    let has_semantic_eligible_entries = match (&trusted, &loaded) {
+        (Some(checked), _) => (checked.digests.iter()).any(|file| can_be_embedded(&file.path)),
+        (None, Some(snapshot)) => {
+            (snapshot.entries.iter()).any(|entry| can_be_embedded(Path::new(&entry.path)))
+        }
+        (None, None) => false,
+    };
     if !has_semantic_eligible_entries {
         return Ok(RepositoryFreshnessStatus {
             snapshot_id: Some(snapshot_id),
@@ -878,7 +988,7 @@ where
 
     let has_rows = storage.has_semantic_embeddings_for_repository_snapshot_model(
         repository_id,
-        &snapshot.snapshot_id,
+        &snapshot_id,
         &semantic_target.provider,
         &semantic_target.model,
     )?;
@@ -886,7 +996,7 @@ where
         RepositorySemanticFreshness::Ready
     } else if storage.semantic_index_covers_snapshot(
         repository_id,
-        &snapshot.snapshot_id,
+        &snapshot_id,
         &semantic_target.provider,
         &semantic_target.model,
     )? {
@@ -1521,6 +1631,7 @@ mod tests {
                 strict_mode: false,
                 openai_compat_endpoint: None,
             },
+            &Default::default(),
             |_| false,
         )?;
 
@@ -1606,6 +1717,7 @@ mod tests {
                 strict_mode: false,
                 openai_compat_endpoint: None,
             },
+            &Default::default(),
             |_| false,
         )?;
         assert_eq!(status.manifest, RepositoryManifestFreshness::Ready);

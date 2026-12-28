@@ -16,8 +16,13 @@ use super::supervisor::{
     reconcile_validated_manifest_cache_after_manifest_fast_success,
 };
 use super::*;
-use crate::indexer::{IndexMode, ManifestStore, index_repository_with_runtime_config};
-use crate::manifest_validation::ValidatedManifestCandidateCache;
+use crate::indexer::{
+    IndexMode, IndexSummary, ManifestStore, index_repository_with_runtime_config,
+    index_repository_with_runtime_config_and_dirty_paths,
+};
+use crate::manifest_validation::{
+    ValidatedManifestCandidateCache, latest_validated_manifest_snapshot,
+};
 use crate::mcp::RuntimeTaskRegistry;
 use crate::searcher::{SearchFilters, SearchTextQuery, TextSearcher};
 use crate::settings::{
@@ -473,6 +478,8 @@ fn manifest_fast_success_keeps_dirty_root_when_rerun_is_pending() {
     let now = Instant::now();
     let debounce = Duration::from_millis(750);
     let workspace_root = temp_workspace_root("manifest-fast-stale-trust");
+    fs::create_dir_all(&workspace_root).expect("workspace root should be creatable");
+    let summary = index_changed_files(&workspace_root, &init_storage(&workspace_root), &[]);
     let cache = test_validated_manifest_candidate_cache();
 
     scheduler.record_path_change(0, workspace_root.join("a.rs"), now, debounce);
@@ -503,6 +510,7 @@ fn manifest_fast_success_keeps_dirty_root_when_rerun_is_pending() {
         &scheduler,
         "repo-000",
         &workspace_root,
+        &summary,
         &cache,
     );
     assert!(
@@ -525,6 +533,7 @@ fn manifest_fast_success_keeps_dirty_root_when_rerun_is_pending() {
         &scheduler,
         "repo-000",
         &workspace_root,
+        &summary,
         &cache,
     );
     assert!(
@@ -536,6 +545,168 @@ fn manifest_fast_success_keeps_dirty_root_when_rerun_is_pending() {
     );
 
     cleanup_workspace(&workspace_root);
+}
+
+fn index_changed_files(root: &Path, db_path: &Path, reported: &[PathBuf]) -> IndexSummary {
+    index_repository_with_runtime_config_and_dirty_paths(
+        "repo-001",
+        root,
+        db_path,
+        IndexMode::ChangedOnly,
+        &SemanticRuntimeConfig::default(),
+        &SemanticRuntimeCredentials::default(),
+        reported,
+    )
+    .expect("the index run should succeed")
+}
+
+#[test]
+fn files_of_an_index_run_count_as_checked_while_every_change_is_reported() {
+    let root = temp_workspace_root("index-run-hands-over-files");
+    fs::create_dir_all(&root).expect("workspace root should be creatable");
+    let file = root.join("a.rs");
+    fs::write(&file, "fn one() {}\n").expect("source should be writable");
+    let db_path = init_storage(&root);
+    let storage = Storage::new(&db_path);
+    let cache = test_validated_manifest_candidate_cache();
+    let set_watched = |watched| {
+        cache
+            .write()
+            .expect("cache should not be poisoned")
+            .set_watched(&root, watched)
+    };
+    let mut scheduler = WatchSchedulerState::new(1);
+    let mut finish_run = |summary: &IndexSummary, edited_meanwhile: bool| {
+        let now = Instant::now();
+        scheduler.mark_started(0, WatchRefreshClass::ManifestFast);
+        if edited_meanwhile {
+            scheduler.record_path_change(0, file.clone(), now, Duration::ZERO);
+        }
+        scheduler.mark_succeeded(0, WatchRefreshClass::ManifestFast, now);
+        reconcile_validated_manifest_cache_after_manifest_fast_success(
+            &scheduler, "repo-000", &root, summary, &cache,
+        );
+    };
+    // The snapshot that a question may use, and whether it had to list the files for it.
+    let question = || {
+        let listed_before = cache
+            .read()
+            .expect("cache should not be poisoned")
+            .stats()
+            .misses;
+        let snapshot = latest_validated_manifest_snapshot(&storage, "repo-001", &root, &cache)
+            .expect("the stored files should be readable")
+            .map(|snapshot| snapshot.snapshot_id);
+        let listed = cache
+            .read()
+            .expect("cache should not be poisoned")
+            .stats()
+            .misses
+            > listed_before;
+        (snapshot, listed)
+    };
+
+    set_watched(true);
+    let first = index_changed_files(&root, &db_path, &[]);
+    finish_run(&first, false);
+    assert_eq!(question(), (Some(first.snapshot_id.clone()), false));
+
+    fs::write(&file, "fn two() {}\n").expect("source should be writable");
+    let second = index_changed_files(&root, &db_path, std::slice::from_ref(&file));
+    assert_ne!(first.snapshot_id, second.snapshot_id);
+    fs::write(&file, "fn too() {}\n").expect("source should be writable");
+    finish_run(&second, true);
+    assert_eq!(question(), (None, false), "the edit during the run counts");
+
+    let third = index_changed_files(&root, &db_path, std::slice::from_ref(&file));
+    finish_run(&third, false);
+    assert_eq!(question(), (Some(third.snapshot_id), false));
+
+    fs::remove_dir_all(&root).expect("workspace root should be removable");
+}
+
+/// Only a watcher can report such an edit.
+fn edit_keeping_size_and_time(file: &Path, text: &str) {
+    let written_at = fs::metadata(file).and_then(|metadata| metadata.modified());
+    fs::write(file, text).expect("source should be writable");
+    fs::File::options()
+        .write(true)
+        .open(file)
+        .and_then(|source| source.set_modified(written_at?))
+        .expect("the time should be writable");
+}
+
+#[test]
+fn files_that_changed_without_a_watcher_are_read_after_an_index_run() {
+    let root = temp_workspace_root("index-run-after-unreported-edit");
+    fs::create_dir_all(&root).expect("workspace root should be creatable");
+    let file = root.join("a.rs");
+    fs::write(&file, "fn one() {}\n").expect("source should be writable");
+    let db_path = init_storage(&root);
+    let storage = Storage::new(&db_path);
+    let shared = test_validated_manifest_candidate_cache();
+    let cache = || shared.write().expect("cache should not be poisoned");
+    let question = || {
+        latest_validated_manifest_snapshot(&storage, "repo-001", &root, &shared)
+            .expect("the stored files should be readable")
+    };
+
+    cache().set_watched(&root, true);
+    let first = index_changed_files(&root, &db_path, &[]);
+    cache().end_index_run(&root, &first, false);
+    assert!(question().is_some());
+
+    cache().set_watched(&root, false);
+    edit_keeping_size_and_time(&file, "fn two() {}\n");
+    cache().set_watched(&root, true);
+    let second = index_changed_files(&root, &db_path, &[]);
+    assert_eq!(
+        first.snapshot_id, second.snapshot_id,
+        "the run cannot see it either"
+    );
+    cache().end_index_run(&root, &second, false);
+    assert!(
+        question().is_none(),
+        "so the next question must read the file"
+    );
+
+    fs::remove_dir_all(&root).expect("workspace root should be removable");
+}
+
+#[test]
+fn an_index_run_on_an_index_that_was_put_back_does_not_count_as_checked() {
+    let root = temp_workspace_root("index-run-on-older-index");
+    fs::create_dir_all(&root).expect("workspace root should be creatable");
+    let (file, other) = (root.join("a.rs"), root.join("b.rs"));
+    fs::write(&file, "fn one() {}\n").expect("source should be writable");
+    let db_path = init_storage(&root);
+    let storage = Storage::new(&db_path);
+    let shared = test_validated_manifest_candidate_cache();
+    let cache = || shared.write().expect("cache should not be poisoned");
+
+    cache().set_watched(&root, true);
+    let first = index_changed_files(&root, &db_path, &[]);
+    cache().end_index_run(&root, &first, false);
+    let older_index = fs::read(&db_path).expect("the index should be readable");
+
+    edit_keeping_size_and_time(&file, "fn two() {}\n");
+    let second = index_changed_files(&root, &db_path, std::slice::from_ref(&file));
+    cache().end_index_run(&root, &second, false);
+    assert_ne!(first.snapshot_id, second.snapshot_id);
+
+    fs::write(&db_path, older_index).expect("the index should be writable");
+    fs::write(&other, "fn other() {}\n").expect("source should be writable");
+    let third = index_changed_files(&root, &db_path, std::slice::from_ref(&other));
+    assert_eq!(third.previous_snapshot_id, Some(first.snapshot_id));
+    cache().end_index_run(&root, &third, false);
+    let snapshot = latest_validated_manifest_snapshot(&storage, "repo-001", &root, &shared)
+        .expect("the stored files should be readable");
+    assert!(
+        snapshot.is_none(),
+        "it has the text of a.rs before the edit"
+    );
+
+    fs::remove_dir_all(&root).expect("workspace root should be removable");
 }
 
 #[test]
@@ -1322,6 +1493,7 @@ fn startup_refresh_status_requests_semantic_bootstrap_for_valid_manifest_without
             gemini_api_key: None,
             openai_compat_api_key: None,
         },
+        &test_validated_manifest_candidate_cache(),
     )
     .expect("startup refresh status should resolve");
     assert!(status.should_refresh);
@@ -1374,6 +1546,7 @@ fn startup_refresh_status_skips_semantic_bootstrap_when_no_eligible_entries_exis
             gemini_api_key: None,
             openai_compat_api_key: None,
         },
+        &test_validated_manifest_candidate_cache(),
     )
     .expect("startup refresh status should resolve");
     assert!(!status.should_refresh);
@@ -1427,6 +1600,7 @@ fn startup_refresh_status_requests_manifest_refresh_for_missing_retrieval_projec
         &repository,
         &SemanticRuntimeConfig::default(),
         &SemanticRuntimeCredentials::default(),
+        &test_validated_manifest_candidate_cache(),
     )
     .expect("startup refresh status should resolve");
     assert!(status.should_refresh);
@@ -1472,6 +1646,7 @@ fn watch_semantic_followup_validation_error_skips_doomed_followup_after_manifest
         now,
         &semantic_runtime,
         &credentials,
+        &test_validated_manifest_candidate_cache(),
         &None,
     );
 

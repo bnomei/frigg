@@ -273,6 +273,7 @@ impl FriggMcpServer {
             &workspace.runtime_repository_id,
             &workspace.root,
             semantic_runtime,
+            &self.runtime_state.validated_manifest_candidate_cache,
             |_| false,
         )
         .map_err(|err| err.to_string())

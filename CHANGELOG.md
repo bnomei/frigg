@@ -144,6 +144,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   Kubernetes takes 3.6 seconds instead of 4.3 and 470 MB of memory instead of 590.
 - A server keeps the search rows of unchanged files after an index run. The first `search_hybrid`
   after it takes half the time or less, and the server holds that memory while it is idle.
+- After an index run, a server uses the file list of that run. It used to list and compare all files
+  again for the next question. In Kubernetes that question takes 0.46 seconds instead of 0.74.
 - `frigg serve` keeps up with a branch switch that changes thousands of files, and indexes once
   after it, not twice. In Kubernetes, with 18,000 changed files, the index is current after 10
   seconds.
