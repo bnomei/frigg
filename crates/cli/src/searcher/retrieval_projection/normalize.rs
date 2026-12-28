@@ -79,6 +79,10 @@ pub(super) fn normalize_surface_terms(row: &mut PathSurfaceTermProjection) {
     row.exact_terms.dedup();
     row.exact_terms
         .retain(|term| row.term_weights.contains_key(term) || !term.is_empty());
+    // Every symbol of the file added its terms, so most of the room is not used any more. The rows
+    // of thousands of files stay in memory.
+    row.exact_terms.shrink_to_fit();
+    row.term_weights = std::mem::take(&mut row.term_weights).into_iter().collect();
 }
 
 pub(crate) fn normalize_path_anchor_sketch_projection_records(

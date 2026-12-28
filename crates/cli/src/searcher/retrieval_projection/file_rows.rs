@@ -15,10 +15,9 @@ use super::builders::{
 };
 use super::normalize::{normalize_anchor_sketches_of_one_file, normalize_surface_terms};
 
-/// What an index run would store about one file, relations to other files aside.
+/// What an index run would store about the content of one file, relations to other files aside.
 #[derive(Debug)]
 pub(crate) struct FileRows {
-    pub(crate) path_witness: StoredPathWitnessProjection,
     pub(crate) surface_terms: PathSurfaceTermProjection,
     pub(crate) anchors: Vec<PathAnchorSketchProjection>,
 }
@@ -66,7 +65,6 @@ pub(crate) fn read_file_rows(
     normalize_surface_terms(&mut surface_terms);
     normalize_anchor_sketches_of_one_file(&mut anchors);
     Some(FileRows {
-        path_witness,
         surface_terms,
         anchors,
     })

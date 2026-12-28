@@ -257,11 +257,10 @@ impl ProjectionStoreService {
                 base_repository,
                 snapshot_id,
             )?;
-            let changed_files = &base_repository.changed_files;
             let projected_paths = projections
                 .iter()
-                .chain(changed_files.all_rows().map(|rows| &rows.path_witness))
                 .map(|projection| projection.path.as_str())
+                .chain(base_repository.changed_files.paths())
                 .collect::<HashSet<_>>();
             if base_repository
                 .candidates

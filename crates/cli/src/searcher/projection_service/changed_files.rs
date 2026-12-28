@@ -126,10 +126,8 @@ impl ChangedFiles {
             .for_each(|(path, rows)| _ = self.read(path, rows));
     }
 
-    /// The rows of all changed files.
-    pub(super) fn all_rows(&self) -> impl Iterator<Item = &FileRows> {
-        self.read_all();
-        self.files.values().filter_map(|rows| rows.get()?.as_ref())
+    pub(super) fn paths(&self) -> impl Iterator<Item = &str> {
+        self.files.keys().map(String::as_str)
     }
 
     fn read<'a>(&self, path: &str, rows: &'a OnceLock<Option<FileRows>>) -> Option<&'a FileRows> {
@@ -142,10 +140,8 @@ impl ChangedFiles {
     }
 
     fn scip_anchors(&self) -> &BTreeMap<String, Vec<PathAnchorSketchProjection>> {
-        self.scip_anchors.get_or_init(|| {
-            let paths = self.files.keys().map(String::as_str);
-            scip_anchors_by_path(&self.repository_id, &self.root, paths)
-        })
+        self.scip_anchors
+            .get_or_init(|| scip_anchors_by_path(&self.repository_id, &self.root, self.paths()))
     }
 }
 
