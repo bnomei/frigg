@@ -1087,9 +1087,9 @@ impl SemanticChunkFileContext {
         path: Arc<str>,
         language: Arc<str>,
     ) -> Self {
+        // Without the repository, so that `frigg cache load` can rename it and the next edit of a file
+        // still finds the embeddings of its other chunks.
         let mut chunk_id_prefix = Hasher::new();
-        chunk_id_prefix.update(repository_id.as_bytes());
-        chunk_id_prefix.update(&[0]);
         chunk_id_prefix.update(path.as_bytes());
         chunk_id_prefix.update(&[0]);
         Self {

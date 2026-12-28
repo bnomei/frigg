@@ -1333,6 +1333,28 @@ fn semantic_chunking_flushes_markdown_headings_into_separate_chunks() {
 }
 
 #[test]
+fn chunks_have_the_same_ids_in_every_checkout() {
+    // `frigg cache load` renames the repository, and ids decide which embeddings are reused.
+    let ids = |repository_id: &str| {
+        let source = "# Install\n\nsteps\n\n## Use\n\ncommands";
+        build_file_semantic_chunks(
+            repository_id,
+            "snapshot-001",
+            "README.md",
+            "markdown",
+            source,
+        )
+        .into_iter()
+        .map(|chunk| chunk.chunk_id)
+        .collect::<Vec<_>>()
+    };
+    let here = ids("checkout-here");
+    assert_eq!(here.len(), 2);
+    assert_ne!(here[0], here[1]);
+    assert_eq!(here, ids("checkout-there"));
+}
+
+#[test]
 fn semantic_chunking_splits_oversized_single_line_inputs() {
     let source = "x".repeat(SEMANTIC_CHUNK_MAX_CHARS * 2 + 17);
 
