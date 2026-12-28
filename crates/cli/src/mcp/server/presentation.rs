@@ -735,25 +735,13 @@ impl FriggMcpServer {
         normalized
     }
 
-    /// True when the anchor path is the dirty path, under a dirty directory, or when an
-    /// absolute dirty path ends with `/{repo-relative-anchor}` (absolute must have a `/`).
-    /// Match dirty paths against anchors: exact, directory prefix, or absolute suffix.
+    /// True when the anchor path or a directory above it is dirty. Both sides are normalized.
     /// Bare basenames never match nested `*/basename` paths.
     fn handle_path_is_dirty(anchor_path: &str, dirty: &BTreeSet<String>) -> bool {
-        if dirty.contains(anchor_path) {
-            return true;
-        }
-        dirty.iter().any(|dirty_path| {
-            if dirty_path == anchor_path {
-                return true;
-            }
-            if !dirty_path.is_empty() && anchor_path.starts_with(&format!("{dirty_path}/")) {
-                return true;
-            }
-            dirty_path.contains('/')
-                && dirty_path.starts_with('/')
-                && dirty_path.ends_with(&format!("/{anchor_path}"))
-        })
+        Path::new(anchor_path)
+            .ancestors()
+            .filter_map(Path::to_str)
+            .any(|path| dirty.contains(path))
     }
 
     /// Apply `f` to every live session's result-handle cache (prunes dead Weak entries).
