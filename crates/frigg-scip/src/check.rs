@@ -215,6 +215,18 @@ pub fn broken_states<L: Language>(language: &L, texts: &Texts, count: u64) {
         text.insert(0, '\n');
     }
     let intact = fresh.state.len() - 8;
+    let seal = |state: &mut Vec<u8>| {
+        let sum = hash_bytes(state);
+        state.extend(sum.to_le_bytes());
+    };
+    let mut other = fresh.clone();
+    other.state.truncate(intact);
+    // The state starts with the version.
+    other.state[0] ^= 1;
+    seal(&mut other.state);
+    let next = run(language, texts, Some(&other));
+    assert_same(&next, &fresh, "after another version");
+    assert_eq!(next.summary, fresh.summary, "after another version");
     for seed in 0..count {
         let mut random = Random(seed);
         let mut damaged = fresh.clone();
@@ -242,8 +254,7 @@ pub fn broken_states<L: Language>(language: &L, texts: &Texts, count: u64) {
                 }
             }
         }
-        let sum = hash_bytes(&forged.state);
-        forged.state.extend(sum.to_le_bytes());
+        seal(&mut forged.state);
         // What it says about files that did not change cannot be checked. It only has to end.
         run(language, &edited, Some(&forged));
     }

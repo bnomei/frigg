@@ -176,3 +176,101 @@ impl<'p, L: Language> View<'p, L> {
         answers.into_values().map(|(number, _)| number).collect()
     }
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::check::{Texts, run};
+    use crate::{Definition, Role, Source, SymbolKind, Symbols, Target, Writer};
+
+    /// Does as much as the text says.
+    pub(crate) struct Greedy;
+
+    crate::stored! {
+        pub(crate) struct Facts { copies: Vec<Box<str>> }
+
+        #[derive(Clone, PartialEq, Eq, Hash)]
+        pub(crate) enum Question { Known, Depth, Work(u64) }
+    }
+
+    fn depth(budget: &Budget) -> u64 {
+        budget.deeper(|| depth(budget) + 1).unwrap_or(0)
+    }
+
+    impl Language for Greedy {
+        const NAME: &'static str = "greedy";
+        const VERSION: u64 = 1;
+
+        type Facts = Facts;
+        type Project = u64;
+        type Question = Question;
+        type Answer<'p> = u64;
+
+        fn role(&self, _: &str) -> Option<Role> {
+            Some(Role::Source)
+        }
+
+        fn declare(&self, _: &str, text: &str, _: &Budget) -> Option<Facts> {
+            let copies = text.trim().parse().unwrap_or(0);
+            Some(Facts {
+                copies: vec![text.into(); copies],
+            })
+        }
+
+        fn project(&self, sources: Vec<Source<Facts>>, _: &mut Symbols, _: &Budget) -> u64 {
+            let known = sources.iter().filter(|source| source.facts.is_some());
+            known.count() as u64
+        }
+
+        fn answer(&self, project: &u64, question: &Question, budget: &Budget) -> Option<u64> {
+            Some(match question {
+                Question::Known => *project,
+                Question::Depth => depth(budget),
+                Question::Work(steps) => u64::from(budget.spend(*steps as usize)),
+            })
+        }
+
+        fn resolve(&self, _: &str, _: &str, view: &View<'_, Self>, out: &mut Writer<'_, Self>) {
+            let known = view.ask(Question::Known).unwrap_or(0);
+            let number = Target::Local(known as u32);
+            out.define(0..0, number, Definition::new("known", SymbolKind::Variable));
+        }
+    }
+
+    fn with_view<T>(test: impl FnOnce(&Ground<'_, Greedy>, &View<'_, Greedy>) -> T) -> T {
+        let ground = Ground {
+            language: &Greedy,
+            project: &0,
+            asked: Asked::new(0),
+        };
+        let budget = Budget::new(10_000);
+        test(&ground, &View::new(&ground, &budget))
+    }
+
+    #[test]
+    fn facts_that_repeat_the_text_without_end_are_not_known() {
+        let texts = |text: &str| Texts::from([("a".to_owned(), text.to_owned())]);
+        let known = |text: &str| run(&Greedy, &texts(text), None).documents["a"].to_string();
+        assert!(known("100").starts_with("1:1-1 = local 1 "));
+        assert!(known("100000").starts_with("1:1-1 = local 0 "));
+    }
+
+    #[test]
+    fn an_answer_is_the_same_however_deep_the_question_is() {
+        let around = with_view(|_, view| view.ask(Question::Depth));
+        let inside = with_view(|_, view| view.budget().deeper(|| view.ask(Question::Depth)));
+        assert_eq!(inside, Some(around));
+    }
+
+    /// The state of an earlier run could say that an answer costs nothing.
+    #[test]
+    fn work_counts_whatever_the_state_says() {
+        with_view(|ground, view| {
+            ground.asked.add(Question::Work(6_000), 0, 0);
+            ground.asked.add(Question::Work(5_000), 0, 0);
+            assert_eq!(view.ask(Question::Work(6_000)), Some(1));
+            assert_eq!(view.ask(Question::Work(5_000)), None);
+            assert!(view.budget().is_spent());
+        });
+    }
+}

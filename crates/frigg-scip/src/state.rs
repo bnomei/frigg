@@ -559,3 +559,45 @@ where
         (Some((self.run.encode)(out.finish())), leaves)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::view::tests::Greedy;
+
+    /// Facts that were not made from the text are read from it again, if that shows.
+    #[test]
+    fn impossible_facts_in_a_state_are_not_used() {
+        let text = "1";
+        let read_with = |facts: Option<&[u8]>| {
+            let mut state = version(&Greedy).to_le_bytes().to_vec();
+            // No library, no questions, and one file.
+            state.extend([0, 0, 1]);
+            put_bytes(&mut state, b"a");
+            state.extend(5u64.to_le_bytes());
+            state.extend(hash_bytes(text.as_bytes()).to_le_bytes());
+            put_option(&mut state, facts);
+            put_option(&mut state, None);
+            let sum = hash_bytes(&state);
+            state.extend(sum.to_le_bytes());
+            let file = File {
+                path: "a".to_owned(),
+                bytes: text.len() as u64,
+                signature: 5,
+            };
+            let read = |_: &str| Some(text.to_owned());
+            let updated = update(&Greedy, 1, &[file], read, Some(&state), drop, |_, _| Ok(()));
+            updated.map(|(_, summary)| summary.read).ok()
+        };
+        let copies = |count: usize| {
+            let mut out = Out::new(usize::MAX);
+            vec![Box::<str>::from(text); count].write(&mut out);
+            out.bytes
+        };
+        assert_eq!(read_with(Some(&copies(1))), Some(0));
+        assert_eq!(read_with(None), Some(0));
+        assert_eq!(read_with(Some(&copies(10_000))), Some(1));
+        assert_eq!(read_with(Some(&copies(1)[1..])), Some(1));
+        assert_eq!(read_with(Some(&[copies(1), vec![0]].concat())), Some(1));
+    }
+}
