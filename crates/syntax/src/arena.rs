@@ -17,6 +17,7 @@
 //! | then | | the children |
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 use frigg_syntax_tables::{BUILTIN_SYM_ERROR, LanguageTables, Symbol};
 
@@ -49,7 +50,7 @@ const PARENT_WORDS: usize = 6;
 
 /// A node of the current parse.
 #[repr(transparent)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct NodeId(u32);
 
 impl NodeId {
@@ -78,6 +79,9 @@ impl ChildRange {
 
 pub(crate) struct Arena {
     words: Vec<u32>,
+    /// The numbers of children that callers see of hidden nodes, as far as an error asked for them.
+    /// Each error can ask for the same nodes again.
+    visible_child_counts: HashMap<NodeId, u32>,
     pub(crate) scanner_states: ScannerStates,
 }
 
@@ -129,6 +133,7 @@ impl Arena {
     pub(crate) fn new() -> Self {
         Self {
             words: vec![0],
+            visible_child_counts: HashMap::new(),
             scanner_states: ScannerStates::new(),
         }
     }
@@ -137,6 +142,7 @@ impl Arena {
     pub(crate) fn clear(&mut self, keep: usize) {
         self.words.truncate(1);
         self.words.shrink_to(keep / size_of::<u32>());
+        self.visible_child_counts = HashMap::new();
         self.scanner_states.clear();
     }
 
@@ -345,7 +351,7 @@ impl Arena {
 
     /// The totals of a parent of `children` (`ts_subtree_summarize_children`).
     pub(crate) fn summarize(
-        &self,
+        &mut self,
         language: &LanguageTables,
         lines: &mut Lines<'_>,
         symbol: Symbol,
@@ -389,10 +395,14 @@ impl Arena {
     }
 
     /// The number of children that a caller sees, through hidden nodes.
-    fn visible_child_count(&self, language: &LanguageTables, node: NodeId) -> u32 {
-        let mut count = 0;
-        let mut pending = vec![node];
-        while let Some(node) = pending.pop() {
+    fn visible_child_count(&mut self, language: &LanguageTables, node: NodeId) -> u32 {
+        if let Some(&count) = self.visible_child_counts.get(&node) {
+            return count;
+        }
+        // Each hidden node with its count so far and the place of its parent, which comes first.
+        let mut hidden = vec![(node, 0, 0)];
+        let mut next = 0;
+        while let Some(&(node, mut count, _)) = hidden.get(next) {
             let aliases = alias_sequence(language, self.production(node));
             let mut structural_index = 0;
             for &child in self.children(node) {
@@ -403,13 +413,25 @@ impl Arena {
                         .is_some_and(|&alias| alias != 0);
                 if is_aliased || flags & VISIBLE != 0 {
                     count += 1;
+                } else if let Some(known) = self.visible_child_counts.get(&child) {
+                    count += known;
                 } else if flags & PARENT != 0 {
-                    pending.push(child);
+                    hidden.push((child, 0, next));
                 }
                 structural_index += usize::from(flags & EXTRA == 0);
             }
+            hidden[next].1 = count;
+            next += 1;
         }
-        count
+        let mut total = 0;
+        while let Some((node, count, parent)) = hidden.pop() {
+            self.visible_child_counts.insert(node, count);
+            match hidden.get_mut(parent) {
+                Some(parent) => parent.1 += count,
+                None => total = count,
+            }
+        }
+        total
     }
 
     /// Whether a stack need not keep both of two trees that end at the same position. Each comes
