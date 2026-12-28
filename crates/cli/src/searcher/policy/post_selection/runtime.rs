@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::super::query_terms::hybrid_query_has_kotlin_android_ui_terms;
 use super::super::super::query_terms::hybrid_query_mentions_cli_command;
-use super::super::SelectionState;
+use super::super::SelectionFacts;
 use super::*;
 use crate::searcher::policy::facts::SharedIntentFacts;
 

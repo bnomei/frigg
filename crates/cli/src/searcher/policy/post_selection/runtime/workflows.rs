@@ -25,8 +25,8 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_entrypoint_visi
                 .any(|selected| selected.document == entry.document)
         })
         .filter(|entry| surfaces::is_entrypoint_runtime_path(&entry.document.path))
-        .max_by(|left, right| selection_guardrail_cmp(left, right, &state, ctx))
-        .cloned();
+        .map(|entry| GuardrailCandidate::from_match(entry, &state, ctx))
+        .max_by(selection_guardrail_cmp);
     let witness_candidate = ctx
         .witness_hits
         .iter()
@@ -36,15 +36,17 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_entrypoint_visi
                 .any(|selected| selected.document == hit.document)
         })
         .filter(|hit| surfaces::is_entrypoint_runtime_path(&hit.document.path))
-        .max_by(|left, right| selection_guardrail_cmp_from_hit(left, right, &state, ctx))
-        .map(hybrid_ranked_evidence_from_witness_hit);
-    let candidate = choose_best_candidate(grouped_candidate, witness_candidate, |left, right| {
-        selection_guardrail_cmp(left, right, &state, ctx)
-    });
+        .map(|hit| GuardrailCandidate::from_hit(hit, &state, ctx))
+        .max_by(selection_guardrail_cmp);
+    let candidate = choose_best_candidate(
+        grouped_candidate,
+        witness_candidate,
+        selection_guardrail_cmp,
+    );
 
     insert_guardrail_candidate(
         matches,
-        candidate,
+        candidate.map(GuardrailCandidate::into_match),
         ctx,
         meta,
         is_runtime_entrypoint_guardrail_replacement,

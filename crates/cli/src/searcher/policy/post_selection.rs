@@ -23,6 +23,7 @@ use super::super::query_terms::{hybrid_path_has_exact_stem_match, hybrid_path_ov
 use super::super::surfaces::{self, HybridSourceClass};
 #[cfg(test)]
 use super::PolicyQueryContext;
+use super::SharedPathFacts;
 use super::dsl::{Predicate, predicate_matches};
 use super::trace::PolicyStage;
 pub(crate) use context::PostSelectionContext;
@@ -32,9 +33,8 @@ pub(crate) use context::PostSelectionTrace;
 #[cfg(test)]
 use context::PostSelectionTraceEvent;
 use guardrails::{
-    choose_best_candidate, hybrid_ranked_evidence_from_witness_hit, insert_guardrail_candidate,
-    insert_test_support_guardrail_candidate, selection_guardrail_cmp,
-    selection_guardrail_cmp_from_hit, selection_guardrail_facts, selection_guardrail_score,
+    GuardrailCandidate, choose_best_candidate, hybrid_ranked_evidence_from_witness_hit,
+    insert_guardrail_candidate, insert_test_support_guardrail_candidate, selection_guardrail_cmp,
     selection_guardrail_score_for_path, selection_guardrail_state,
 };
 use laravel::{
@@ -293,21 +293,18 @@ fn is_local_runtime_config_surface_path(path: &str) -> bool {
         && !surfaces::is_frontend_runtime_noise_path(path)
 }
 
-fn is_runtime_companion_surface_candidate_path(path: &str) -> bool {
-    if surfaces::is_runtime_config_artifact_path(path)
-        || surfaces::is_entrypoint_runtime_path(path)
-        || surfaces::is_ci_workflow_path(path)
-        || surfaces::is_test_support_path(path)
-        || surfaces::is_test_harness_path(path)
+fn is_runtime_companion_surface_candidate(path: &SharedPathFacts) -> bool {
+    if path.is_runtime_config_artifact
+        || path.is_entrypoint_runtime
+        || path.is_ci_workflow
+        || path.is_test_support
+        || path.is_test_harness
     {
         return false;
     }
 
-    surfaces::is_kotlin_android_ui_runtime_surface_path(path)
-        || (matches!(
-            surfaces::hybrid_source_class(path),
-            HybridSourceClass::Runtime
-        ) && !surfaces::is_frontend_runtime_noise_path(path))
+    path.is_kotlin_android_ui_runtime_surface
+        || (matches!(path.class, HybridSourceClass::Runtime) && !path.is_frontend_runtime_noise)
 }
 
 fn is_plain_test_support_path(path: &str) -> bool {
@@ -583,28 +580,28 @@ fn is_runtime_entrypoint_guardrail_replacement(entry: &HybridRankedEvidence) -> 
         || surfaces::is_test_harness_path(&entry.document.path)
 }
 
-fn is_runtime_companion_surface_guardrail_replacement(entry: &HybridRankedEvidence) -> bool {
-    if is_runtime_companion_surface_candidate_path(&entry.document.path) {
+fn is_runtime_companion_surface_guardrail_replacement(path: &SharedPathFacts) -> bool {
+    if is_runtime_companion_surface_candidate(path) {
         return false;
     }
 
-    if surfaces::is_frontend_runtime_noise_path(&entry.document.path)
-        || surfaces::is_runtime_config_artifact_path(&entry.document.path)
-        || surfaces::is_entrypoint_runtime_path(&entry.document.path)
-        || surfaces::is_ci_workflow_path(&entry.document.path)
+    if path.is_frontend_runtime_noise
+        || path.is_runtime_config_artifact
+        || path.is_entrypoint_runtime
+        || path.is_ci_workflow
     {
         return true;
     }
 
     matches!(
-        surfaces::hybrid_source_class(&entry.document.path),
+        path.class,
         HybridSourceClass::Project
             | HybridSourceClass::Support
             | HybridSourceClass::Tests
             | HybridSourceClass::Specs
             | HybridSourceClass::Documentation
             | HybridSourceClass::Readme
-    ) || surfaces::is_test_harness_path(&entry.document.path)
+    ) || path.is_test_harness
 }
 
 fn is_ci_workflow_guardrail_replacement(entry: &HybridRankedEvidence) -> bool {

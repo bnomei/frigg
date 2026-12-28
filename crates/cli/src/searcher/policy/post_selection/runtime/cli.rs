@@ -18,20 +18,16 @@ pub(in crate::searcher::policy::post_selection) fn apply_cli_specific_test_visib
     }
 
     let state = selection_guardrail_state(&matches, ctx);
-    let has_specific_overlap = |entry: &HybridRankedEvidence| {
-        selection_guardrail_facts(entry, &state, ctx).specific_witness_path_overlap > 0
-    };
-    let has_specific_overlap_hit = |hit: &HybridChannelHit| {
-        let evidence = hybrid_ranked_evidence_from_witness_hit(hit);
-        selection_guardrail_facts(&evidence, &state, ctx).specific_witness_path_overlap > 0
-    };
+    let has_specific_overlap =
+        |entry: &GuardrailCandidate<'_>| entry.facts.specific_witness_path_overlap > 0;
 
     let selected_best = matches
         .iter()
         .filter(|entry| surfaces::is_cli_test_support_path(&entry.document.path))
-        .filter(|entry| has_specific_overlap(entry))
-        .max_by(|left, right| cli_specific_test_guardrail_cmp(left, right, &state, ctx))
-        .map(|entry| entry.document.path.clone());
+        .map(|entry| GuardrailCandidate::from_match(entry, &state, ctx))
+        .filter(has_specific_overlap)
+        .max_by(cli_specific_test_guardrail_cmp)
+        .map(|best| best.entry.document.path.clone());
     let grouped_candidate = ctx
         .candidate_pool
         .iter()
@@ -41,9 +37,9 @@ pub(in crate::searcher::policy::post_selection) fn apply_cli_specific_test_visib
                 .any(|selected| selected.document == entry.document)
         })
         .filter(|entry| surfaces::is_cli_test_support_path(&entry.document.path))
-        .filter(|entry| has_specific_overlap(entry))
-        .max_by(|left, right| cli_specific_test_guardrail_cmp(left, right, &state, ctx))
-        .cloned();
+        .map(|entry| GuardrailCandidate::from_match(entry, &state, ctx))
+        .filter(has_specific_overlap)
+        .max_by(cli_specific_test_guardrail_cmp);
     let witness_candidate = ctx
         .witness_hits
         .iter()
@@ -53,42 +49,29 @@ pub(in crate::searcher::policy::post_selection) fn apply_cli_specific_test_visib
                 .any(|selected| selected.document == hit.document)
         })
         .filter(|hit| surfaces::is_cli_test_support_path(&hit.document.path))
-        .filter(|hit| has_specific_overlap_hit(hit))
-        .max_by(|left, right| {
-            let left = hybrid_ranked_evidence_from_witness_hit(left);
-            let right = hybrid_ranked_evidence_from_witness_hit(right);
-            cli_specific_test_guardrail_cmp(&left, &right, &state, ctx)
-        })
-        .map(hybrid_ranked_evidence_from_witness_hit);
-    let candidate = choose_best_candidate(grouped_candidate, witness_candidate, |left, right| {
-        cli_specific_test_guardrail_cmp(left, right, &state, ctx)
-    });
+        .map(|hit| GuardrailCandidate::from_hit(hit, &state, ctx))
+        .filter(has_specific_overlap)
+        .max_by(cli_specific_test_guardrail_cmp);
+    let candidate = choose_best_candidate(
+        grouped_candidate,
+        witness_candidate,
+        cli_specific_test_guardrail_cmp,
+    );
 
     let should_promote = match (candidate.as_ref(), selected_best.as_ref()) {
         (Some(candidate), Some(selected_path)) => {
-            let candidate_facts = selection_guardrail_facts(candidate, &state, ctx);
-            let selected_facts = matches
-                .iter()
-                .find(|entry| entry.document.path == *selected_path)
-                .map(|entry| selection_guardrail_facts(entry, &state, ctx))
-                .expect("selected CLI test path should exist in matches");
+            let selected = GuardrailCandidate::from_match(
+                selected_match_for_path(&matches, selected_path),
+                &state,
+                ctx,
+            );
 
-            candidate_facts
+            candidate
+                .facts
                 .specific_witness_path_overlap
-                .cmp(&selected_facts.specific_witness_path_overlap)
-                .then_with(|| {
-                    selection_guardrail_cmp(
-                        candidate,
-                        selected_match_for_path(&matches, selected_path),
-                        &state,
-                        ctx,
-                    )
-                })
-                .then_with(|| {
-                    selection_guardrail_score(candidate, &state, ctx).total_cmp(
-                        &selection_guardrail_score_for_path(selected_path, &matches, &state, ctx),
-                    )
-                })
+                .cmp(&selected.facts.specific_witness_path_overlap)
+                .then_with(|| selection_guardrail_cmp(candidate, &selected))
+                .then_with(|| candidate.score().total_cmp(&selected.score()))
                 .is_gt()
         }
         (Some(_), None) => true,
@@ -98,7 +81,7 @@ pub(in crate::searcher::policy::post_selection) fn apply_cli_specific_test_visib
     if should_promote {
         insert_guardrail_candidate(
             matches,
-            candidate,
+            candidate.map(GuardrailCandidate::into_match),
             ctx,
             meta,
             is_test_support_guardrail_replacement,
@@ -121,8 +104,9 @@ pub(in crate::searcher::policy::post_selection) fn apply_cli_entrypoint_visibili
     let selected_best = matches
         .iter()
         .filter(|entry| surfaces::is_cli_command_entrypoint_path(&entry.document.path))
-        .max_by(|left, right| selection_guardrail_cmp(left, right, &state, ctx))
-        .map(|entry| entry.document.path.clone());
+        .map(|entry| GuardrailCandidate::from_match(entry, &state, ctx))
+        .max_by(selection_guardrail_cmp)
+        .map(|best| best.entry.document.path.clone());
     let grouped_candidate = ctx
         .candidate_pool
         .iter()
@@ -132,8 +116,8 @@ pub(in crate::searcher::policy::post_selection) fn apply_cli_entrypoint_visibili
                 .any(|selected| selected.document == entry.document)
         })
         .filter(|entry| surfaces::is_cli_command_entrypoint_path(&entry.document.path))
-        .max_by(|left, right| selection_guardrail_cmp(left, right, &state, ctx))
-        .cloned();
+        .map(|entry| GuardrailCandidate::from_match(entry, &state, ctx))
+        .max_by(selection_guardrail_cmp);
     let witness_candidate = ctx
         .witness_hits
         .iter()
@@ -143,32 +127,27 @@ pub(in crate::searcher::policy::post_selection) fn apply_cli_entrypoint_visibili
                 .any(|selected| selected.document == hit.document)
         })
         .filter(|hit| surfaces::is_cli_command_entrypoint_path(&hit.document.path))
-        .max_by(|left, right| selection_guardrail_cmp_from_hit(left, right, &state, ctx))
-        .map(hybrid_ranked_evidence_from_witness_hit);
-    let candidate = choose_best_candidate(grouped_candidate, witness_candidate, |left, right| {
-        selection_guardrail_cmp(left, right, &state, ctx)
-    });
+        .map(|hit| GuardrailCandidate::from_hit(hit, &state, ctx))
+        .max_by(selection_guardrail_cmp);
+    let candidate = choose_best_candidate(
+        grouped_candidate,
+        witness_candidate,
+        selection_guardrail_cmp,
+    );
 
     let should_promote = match (candidate.as_ref(), selected_best.as_ref()) {
-        (Some(candidate), Some(selected_path)) => selection_guardrail_score(candidate, &state, ctx)
-            .total_cmp(&selection_guardrail_score_for_path(
-                selected_path,
-                &matches,
+        (Some(candidate), Some(selected_path)) => {
+            let selected = GuardrailCandidate::from_match(
+                selected_match_for_path(&matches, selected_path),
                 &state,
                 ctx,
-            ))
-            .then_with(|| {
-                selection_guardrail_cmp(
-                    candidate,
-                    matches
-                        .iter()
-                        .find(|entry| entry.document.path == *selected_path)
-                        .expect("selected companion test path should exist in matches"),
-                    &state,
-                    ctx,
-                )
-            })
-            .is_gt(),
+            );
+            candidate
+                .score()
+                .total_cmp(&selected.score())
+                .then_with(|| selection_guardrail_cmp(candidate, &selected))
+                .is_gt()
+        }
         (Some(_), None) => true,
         _ => false,
     };
@@ -176,7 +155,7 @@ pub(in crate::searcher::policy::post_selection) fn apply_cli_entrypoint_visibili
     if should_promote {
         insert_guardrail_candidate(
             matches,
-            candidate,
+            candidate.map(GuardrailCandidate::into_match),
             ctx,
             meta,
             is_cli_entrypoint_guardrail_replacement,

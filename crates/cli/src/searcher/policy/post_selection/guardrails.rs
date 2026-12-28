@@ -1,5 +1,6 @@
 //! Guardrail candidate selection, insertion, and selection-score comparison helpers.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 
 use super::super::super::HybridChannelHit;
@@ -13,11 +14,63 @@ use super::PostSelectionRuleMeta;
 use super::is_test_support_guardrail_replacement;
 use super::test_support_guardrail_replacement_priority;
 
-pub(super) fn choose_best_candidate(
-    grouped_candidate: Option<HybridRankedEvidence>,
-    witness_candidate: Option<HybridRankedEvidence>,
-    cmp: impl Fn(&HybridRankedEvidence, &HybridRankedEvidence) -> Ordering,
-) -> Option<HybridRankedEvidence> {
+/// A match that a guardrail may promote, with the facts it is compared by. Picking the best of
+/// thousands compares most of them more than once, so the facts are built once per candidate.
+pub(super) struct GuardrailCandidate<'e> {
+    pub(super) entry: Cow<'e, HybridRankedEvidence>,
+    pub(super) facts: SelectionFacts,
+}
+
+impl<'e> GuardrailCandidate<'e> {
+    pub(super) fn from_match(
+        entry: &'e HybridRankedEvidence,
+        state: &SelectionState,
+        ctx: &PostSelectionContext<'_>,
+    ) -> Self {
+        Self::new(Cow::Borrowed(entry), state, ctx)
+    }
+
+    pub(super) fn from_hit(
+        hit: &HybridChannelHit,
+        state: &SelectionState,
+        ctx: &PostSelectionContext<'_>,
+    ) -> Self {
+        Self::new(
+            Cow::Owned(hybrid_ranked_evidence_from_witness_hit(hit)),
+            state,
+            ctx,
+        )
+    }
+
+    fn new(
+        entry: Cow<'e, HybridRankedEvidence>,
+        state: &SelectionState,
+        ctx: &PostSelectionContext<'_>,
+    ) -> Self {
+        let facts = SelectionFacts::from_candidate_with_mode(
+            &ctx.selection_candidate(&entry),
+            ctx.intent,
+            &ctx.selection_query_context,
+            state,
+            ctx.lexical_only_mode,
+        );
+        Self { entry, facts }
+    }
+
+    pub(super) fn score(&self) -> f32 {
+        hybrid_selection_score_from_context(&self.facts)
+    }
+
+    pub(super) fn into_match(self) -> HybridRankedEvidence {
+        self.entry.into_owned()
+    }
+}
+
+pub(super) fn choose_best_candidate<T>(
+    grouped_candidate: Option<T>,
+    witness_candidate: Option<T>,
+    cmp: impl Fn(&T, &T) -> Ordering,
+) -> Option<T> {
     match (grouped_candidate, witness_candidate) {
         (Some(left), Some(right)) => {
             if cmp(&left, &right).is_ge() {
@@ -137,28 +190,6 @@ pub(super) fn selection_guardrail_state(
     state
 }
 
-pub(super) fn selection_guardrail_score(
-    entry: &HybridRankedEvidence,
-    state: &SelectionState,
-    ctx: &PostSelectionContext<'_>,
-) -> f32 {
-    hybrid_selection_score_from_context(&selection_guardrail_facts(entry, state, ctx))
-}
-
-pub(super) fn selection_guardrail_facts(
-    entry: &HybridRankedEvidence,
-    state: &SelectionState,
-    ctx: &PostSelectionContext<'_>,
-) -> SelectionFacts {
-    SelectionFacts::from_candidate_with_mode(
-        &ctx.selection_candidate(entry),
-        ctx.intent,
-        &ctx.selection_query_context,
-        state,
-        ctx.lexical_only_mode,
-    )
-}
-
 pub(super) fn selection_guardrail_score_for_path(
     path: &str,
     matches: &[HybridRankedEvidence],
@@ -168,21 +199,18 @@ pub(super) fn selection_guardrail_score_for_path(
     matches
         .iter()
         .find(|entry| entry.document.path == path)
-        .map(|entry| selection_guardrail_score(entry, state, ctx))
+        .map(|entry| GuardrailCandidate::from_match(entry, state, ctx).score())
         .unwrap_or(f32::NEG_INFINITY)
 }
 
 pub(super) fn selection_guardrail_cmp(
-    left: &HybridRankedEvidence,
-    right: &HybridRankedEvidence,
-    state: &SelectionState,
-    ctx: &PostSelectionContext<'_>,
+    left: &GuardrailCandidate<'_>,
+    right: &GuardrailCandidate<'_>,
 ) -> Ordering {
-    let left_facts = selection_guardrail_facts(left, state, ctx);
-    let right_facts = selection_guardrail_facts(right, state, ctx);
+    let left_facts = &left.facts;
+    let right_facts = &right.facts;
 
-    let score_cmp = hybrid_selection_score_from_context(&left_facts)
-        .total_cmp(&hybrid_selection_score_from_context(&right_facts));
+    let score_cmp = left.score().total_cmp(&right.score());
     let language_locality_cmp = if left_facts.wants_language_locality_bias
         && left_facts.candidate_language_known
         && right_facts.candidate_language_known
@@ -197,11 +225,10 @@ pub(super) fn selection_guardrail_cmp(
     } else {
         Ordering::Equal
     };
-    let live_navigation_cmp = if wants_live_navigation_pivot_bias(&left_facts)
-        && wants_live_navigation_pivot_bias(&right_facts)
+    let live_navigation_cmp = if wants_live_navigation_pivot_bias(left_facts)
+        && wants_live_navigation_pivot_bias(right_facts)
     {
-        live_navigation_pivot_priority(&left_facts)
-            .cmp(&live_navigation_pivot_priority(&right_facts))
+        live_navigation_pivot_priority(left_facts).cmp(&live_navigation_pivot_priority(right_facts))
     } else {
         Ordering::Equal
     };
@@ -220,8 +247,8 @@ pub(super) fn selection_guardrail_cmp(
                         .cmp(&right_facts.has_exact_query_term_match)
                 })
                 .then_with(|| {
-                    companion_test_guardrail_priority(&left_facts)
-                        .cmp(&companion_test_guardrail_priority(&right_facts))
+                    companion_test_guardrail_priority(left_facts)
+                        .cmp(&companion_test_guardrail_priority(right_facts))
                 })
                 .then_with(|| {
                     left_facts
@@ -246,8 +273,8 @@ pub(super) fn selection_guardrail_cmp(
                             .cmp(&right_facts.runtime_subtree_affinity)
                     })
                     .then_with(|| {
-                        companion_test_guardrail_priority(&left_facts)
-                            .cmp(&companion_test_guardrail_priority(&right_facts))
+                        companion_test_guardrail_priority(left_facts)
+                            .cmp(&companion_test_guardrail_priority(right_facts))
                     })
                     .then_with(|| left_facts.path_overlap.cmp(&right_facts.path_overlap))
                     .then_with(|| {
@@ -271,8 +298,8 @@ pub(super) fn selection_guardrail_cmp(
                             .cmp(&right_facts.runtime_subtree_affinity)
                     })
                     .then_with(|| {
-                        companion_test_guardrail_priority(&left_facts)
-                            .cmp(&companion_test_guardrail_priority(&right_facts))
+                        companion_test_guardrail_priority(left_facts)
+                            .cmp(&companion_test_guardrail_priority(right_facts))
                     })
                     .then_with(|| left_facts.path_depth.cmp(&right_facts.path_depth))
             }
@@ -344,8 +371,12 @@ pub(super) fn selection_guardrail_cmp(
         })
         .then_with(|| left_facts.path_overlap.cmp(&right_facts.path_overlap))
         .then_with(|| left_facts.path_depth.cmp(&right_facts.path_depth))
-        .then_with(|| left.blended_score.total_cmp(&right.blended_score))
-        .then_with(|| left.document.cmp(&right.document).reverse())
+        .then_with(|| {
+            left.entry
+                .blended_score
+                .total_cmp(&right.entry.blended_score)
+        })
+        .then_with(|| left.entry.document.cmp(&right.entry.document).reverse())
 }
 
 fn wants_live_navigation_pivot_bias(facts: &SelectionFacts) -> bool {
@@ -407,20 +438,6 @@ fn companion_test_guardrail_priority(facts: &SelectionFacts) -> usize {
     } else {
         1
     }
-}
-
-pub(super) fn selection_guardrail_cmp_from_hit(
-    left: &HybridChannelHit,
-    right: &HybridChannelHit,
-    state: &SelectionState,
-    ctx: &PostSelectionContext<'_>,
-) -> Ordering {
-    selection_guardrail_cmp(
-        &hybrid_ranked_evidence_from_witness_hit(left),
-        &hybrid_ranked_evidence_from_witness_hit(right),
-        state,
-        ctx,
-    )
 }
 
 pub(super) fn hybrid_ranked_evidence_from_witness_hit(

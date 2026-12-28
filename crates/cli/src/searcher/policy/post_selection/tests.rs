@@ -1003,20 +1003,21 @@ fn post_selection_policy_entrypoint_queries_prefer_prefix_python_tests_over_loos
         &witness_hits,
     );
     let state = selection_guardrail_state(&matches, &ctx);
-    let preferred = hybrid_ranked_evidence_from_witness_hit(&witness_hits[1]);
-    let loose = hybrid_ranked_evidence_from_witness_hit(&witness_hits[0]);
-    assert!(selection_guardrail_cmp(&preferred, &loose, &state, &ctx).is_gt());
+    let preferred = GuardrailCandidate::from_hit(&witness_hits[1], &state, &ctx);
+    let loose = GuardrailCandidate::from_hit(&witness_hits[0], &state, &ctx);
+    assert!(selection_guardrail_cmp(&preferred, &loose).is_gt());
     let chosen_witness = witness_hits
         .iter()
-        .max_by(|left, right| selection_guardrail_cmp_from_hit(left, right, &state, &ctx))
+        .map(|hit| GuardrailCandidate::from_hit(hit, &state, &ctx))
+        .max_by(selection_guardrail_cmp)
         .expect("witness candidate should exist");
     assert_eq!(
-        chosen_witness.document.path,
+        chosen_witness.entry.document.path,
         "autogpt_platform/backend/backend/blocks/mcp/test_server.py"
     );
     let inserted = insert_test_support_guardrail_candidate(
         matches.clone(),
-        Some(hybrid_ranked_evidence_from_witness_hit(chosen_witness)),
+        Some(chosen_witness.into_match()),
         &ctx,
         test_rule_meta("post_selection.runtime_companion_tests"),
         None,
@@ -1672,11 +1673,11 @@ fn post_selection_policy_test_focus_queries_allow_package_local_test_trees_to_co
         &witness_hits,
     );
     let state = selection_guardrail_state(&matches, &ctx);
-    let repo_root = hybrid_ranked_evidence_from_witness_hit(&witness_hits[0]);
-    let package_local = hybrid_ranked_evidence_from_witness_hit(&witness_hits[1]);
+    let repo_root = GuardrailCandidate::from_hit(&witness_hits[0], &state, &ctx);
+    let package_local = GuardrailCandidate::from_hit(&witness_hits[1], &state, &ctx);
 
     assert!(
-        selection_guardrail_cmp(&package_local, &repo_root, &state, &ctx).is_gt(),
+        selection_guardrail_cmp(&package_local, &repo_root).is_gt(),
         "package-local test trees should outrank unrelated repo-root tests when runtime family affinity is stronger"
     );
 
@@ -1777,11 +1778,11 @@ fn post_selection_policy_mixed_runtime_test_queries_prefer_package_local_tests_o
         &[],
     );
     let state = selection_guardrail_state(&matches, &ctx);
-    let sibling_integration = matches[0].clone();
-    let package_local = matches[1].clone();
+    let sibling_integration = GuardrailCandidate::from_match(&matches[0], &state, &ctx);
+    let package_local = GuardrailCandidate::from_match(&matches[1], &state, &ctx);
 
     assert!(
-        selection_guardrail_cmp(&package_local, &sibling_integration, &state, &ctx).is_gt(),
+        selection_guardrail_cmp(&package_local, &sibling_integration).is_gt(),
         "package-local runtime-family tests should outrank sibling integration noise",
     );
 

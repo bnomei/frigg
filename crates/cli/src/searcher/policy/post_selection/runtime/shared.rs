@@ -46,32 +46,24 @@ pub(super) fn query_mentions_cli_command(query_text: &str) -> bool {
 }
 
 pub(super) fn cli_specific_test_guardrail_cmp(
-    left: &HybridRankedEvidence,
-    right: &HybridRankedEvidence,
-    state: &SelectionState,
-    ctx: &PostSelectionContext<'_>,
+    left: &GuardrailCandidate<'_>,
+    right: &GuardrailCandidate<'_>,
 ) -> Ordering {
-    let left_facts = selection_guardrail_facts(left, state, ctx);
-    let right_facts = selection_guardrail_facts(right, state, ctx);
-
-    left_facts
+    left.facts
         .specific_witness_path_overlap
-        .cmp(&right_facts.specific_witness_path_overlap)
+        .cmp(&right.facts.specific_witness_path_overlap)
         .then_with(|| {
-            left_facts
+            left.facts
                 .has_exact_query_term_match
-                .cmp(&right_facts.has_exact_query_term_match)
+                .cmp(&right.facts.has_exact_query_term_match)
         })
-        .then_with(|| selection_guardrail_cmp(left, right, state, ctx))
+        .then_with(|| selection_guardrail_cmp(left, right))
 }
 
 pub(super) fn runtime_companion_surface_supports_query(
-    entry: &HybridRankedEvidence,
-    state: &SelectionState,
-    ctx: &PostSelectionContext<'_>,
+    facts: &SelectionFacts,
     query_wants_android_ui_surface: bool,
 ) -> bool {
-    let facts = selection_guardrail_facts(entry, state, ctx);
     query_wants_android_ui_surface
         || facts.specific_witness_path_overlap > 0
         || (facts.runtime_subtree_affinity > 0
@@ -152,30 +144,27 @@ impl<'a> RuntimeClusterSupport<'a> {
 }
 
 pub(super) fn runtime_companion_surface_guardrail_cmp(
-    left: &HybridRankedEvidence,
-    right: &HybridRankedEvidence,
+    left: &GuardrailCandidate<'_>,
+    right: &GuardrailCandidate<'_>,
     cluster_support: &RuntimeClusterSupport<'_>,
-    state: &SelectionState,
     ctx: &PostSelectionContext<'_>,
 ) -> Ordering {
-    let left_facts = selection_guardrail_facts(left, state, ctx);
-    let right_facts = selection_guardrail_facts(right, state, ctx);
-    let left_cluster_support = cluster_support.of(&left.document.path, ctx);
-    let right_cluster_support = cluster_support.of(&right.document.path, ctx);
+    let left_cluster_support = cluster_support.of(&left.entry.document.path, ctx);
+    let right_cluster_support = cluster_support.of(&right.entry.document.path, ctx);
 
     left_cluster_support
         .cmp(&right_cluster_support)
         .then_with(|| {
-            left_facts
+            left.facts
                 .specific_witness_path_overlap
-                .cmp(&right_facts.specific_witness_path_overlap)
+                .cmp(&right.facts.specific_witness_path_overlap)
         })
         .then_with(|| {
-            left_facts
+            left.facts
                 .runtime_subtree_affinity
-                .cmp(&right_facts.runtime_subtree_affinity)
+                .cmp(&right.facts.runtime_subtree_affinity)
         })
-        .then_with(|| selection_guardrail_cmp(left, right, state, ctx))
+        .then_with(|| selection_guardrail_cmp(left, right))
 }
 
 pub(super) fn is_runtime_config_ordering_candidate_path(path: &str) -> bool {
@@ -186,13 +175,11 @@ pub(super) fn is_runtime_config_ordering_candidate_path(path: &str) -> bool {
 }
 
 pub(super) fn runtime_config_ordering_cmp(
-    left: &HybridRankedEvidence,
-    right: &HybridRankedEvidence,
-    state: &SelectionState,
-    ctx: &PostSelectionContext<'_>,
+    left: &GuardrailCandidate<'_>,
+    right: &GuardrailCandidate<'_>,
 ) -> Ordering {
-    let left_facts = selection_guardrail_facts(left, state, ctx);
-    let right_facts = selection_guardrail_facts(right, state, ctx);
+    let left_facts = &left.facts;
+    let right_facts = &right.facts;
     let prefer_python_workspace_config =
         left_facts.wants_python_workspace_config && !left_facts.wants_rust_workspace_config;
     let prefer_rust_workspace_config =
@@ -230,8 +217,8 @@ pub(super) fn runtime_config_ordering_cmp(
             .cmp(&right_facts.runtime_subtree_affinity)
     })
     .then_with(|| {
-        runtime_config_surface_guardrail_priority_for_path(&left.document.path).cmp(
-            &runtime_config_surface_guardrail_priority_for_path(&right.document.path),
+        runtime_config_surface_guardrail_priority_for_path(&left.entry.document.path).cmp(
+            &runtime_config_surface_guardrail_priority_for_path(&right.entry.document.path),
         )
     })
     .then_with(|| {
@@ -239,7 +226,7 @@ pub(super) fn runtime_config_ordering_cmp(
             .is_repo_root_runtime_config_artifact
             .cmp(&right_facts.is_repo_root_runtime_config_artifact)
     })
-    .then_with(|| selection_guardrail_cmp(left, right, state, ctx))
+    .then_with(|| selection_guardrail_cmp(left, right))
     .then_with(|| left_facts.path_overlap.cmp(&right_facts.path_overlap))
     .then_with(|| {
         left_facts

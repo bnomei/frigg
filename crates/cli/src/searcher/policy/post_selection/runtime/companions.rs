@@ -36,39 +36,30 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_surfa
     let state = selection_guardrail_state(&matches, ctx);
     let cluster_support = RuntimeClusterSupport::new(&matches, ctx);
     let query_wants_android_ui_surface = hybrid_query_has_kotlin_android_ui_terms(ctx.query_text);
-    let surface_matches_query = |entry: &HybridRankedEvidence| {
-        runtime_companion_surface_supports_query(entry, &state, ctx, query_wants_android_ui_surface)
+    let is_surface_candidate =
+        |path: &str| is_runtime_companion_surface_candidate(&ctx.path_facts(path).shared_path);
+    let surface_matches_query = |candidate: &GuardrailCandidate<'_>| {
+        runtime_companion_surface_supports_query(&candidate.facts, query_wants_android_ui_surface)
     };
-    let surface_has_rescue_signal = |entry: &HybridRankedEvidence| {
-        let facts = selection_guardrail_facts(entry, &state, ctx);
-        facts.specific_witness_path_overlap > 0
-            || facts.has_path_witness_source
-            || facts.runtime_subtree_affinity > 0
+    let surface_cmp = |left: &GuardrailCandidate<'_>, right: &GuardrailCandidate<'_>| {
+        runtime_companion_surface_guardrail_cmp(left, right, &cluster_support, ctx)
     };
-    let surface_hit_matches_query = |hit: &HybridChannelHit| {
-        let evidence = hybrid_ranked_evidence_from_witness_hit(hit);
-        surface_matches_query(&evidence)
+    let surface_has_rescue_signal = |candidate: &GuardrailCandidate<'_>| {
+        candidate.facts.specific_witness_path_overlap > 0
+            || candidate.facts.has_path_witness_source
+            || candidate.facts.runtime_subtree_affinity > 0
     };
-    let selected_surface_indexes = matches
+    let selected_surfaces = matches
         .iter()
         .enumerate()
-        .filter(|(_, entry)| is_runtime_companion_surface_candidate_path(&entry.document.path))
-        .filter(|(_, entry)| surface_matches_query(entry))
-        .map(|(index, _)| index)
+        .filter(|(_, entry)| is_surface_candidate(&entry.document.path))
+        .map(|(index, entry)| (index, GuardrailCandidate::from_match(entry, &state, ctx)))
+        .filter(|(_, candidate)| surface_matches_query(candidate))
         .collect::<Vec<_>>();
-    let selected_best_index = selected_surface_indexes
+    let selected_best_surface = selected_surfaces
         .iter()
-        .copied()
-        .max_by(|left, right| {
-            runtime_companion_surface_guardrail_cmp(
-                &matches[*left],
-                &matches[*right],
-                &cluster_support,
-                &state,
-                ctx,
-            )
-        });
-    let selected_best = selected_best_index.map(|index| matches[index].document.path.clone());
+        .max_by(|(_, left), (_, right)| surface_cmp(left, right));
+    let selected_best = selected_best_surface.map(|(_, best)| best.entry.document.path.clone());
     let grouped_candidate = ctx
         .candidate_pool
         .iter()
@@ -77,12 +68,10 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_surfa
                 .iter()
                 .any(|selected| selected.document == entry.document)
         })
-        .filter(|entry| is_runtime_companion_surface_candidate_path(&entry.document.path))
-        .filter(|entry| surface_matches_query(entry))
-        .max_by(|left, right| {
-            runtime_companion_surface_guardrail_cmp(left, right, &cluster_support, &state, ctx)
-        })
-        .cloned();
+        .filter(|entry| is_surface_candidate(&entry.document.path))
+        .map(|entry| GuardrailCandidate::from_match(entry, &state, ctx))
+        .filter(surface_matches_query)
+        .max_by(surface_cmp);
     let witness_candidate = ctx
         .witness_hits
         .iter()
@@ -91,60 +80,34 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_surfa
                 .iter()
                 .any(|selected| selected.document == hit.document)
         })
-        .filter(|hit| is_runtime_companion_surface_candidate_path(&hit.document.path))
-        .filter(|hit| surface_hit_matches_query(hit))
-        .max_by(|left, right| selection_guardrail_cmp_from_hit(left, right, &state, ctx))
-        .map(hybrid_ranked_evidence_from_witness_hit);
-    let candidate = choose_best_candidate(grouped_candidate, witness_candidate, |left, right| {
-        runtime_companion_surface_guardrail_cmp(left, right, &cluster_support, &state, ctx)
-    });
+        .filter(|hit| is_surface_candidate(&hit.document.path))
+        .map(|hit| GuardrailCandidate::from_hit(hit, &state, ctx))
+        .filter(surface_matches_query)
+        .max_by(selection_guardrail_cmp);
+    let candidate = choose_best_candidate(grouped_candidate, witness_candidate, surface_cmp);
     let should_promote = match (candidate.as_ref(), selected_best.as_ref()) {
         (Some(candidate), Some(selected_path)) => {
-            let selected = selected_match_for_path(&matches, selected_path);
-            let candidate_has_rescue_signal = surface_has_rescue_signal(candidate);
-            let selected_has_rescue_signal = surface_has_rescue_signal(selected);
-
-            (candidate_has_rescue_signal && !selected_has_rescue_signal)
-                || runtime_companion_surface_guardrail_cmp(
-                    candidate,
-                    selected,
-                    &cluster_support,
-                    &state,
-                    ctx,
-                )
-                .is_gt()
-                || selection_guardrail_score(candidate, &state, ctx)
-                    .total_cmp(&selection_guardrail_score_for_path(
-                        selected_path,
-                        &matches,
-                        &state,
-                        ctx,
-                    ))
-                    .is_gt()
+            let selected = GuardrailCandidate::from_match(
+                selected_match_for_path(&matches, selected_path),
+                &state,
+                ctx,
+            );
+            (surface_has_rescue_signal(candidate) && !surface_has_rescue_signal(&selected))
+                || surface_cmp(candidate, &selected).is_gt()
+                || candidate.score().total_cmp(&selected.score()).is_gt()
         }
         (Some(_), None) => true,
         _ => false,
     };
-    let should_reorder_selected = match (
-        selected_surface_indexes.first().copied(),
-        selected_best_index,
-    ) {
-        (Some(lead_index), Some(best_index)) if lead_index != best_index => {
-            runtime_companion_surface_guardrail_cmp(
-                &matches[best_index],
-                &matches[lead_index],
-                &cluster_support,
-                &state,
-                ctx,
-            )
-            .is_gt()
+    let reorder_selected = match (selected_surfaces.first(), selected_best_surface) {
+        (Some((lead_index, lead)), Some((best_index, best))) if surface_cmp(best, lead).is_gt() => {
+            Some((*lead_index, *best_index))
         }
-        _ => false,
+        _ => None,
     };
+    let candidate = candidate.map(GuardrailCandidate::into_match);
     if !should_promote {
-        if should_reorder_selected {
-            let lead_index = selected_surface_indexes[0];
-            let best_index = selected_best_index.expect("best selected index should exist");
+        if let Some((lead_index, best_index)) = reorder_selected {
             let promoted_path = matches[best_index].document.path.clone();
             let replaced_path = matches[lead_index].document.path.clone();
             matches.swap(lead_index, best_index);
@@ -161,6 +124,9 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_surfa
     let Some(candidate) = candidate else {
         return matches;
     };
+    let is_surface_replacement = |path: &str| {
+        is_runtime_companion_surface_guardrail_replacement(&ctx.path_facts(path).shared_path)
+    };
     let preserve_selected_build_workflow = preserve_selected_build_workflow(&matches, ctx);
     if (ctx.intent.wants_jobs_listeners_witnesses || ctx.intent.wants_commands_middleware_witnesses)
         && !ctx.intent.wants_entrypoint_build_flow
@@ -168,10 +134,10 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_surfa
         && selected_best.is_some()
         && matches
             .iter()
-            .any(is_runtime_companion_surface_guardrail_replacement)
+            .any(|entry| is_surface_replacement(&entry.document.path))
     {
         return insert_guardrail_candidate(matches, Some(candidate), ctx, meta, |entry| {
-            is_runtime_companion_surface_guardrail_replacement(entry)
+            is_surface_replacement(&entry.document.path)
                 && (!preserve_selected_build_workflow
                     || (!surfaces::is_entrypoint_build_workflow_path(&entry.document.path)
                         && !surfaces::is_ci_workflow_path(&entry.document.path)))
@@ -194,7 +160,7 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_surfa
     }
 
     insert_guardrail_candidate(matches, Some(candidate), ctx, meta, |entry| {
-        is_runtime_companion_surface_guardrail_replacement(entry)
+        is_surface_replacement(&entry.document.path)
             && (!preserve_selected_build_workflow
                 || (!surfaces::is_entrypoint_build_workflow_path(&entry.document.path)
                     && !surfaces::is_ci_workflow_path(&entry.document.path)))
@@ -217,8 +183,8 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_witness_rescue_
     let state = selection_guardrail_state(&matches, ctx);
     let wants_specific_runtime_family =
         ctx.intent.wants_jobs_listeners_witnesses || ctx.intent.wants_commands_middleware_witnesses;
-    let satisfies_requested_runtime_family = |entry: &HybridRankedEvidence| {
-        let facts = selection_guardrail_facts(entry, &state, ctx);
+    let satisfies_requested_runtime_family = |candidate: &GuardrailCandidate<'_>| {
+        let GuardrailCandidate { entry, facts } = candidate;
         let witness_backed = facts.has_path_witness_source
             || facts.specific_witness_path_overlap > 0
             || facts.runtime_subtree_affinity > 0;
@@ -234,8 +200,8 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_witness_rescue_
             && !facts.is_generic_runtime_witness_doc
             && !facts.is_frontend_runtime_noise
     };
-    let is_rescue_candidate = |entry: &HybridRankedEvidence| {
-        let facts = selection_guardrail_facts(entry, &state, ctx);
+    let is_rescue_candidate = |candidate: &GuardrailCandidate<'_>| {
+        let GuardrailCandidate { entry, facts } = candidate;
         let candidate_surface = matches!(
             facts.class,
             HybridSourceClass::Runtime | HybridSourceClass::Support | HybridSourceClass::Tests
@@ -259,17 +225,20 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_witness_rescue_
             && !facts.is_generic_runtime_witness_doc
             && !facts.is_frontend_runtime_noise
     };
-    let has_noise_slot = matches.iter().any(|entry| {
-        let facts = selection_guardrail_facts(entry, &state, ctx);
-        facts.is_ci_workflow
-            || facts.is_repo_metadata
-            || facts.is_generic_runtime_witness_doc
-            || facts.is_frontend_runtime_noise
+    let selected = matches
+        .iter()
+        .map(|entry| GuardrailCandidate::from_match(entry, &state, ctx))
+        .collect::<Vec<_>>();
+    let has_noise_slot = selected.iter().any(|candidate| {
+        candidate.facts.is_ci_workflow
+            || candidate.facts.is_repo_metadata
+            || candidate.facts.is_generic_runtime_witness_doc
+            || candidate.facts.is_frontend_runtime_noise
     });
     let has_satisfied_runtime_rescue = if wants_specific_runtime_family {
-        matches.iter().any(satisfies_requested_runtime_family)
+        selected.iter().any(satisfies_requested_runtime_family)
     } else {
-        matches.iter().any(is_rescue_candidate)
+        selected.iter().any(is_rescue_candidate)
     };
     if !has_noise_slot || has_satisfied_runtime_rescue {
         return matches;
@@ -283,9 +252,9 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_witness_rescue_
                 .iter()
                 .any(|selected| selected.document == entry.document)
         })
-        .filter(|entry| is_rescue_candidate(entry))
-        .max_by(|left, right| selection_guardrail_cmp(left, right, &state, ctx))
-        .cloned();
+        .map(|entry| GuardrailCandidate::from_match(entry, &state, ctx))
+        .filter(is_rescue_candidate)
+        .max_by(selection_guardrail_cmp);
     let witness_candidate = ctx
         .witness_hits
         .iter()
@@ -294,16 +263,22 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_witness_rescue_
                 .iter()
                 .any(|selected| selected.document == hit.document)
         })
-        .map(hybrid_ranked_evidence_from_witness_hit)
-        .filter(|entry| is_rescue_candidate(entry))
-        .max_by(|left, right| selection_guardrail_cmp(left, right, &state, ctx));
-    let candidate = choose_best_candidate(grouped_candidate, witness_candidate, |left, right| {
-        selection_guardrail_cmp(left, right, &state, ctx)
-    });
+        .map(|hit| GuardrailCandidate::from_hit(hit, &state, ctx))
+        .filter(is_rescue_candidate)
+        .max_by(selection_guardrail_cmp);
+    let candidate = choose_best_candidate(
+        grouped_candidate,
+        witness_candidate,
+        selection_guardrail_cmp,
+    );
 
+    let is_surface_replacement = |path: &str| {
+        is_runtime_companion_surface_guardrail_replacement(&ctx.path_facts(path).shared_path)
+    };
     let preserve_selected_build_workflow = preserve_selected_build_workflow(&matches, ctx);
+    let candidate = candidate.map(GuardrailCandidate::into_match);
     insert_guardrail_candidate(matches, candidate, ctx, meta, |entry| {
-        is_runtime_companion_surface_guardrail_replacement(entry)
+        is_surface_replacement(&entry.document.path)
             && (!preserve_selected_build_workflow
                 || (!surfaces::is_entrypoint_build_workflow_path(&entry.document.path)
                     && !surfaces::is_ci_workflow_path(&entry.document.path)))
@@ -326,8 +301,9 @@ pub(in crate::searcher::policy::post_selection) fn apply_mixed_support_visibilit
         let selected_best = matches
             .iter()
             .filter(|entry| surfaces::is_example_support_path(&entry.document.path))
-            .max_by(|left, right| selection_guardrail_cmp(left, right, &state, ctx))
-            .map(|entry| entry.document.path.clone());
+            .map(|entry| GuardrailCandidate::from_match(entry, &state, ctx))
+            .max_by(selection_guardrail_cmp)
+            .map(|best| best.entry.document.path.clone());
         let grouped_candidate = ctx
             .candidate_pool
             .iter()
@@ -337,8 +313,8 @@ pub(in crate::searcher::policy::post_selection) fn apply_mixed_support_visibilit
                     .any(|selected| selected.document == entry.document)
             })
             .filter(|entry| surfaces::is_example_support_path(&entry.document.path))
-            .max_by(|left, right| selection_guardrail_cmp(left, right, &state, ctx))
-            .cloned();
+            .map(|entry| GuardrailCandidate::from_match(entry, &state, ctx))
+            .max_by(selection_guardrail_cmp);
         let witness_candidate = ctx
             .witness_hits
             .iter()
@@ -348,28 +324,29 @@ pub(in crate::searcher::policy::post_selection) fn apply_mixed_support_visibilit
                     .any(|selected| selected.document == hit.document)
             })
             .filter(|hit| surfaces::is_example_support_path(&hit.document.path))
-            .max_by(|left, right| selection_guardrail_cmp_from_hit(left, right, &state, ctx))
-            .map(hybrid_ranked_evidence_from_witness_hit);
-        let candidate =
-            choose_best_candidate(grouped_candidate, witness_candidate, |left, right| {
-                selection_guardrail_cmp(left, right, &state, ctx)
-            });
+            .map(|hit| GuardrailCandidate::from_hit(hit, &state, ctx))
+            .max_by(selection_guardrail_cmp);
+        let candidate = choose_best_candidate(
+            grouped_candidate,
+            witness_candidate,
+            selection_guardrail_cmp,
+        );
 
         let should_promote = match (candidate.as_ref(), selected_best.as_ref()) {
-            (Some(candidate), Some(selected_path)) => {
-                selection_guardrail_score(candidate, &state, ctx)
-                    .total_cmp(&selection_guardrail_score_for_path(
-                        selected_path,
-                        &matches,
-                        &state,
-                        ctx,
-                    ))
-                    .is_gt()
-            }
+            (Some(candidate), Some(selected_path)) => candidate
+                .score()
+                .total_cmp(&selection_guardrail_score_for_path(
+                    selected_path,
+                    &matches,
+                    &state,
+                    ctx,
+                ))
+                .is_gt(),
             (Some(_), None) => true,
             _ => false,
         };
 
+        let candidate = candidate.map(GuardrailCandidate::into_match);
         if should_promote {
             matches = if selected_best.is_some() {
                 insert_test_support_guardrail_candidate(
@@ -402,8 +379,8 @@ pub(in crate::searcher::policy::post_selection) fn apply_mixed_support_visibilit
                     .any(|selected| selected.document == entry.document)
             })
             .filter(|entry| is_bench_support_candidate_path(&entry.document.path))
-            .max_by(|left, right| selection_guardrail_cmp(left, right, &state, ctx))
-            .cloned();
+            .map(|entry| GuardrailCandidate::from_match(entry, &state, ctx))
+            .max_by(selection_guardrail_cmp);
         let witness_candidate = ctx
             .witness_hits
             .iter()
@@ -413,16 +390,17 @@ pub(in crate::searcher::policy::post_selection) fn apply_mixed_support_visibilit
                     .any(|selected| selected.document == hit.document)
             })
             .filter(|hit| is_bench_support_candidate_path(&hit.document.path))
-            .max_by(|left, right| selection_guardrail_cmp_from_hit(left, right, &state, ctx))
-            .map(hybrid_ranked_evidence_from_witness_hit);
-        let candidate =
-            choose_best_candidate(grouped_candidate, witness_candidate, |left, right| {
-                selection_guardrail_cmp(left, right, &state, ctx)
-            });
+            .map(|hit| GuardrailCandidate::from_hit(hit, &state, ctx))
+            .max_by(selection_guardrail_cmp);
+        let candidate = choose_best_candidate(
+            grouped_candidate,
+            witness_candidate,
+            selection_guardrail_cmp,
+        );
 
         matches = insert_guardrail_candidate(
             matches,
-            candidate,
+            candidate.map(GuardrailCandidate::into_match),
             ctx,
             meta,
             is_plain_test_support_document,
@@ -440,8 +418,8 @@ pub(in crate::searcher::policy::post_selection) fn apply_mixed_support_visibilit
                     .any(|selected| selected.document == entry.document)
             })
             .filter(|entry| is_plain_test_support_path(&entry.document.path))
-            .max_by(|left, right| selection_guardrail_cmp(left, right, &state, ctx))
-            .cloned();
+            .map(|entry| GuardrailCandidate::from_match(entry, &state, ctx))
+            .max_by(selection_guardrail_cmp);
         let witness_candidate = ctx
             .witness_hits
             .iter()
@@ -451,16 +429,17 @@ pub(in crate::searcher::policy::post_selection) fn apply_mixed_support_visibilit
                     .any(|selected| selected.document == hit.document)
             })
             .filter(|hit| is_plain_test_support_path(&hit.document.path))
-            .max_by(|left, right| selection_guardrail_cmp_from_hit(left, right, &state, ctx))
-            .map(hybrid_ranked_evidence_from_witness_hit);
-        let candidate =
-            choose_best_candidate(grouped_candidate, witness_candidate, |left, right| {
-                selection_guardrail_cmp(left, right, &state, ctx)
-            });
+            .map(|hit| GuardrailCandidate::from_hit(hit, &state, ctx))
+            .max_by(selection_guardrail_cmp);
+        let candidate = choose_best_candidate(
+            grouped_candidate,
+            witness_candidate,
+            selection_guardrail_cmp,
+        );
 
         matches = insert_guardrail_candidate(
             matches,
-            candidate,
+            candidate.map(GuardrailCandidate::into_match),
             ctx,
             meta,
             is_bench_or_benchmark_support_document,
@@ -485,11 +464,12 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_test_
     let has_cli_specific_witness_candidate = {
         let state = selection_guardrail_state(&matches, ctx);
         let specific_witness_overlap = |entry: &HybridRankedEvidence| {
-            selection_guardrail_facts(entry, &state, ctx).specific_witness_path_overlap > 0
+            let candidate = GuardrailCandidate::from_match(entry, &state, ctx);
+            candidate.facts.specific_witness_path_overlap > 0
         };
         let specific_witness_hit_overlap = |hit: &HybridChannelHit| {
-            let evidence = hybrid_ranked_evidence_from_witness_hit(hit);
-            selection_guardrail_facts(&evidence, &state, ctx).specific_witness_path_overlap > 0
+            let candidate = GuardrailCandidate::from_hit(hit, &state, ctx);
+            candidate.facts.specific_witness_path_overlap > 0
         };
         let has_cli_query = query_mentions_cli_command(ctx.query_text)
             && !ctx
@@ -524,8 +504,9 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_test_
                 && (!prefer_non_scripts_plain_tests
                     || !surfaces::is_scripts_ops_path(&entry.document.path))
         })
-        .max_by(|left, right| selection_guardrail_cmp(left, right, &state, ctx))
-        .map(|entry| entry.document.path.clone());
+        .map(|entry| GuardrailCandidate::from_match(entry, &state, ctx))
+        .max_by(selection_guardrail_cmp)
+        .map(|best| best.entry.document.path.clone());
     let selected_best = selected_best.or_else(|| {
         matches
             .iter()
@@ -534,8 +515,9 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_test_
                     && (!prefer_non_scripts_plain_tests
                         || !surfaces::is_scripts_ops_path(&entry.document.path))
             })
-            .max_by(|left, right| selection_guardrail_cmp(left, right, &state, ctx))
-            .map(|entry| entry.document.path.clone())
+            .map(|entry| GuardrailCandidate::from_match(entry, &state, ctx))
+            .max_by(selection_guardrail_cmp)
+            .map(|best| best.entry.document.path.clone())
     });
 
     let benchmark_candidate =
@@ -549,8 +531,8 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_test_
                         .any(|selected| selected.document == entry.document)
                 })
                 .filter(|entry| is_bench_support_candidate_path(&entry.document.path))
-                .max_by(|left, right| selection_guardrail_cmp(left, right, &state, ctx))
-                .cloned();
+                .map(|entry| GuardrailCandidate::from_match(entry, &state, ctx))
+                .max_by(selection_guardrail_cmp);
             let witness_candidate = ctx
                 .witness_hits
                 .iter()
@@ -560,12 +542,13 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_test_
                         .any(|selected| selected.document == hit.document)
                 })
                 .filter(|hit| is_bench_support_candidate_path(&hit.document.path))
-                .max_by(|left, right| selection_guardrail_cmp_from_hit(left, right, &state, ctx))
-                .map(hybrid_ranked_evidence_from_witness_hit);
-
-            choose_best_candidate(grouped_candidate, witness_candidate, |left, right| {
-                selection_guardrail_cmp(left, right, &state, ctx)
-            })
+                .map(|hit| GuardrailCandidate::from_hit(hit, &state, ctx))
+                .max_by(selection_guardrail_cmp);
+            choose_best_candidate(
+                grouped_candidate,
+                witness_candidate,
+                selection_guardrail_cmp,
+            )
         } else {
             None
         };
@@ -585,8 +568,8 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_test_
                 && (!prefer_non_scripts_plain_tests
                     || !surfaces::is_scripts_ops_path(&entry.document.path))
         })
-        .max_by(|left, right| selection_guardrail_cmp(left, right, &state, ctx))
-        .cloned();
+        .map(|entry| GuardrailCandidate::from_match(entry, &state, ctx))
+        .max_by(selection_guardrail_cmp);
     let witness_candidate = ctx
         .witness_hits
         .iter()
@@ -602,13 +585,15 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_test_
                 && (!prefer_non_scripts_plain_tests
                     || !surfaces::is_scripts_ops_path(&hit.document.path))
         })
-        .max_by(|left, right| selection_guardrail_cmp_from_hit(left, right, &state, ctx))
-        .map(hybrid_ranked_evidence_from_witness_hit);
+        .map(|hit| GuardrailCandidate::from_hit(hit, &state, ctx))
+        .max_by(selection_guardrail_cmp);
     let candidate = benchmark_candidate
         .or_else(|| {
-            choose_best_candidate(grouped_candidate, witness_candidate, |left, right| {
-                selection_guardrail_cmp(left, right, &state, ctx)
-            })
+            choose_best_candidate(
+                grouped_candidate,
+                witness_candidate,
+                selection_guardrail_cmp,
+            )
         })
         .or_else(|| {
             let grouped_candidate = ctx
@@ -620,8 +605,8 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_test_
                         .any(|selected| selected.document == entry.document)
                 })
                 .filter(|entry| is_plain_test_support_path(&entry.document.path))
-                .max_by(|left, right| selection_guardrail_cmp(left, right, &state, ctx))
-                .cloned();
+                .map(|entry| GuardrailCandidate::from_match(entry, &state, ctx))
+                .max_by(selection_guardrail_cmp);
             let witness_candidate = ctx
                 .witness_hits
                 .iter()
@@ -631,19 +616,20 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_test_
                         .any(|selected| selected.document == hit.document)
                 })
                 .filter(|hit| is_plain_test_support_path(&hit.document.path))
-                .max_by(|left, right| selection_guardrail_cmp_from_hit(left, right, &state, ctx))
-                .map(hybrid_ranked_evidence_from_witness_hit);
-
-            choose_best_candidate(grouped_candidate, witness_candidate, |left, right| {
-                selection_guardrail_cmp(left, right, &state, ctx)
-            })
+                .map(|hit| GuardrailCandidate::from_hit(hit, &state, ctx))
+                .max_by(selection_guardrail_cmp);
+            choose_best_candidate(
+                grouped_candidate,
+                witness_candidate,
+                selection_guardrail_cmp,
+            )
         });
     let selected_best_is_benchmark_test = selected_best
         .as_deref()
         .is_some_and(is_benchmark_test_support_path);
     let candidate_is_benchmark_test = candidate
         .as_ref()
-        .is_some_and(|entry| is_benchmark_test_support_path(&entry.document.path));
+        .is_some_and(|best| is_benchmark_test_support_path(&best.entry.document.path));
 
     let should_promote = match (candidate.as_ref(), selected_best.as_ref()) {
         (Some(_), Some(_))
@@ -653,22 +639,21 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_test_
         {
             false
         }
-        (Some(candidate), Some(selected_path)) => selection_guardrail_cmp(
-            candidate,
-            selected_match_for_path(&matches, selected_path),
-            &state,
-            ctx,
-        )
-        .then_with(|| {
-            selection_guardrail_score(candidate, &state, ctx).total_cmp(
-                &selection_guardrail_score_for_path(selected_path, &matches, &state, ctx),
-            )
-        })
-        .is_gt(),
+        (Some(candidate), Some(selected_path)) => {
+            let selected = GuardrailCandidate::from_match(
+                selected_match_for_path(&matches, selected_path),
+                &state,
+                ctx,
+            );
+            selection_guardrail_cmp(candidate, &selected)
+                .then_with(|| candidate.score().total_cmp(&selected.score()))
+                .is_gt()
+        }
         (Some(_), None) => true,
         _ => false,
     };
 
+    let candidate = candidate.map(GuardrailCandidate::into_match);
     if should_promote {
         if ctx.intent.wants_entrypoint_build_flow
             && ctx.intent.wants_test_witness_recall
@@ -711,12 +696,16 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_test_
     let state = selection_guardrail_state(&matches, ctx);
     let mut ordered_tests = test_indices
         .iter()
-        .map(|index| matches[*index].clone())
+        .map(|index| GuardrailCandidate::from_match(&matches[*index], &state, ctx))
         .collect::<Vec<_>>();
     ordered_tests.sort_by(|left, right| {
-        selection_guardrail_cmp(right, left, &state, ctx)
-            .then_with(|| left.document.path.cmp(&right.document.path))
+        selection_guardrail_cmp(right, left)
+            .then_with(|| left.entry.document.path.cmp(&right.entry.document.path))
     });
+    let ordered_tests = ordered_tests
+        .into_iter()
+        .map(GuardrailCandidate::into_match)
+        .collect::<Vec<_>>();
 
     for (slot_index, ordered_entry) in test_indices.into_iter().zip(ordered_tests) {
         matches[slot_index] = ordered_entry;
