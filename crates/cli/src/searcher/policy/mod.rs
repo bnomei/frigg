@@ -26,8 +26,8 @@ use super::path_witness_projection::StoredPathFacts;
 use super::path_witness_projection::StoredPathWitnessProjection;
 use facts::PathQualityFacts;
 pub(super) use facts::{
-    PathWitnessFacts, PolicyQueryContext, SelectionCandidate, SelectionFacts, SelectionPathFacts,
-    SelectionState, SharedPathFacts,
+    CandidateCoverage, PathWitnessFacts, PolicyQueryContext, SelectionCandidate,
+    SelectionCoverageSnapshot, SelectionFacts, SelectionPathFacts, SelectionState, SharedPathFacts,
 };
 pub(super) use frontier::plan_path_witness_frontier;
 pub(crate) use post_selection::PostSelectionTrace;

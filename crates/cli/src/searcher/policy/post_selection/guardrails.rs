@@ -5,6 +5,7 @@ use std::cmp::Ordering;
 
 use super::super::super::HybridChannelHit;
 use super::super::super::HybridRankedEvidence;
+use super::super::CandidateCoverage;
 use super::super::SelectionFacts;
 use super::super::SelectionState;
 use super::super::hybrid_selection_score_from_context;
@@ -47,11 +48,14 @@ impl<'e> GuardrailCandidate<'e> {
         state: &SelectionState,
         ctx: &PostSelectionContext<'_>,
     ) -> Self {
-        let facts = SelectionFacts::from_candidate_with_mode(
-            &ctx.selection_candidate(&entry),
+        let candidate = ctx.selection_candidate(&entry);
+        let facts = SelectionFacts::with_coverage(
+            &candidate,
             ctx.intent,
             &ctx.selection_query_context,
-            state,
+            state
+                .coverage_of(&candidate, CandidateCoverage::default())
+                .snapshot,
             ctx.lexical_only_mode,
         );
         Self { entry, facts }

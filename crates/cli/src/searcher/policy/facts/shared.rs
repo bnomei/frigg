@@ -490,9 +490,11 @@ impl SharedPathFacts {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SelectionCoverageSnapshot {
     pub(crate) seen_count: usize,
+    /// 1 once any runtime file is selected. Rules only ask whether there is one, and a count would
+    /// make every candidate look changed after each runtime pick.
     pub(crate) runtime_seen: usize,
     pub(crate) seen_ci_workflows: usize,
     pub(crate) seen_example_support: usize,
@@ -503,6 +505,14 @@ pub(crate) struct SelectionCoverageSnapshot {
     pub(crate) laravel_surface_seen: usize,
     pub(crate) runtime_family_prefix_overlap: usize,
     pub(crate) runtime_subtree_affinity: usize,
+}
+
+/// The coverage of one candidate, kept between picks.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct CandidateCoverage {
+    pub(crate) snapshot: SelectionCoverageSnapshot,
+    /// How many of the selected runtime anchors the overlaps in `snapshot` include.
+    anchors: usize,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -560,20 +570,20 @@ impl SelectionCoverageState {
         }
     }
 
-    pub(crate) fn snapshot_for(
+    /// Brings the coverage of a candidate up to date. Anchors are only ever added, so just the new
+    /// ones are compared with its path.
+    pub(crate) fn update(
         &self,
+        known: CandidateCoverage,
         path: &str,
         workspace_segments: &[String],
         class: HybridSourceClass,
         laravel_surface: Option<LaravelUiSurfaceClass>,
-    ) -> SelectionCoverageSnapshot {
-        SelectionCoverageSnapshot {
+    ) -> CandidateCoverage {
+        let new_anchors = &self.runtime_anchors[known.anchors..];
+        let snapshot = SelectionCoverageSnapshot {
             seen_count: self.seen_classes.get(&class).copied().unwrap_or(0),
-            runtime_seen: self
-                .seen_classes
-                .get(&HybridSourceClass::Runtime)
-                .copied()
-                .unwrap_or(0),
+            runtime_seen: usize::from(self.seen_classes.contains_key(&HybridSourceClass::Runtime)),
             seen_ci_workflows: self.seen_ci_workflows,
             seen_example_support: self.seen_example_support,
             seen_bench_support: self.seen_bench_support,
@@ -583,18 +593,18 @@ impl SelectionCoverageState {
             laravel_surface_seen: laravel_surface
                 .and_then(|surface| self.seen_laravel_ui_surfaces.get(&surface).copied())
                 .unwrap_or(0),
-            runtime_family_prefix_overlap: self
-                .runtime_anchors
+            runtime_family_prefix_overlap: new_anchors
                 .iter()
                 .map(|(anchor, _)| SharedPathFacts::shared_prefix_segments(path, anchor))
-                .max()
-                .unwrap_or(0),
-            runtime_subtree_affinity: self
-                .runtime_anchors
+                .fold(known.snapshot.runtime_family_prefix_overlap, usize::max),
+            runtime_subtree_affinity: new_anchors
                 .iter()
                 .map(|(_, anchor)| shared_leading_segments(workspace_segments, anchor))
-                .max()
-                .unwrap_or(0),
+                .fold(known.snapshot.runtime_subtree_affinity, usize::max),
+        };
+        CandidateCoverage {
+            snapshot,
+            anchors: self.runtime_anchors.len(),
         }
     }
 }
@@ -953,18 +963,24 @@ mod tests {
             support_shared.is_typescript_runtime_module_index,
         );
 
-        let runtime_snapshot = coverage.snapshot_for(
-            runtime_path,
-            &SharedPathFacts::workspace_subtree_segments(runtime_path),
-            runtime_shared.class,
-            runtime_shared.laravel_surface,
-        );
-        let blade_snapshot = coverage.snapshot_for(
-            blade_path,
-            &SharedPathFacts::workspace_subtree_segments(blade_path),
-            blade_shared.class,
-            blade_shared.laravel_surface,
-        );
+        let runtime_snapshot = coverage
+            .update(
+                CandidateCoverage::default(),
+                runtime_path,
+                &SharedPathFacts::workspace_subtree_segments(runtime_path),
+                runtime_shared.class,
+                runtime_shared.laravel_surface,
+            )
+            .snapshot;
+        let blade_snapshot = coverage
+            .update(
+                CandidateCoverage::default(),
+                blade_path,
+                &SharedPathFacts::workspace_subtree_segments(blade_path),
+                blade_shared.class,
+                blade_shared.laravel_surface,
+            )
+            .snapshot;
 
         assert_eq!(runtime_snapshot.seen_count, 1);
         assert_eq!(runtime_snapshot.runtime_seen, 1);

@@ -13,8 +13,8 @@ use super::path_witness_projection::{
     generic_surface_families_for_projection,
 };
 use super::policy::{
-    PolicyQueryContext, SelectionCandidate, SelectionFacts, SelectionState, SharedPathFacts,
-    hybrid_selection_score_from_context,
+    CandidateCoverage, PolicyQueryContext, SelectionCandidate, SelectionCoverageSnapshot,
+    SelectionFacts, SelectionState, SharedPathFacts, hybrid_selection_score_from_context,
 };
 use super::surfaces::HybridSourceClass;
 
@@ -82,18 +82,16 @@ pub(super) fn diversify_hybrid_ranked_evidence(
     let mut selected = Vec::with_capacity(limit.min(candidates.len()));
     let mut heap = BinaryHeap::with_capacity(candidates.len());
     let mut candidate_revisions = vec![0usize; candidates.len()];
+    let mut coverages = vec![CandidateCoverage::default(); candidates.len()];
 
-    for index in 0..candidates.len() {
-        push_diversification_candidate(
-            &mut heap,
-            &candidates,
-            &candidate_revisions,
-            &evidence_ranks,
+    for (index, candidate) in candidates.iter().flatten().enumerate() {
+        let coverage = coverages[index].snapshot;
+        heap.push(DiversificationHeapEntry {
+            score: hybrid_selection_score(candidate, &intent, &query_context, coverage),
+            evidence_rank: evidence_ranks[index],
+            candidate_revision: 0,
             index,
-            &intent,
-            &query_context,
-            &state,
-        );
+        });
     }
 
     while selected.len() < limit {
@@ -115,6 +113,7 @@ pub(super) fn diversify_hybrid_ranked_evidence(
             &mut heap,
             &candidates,
             &mut candidate_revisions,
+            &mut coverages,
             &evidence_ranks,
             &chosen,
             &intent,
@@ -128,32 +127,11 @@ pub(super) fn diversify_hybrid_ranked_evidence(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn push_diversification_candidate(
-    heap: &mut BinaryHeap<DiversificationHeapEntry>,
-    candidates: &[Option<SelectionCandidate<'_>>],
-    candidate_revisions: &[usize],
-    evidence_ranks: &[usize],
-    index: usize,
-    intent: &HybridRankingIntent,
-    query_context: &PolicyQueryContext,
-    state: &SelectionState,
-) {
-    let Some(candidate) = candidates[index].as_ref() else {
-        return;
-    };
-    heap.push(DiversificationHeapEntry {
-        score: hybrid_selection_score(candidate, intent, query_context, state),
-        evidence_rank: evidence_ranks[index],
-        candidate_revision: candidate_revisions[index],
-        index,
-    });
-}
-
-#[allow(clippy::too_many_arguments)]
 fn refresh_diversification_heap(
     heap: &mut BinaryHeap<DiversificationHeapEntry>,
     candidates: &[Option<SelectionCandidate<'_>>],
     candidate_revisions: &mut [usize],
+    coverages: &mut [CandidateCoverage],
     evidence_ranks: &[usize],
     chosen: &SelectionCandidate<'_>,
     intent: &HybridRankingIntent,
@@ -167,9 +145,16 @@ fn refresh_diversification_heap(
         if !diversification_candidate_score_changed(chosen, candidate) {
             continue;
         }
+        // The same coverage gives the same score, so the entry in the heap stays valid.
+        let known = coverages[index];
+        coverages[index] = state.coverage_of(candidate, known);
+        let coverage = coverages[index].snapshot;
+        if coverage == known.snapshot {
+            continue;
+        }
         candidate_revisions[index] = candidate_revisions[index].saturating_add(1);
         heap.push(DiversificationHeapEntry {
-            score: hybrid_selection_score(candidate, intent, query_context, state),
+            score: hybrid_selection_score(candidate, intent, query_context, coverage),
             evidence_rank: evidence_ranks[index],
             candidate_revision: candidate_revisions[index],
             index,
@@ -239,9 +224,9 @@ fn hybrid_selection_score(
     candidate: &SelectionCandidate<'_>,
     intent: &HybridRankingIntent,
     query_context: &PolicyQueryContext,
-    state: &SelectionState,
+    coverage: SelectionCoverageSnapshot,
 ) -> f32 {
-    let ctx = SelectionFacts::from_candidate(candidate, intent, query_context, state);
+    let ctx = SelectionFacts::with_coverage(candidate, intent, query_context, coverage, false);
 
     hybrid_selection_score_from_context(&ctx)
 }
@@ -402,6 +387,22 @@ mod tests {
         }
     }
 
+    fn full_score(
+        candidate: &SelectionCandidate<'_>,
+        intent: &HybridRankingIntent,
+        query_context: &PolicyQueryContext,
+        state: &SelectionState,
+    ) -> f32 {
+        hybrid_selection_score(
+            candidate,
+            intent,
+            query_context,
+            state
+                .coverage_of(candidate, CandidateCoverage::default())
+                .snapshot,
+        )
+    }
+
     fn diversify_hybrid_ranked_evidence_full_rescan(
         ranked: Vec<HybridRankedEvidence>,
         limit: usize,
@@ -418,11 +419,10 @@ mod tests {
 
         while selected.len() < limit && !remaining.is_empty() {
             let mut best_index = 0usize;
-            let mut best_score =
-                hybrid_selection_score(&remaining[0], &intent, &query_context, &state);
+            let mut best_score = full_score(&remaining[0], &intent, &query_context, &state);
 
             for (index, candidate) in remaining.iter().enumerate().skip(1) {
-                let score = hybrid_selection_score(candidate, &intent, &query_context, &state);
+                let score = full_score(candidate, &intent, &query_context, &state);
                 if score.total_cmp(&best_score).is_gt()
                     || (score.total_cmp(&best_score).is_eq()
                         && hybrid_ranked_evidence_order(

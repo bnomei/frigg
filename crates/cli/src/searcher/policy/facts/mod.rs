@@ -12,4 +12,7 @@ pub(crate) use path_witness::PathWitnessFacts;
 pub(crate) use selection::{
     SelectionCandidate, SelectionFacts, SelectionPathFacts, SelectionState,
 };
-pub(crate) use shared::{PolicyQueryContext, SharedIntentFacts, SharedPathFacts};
+pub(crate) use shared::{
+    CandidateCoverage, PolicyQueryContext, SelectionCoverageSnapshot, SharedIntentFacts,
+    SharedPathFacts,
+};

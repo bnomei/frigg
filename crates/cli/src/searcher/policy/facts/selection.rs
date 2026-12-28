@@ -9,7 +9,10 @@ use super::super::super::laravel::LaravelUiSurfaceClass;
 use super::super::super::query_terms::hybrid_path_overlap_tokens;
 use super::super::super::surfaces::HybridSourceClass;
 use super::super::rules;
-use super::shared::{SelectionCoverageState, SharedExcerptQueryMatch, SharedPathQueryMatch};
+use super::shared::{
+    CandidateCoverage, SelectionCoverageSnapshot, SelectionCoverageState, SharedExcerptQueryMatch,
+    SharedPathQueryMatch,
+};
 use super::{PathQualityFacts, PolicyQueryContext, SharedIntentFacts, SharedPathFacts};
 
 /// Facts that depend only on a candidate's path and the query. One query compares the same few
@@ -198,6 +201,22 @@ impl SelectionState {
         state
     }
 
+    /// What earlier picks mean for this candidate, from what is known since its last update. Its score
+    /// depends on nothing else that varies.
+    pub(crate) fn coverage_of(
+        &self,
+        candidate: &SelectionCandidate<'_>,
+        known: CandidateCoverage,
+    ) -> CandidateCoverage {
+        self.coverage.update(
+            known,
+            &candidate.evidence.document.path,
+            &candidate.path_facts.workspace_segments,
+            candidate.static_features.class,
+            candidate.path_facts.shared_path.laravel_surface,
+        )
+    }
+
     pub(crate) fn observe(&mut self, candidate: &SelectionCandidate<'_>) {
         self.coverage.observe(
             &candidate.evidence.document.path,
@@ -326,32 +345,35 @@ pub(crate) struct SelectionFacts {
 }
 
 impl SelectionFacts {
+    #[cfg(test)]
     pub(crate) fn from_candidate(
         candidate: &SelectionCandidate<'_>,
         intent: &HybridRankingIntent,
         query_context: &PolicyQueryContext,
         state: &SelectionState,
     ) -> Self {
-        Self::from_candidate_with_mode(candidate, intent, query_context, state, false)
+        Self::with_coverage(
+            candidate,
+            intent,
+            query_context,
+            state
+                .coverage_of(candidate, CandidateCoverage::default())
+                .snapshot,
+            false,
+        )
     }
 
-    pub(crate) fn from_candidate_with_mode(
+    pub(crate) fn with_coverage(
         candidate: &SelectionCandidate<'_>,
         intent: &HybridRankingIntent,
         query_context: &PolicyQueryContext,
-        state: &SelectionState,
+        coverage: SelectionCoverageSnapshot,
         lexical_only_mode: bool,
     ) -> Self {
         let shared_intent = SharedIntentFacts::from_intent(intent);
         let shared_path = &candidate.path_facts.shared_path;
         let class = candidate.static_features.class;
         let laravel_surface = shared_path.laravel_surface;
-        let coverage = state.coverage.snapshot_for(
-            &candidate.evidence.document.path,
-            &candidate.path_facts.workspace_segments,
-            class,
-            laravel_surface,
-        );
 
         Self {
             base_score: candidate.evidence.blended_score * candidate.path_facts.quality_multiplier,
