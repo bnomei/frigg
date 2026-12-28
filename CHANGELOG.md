@@ -78,6 +78,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - The index no longer depends on how the root is written. After `frigg index` inside a repository, a
   server or a command with the full path or a symlink took every unchanged file for a new one.
 - On Linux, the watcher no longer hears of files that are only read, so searches cost less CPU time.
+- An edit is indexed even when the system drops file events, as Linux does while a build writes more
+  than 16,384 files at once. Such an edit stayed out of the index until another file changed.
 - One server can serve several repositories that were indexed on their own. Edits in the second one
   were never indexed, and its rows and `read_file` could name or open the other repository.
 - A file that is not valid UTF-8 no longer stops semantic indexing of the whole repository.

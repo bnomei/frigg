@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use notify::event::Flag;
 use notify::{Event, EventKind};
 
 use super::scheduler::MAX_RETRY_BACKOFF_EXPONENT;
@@ -1854,6 +1855,10 @@ async fn watch_runtime_hears_of_every_kind_of_change_but_not_of_reads() {
     for path in ["read.rs", ALL_FILES] {
         assert!(!reported.read().expect("log").contains(path), "{path}");
     }
+
+    // What the system reports when its queue was full. It names no path.
+    runtime.inject_test_event(Event::new(EventKind::Other).set_flag(Flag::Rescan));
+    assert_eq!(missing(&[ALL_FILES]).await, [""; 0], "lost events");
 
     drop(runtime);
     tokio::time::sleep(Duration::from_millis(25)).await;

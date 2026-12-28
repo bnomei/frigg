@@ -181,6 +181,21 @@ enum SupervisorCommand {
     },
 }
 
+impl From<notify::Result<Event>> for SupervisorCommand {
+    fn from(result: notify::Result<Event>) -> Self {
+        match result {
+            // The queue of the system was full, and the event cannot name the changes that were lost.
+            Ok(event) if event.need_rescan() => Self::NotifyDropped {
+                error: "the system dropped file events".to_owned(),
+            },
+            Ok(event) => Self::PathsChanged(event.paths.into_iter().collect()),
+            Err(error) => Self::NotifyDropped {
+                error: error.to_string(),
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WatchRefreshFailureKind {
     Retryable,
@@ -470,9 +485,7 @@ impl WatchRuntime {
 
     #[cfg(test)]
     pub(crate) fn inject_test_event(&self, event: Event) {
-        let _ = self.command_tx.send(SupervisorCommand::PathsChanged(
-            event.paths.into_iter().collect(),
-        ));
+        let _ = self.command_tx.send(Ok(event).into());
     }
 
     #[cfg(test)]
@@ -545,12 +558,7 @@ pub fn maybe_start_watch_runtime_with_reporter(
     let events = Config::default().with_event_kinds(EventKindMask::CORE);
     let watcher = RecommendedWatcher::new(
         move |result: notify::Result<Event>| {
-            let _ = callback_tx.send(match result {
-                Ok(event) => SupervisorCommand::PathsChanged(event.paths.into_iter().collect()),
-                Err(error) => SupervisorCommand::NotifyDropped {
-                    error: error.to_string(),
-                },
-            });
+            let _ = callback_tx.send(result.into());
         },
         events,
     )
