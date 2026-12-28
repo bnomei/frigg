@@ -10,9 +10,9 @@ use rayon::prelude::*;
 use super::*;
 use crate::indexer::{SourceEvidence, SourceFacts, StoredSourceFacts};
 use crate::languages::{
-    GooseImport, GooseSymbols, RustIndexedSourceAnalysis, analyze_rust_indexed_source,
-    assign_blood_containers, assign_goose_containers, blood_symbol_names, goose_imports,
-    goose_symbol_names,
+    BladeSourceEvidence, GooseImport, GooseSymbols, PhpSourceEvidence, RustIndexedSourceAnalysis,
+    analyze_rust_indexed_source, assign_blood_containers, assign_goose_containers,
+    blood_symbol_names, goose_imports, goose_symbol_names,
 };
 use crate::manifest_validation::{
     ValidatedManifestSnapshot, forget_file_checks, latest_validated_manifest_snapshot, live_files,
@@ -339,14 +339,24 @@ impl RepositorySymbolCorpus {
         self.symbols.extend(facts.symbols);
         self.rust_symbol_context_by_index
             .resize(self.symbols.len(), None);
+        // Only the relations are read from here. The rest takes a quarter of the corpus of Symfony.
         match evidence {
             Some(SourceEvidence::Php(evidence)) => {
+                let relations = PhpSourceEvidence {
+                    declaration_relations: evidence.declaration_relations,
+                    target_evidence: evidence.target_evidence,
+                    ..PhpSourceEvidence::default()
+                };
                 self.php_evidence_by_relative_path
-                    .insert(relative_path, evidence);
+                    .insert(relative_path, relations);
             }
             Some(SourceEvidence::Blade(evidence)) => {
+                let relations = BladeSourceEvidence {
+                    relations: evidence.relations,
+                    ..BladeSourceEvidence::default()
+                };
                 self.blade_evidence_by_relative_path
-                    .insert(relative_path, evidence);
+                    .insert(relative_path, relations);
             }
             None => {}
         }

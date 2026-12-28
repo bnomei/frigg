@@ -135,20 +135,8 @@ fn string_usize_map_bytes(map: &BTreeMap<String, usize>) -> usize {
     map.len() * map_slot_bytes::<String, usize>() + map.keys().map(String::len).sum::<usize>()
 }
 
-fn string_string_map_bytes(map: &BTreeMap<String, String>) -> usize {
-    map.len() * map_slot_bytes::<String, String>()
-        + map
-            .iter()
-            .map(|(key, value)| key.len() + value.len())
-            .sum::<usize>()
-}
-
 fn optional_string_bytes(value: &Option<String>) -> usize {
     value.as_ref().map(|value| value.len()).unwrap_or_default()
-}
-
-fn string_vec_bytes(values: &[String]) -> usize {
-    size_of_val(values) + values.iter().map(String::len).sum::<usize>()
 }
 
 fn rust_implementation_fact_vec_bytes(facts: &[RustImplementationFact]) -> usize {
@@ -185,21 +173,12 @@ fn goose_imports_bytes(imports: &GooseImports) -> usize {
 }
 
 fn php_evidence_bytes(evidence: &PhpSourceEvidence) -> usize {
-    string_string_map_bytes(&evidence.canonical_names_by_stable_id)
-        + evidence.declaration_relations.capacity()
-            * size_of::<crate::languages::PhpDeclarationRelation>()
+    evidence.declaration_relations.capacity()
+        * size_of::<crate::languages::PhpDeclarationRelation>()
         + evidence
             .declaration_relations
             .iter()
             .map(|item| item.source_name.len() + item.target_name.len())
-            .sum::<usize>()
-        + evidence.type_evidence.capacity() * size_of::<crate::languages::PhpTypeEvidence>()
-        + evidence
-            .type_evidence
-            .iter()
-            .map(|item| {
-                optional_string_bytes(&item.owner_symbol_id) + item.target_canonical_name.len()
-            })
             .sum::<usize>()
         + evidence.target_evidence.capacity() * size_of::<crate::languages::PhpTargetEvidence>()
         + evidence
@@ -209,16 +188,6 @@ fn php_evidence_bytes(evidence: &PhpSourceEvidence) -> usize {
                 optional_string_bytes(&item.owner_symbol_id)
                     + item.target_canonical_name.len()
                     + optional_string_bytes(&item.target_member_name)
-            })
-            .sum::<usize>()
-        + evidence.literal_evidence.capacity() * size_of::<crate::languages::PhpLiteralEvidence>()
-        + evidence
-            .literal_evidence
-            .iter()
-            .map(|item| {
-                optional_string_bytes(&item.owner_symbol_id)
-                    + string_vec_bytes(&item.array_keys)
-                    + string_vec_bytes(&item.named_arguments)
             })
             .sum::<usize>()
 }
@@ -237,20 +206,6 @@ fn blade_evidence_bytes(evidence: &BladeSourceEvidence) -> usize {
             .relations
             .iter()
             .map(|item| optional_string_bytes(&item.owner_symbol_id) + item.target_name.len())
-            .sum::<usize>()
-        + string_vec_bytes(&evidence.livewire_components)
-        + string_vec_bytes(&evidence.wire_directives)
-        + string_vec_bytes(&evidence.flux_components)
-        + evidence
-            .flux_hints
-            .iter()
-            .map(|(key, hint)| {
-                key.len()
-                    + string_vec_bytes(&hint.props)
-                    + string_vec_bytes(&hint.slots)
-                    + string_vec_bytes(&hint.variant_values)
-                    + string_vec_bytes(&hint.size_values)
-            })
             .sum::<usize>()
 }
 
