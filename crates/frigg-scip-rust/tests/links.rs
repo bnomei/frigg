@@ -481,6 +481,22 @@ fn small_projects_that_ask_for_too_much_leave_all_names_open() {
     assert_eq!(links(&[("src/lib.rs", &source)]), ["open"]);
 }
 
+/// Several threads read the types, and which ones they still read before they stop is chance.
+#[test]
+fn a_project_that_asks_for_too_many_types_has_the_same_state_in_every_run() {
+    let mut source = format!("type A0<T> = ({});\n", "T, ".repeat(400));
+    for number in 1..=5 {
+        source += &format!("type A{number}<T> = A{}<T>;\n", number - 1);
+    }
+    source += &"const _: A5<u8> = 0;\n".repeat(40_000);
+    source += "fn run() { <<run>>(); }\n";
+    assert_eq!(links(&[("src/lib.rs", &source)]), ["open"]);
+    let manifest = (MANIFEST.0.to_owned(), MANIFEST.1.to_owned());
+    let texts = Texts::from([manifest, ("src/lib.rs".to_owned(), source)]);
+    let state = run(&Rust, &texts, None).state;
+    assert!((0..3).all(|_| run(&Rust, &texts, None).state == state));
+}
+
 #[test]
 fn a_pattern_binds_by_reference_where_rust_does() {
     // `value.go()` is the method of the type itself, and `reference.go()` that of the trait.

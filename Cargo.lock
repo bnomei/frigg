@@ -919,6 +919,7 @@ dependencies = [
  "frigg-grammar-rust",
  "frigg-scip",
  "frigg-syntax",
+ "rayon",
  "rustc-hash",
  "smallvec",
 ]

@@ -16,5 +16,6 @@ workspace = true
 frigg-grammar-rust.workspace = true
 frigg-scip.workspace = true
 frigg-syntax.workspace = true
+rayon.workspace = true
 rustc-hash = "2.1.3"
 smallvec.workspace = true

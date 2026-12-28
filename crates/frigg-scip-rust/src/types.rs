@@ -991,8 +991,9 @@ impl<'p> View<'p> {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) enum Signature {
+    #[default]
     None,
     Function {
         /// With the receiver, if there is one.
@@ -1013,7 +1014,7 @@ pub(crate) enum Signature {
 }
 
 /// Types of one definition.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct DefTypes {
     /// How many parameters there are, with those of the trait or impl around the definition.
     pub parameters: u16,

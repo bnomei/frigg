@@ -6,9 +6,11 @@
 //! takes its place.
 
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use frigg_scip::Mixer;
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::ast::{
@@ -377,6 +379,8 @@ pub(crate) struct Project {
     pub workspace: Workspace,
     /// For crates without a package, like the standard library.
     no_flags: Flags,
+    /// For items without types.
+    no_types: DefTypes,
     pub crates: Vec<Crate>,
     marks: FxHashMap<u64, CrateId>,
     pub modules: Vec<Module>,
@@ -543,6 +547,7 @@ impl Project {
             derived: FxHashSet::default(),
             derives_more: FxHashSet::default(),
             no_flags: Flags::default(),
+            no_types: DefTypes::default(),
             lang: Lang::default(),
             is_spent: false,
         };
@@ -580,15 +585,56 @@ impl Project {
                 same.push((container, call));
             }
         }
-        for number in 0..project.defs.len() as u32 {
-            // The types of the standard library are read when somebody asks for them.
-            if !project.is_std(DefId(number)) {
-                let types = DefTypes::new(&project, DefId(number), work);
-                let _ = project.defs[number as usize].types.set(Box::new(types));
-            }
+        project.read_types(work);
+        if work.is_spent() {
+            project.give_up();
         }
-        project.is_spent = work.is_spent();
         project
+    }
+
+    /// Leaves all names open, because there was too much to do. Which types were still read depends
+    /// on the threads, so none of them counts.
+    fn give_up(&mut self) {
+        self.is_spent = true;
+        for def in &mut self.defs {
+            def.types.take();
+        }
+    }
+
+    /// Reads the types of all definitions. Those of the standard library are read when somebody asks
+    /// for them.
+    fn read_types(&self, work: &Work) {
+        let left = work.left();
+        // What the threads did is only added up after every piece, and one takes few steps.
+        let done = AtomicUsize::new(0);
+        self.defs
+            .par_chunks(64)
+            .enumerate()
+            .for_each(|(piece, defs)| {
+                let left = left.saturating_sub(done.load(Ordering::Relaxed));
+                let work = Work::new(left);
+                for (number, def) in (piece as u32 * 64..).zip(defs) {
+                    let id = DefId(number);
+                    if !self.is_std(id) && self.has_types(id) {
+                        let _ = def.types.set(Box::new(DefTypes::new(self, id, &work)));
+                    }
+                }
+                done.fetch_add(left - work.left(), Ordering::Relaxed);
+            });
+        work.spend(done.into_inner());
+    }
+
+    /// Whether an item can say anything with types.
+    fn has_types(&self, id: DefId) -> bool {
+        let has_none = matches!(
+            self.item(id).data,
+            ItemData::Module { .. }
+                | ItemData::Block
+                | ItemData::Use(_)
+                | ItemData::ExternCrate { .. }
+                | ItemData::MacroRules { .. }
+        );
+        !has_none || self.def(id).container.is_some()
     }
 
     /// Finds an item of the standard library by its path.
@@ -715,8 +761,12 @@ impl Project {
     }
 
     pub(crate) fn types(&self, id: DefId) -> &DefTypes {
+        if !self.has_types(id) {
+            return &self.no_types;
+        }
+        let steps = if self.is_spent { 0 } else { usize::MAX };
         let types = &self.def(id).types;
-        types.get_or_init(|| Box::new(DefTypes::new(self, id, &Work::new(usize::MAX))))
+        types.get_or_init(|| Box::new(DefTypes::new(self, id, &Work::new(steps))))
     }
 
     /// The scope that names in an item are looked up in.
