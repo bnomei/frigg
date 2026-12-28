@@ -141,26 +141,28 @@ pub(crate) fn resolve_target_evidence_edges(
     evidence: &PhpSourceEvidence,
 ) -> Vec<(usize, usize, RelationKind)> {
     let mut edges = Vec::new();
-    for target in &evidence.target_evidence {
-        let Some(source_symbol_id) = target.owner_symbol_id.as_ref() else {
+    let same_owner = |left: &PhpTargetEvidence, right: &PhpTargetEvidence| {
+        left.owner_symbol_id == right.owner_symbol_id
+    };
+    for targets in evidence.target_evidence.chunk_by(same_owner) {
+        let owner = targets[0].owner_symbol_id.as_deref();
+        let Some(source_symbol_index) = owner.and_then(&symbol_index_by_stable_id) else {
             continue;
         };
-        let Some(source_symbol_index) = symbol_index_by_stable_id(source_symbol_id) else {
-            continue;
-        };
-        let Some(target_symbol_index) =
+        let targets = targets.iter().filter_map(|target| {
             resolve_target_symbol_index(symbols, symbols_by_full_name, target)
-        else {
-            continue;
-        };
-        if source_symbol_index == target_symbol_index {
-            continue;
-        }
-        edges.push((
-            source_symbol_index,
-            target_symbol_index,
-            RelationKind::RefersTo,
-        ));
+        });
+        edges.extend(
+            targets
+                .filter(|target_symbol_index| *target_symbol_index != source_symbol_index)
+                .map(|target_symbol_index| {
+                    (
+                        source_symbol_index,
+                        target_symbol_index,
+                        RelationKind::RefersTo,
+                    )
+                }),
+        );
     }
     edges.sort_by(|left, right| {
         left.0

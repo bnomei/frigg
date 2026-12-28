@@ -157,7 +157,7 @@ impl RepositorySymbolCorpus {
     pub(super) fn relations(&self) -> &SymbolGraph {
         self.relations.get_or_init(|| {
             let php = &self.php_evidence_by_relative_path;
-            let declarations = php.iter().flat_map(|(relative_path, evidence)| {
+            let declarations = php.par_iter().flat_map_iter(|(relative_path, evidence)| {
                 php_declaration_relation_edges_for_relations(
                     relative_path,
                     &self.symbols,
@@ -166,7 +166,7 @@ impl RepositorySymbolCorpus {
                     &evidence.declaration_relations,
                 )
             });
-            let php_targets = php.values().flat_map(|evidence| {
+            let php_targets = php.par_iter().flat_map_iter(|(_, evidence)| {
                 resolve_php_target_evidence_edges(
                     &self.symbols,
                     |id| self.symbol_index(id),
@@ -174,8 +174,8 @@ impl RepositorySymbolCorpus {
                     evidence,
                 )
             });
-            let blade = self.blade_evidence_by_relative_path.values();
-            let blade_targets = blade.flat_map(|evidence| {
+            let blade = &self.blade_evidence_by_relative_path;
+            let blade_targets = blade.par_iter().flat_map_iter(|(_, evidence)| {
                 resolve_blade_relation_evidence_edges(
                     &self.symbols,
                     |id| self.symbol_index(id),
@@ -198,8 +198,9 @@ impl RepositorySymbolCorpus {
             let mut graph = SymbolGraph::default();
             // Of symbols that share an id, the last counts.
             let symbols = positions
-                .into_iter()
-                .filter_map(|position| Some(&self.symbols[self.symbol_index(id(position))?]));
+                .into_par_iter()
+                .filter_map(|position| Some(&self.symbols[self.symbol_index(id(position))?]))
+                .collect::<Vec<_>>();
             register_symbol_definitions(&mut graph, &self.repository_id, symbols);
             for (source, target, relation) in edges {
                 let _ = graph.add_relation(id(source), id(target), relation);

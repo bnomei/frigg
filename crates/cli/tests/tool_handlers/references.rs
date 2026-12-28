@@ -729,7 +729,9 @@ async fn find_references_lists_php_and_blade_relations_with_and_without_scip_dat
     let workspace_root = temp_workspace_root("find-references-relations");
     // The first row of each answer comes from a relation and is the line where its source starts.
     // The second row is the line that has the name.
-    let cases: [(_, _, _, _, _, &[usize]); 4] = [
+    // Two methods of one file that refer to different classes.
+    let sender = "<?php\nnamespace App;\nclass Sender {\n    public function send() {\n        new Mail();\n    }\n    public function pack() {\n        new Envelope();\n    }\n}\n";
+    let cases: [(_, _, _, _, _, &[usize]); 5] = [
         (
             "Contract",
             "app/Contract.php",
@@ -743,8 +745,16 @@ async fn find_references_lists_php_and_blade_relations_with_and_without_scip_dat
             "app/Mail.php",
             "<?php\nnamespace App;\nclass Mail {}\n",
             "app/Sender.php",
-            "<?php\nnamespace App;\nclass Sender {\n    public function send() {\n        new Mail();\n    }\n}\n",
+            sender,
             &[4, 5],
+        ),
+        (
+            "Envelope",
+            "app/Envelope.php",
+            "<?php\nnamespace App;\nclass Envelope {}\n",
+            "app/Sender.php",
+            sender,
+            &[7, 8],
         ),
         (
             "layout",
