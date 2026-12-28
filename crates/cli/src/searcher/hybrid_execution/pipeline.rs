@@ -229,7 +229,8 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
         match search_semantic_channel_hits(
             searcher,
             &query_text,
-            &filters,
+            &normalized_filters,
+            &candidate_universe,
             semantic_limit,
             query.limit,
             credentials,

@@ -686,11 +686,11 @@ fn hybrid_ranking_semantic_channel_falls_back_to_older_snapshot_when_latest_mani
         &[
             (
                 "src/current.rs",
-                "pub fn current() { let _ = \"semantic needle\"; }\n",
+                "// semantic excerpt for src/current.rs\npub fn current() { let _ = \"semantic needle\"; }\n",
             ),
             (
                 "src/deleted.rs",
-                "pub fn deleted() { let _ = \"semantic needle\"; }\n",
+                "// semantic excerpt for src/deleted.rs\npub fn deleted() { let _ = \"semantic needle\"; }\n",
             ),
         ],
     )?;

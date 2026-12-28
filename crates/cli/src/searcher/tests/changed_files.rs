@@ -132,6 +132,94 @@ fn hybrid_search_answers_like_the_finished_index_before_changes_are_indexed() ->
 }
 
 #[test]
+fn embeddings_answer_for_the_text_that_an_edit_left_in_place() -> FriggResult<()> {
+    const PASSAGE: &str = "fn again() {}\n";
+    let root = temp_workspace_root("changed-files-embeddings");
+    // The passage of `moved.rs` is the one in line 5.
+    let twice = format!("{PASSAGE}\n\n\n{PASSAGE}");
+    let files = [
+        ("src/deleted.rs", PASSAGE, 1),
+        ("src/edited.rs", PASSAGE, 1),
+        ("src/moved.rs", twice.as_str(), 5),
+        ("src/same.rs", PASSAGE, 1),
+    ];
+    prepare_workspace(&root, &files.map(|(path, text, _)| (path, text)))?;
+    index(&root, IndexMode::Full)?;
+    let storage = Storage::new(resolve_provenance_db_path(&root)?);
+    let snapshot_id = storage
+        .load_latest_manifest_snapshot_id("repo-001")?
+        .expect("the index run stored a snapshot");
+    let records = files.map(|(path, _, line)| SemanticChunkEmbeddingRecord {
+        content_text: PASSAGE.to_owned(),
+        start_line: line,
+        end_line: line + 1,
+        ..semantic_record("repo-001", &snapshot_id, path, 0, vec![1.0, 0.0])
+    });
+    storage.replace_semantic_embeddings_for_repository(
+        "repo-001",
+        &snapshot_id,
+        "openai",
+        "text-embedding-3-small",
+        &records,
+    )?;
+
+    let mut config = FriggConfig::from_workspace_roots(vec![root.clone()])?;
+    config.semantic_runtime = semantic_runtime_enabled(false);
+    let ask = || -> FriggResult<Vec<(String, usize, usize)>> {
+        let output = TextSearcher::new(config.clone()).search_hybrid_with_filters_using_executor(
+            SearchHybridQuery {
+                query: "how failures are handled".to_owned(),
+                limit: 10,
+                weights: HybridChannelWeights::default(),
+                semantic: Some(true),
+            },
+            SearchFilters::default(),
+            &SemanticRuntimeCredentials {
+                openai_api_key: Some("test-openai-key".to_owned()),
+                ..SemanticRuntimeCredentials::default()
+            },
+            &MockSemanticQueryEmbeddingExecutor::success(vec![1.0, 0.0]),
+        )?;
+        assert_eq!(output.note.semantic_status, HybridSemanticStatus::Ok);
+        let mut found = output
+            .matches
+            .into_iter()
+            .filter(|row| row.semantic_score > 0.0)
+            .map(|row| {
+                let anchor = row.anchor;
+                (row.document.path, anchor.start_line, anchor.end_line)
+            })
+            .collect::<Vec<_>>();
+        found.sort();
+        Ok(found)
+    };
+    let found = |rows: &[(&str, usize, usize)]| {
+        rows.iter()
+            .map(|(path, start, end)| ((*path).to_owned(), *start, *end))
+            .collect::<Vec<_>>()
+    };
+    let everything = found(&[
+        ("src/deleted.rs", 1, 2),
+        ("src/edited.rs", 1, 2),
+        ("src/moved.rs", 5, 6),
+        ("src/same.rs", 1, 2),
+    ]);
+    assert_eq!(ask()?, everything);
+
+    fs::remove_file(root.join("src/deleted.rs"))
+        .and_then(|()| fs::write(root.join("src/edited.rs"), "fn other() {}\n"))
+        .and_then(|()| fs::write(root.join("src/moved.rs"), format!("// New\n{twice}")))
+        .map_err(FriggError::Io)?;
+    assert_eq!(
+        ask()?,
+        found(&[("src/moved.rs", 6, 7), ("src/same.rs", 1, 2)])
+    );
+
+    cleanup_workspace(&root);
+    Ok(())
+}
+
+#[test]
 fn hybrid_search_reads_changed_files_once_per_change() -> FriggResult<()> {
     let root = temp_workspace_root("changed-files-shared");
     prepare_workspace(&root, FILES)?;

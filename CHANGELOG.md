@@ -68,6 +68,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   the files that changed, so answers right after an edit or a branch switch are those of the
   finished index. Only relations that come from the content of a file, such as a PHP class and its
   listener, stay as they were until the file is indexed.
+- `search_hybrid` keeps using embeddings after an edit. It ran without them until the changes were
+  indexed. A passage of a changed file counts while the file still contains it, at its new line.
 - `frigg index --changed` and the watcher parse only the files whose content changed. Per-file
   parse results are stored in SQLite, and the first symbol request reads them too.
 - The index no longer depends on how the root is written. After `frigg index` inside a repository, a

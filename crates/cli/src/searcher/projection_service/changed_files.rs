@@ -165,6 +165,11 @@ impl ChangedFiles {
         }
     }
 
+    /// Whether the file is new or has other content.
+    pub(crate) fn contains(&self, path: &str) -> bool {
+        self.files.contains_key(path)
+    }
+
     pub(super) fn paths(&self) -> impl Iterator<Item = &str> {
         self.files.keys().map(String::as_str)
     }

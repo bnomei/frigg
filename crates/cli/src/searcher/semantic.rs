@@ -4,6 +4,7 @@
 //! relative score floors, and reports channel health when embeddings or snapshots are missing.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
@@ -18,22 +19,21 @@ use crate::embeddings::{
     SemanticEmbeddingProviderFactoryConfig, cached_semantic_embedding_provider,
     provider_factory::canonical_provider_model,
 };
-use crate::manifest_validation::latest_validated_manifest_snapshot;
 use crate::settings::{SemanticRuntimeCredentials, SemanticRuntimeProvider};
 use crate::storage::{
-    DEFAULT_VECTOR_DIMENSIONS, MAX_SEMANTIC_VECTOR_MATCHES, Storage, resolve_provenance_db_path,
+    DEFAULT_VECTOR_DIMENSIONS, MAX_SEMANTIC_VECTOR_MATCHES, SemanticChunkPayload, Storage,
+    resolve_provenance_db_path,
 };
 use crate::workspace_ignores::{build_root_ignore_matcher, should_ignore_runtime_path};
 
-use super::candidates::normalize_repository_relative_path;
 use super::{
     HYBRID_SEMANTIC_CANDIDATE_POOL_MIN, HYBRID_SEMANTIC_CANDIDATE_POOL_MULTIPLIER,
     HYBRID_SEMANTIC_RETAIN_RELATIVE_FLOOR, HYBRID_SEMANTIC_RETAINED_DOCUMENT_MIN,
     HYBRID_SEMANTIC_RETAINED_DOCUMENT_MULTIPLIER, HybridChannelHit, HybridDocumentRef,
-    HybridRankingIntent, HybridSemanticStatus, SearchFilters, TextSearcher,
-    hybrid_identifier_tokens, hybrid_overlap_count, hybrid_path_overlap_count,
+    HybridRankingIntent, HybridSemanticStatus, NormalizedSearchFilters, SearchCandidateUniverse,
+    TextSearcher, hybrid_identifier_tokens, hybrid_overlap_count, hybrid_path_overlap_count,
     hybrid_path_quality_multiplier_with_intent, hybrid_query_exact_terms,
-    hybrid_query_overlap_terms, normalize_search_filters, semantic_excerpt,
+    hybrid_query_overlap_terms, semantic_excerpt,
     surfaces::{HybridSourceClass, hybrid_source_class},
 };
 
@@ -224,10 +224,12 @@ pub(super) struct SemanticChannelSearchOutput {
     pub(super) diagnostics: Vec<ChannelDiagnostic>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn search_semantic_channel_hits(
     searcher: &TextSearcher,
     query_text: &str,
-    filters: &SearchFilters,
+    filters: &NormalizedSearchFilters,
+    candidate_universe: &SearchCandidateUniverse,
     semantic_limit: usize,
     retain_limit: usize,
     credentials: &SemanticRuntimeCredentials,
@@ -292,7 +294,6 @@ pub(super) fn search_semantic_channel_hits(
         ));
     }
 
-    let normalized_filters = normalize_search_filters(filters.clone())?;
     let ranking_intent = HybridRankingIntent::from_query(query_text);
     let semantic_candidate_limit = semantic_limit
         .saturating_mul(HYBRID_SEMANTIC_CANDIDATE_POOL_MULTIPLIER)
@@ -300,42 +301,21 @@ pub(super) fn search_semantic_channel_hits(
     let semantic_vector_query_limit = semantic_candidate_limit
         .saturating_mul(4)
         .min(MAX_SEMANTIC_VECTOR_MATCHES);
-    let mut repositories = searcher
-        .repositories()
-        .into_iter()
-        .enumerate()
-        .collect::<Vec<_>>();
-    repositories.sort_by(|(_, (left, _)), (_, (right, _))| {
-        left.repository_id
-            .cmp(&right.repository_id)
-            .then(left.root_path.cmp(&right.root_path))
-    });
-
     let mut pending_hits = Vec::new();
     let mut read_contexts_by_repository = BTreeMap::new();
-    let mut roots_by_repository = BTreeMap::new();
-    let mut latest_manifest_paths_by_repository = BTreeMap::new();
-    let mut latest_snapshot_ids_by_repository = BTreeMap::new();
+    let mut repositories_by_id = BTreeMap::new();
     let mut snapshot_id_by_hit = BTreeMap::<(String, String), String>::new();
     let mut degraded_reasons = Vec::new();
     let mut unavailable_reasons = Vec::new();
-    for (index, (repo, storage_repository_id)) in repositories {
+    for repository in &candidate_universe.repositories {
         if crate::mcp::search_work_should_stop() {
             return Err(FriggError::Internal(
                 "semantic search was cancelled".to_owned(),
             ));
         }
-        if normalized_filters
-            .repository_id
-            .as_ref()
-            .is_some_and(|repository_id| {
-                !searcher.repository_matches_filter(&repo, index, repository_id)
-            })
-        {
-            continue;
-        }
-        let repository_id = repo.repository_id.0;
-        let root = Path::new(&repo.root_path);
+        let repository_id = repository.repository_id.clone();
+        let storage_repository_id = repository.storage_repository_id.clone();
+        let root = repository.root.as_path();
         let db_path = resolve_provenance_db_path(root).map_err(|err| {
             FriggError::Internal(format!(
                 "semantic storage path resolution failed for repository '{storage_repository_id}': {err}"
@@ -348,34 +328,18 @@ pub(super) fn search_semantic_channel_hits(
             ));
             continue;
         }
-        roots_by_repository.insert(repository_id.clone(), root.to_path_buf());
-
         let storage = Storage::new(db_path);
         let read_context = storage.open_semantic_read_context().map_err(|err| {
             FriggError::Internal(format!(
                 "semantic storage read-context setup failed for repository '{storage_repository_id}': {err}"
             ))
         })?;
-        let Some(validated_snapshot) = latest_validated_manifest_snapshot(
-            &storage,
-            &storage_repository_id,
-            root,
-            &searcher.validated_manifest_candidate_cache,
-        )?
-        else {
+        let Some(latest_snapshot_id) = repository.snapshot_id.clone() else {
             unavailable_reasons.push(format!(
-                "repository '{storage_repository_id}' has no valid manifest snapshot"
+                "repository '{storage_repository_id}' has no finished index"
             ));
             continue;
         };
-        let latest_snapshot_id = validated_snapshot.snapshot_id;
-        let latest_manifest_paths = validated_snapshot
-            .digests
-            .iter()
-            .map(|entry| normalize_repository_relative_path(root, &entry.path))
-            .collect::<BTreeSet<_>>();
-        latest_manifest_paths_by_repository.insert(repository_id.clone(), latest_manifest_paths);
-        latest_snapshot_ids_by_repository.insert(repository_id.clone(), latest_snapshot_id.clone());
         let selected_snapshot_id = if let Some(ready_snapshot_id) = read_context
             .load_latest_manifest_snapshot_id_with_semantic_embeddings_for_repository_model(
                 &storage_repository_id,
@@ -423,7 +387,7 @@ pub(super) fn search_semantic_channel_hits(
                 model,
                 &query_embedding,
                 semantic_vector_query_limit,
-                normalized_filters.language.as_ref().map(|language| language.as_str()),
+                filters.language.as_ref().map(|language| language.as_str()),
             )
             .map_err(|err| {
                 FriggError::Internal(format!(
@@ -444,6 +408,7 @@ pub(super) fn search_semantic_channel_hits(
                 raw_distance: vector_hit.distance,
             });
         }
+        repositories_by_id.insert(repository_id.clone(), repository);
         read_contexts_by_repository.insert(repository_id, (storage_repository_id, read_context));
     }
 
@@ -454,9 +419,9 @@ pub(super) fn search_semantic_channel_hits(
             .then(left.chunk_id.cmp(&right.chunk_id))
     });
     pending_hits.truncate(semantic_candidate_limit);
-    let root_ignore_matchers = roots_by_repository
+    let root_ignore_matchers = repositories_by_id
         .iter()
-        .map(|(repository_id, root)| (repository_id.clone(), build_root_ignore_matcher(root)))
+        .map(|(id, repository)| (id.clone(), build_root_ignore_matcher(&repository.root)))
         .collect::<BTreeMap<_, _>>();
 
     let mut chunk_previews_by_group = BTreeMap::new();
@@ -480,7 +445,10 @@ pub(super) fn search_semantic_channel_hits(
         else {
             continue;
         };
-        let previews = read_context
+        let Some(repository) = repositories_by_id.get(&repository_id) else {
+            continue;
+        };
+        let mut previews = read_context
             .load_semantic_chunk_previews_for_repository_snapshot(
                 storage_repository_id,
                 &snapshot_id,
@@ -491,6 +459,50 @@ pub(super) fn search_semantic_channel_hits(
                     "semantic storage chunk preview load failed for repository '{storage_repository_id}' snapshot '{snapshot_id}': {err}"
                 ))
             })?;
+        // Files can be newer than their embeddings. A passage of such a file counts only while the
+        // file still contains it, at the line where it is now.
+        let embeddings_are_older = repository.snapshot_id.as_ref() != Some(&snapshot_id);
+        let to_find = previews
+            .values()
+            .filter(|chunk| {
+                embeddings_are_older
+                    || repository.changed_files.contains(&chunk.path)
+                    || !repository.root.join(&chunk.path).is_file()
+            })
+            .map(|chunk| chunk.chunk_id.clone())
+            .collect::<Vec<_>>();
+        if !to_find.is_empty() {
+            let passages = read_context
+                .load_semantic_chunk_payloads_for_repository_snapshot(
+                    storage_repository_id,
+                    &snapshot_id,
+                    &to_find,
+                )
+                .map_err(|err| {
+                    FriggError::Internal(format!(
+                        "semantic storage chunk payload load failed for repository '{storage_repository_id}' snapshot '{snapshot_id}': {err}"
+                    ))
+                })?;
+            let mut texts = BTreeMap::new();
+            for chunk_id in to_find {
+                let start_line = passages.get(&chunk_id).and_then(|passage| {
+                    texts
+                        .entry(passage.path.as_str())
+                        .or_insert_with(|| {
+                            fs::read_to_string(repository.root.join(&passage.path)).ok()
+                        })
+                        .as_deref()
+                        .and_then(|text| current_start_line(text, passage))
+                });
+                match (start_line, previews.get_mut(&chunk_id)) {
+                    (Some(start_line), Some(preview)) => {
+                        preview.end_line = start_line + (preview.end_line - preview.start_line);
+                        preview.start_line = start_line;
+                    }
+                    _ => _ = previews.remove(&chunk_id),
+                }
+            }
+        }
         chunk_previews_by_group.insert((repository_id, snapshot_id), previews);
     }
 
@@ -501,17 +513,7 @@ pub(super) fn search_semantic_channel_hits(
                 .get(&(hit.repository_id.clone(), hit.snapshot_id.clone()))
                 .and_then(|previews| previews.get(&hit.chunk_id))
                 .cloned()?;
-            let using_fallback_snapshot = latest_snapshot_ids_by_repository
-                .get(&hit.repository_id)
-                .is_some_and(|latest_snapshot_id| latest_snapshot_id != &hit.snapshot_id);
-            if using_fallback_snapshot
-                && !latest_manifest_paths_by_repository
-                    .get(&hit.repository_id)
-                    .is_some_and(|paths| paths.contains(&preview.path))
-            {
-                return None;
-            }
-            let root = roots_by_repository.get(&hit.repository_id)?;
+            let root = &repositories_by_id.get(&hit.repository_id)?.root;
             if should_ignore_runtime_path(
                 root,
                 Path::new(&preview.path),
@@ -626,12 +628,12 @@ pub(super) fn search_semantic_channel_hits(
         else {
             continue;
         };
-        hit.document.line = payload.start_line;
+        let start_line = hit.document.line;
         hit.anchor = EvidenceAnchor::new(
             EvidenceAnchorKind::SemanticChunk,
-            payload.start_line,
+            start_line,
             1,
-            payload.end_line,
+            start_line + (payload.end_line - payload.start_line),
             semantic_chunk_end_column(&payload.content_text),
         )
         .with_detail(chunk_id.clone());
@@ -695,6 +697,20 @@ pub(super) fn search_semantic_channel_hits(
         health: ChannelHealth::new(health_status, reason),
         diagnostics,
     })
+}
+
+/// The line where a stored passage starts in `text`, the closest to its old line if it occurs more
+/// than once.
+fn current_start_line(text: &str, passage: &SemanticChunkPayload) -> Option<usize> {
+    let mut line = 1;
+    let mut counted = 0;
+    text.match_indices(&passage.content_text)
+        .map(|(start, _)| {
+            line += text[counted..start].matches('\n').count();
+            counted = start;
+            line
+        })
+        .min_by_key(|line| line.abs_diff(passage.start_line))
 }
 
 fn semantic_chunk_end_column(chunk_text: &str) -> usize {
