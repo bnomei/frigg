@@ -2016,42 +2016,15 @@ impl FriggMcpServer {
         resume_offset: usize,
         continuation_binding: Option<ContinuationBinding>,
     ) -> DocumentSymbolsResponse {
-        const DEFAULT_DOCUMENT_SYMBOLS_LIMIT: usize = 200;
-        const MAX_DOCUMENT_SYMBOLS_LIMIT: usize = 1000;
-
-        let top_level_only = params.top_level_only.unwrap_or(true);
-        response.top_level_only = top_level_only;
-        if top_level_only {
-            for symbol in &mut response.symbols {
-                symbol.children.clear();
-            }
-        }
-
-        let total_symbols = response.symbols.len();
-        response.total_symbols = total_symbols;
-        let limit = params
-            .limit
-            .unwrap_or(DEFAULT_DOCUMENT_SYMBOLS_LIMIT)
-            .clamp(1, MAX_DOCUMENT_SYMBOLS_LIMIT);
-        let page = if resume_offset >= total_symbols {
-            Vec::new()
-        } else {
-            response
-                .symbols
-                .into_iter()
-                .skip(resume_offset)
-                .take(limit.saturating_add(1))
-                .collect::<Vec<_>>()
-        };
-        let truncated = page.len() > limit;
-        response.symbols = page.into_iter().take(limit).collect();
-        response.returned = response.symbols.len();
+        let total_symbols = response.total_symbols;
+        let next_position = resume_offset.saturating_add(response.returned);
+        let truncated = next_position < total_symbols;
         response.truncated = truncated;
-        response.resume_from = truncated.then_some(resume_offset.saturating_add(response.returned));
+        response.resume_from = truncated.then_some(next_position);
         let continuation = truncated
             .then(|| {
                 continuation_binding.map(|mut binding| {
-                    binding.next_position = resume_offset.saturating_add(response.returned);
+                    binding.next_position = next_position;
                     self.store_session_continuation(binding)
                 })
             })

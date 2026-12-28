@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::mcp::server_cache::ContinuationBinding;
-use crate::mcp::types::{ResultCompleteness, ResultUnit};
+use crate::mcp::types::{DocumentSymbolItem, ResultCompleteness, ResultUnit};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -13,6 +13,9 @@ use std::hash::{Hash, Hasher};
 /// `container` still names the symbol around them. A level takes two levels of the JSON answer,
 /// of which serde_json reads at most 128, and thousands of levels would overflow the stack here.
 const MAX_OUTLINE_DEPTH: usize = 50;
+
+const DEFAULT_DOCUMENT_SYMBOLS_LIMIT: usize = 200;
+const MAX_DOCUMENT_SYMBOLS_LIMIT: usize = 1000;
 
 impl FriggMcpServer {
     pub(crate) async fn document_symbols_impl(
@@ -131,13 +134,20 @@ impl FriggMcpServer {
                 } else {
                     None
                 };
-                let outline = Self::build_document_symbol_tree(
+                let limit = params_for_blocking
+                    .limit
+                    .unwrap_or(DEFAULT_DOCUMENT_SYMBOLS_LIMIT)
+                    .clamp(1, MAX_DOCUMENT_SYMBOLS_LIMIT);
+                let (rows, total_symbols) = Self::document_symbol_page(
                     &symbols,
                     &repository_id,
                     &display_path,
                     follow_up_file.as_ref(),
+                    top_level_only,
+                    resume_offset,
+                    limit,
                 );
-                symbol_count = outline.len();
+                symbol_count = total_symbols;
 
                 let metadata = if language == SymbolLanguage::Blade {
                     let blade_evidence = extract_blade_source_evidence_from_source(&source, &symbols);
@@ -188,14 +198,14 @@ impl FriggMcpServer {
                 let (metadata, note) = Self::metadata_note_pair(metadata);
                 Ok(Json(server.present_document_symbols_response(
                     DocumentSymbolsResponse {
-                        symbols: outline,
-                        total_symbols: 0,
-                        returned: 0,
+                        returned: rows.len(),
+                        symbols: rows,
+                        total_symbols,
                         truncated: false,
                         resume_from: None,
                         completeness: ResultCompleteness::complete(ResultUnit::DocumentSymbol, 0, 0)
                             .expect("empty document symbol response is complete"),
-                        top_level_only: params_for_blocking.top_level_only.unwrap_or(true),
+                        top_level_only,
                         result_handle: None,
                         metadata,
                         note,
@@ -260,91 +270,90 @@ impl FriggMcpServer {
             && (parent.start_byte < child.start_byte || child.end_byte < parent.end_byte)
     }
 
-    fn build_document_symbol_tree(
+    /// The rows of one page of the outline, and the number of rows on all pages.
+    ///
+    /// Only the page gets rows. A generated file can have hundreds of thousands of symbols, and each
+    /// row has its own copy of the path.
+    fn document_symbol_page(
         symbols: &[SymbolDefinition],
         repository_id: &str,
         display_path: &str,
         follow_up_file: Option<&StructuralFollowUpFile>,
-    ) -> Vec<crate::mcp::types::DocumentSymbolItem> {
-        #[derive(Clone)]
-        struct PendingDocumentSymbolNode {
-            item: crate::mcp::types::DocumentSymbolItem,
-            span: SourceSpan,
-            children: Vec<usize>,
-        }
-
-        fn materialize(
-            nodes: &[PendingDocumentSymbolNode],
+        top_level_only: bool,
+        resume_offset: usize,
+        limit: usize,
+    ) -> (Vec<DocumentSymbolItem>, usize) {
+        fn with_children(
             index: usize,
-        ) -> crate::mcp::types::DocumentSymbolItem {
-            let mut item = nodes[index].item.clone();
-            item.children = nodes[index]
-                .children
+            children: &[Vec<usize>],
+            row: &impl Fn(usize) -> DocumentSymbolItem,
+        ) -> DocumentSymbolItem {
+            let mut item = row(index);
+            item.children = children[index]
                 .iter()
-                .map(|child_index| materialize(nodes, *child_index))
+                .map(|child| with_children(*child, children, row))
                 .collect();
             item
         }
 
-        let mut nodes: Vec<PendingDocumentSymbolNode> = Vec::with_capacity(symbols.len());
-        let mut root_indices = Vec::new();
+        let mut roots = Vec::new();
+        let mut children = vec![Vec::new(); symbols.len()];
+        let mut containers = vec![None; symbols.len()];
         let mut stack: Vec<usize> = Vec::new();
-
-        for symbol in symbols {
-            while let Some(parent_index) = stack.last().copied() {
-                if Self::source_span_contains_symbol(&nodes[parent_index].span, &symbol.span) {
+        for (index, symbol) in symbols.iter().enumerate() {
+            while let Some(parent) = stack.last() {
+                if Self::source_span_contains_symbol(&symbols[*parent].span, &symbol.span) {
                     break;
                 }
                 stack.pop();
             }
-
-            let container = stack
-                .last()
-                .map(|parent_index| nodes[*parent_index].item.symbol.clone());
-            let node_index = nodes.len();
-            nodes.push(PendingDocumentSymbolNode {
-                item: crate::mcp::types::DocumentSymbolItem {
-                    match_id: None,
-                    target_ref: None,
-                    stable_symbol_id: Some(symbol.stable_id.clone()),
-                    symbol: symbol.name.clone(),
-                    kind: symbol.kind.as_str().to_owned(),
-                    repository_id: repository_id.to_owned(),
-                    path: display_path.to_owned(),
-                    line: symbol.span.start_line,
-                    column: symbol.span.start_column,
-                    end_line: Some(symbol.span.end_line),
-                    end_column: Some(symbol.span.end_column),
-                    container,
-                    signature: None,
-                    follow_up_structural: follow_up_file
-                        .map(|file| {
-                            file.suggestions_at(
-                                display_path,
-                                symbol.span.start_line,
-                                symbol.span.start_column,
-                                repository_id,
-                            )
-                        })
-                        .unwrap_or_default(),
-                    children: Vec::new(),
-                },
-                span: symbol.span.clone(),
-                children: Vec::new(),
-            });
-
+            containers[index] = stack.last().copied();
             let listed_under = &stack[..stack.len().min(MAX_OUTLINE_DEPTH - 1)];
-            if let Some(parent_index) = listed_under.last().copied() {
-                nodes[parent_index].children.push(node_index);
-            } else {
-                root_indices.push(node_index);
+            match listed_under.last() {
+                Some(parent) => children[*parent].push(index),
+                None => roots.push(index),
             }
-            stack.push(node_index);
+            stack.push(index);
         }
 
-        root_indices
-            .into_iter()
-            .map(|index| materialize(&nodes, index))
-            .collect()
+        let row = |index: usize| {
+            let symbol = &symbols[index];
+            let span = &symbol.span;
+            DocumentSymbolItem {
+                match_id: None,
+                target_ref: None,
+                stable_symbol_id: Some(symbol.stable_id.clone()),
+                symbol: symbol.name.clone(),
+                kind: symbol.kind.as_str().to_owned(),
+                repository_id: repository_id.to_owned(),
+                path: display_path.to_owned(),
+                line: span.start_line,
+                column: span.start_column,
+                end_line: Some(span.end_line),
+                end_column: Some(span.end_column),
+                container: containers[index]
+                    .map(|container: usize| symbols[container].name.clone()),
+                signature: None,
+                follow_up_structural: follow_up_file
+                    .map(|file| {
+                        file.suggestions_at(
+                            display_path,
+                            span.start_line,
+                            span.start_column,
+                            repository_id,
+                        )
+                    })
+                    .unwrap_or_default(),
+                children: Vec::new(),
+            }
+        };
+        let page = roots.iter().skip(resume_offset).take(limit).copied();
+        let rows = if top_level_only {
+            page.map(row).collect()
+        } else {
+            page.map(|root| with_children(root, &children, &row))
+                .collect()
+        };
+        (rows, roots.len())
     }
 }
