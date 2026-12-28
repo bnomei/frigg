@@ -27,6 +27,7 @@ use super::super::candidates::normalize_repository_relative_path;
 use super::super::path_witness_projection::StoredPathWitnessProjection;
 use super::super::path_witness_projection::family_bits_for_projection;
 use super::RETRIEVAL_PROJECTION_INPUT_MODE_AST;
+use super::normalize::MAX_ANCHOR_SKETCHES_PER_PATH;
 
 struct AstProjectionSource<'a> {
     witness: &'a StoredPathWitnessProjection,
@@ -322,46 +323,58 @@ pub(super) fn apply_symbol_terms(
     witness: &StoredPathWitnessProjection,
     projection: &mut PathSurfaceTermProjection,
 ) -> Vec<PathAnchorSketchProjection> {
-    let mut anchor_sketches = Vec::new();
+    let mut strongest = Vec::<PathAnchorSketchProjection>::new();
     for symbol in symbols {
-        let mut symbol_terms = symbol_projection_terms(&symbol.name);
-        symbol_terms.extend(symbol_kind_projection_terms(symbol, witness));
-        symbol_terms.sort();
-        symbol_terms.dedup();
-        if symbol_terms.is_empty() {
+        let name_terms = symbol_projection_terms(&symbol.name);
+        let mut terms = Vec::with_capacity(8);
+        terms.extend(name_terms.iter().map(String::as_str));
+        push_symbol_kind_terms(&mut terms, symbol, witness);
+        terms.sort_unstable();
+        terms.dedup();
+
+        let kind = symbol.kind.as_str();
+        let weighted_terms = terms.iter().map(|term| (*term, 2)).chain([(kind, 1)]);
+        for (term, weight) in weighted_terms {
+            // The exact terms already hold every term that has a weight.
+            if super::builders::push_weighted_term(&mut projection.term_weights, term, weight) {
+                projection.exact_terms.push(term.to_owned());
+            }
+        }
+
+        // All anchors have the same score, so the first lines of the file win.
+        let line = symbol.line.max(1);
+        let anchor_kind = ast_anchor_kind(symbol, witness);
+        if strongest.len() == MAX_ANCHOR_SKETCHES_PER_PATH
+            && strongest
+                .last()
+                .is_some_and(|last| (last.line, last.anchor_kind.as_str()) < (line, anchor_kind))
+        {
             continue;
         }
-
-        for term in &symbol_terms {
-            super::builders::push_weighted_term(&mut projection.term_weights, term, 2);
-        }
-        projection.exact_terms.extend(symbol_terms.iter().cloned());
-        if !symbol.kind.as_str().is_empty() {
-            super::builders::push_weighted_term(
-                &mut projection.term_weights,
-                symbol.kind.as_str(),
-                1,
-            );
-            projection.exact_terms.push(symbol.kind.as_str().to_owned());
-        }
-
-        anchor_sketches.push(PathAnchorSketchProjection {
-            path: projection.path.clone(),
-            anchor_rank: 0,
-            line: symbol.line.max(1),
-            anchor_kind: ast_anchor_kind(symbol, witness).to_owned(),
-            excerpt: super::builders::trim_excerpt(&format!(
-                "{} {}",
-                symbol.kind.as_str(),
-                symbol.name
-            )),
-            terms: symbol_terms,
-            score_hint: 48,
+        let excerpt = super::builders::trim_excerpt(&format!("{kind} {}", symbol.name));
+        let place = strongest.binary_search_by(|kept| {
+            (kept.line, kept.anchor_kind.as_str(), &kept.excerpt).cmp(&(
+                line,
+                anchor_kind,
+                &excerpt,
+            ))
         });
+        if let Err(place) = place {
+            let anchor = PathAnchorSketchProjection {
+                path: projection.path.clone(),
+                anchor_rank: 0,
+                line,
+                anchor_kind: anchor_kind.to_owned(),
+                excerpt,
+                terms: terms.into_iter().map(str::to_owned).collect(),
+                score_hint: 48,
+            };
+            strongest.insert(place, anchor);
+            strongest.truncate(MAX_ANCHOR_SKETCHES_PER_PATH);
+        }
     }
-    // Applying the per-path cap here keeps one anchor per symbol from outliving its file.
-    super::normalize::normalize_anchor_sketches_of_one_file(&mut anchor_sketches);
-    anchor_sketches
+    super::normalize::normalize_anchor_sketches_of_one_file(&mut strongest);
+    strongest
 }
 
 fn push_ast_relation_projection(
@@ -409,15 +422,15 @@ fn symbol_projection_terms(name: &str) -> Vec<String> {
     super::super::query_terms::hybrid_query_exact_terms(name)
 }
 
-fn symbol_kind_projection_terms(
+fn push_symbol_kind_terms(
+    terms: &mut Vec<&str>,
     symbol: &SymbolDefinition,
     witness_projection: &StoredPathWitnessProjection,
-) -> Vec<String> {
-    let mut terms = Vec::new();
+) {
     match symbol.kind {
-        SymbolKind::Module => terms.push("module".to_owned()),
+        SymbolKind::Module => terms.push("module"),
         SymbolKind::Component | SymbolKind::Section | SymbolKind::Slot => {
-            terms.push("component".to_owned());
+            terms.push("component");
         }
         SymbolKind::Struct
         | SymbolKind::Enum
@@ -426,46 +439,47 @@ fn symbol_kind_projection_terms(
         | SymbolKind::Interface
         | SymbolKind::PhpEnum
         | SymbolKind::TypeAlias => {
-            terms.push("type".to_owned());
+            terms.push("type");
         }
         SymbolKind::Trait | SymbolKind::PhpTrait => {
-            terms.push("trait".to_owned());
-            terms.push("interface".to_owned());
+            terms.push("trait");
+            terms.push("interface");
         }
         SymbolKind::Impl => {
-            terms.push("impl".to_owned());
-            terms.push("implementation".to_owned());
+            terms.push("impl");
+            terms.push("implementation");
         }
-        SymbolKind::Function => terms.push("function".to_owned()),
+        SymbolKind::Function => terms.push("function"),
         SymbolKind::Method => {
-            terms.push("function".to_owned());
-            terms.push("method".to_owned());
+            terms.push("function");
+            terms.push("method");
         }
         SymbolKind::Property => {
-            terms.push("property".to_owned());
-            terms.push("field".to_owned());
+            terms.push("property");
+            terms.push("field");
         }
         SymbolKind::Const | SymbolKind::Static | SymbolKind::Constant => {
-            terms.push("constant".to_owned());
+            terms.push("constant");
         }
     }
 
     if symbol.name.eq_ignore_ascii_case("main") {
-        terms.push("entrypoint".to_owned());
+        terms.push("entrypoint");
     }
     if witness_projection.flags.is_entrypoint_runtime {
-        terms.push("runtime".to_owned());
+        terms.push("runtime");
     }
     if witness_projection.flags.is_test_support
         || witness_projection.flags.is_test_harness
-        || symbol.name.to_ascii_lowercase().starts_with("test")
+        || has_prefix_ignoring_case(&symbol.name, "test")
     {
-        terms.push("test".to_owned());
+        terms.push("test");
     }
+}
 
-    terms.sort();
-    terms.dedup();
-    terms
+fn has_prefix_ignoring_case(text: &str, prefix: &str) -> bool {
+    text.get(..prefix.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
 }
 
 fn ast_anchor_kind(

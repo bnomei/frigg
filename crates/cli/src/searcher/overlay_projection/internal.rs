@@ -148,6 +148,20 @@ pub(crate) struct StoredEntrypointSurfaceProjection {
 pub(crate) fn build_test_subject_projection_records(
     paths: &[String],
 ) -> FriggResult<Vec<TestSubjectProjection>> {
+    encode_test_subject_projection_records(&link_tests_to_subjects(paths))
+}
+
+pub(crate) fn encode_test_subject_projection_records(
+    links: &[StoredTestSubjectProjection],
+) -> FriggResult<Vec<TestSubjectProjection>> {
+    links
+        .par_iter()
+        .map(encode_test_subject_projection_record)
+        .collect()
+}
+
+/// Finds the files that each test is probably about.
+pub(crate) fn link_tests_to_subjects(paths: &[String]) -> Vec<StoredTestSubjectProjection> {
     let candidates = paths
         .par_iter()
         .map(|path| TestSubjectCandidate::from_path(path))
@@ -245,9 +259,6 @@ pub(crate) fn build_test_subject_projection_records(
     });
 
     retained
-        .par_iter()
-        .map(encode_test_subject_projection_record)
-        .collect()
 }
 
 pub(crate) fn decode_test_subject_projection_records(
@@ -1217,7 +1228,7 @@ fn normalized_subject_stem(path: &str) -> String {
         .and_then(|stem| stem.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let mut normalized = stem.clone();
+    let mut normalized = stem.as_str();
     for prefix in [
         "test_",
         "tests_",
@@ -1228,7 +1239,7 @@ fn normalized_subject_stem(path: &str) -> String {
         "e2e_",
     ] {
         if let Some(stripped) = normalized.strip_prefix(prefix) {
-            normalized = stripped.to_owned();
+            normalized = stripped;
             break;
         }
     }
@@ -1244,11 +1255,11 @@ fn normalized_subject_stem(path: &str) -> String {
         "_case",
     ] {
         if let Some(stripped) = normalized.strip_suffix(suffix) {
-            normalized = stripped.to_owned();
+            normalized = stripped;
             break;
         }
     }
-    normalized
+    normalized.to_owned()
 }
 
 fn is_low_signal_test_subject_term(term: &str) -> bool {

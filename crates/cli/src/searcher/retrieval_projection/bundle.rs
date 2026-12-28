@@ -49,10 +49,11 @@ pub(crate) fn build_retrieval_projection_bundle(
         super::super::path_witness_projection::decode_path_witness_projection_records(
             &path_witness,
         )?;
-    let test_subject =
-        super::super::overlay_projection::build_test_subject_projection_records(manifest_paths)?;
     let stored_test_subject =
-        super::super::overlay_projection::decode_test_subject_projection_records(&test_subject)?;
+        super::super::overlay_projection::link_tests_to_subjects(manifest_paths);
+    let test_subject = super::super::overlay_projection::encode_test_subject_projection_records(
+        &stored_test_subject,
+    )?;
     let entrypoint_surface =
         super::super::overlay_projection::build_entrypoint_surface_projection_records_from_paths(
             manifest_paths,

@@ -22,11 +22,11 @@ use super::super::path_witness_projection::{
     GenericWitnessSurfaceFamily, StoredPathWitnessProjection, family_bits_for_projection,
     generic_surface_families_for_projection,
 };
+use super::normalize::MAX_ANCHOR_SKETCHES_PER_PATH;
 use super::{RETRIEVAL_PROJECTION_INPUT_MODE_PATH, insert_bounded};
 
 const MAX_RELATIONS_PER_SOURCE: usize = 8;
 const MAX_SHARED_TERMS: usize = 8;
-const MAX_ANCHOR_SKETCHES_PER_PATH: usize = 3;
 const MAX_SURFACE_TERMS_PER_PATH: usize = 24;
 
 pub(crate) fn build_path_relation_projection_records(
@@ -252,23 +252,18 @@ pub(crate) fn build_path_surface_term_projection_records(
 
     for projection in path_witness {
         let mut term_weights = BTreeMap::<String, u16>::new();
-        let mut exact_terms = BTreeSet::<String>::new();
         for term in &projection.path_terms {
             push_weighted_term(&mut term_weights, term, 3);
-            exact_terms.insert(term.clone());
         }
         if !projection.file_stem.is_empty() {
             push_weighted_term(&mut term_weights, &projection.file_stem, 4);
-            exact_terms.insert(projection.file_stem.clone());
         }
         for alias in family_aliases(projection) {
             push_weighted_term(&mut term_weights, alias, 2);
-            exact_terms.insert((*alias).to_owned());
         }
         if let Some(entrypoint) = entrypoint_by_path.get(projection.path.as_str()) {
             for term in &entrypoint.surface_terms {
                 push_weighted_term(&mut term_weights, term, 3);
-                exact_terms.insert(term.to_owned());
             }
         }
 
@@ -281,13 +276,12 @@ pub(crate) fn build_path_surface_term_projection_records(
                 break;
             };
             term_weights.remove(&weakest_key);
-            exact_terms.remove(&weakest_key);
         }
 
         rows.push(PathSurfaceTermProjection {
             path: projection.path.clone(),
+            exact_terms: term_weights.keys().cloned().collect(),
             term_weights,
-            exact_terms: exact_terms.into_iter().collect(),
         });
     }
 
@@ -335,66 +329,60 @@ pub(super) fn build_path_anchor_sketch_projection_records_for_path(
         return None;
     };
     let contents = super::super::content_scrub::scrub_search_content(&projection.path, &contents);
-    let ranked = contents
-        .lines()
-        .enumerate()
-        .filter_map(|(index, line)| {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            let lower = trimmed.to_ascii_lowercase();
-            let matched_terms = surface_terms
-                .exact_terms
-                .iter()
-                .filter(|term| lower.contains(term.as_str()))
-                .take(8)
-                .cloned()
-                .collect::<Vec<_>>();
-            let mut score = matched_terms.len() * 6;
-            if !projection.file_stem.is_empty() && lower.contains(&projection.file_stem) {
-                score += 10;
-            }
-            if score == 0 && index > 0 {
-                return None;
-            }
-            Some((
-                score.max(1),
-                index + 1,
-                trim_excerpt(trimmed),
-                matched_terms,
-            ))
-        })
-        .collect::<Vec<_>>();
-    let mut ranked = ranked;
-    ranked.sort_by(|left, right| {
-        right
-            .0
-            .cmp(&left.0)
-            .then(left.1.cmp(&right.1))
-            .then(left.2.cmp(&right.2))
-    });
-    ranked.truncate(MAX_ANCHOR_SKETCHES_PER_PATH);
+    let mut lower = String::new();
+    let mut strongest = Vec::new();
+    for (index, line) in contents.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        lower.clear();
+        lower.push_str(trimmed);
+        lower.make_ascii_lowercase();
+        let mut score = terms_in_line(surface_terms, &lower).count() * 6;
+        if !projection.file_stem.is_empty() && lower.contains(&projection.file_stem) {
+            score += 10;
+        }
+        if score == 0 && index > 0 {
+            continue;
+        }
+        insert_bounded(
+            &mut strongest,
+            (Reverse(score.max(1)), index + 1, trimmed),
+            MAX_ANCHOR_SKETCHES_PER_PATH,
+        );
+    }
 
     Some(
-        ranked
+        strongest
             .into_iter()
             .enumerate()
             .map(
-                |(anchor_rank, (score_hint, line, excerpt, matched_terms))| {
-                    PathAnchorSketchProjection {
-                        path: projection.path.clone(),
-                        anchor_rank,
-                        line,
-                        anchor_kind: "line_excerpt".to_owned(),
-                        excerpt,
-                        terms: matched_terms,
-                        score_hint,
-                    }
+                |(anchor_rank, (Reverse(score_hint), line, trimmed))| PathAnchorSketchProjection {
+                    path: projection.path.clone(),
+                    anchor_rank,
+                    line,
+                    anchor_kind: "line_excerpt".to_owned(),
+                    excerpt: trim_excerpt(trimmed),
+                    terms: terms_in_line(surface_terms, &trimmed.to_ascii_lowercase())
+                        .cloned()
+                        .collect(),
+                    score_hint,
                 },
             )
             .collect(),
     )
+}
+
+fn terms_in_line<'a>(
+    surface_terms: &'a PathSurfaceTermProjection,
+    lower_line: &'a str,
+) -> impl Iterator<Item = &'a String> {
+    surface_terms
+        .exact_terms
+        .iter()
+        .filter(|term| lower_line.contains(term.as_str()))
+        .take(8)
 }
 
 fn relation_kind_for_entrypoint_pair(
@@ -493,19 +481,21 @@ fn shared_terms_between(
     shared.into_iter().take(MAX_SHARED_TERMS).collect()
 }
 
+/// Returns whether the term is new.
 pub(crate) fn push_weighted_term(
     term_weights: &mut BTreeMap<String, u16>,
     term: &str,
     weight: u16,
-) {
+) -> bool {
     if term.is_empty() {
-        return;
+        return false;
     }
-    *term_weights.entry(term.to_owned()).or_insert(0) = term_weights
-        .get(term)
-        .copied()
-        .unwrap_or_default()
-        .saturating_add(weight);
+    if let Some(total) = term_weights.get_mut(term) {
+        *total = total.saturating_add(weight);
+        return false;
+    }
+    term_weights.insert(term.to_owned(), weight);
+    true
 }
 
 fn family_aliases(projection: &StoredPathWitnessProjection) -> &'static [&'static str] {

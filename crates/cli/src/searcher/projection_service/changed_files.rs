@@ -21,8 +21,7 @@ use crate::storage::{
 
 use super::super::overlay_projection::{
     StoredTestSubjectProjection, build_entrypoint_surface_projection_records_from_paths,
-    build_test_subject_projection_records, decode_entrypoint_surface_projection_records,
-    decode_test_subject_projection_records,
+    decode_entrypoint_surface_projection_records, link_tests_to_subjects,
 };
 use super::super::path_witness_projection::{
     build_path_witness_projection_records_from_paths, decode_path_witness_projection_records,
@@ -238,8 +237,7 @@ fn build_file_links(
     let path_witness = decode_path_witness_projection_records(
         &build_path_witness_projection_records_from_paths(paths)?,
     )?;
-    let test_subjects =
-        decode_test_subject_projection_records(&build_test_subject_projection_records(paths)?)?;
+    let test_subjects = link_tests_to_subjects(paths);
     let entrypoints = decode_entrypoint_surface_projection_records(
         &build_entrypoint_surface_projection_records_from_paths(paths)?,
     )?;

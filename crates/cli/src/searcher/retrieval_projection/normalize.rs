@@ -11,7 +11,7 @@ use crate::storage::{
 };
 
 const MAX_RELATIONS_PER_SOURCE: usize = 8;
-const MAX_ANCHOR_SKETCHES_PER_PATH: usize = 3;
+pub(super) const MAX_ANCHOR_SKETCHES_PER_PATH: usize = 3;
 const MAX_SURFACE_TERMS_PER_PATH: usize = 24;
 
 pub(crate) fn normalize_path_relation_projection_records(rows: &mut Vec<PathRelationProjection>) {
