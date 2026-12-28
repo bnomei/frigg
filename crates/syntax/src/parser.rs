@@ -14,8 +14,8 @@ use crate::arena::{
 use crate::language::{
     BUILTIN_SYM_ERROR_REPEAT, ERROR_COST_PER_RECOVERY, ERROR_COST_PER_SKIPPED_CHAR,
     ERROR_COST_PER_SKIPPED_LINE, ERROR_COST_PER_SKIPPED_TREE, ERROR_STATE, Language, Productions,
-    TableEntry, alias_sequence, has_actions, has_reduce_action, is_reserved_word, lex_mode,
-    next_state, symbol_flags, table_entry,
+    TableEntry, alias_sequence, has_actions, has_reduce_action, is_reserved_word, lex_mode, lookup,
+    next_state, state_after, symbol_flags, table_entry, valid_tokens,
 };
 use crate::lines::Lines;
 use crate::stack::{Slice, Stack};
@@ -65,6 +65,8 @@ struct Scratch {
     extras: Vec<NodeId>,
     other_extras: Vec<NodeId>,
     reductions: Vec<Reduction>,
+    /// Tokens with their entries of the parse table.
+    tokens: Vec<(Symbol, u16)>,
     /// The state that the external scanner writes after a token.
     serialized: [u8; SERIALIZATION_BUFFER_SIZE],
 }
@@ -145,6 +147,7 @@ impl Parser {
                 extras: Vec::new(),
                 other_extras: Vec::new(),
                 reductions: Vec::new(),
+                tokens: Vec::new(),
                 serialized: [0; SERIALIZATION_BUFFER_SIZE],
             },
         }
@@ -905,15 +908,20 @@ impl Parse<'_> {
                 continue;
             }
             let state = self.stack.state(version);
-            let symbols = match lookahead {
-                0 => 1..self.language.token_count as Symbol,
-                symbol => symbol..symbol + 1,
-            };
+            let mut tokens = std::mem::take(&mut self.scratch.tokens);
+            if lookahead == 0 {
+                valid_tokens(self.language, state, &mut tokens);
+            } else {
+                tokens.clear();
+                tokens.push((lookahead, lookup(self.language, state, lookahead)));
+            }
+            // Most tokens have the same actions as others.
+            tokens.dedup_by_key(|&mut (_, entry)| entry);
             let mut reductions = std::mem::take(&mut self.scratch.reductions);
             reductions.clear();
             let mut has_shift = false;
-            for symbol in symbols {
-                for action in table_entry(self.language, state, symbol).actions.iter() {
+            for &(_, entry) in &tokens {
+                for action in self.language.action_list(usize::from(entry)).1.iter() {
                     match action {
                         ParseAction::Shift {
                             extra, repetition, ..
@@ -943,6 +951,7 @@ impl Parse<'_> {
                     }
                 }
             }
+            self.scratch.tokens = tokens;
             let mut reduced = None;
             for &reduction in &reductions {
                 reduced = self.reduce(version, reduction, false);
@@ -1002,10 +1011,13 @@ impl Parse<'_> {
     /// Tries to go on with one more token before the lookahead, in a new version.
     fn insert_missing_token(&mut self, version: usize, lookahead: Symbol, position: u32) -> bool {
         let state = self.stack.state(version);
-        for missing in 1..self.language.token_count as Symbol {
-            let after = next_state(self.language, state, missing);
+        let mut tokens = std::mem::take(&mut self.scratch.tokens);
+        valid_tokens(self.language, state, &mut tokens);
+        let did_insert = tokens.iter().any(|&(missing, entry)| {
+            let actions = self.language.action_list(usize::from(entry)).1;
+            let after = state_after(state, actions);
             if after == 0 || after == state || !has_reduce_action(self.language, after, lookahead) {
-                continue;
+                return false;
             }
             let with_missing = self.stack.copy_version(version);
             let flags = symbol_flags(self.language, missing) | MISSING;
@@ -1013,11 +1025,10 @@ impl Parse<'_> {
                 .arena
                 .push_token(missing, flags, (position, position), 0);
             self.stack.push(self.arena, with_missing, token, after);
-            if self.do_all_potential_reductions(with_missing, lookahead) {
-                return true;
-            }
-        }
-        false
+            self.do_all_potential_reductions(with_missing, lookahead)
+        });
+        self.scratch.tokens = tokens;
+        did_insert
     }
 
     /// Goes back to a state in which `lookahead` is valid, in a new version, and also skips the

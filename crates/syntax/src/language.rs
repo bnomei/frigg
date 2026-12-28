@@ -1,8 +1,8 @@
 //! Lookups in the tables of a grammar (`language.c`).
 
 use frigg_syntax_tables::{
-    BUILTIN_SYM_ERROR, FieldId, FieldMapEntry, LanguageFn, LanguageTables, LexMode, ParseAction,
-    StateId, Symbol, SymbolMetadata, Table,
+    BUILTIN_SYM_END, BUILTIN_SYM_ERROR, FieldId, FieldMapEntry, LanguageFn, LanguageTables,
+    LexMode, ParseAction, StateId, Symbol, SymbolMetadata, Table,
 };
 
 use crate::arena::{NAMED, VISIBLE};
@@ -133,13 +133,18 @@ pub(crate) fn next_state(language: &LanguageTables, state: StateId, symbol: Symb
     if is_error_symbol(symbol) {
         0
     } else if u32::from(symbol) < language.token_count {
-        match table_entry(language, state, symbol).actions.last() {
-            Some(ParseAction::Shift { extra: true, .. }) => state,
-            Some(ParseAction::Shift { state, .. }) => state,
-            _ => 0,
-        }
+        state_after(state, table_entry(language, state, symbol).actions)
     } else {
         lookup(language, state, symbol)
+    }
+}
+
+/// The state after a token with these actions, or 0 if they do not shift it.
+pub(crate) fn state_after(state: StateId, actions: Table<ParseAction>) -> StateId {
+    match actions.last() {
+        Some(ParseAction::Shift { extra: true, .. }) => state,
+        Some(ParseAction::Shift { state, .. }) => state,
+        _ => 0,
     }
 }
 
@@ -171,6 +176,22 @@ pub(crate) fn for_each_lookahead(
         }
         index = end;
     }
+}
+
+/// Lists the tokens that can follow in `state` by their symbols, with their entries. The end of the
+/// file is not one of them. This takes less time than a [`lookup`] for each token of the grammar.
+pub(crate) fn valid_tokens(
+    language: &LanguageTables,
+    state: StateId,
+    tokens: &mut Vec<(Symbol, u16)>,
+) {
+    tokens.clear();
+    for_each_lookahead(language, state, |symbol, entry| {
+        if symbol != BUILTIN_SYM_END && u32::from(symbol) < language.token_count {
+            tokens.push((symbol, entry));
+        }
+    });
+    tokens.sort_unstable();
 }
 
 #[inline]
