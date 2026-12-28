@@ -4,6 +4,7 @@
 //! reporting.
 
 use super::*;
+use crate::manifest_validation::with_file_checks_of_request;
 
 impl FriggMcpServer {
     fn response_freshness_cache_eligible(&self, workspaces: &[AttachedWorkspace]) -> bool {
@@ -831,16 +832,7 @@ impl FriggMcpServer {
         workspace: &AttachedWorkspace,
     ) {
         let semantic_plan = self.workspace_semantic_refresh_plan(workspace);
-        let should_refresh_semantic = semantic_plan.is_some();
-        let should_prewarm_precise = !self
-            .usable_scip_files(workspace)
-            .artifact_digests
-            .is_empty();
-        if !should_refresh_semantic && !should_prewarm_precise {
-            return;
-        }
-
-        if should_refresh_semantic {
+        if semantic_plan.is_some() {
             let server = self.for_background_work();
             let workspace = workspace.clone();
             let semantic_plan = semantic_plan.clone();
@@ -911,7 +903,16 @@ impl FriggMcpServer {
             }
         }
 
-        if should_prewarm_precise {
+        self.maybe_spawn_precise_prewarm(workspace);
+    }
+
+    /// Loads the SCIP data of a repository, so that it is ready for the next request.
+    pub(in crate::mcp::server) fn maybe_spawn_precise_prewarm(
+        &self,
+        workspace: &AttachedWorkspace,
+    ) {
+        let usable = self.usable_scip_files(workspace);
+        if !usable.artifact_digests.is_empty() {
             let server = self.for_background_work();
             let workspace = workspace.clone();
             let task_guard = self.try_start_repository_runtime_task(
@@ -932,7 +933,7 @@ impl FriggMcpServer {
             let spawn_repository_id = workspace.repository_id.clone();
             let spawn_result = std::thread::Builder::new()
                 .name(format!("frigg-precise-prewarm-{}", workspace.repository_id))
-                .spawn(move || {
+                .spawn(with_file_checks_of_request(move || {
                     let result = server.prewarm_precise_graph_for_workspace(&workspace);
                     let (status, detail) = match result {
                         Ok(()) => (crate::mcp::types::RuntimeTaskStatus::Succeeded, None),
@@ -947,7 +948,7 @@ impl FriggMcpServer {
                     };
                     let mut task_guard = task_guard;
                     task_guard.finish(status, detail);
-                });
+                }));
             if let Err(err) = spawn_result {
                 self.runtime_state
                     .runtime_task_registry

@@ -2757,6 +2757,96 @@ fn a_file_that_is_added_during_a_run_is_in_the_next_one() {
     let _ = fs::remove_dir_all(bin_dir);
 }
 
+/// With a file that keeps changing, one run would follow the other although nobody asks.
+#[test]
+fn what_a_run_wrote_is_loaded_without_starting_another_run() {
+    let workspace_root = temp_workspace_root("load-after-a-run");
+    let bin_dir = temp_workspace_root("load-after-a-run-bin");
+    let write = |path: &str, contents: &str| {
+        let path = workspace_root.join(path);
+        fs::create_dir_all(path.parent().expect("the file has a parent"))
+            .expect("failed to create fixture directory");
+        fs::write(path, contents).expect("failed to write fixture");
+    };
+    write("Cargo.toml", "[package]\nname = \"demo\"\n");
+    write("src/lib.rs", "pub fn run() {}\n");
+    write("one.toy", "type One\n  two : One\n");
+
+    with_fake_precise_generator_path(&bin_dir, || {
+        let server = FriggMcpServer::new(
+            FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
+                .expect("workspace root must produce valid config"),
+        );
+        let workspace = server.known_workspaces().remove(0);
+        server
+            .adopt_workspace(&workspace, true)
+            .expect("server should adopt known workspace");
+        let repository_id = &workspace.repository_id;
+        let ask = || {
+            let corpora = server.collect_repository_symbol_corpora(Some(repository_id));
+            let corpus = corpora.expect("symbol corpus should build").remove(0);
+            server
+                .precise_graph_for_corpus(&corpus, server.find_references_resource_budgets())
+                .expect("SCIP data should load")
+        };
+        let wait_until = |is_done: &dyn Fn() -> bool| {
+            for _ in 0..400 {
+                if is_done() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            panic!("it should end");
+        };
+        let is_running = || {
+            let registry = server.runtime_state.runtime_task_registry.read();
+            let registry = registry.expect("runtime task registry should not be poisoned");
+            registry.has_active_task_for_repository(RuntimeTaskKind::PreciseGenerate, repository_id)
+        };
+        let rust_sources = || {
+            fs::read_to_string(workspace_root.join(".frigg/rust/index.sources"))
+                .expect("there should be an index of Rust code")
+        };
+        generate_for_command_line(&server, repository_id, &[]);
+        let first = ask();
+        assert_eq!(first.parts.len(), 3);
+        let before = rust_sources();
+
+        // While the run for one language waits for this lock, a file of the other one changes. There is
+        // no watcher that reports it.
+        let lock = fs::File::options()
+            .write(true)
+            .open(workspace_root.join(".frigg/toy-lock.unfinished"))
+            .expect("there should be a lock");
+        lock.lock().expect("nobody else has the lock");
+        write("one.toy", "type One\n  three : One\n");
+        let edited = [String::from("one.toy")];
+        let action = server.maybe_spawn_workspace_precise_generation(&workspace, &edited, &[]);
+        assert_eq!(
+            action,
+            crate::mcp::types::WorkspacePreciseGenerationAction::Triggered
+        );
+        write("src/lib.rs", "\npub fn run() {}\n");
+        drop(lock);
+
+        let loaded = || server.cached_precise_graph(repository_id, &workspace_root);
+        wait_until(&|| loaded().is_some());
+        wait_until(&|| !is_running());
+        assert_eq!(rust_sources(), before);
+        let loaded = loaded().expect("nothing should have changed");
+        assert_eq!(loaded.parts.len(), 2);
+        // The next version of the other index takes over most of the last one.
+        assert!(Arc::ptr_eq(&loaded.outdated[0], &first.parts[1]));
+
+        // The next question starts the run.
+        wait_until(&|| ask().parts.len() == 3);
+        assert_ne!(rust_sources(), before);
+    });
+
+    let _ = fs::remove_dir_all(workspace_root);
+    let _ = fs::remove_dir_all(bin_dir);
+}
+
 /// One of the languages has no external tool, no manifest at the root, and no symbols that the rest
 /// of Frigg knows.
 #[test]
@@ -2854,7 +2944,8 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
         let before = states();
         let report = server.repository_cache_invalidation_callback();
         write("toys/app.toy", &format!("\n{app}"));
-        for paths in [["src/lib.rs"], ["toys/app.toy"]] {
+        // A watcher often reports the same edit again while the run goes on.
+        for paths in [["src/lib.rs"], ["toys/app.toy"], ["toys/app.toy"]] {
             let paths = paths.map(str::to_owned);
             report(
                 repository_id,
@@ -2869,6 +2960,18 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
             std::thread::sleep(Duration::from_millis(25));
         }
         assert_eq!(states()[0], before[0]);
+        // It is loaded too, so that the next request finds it ready.
+        let is_loaded = || {
+            let loaded = server.cached_precise_graph(repository_id, &workspace_root);
+            loaded.is_some()
+        };
+        for _ in 0..400 {
+            if is_loaded() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(is_loaded());
         let second = load();
         assert!(Arc::ptr_eq(&second.parts[1], rust));
         assert!(!Arc::ptr_eq(&second.parts[2], toy));
@@ -2890,6 +2993,25 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
             }
             panic!("the run should have ended");
         };
+
+        // A repository that gave its caches back does not fill them again after an edit.
+        server.take_cached_precise_graph(repository_id);
+        let before = states();
+        write("toys/app.toy", &format!("\n\n{app}"));
+        let paths = ["toys/app.toy".to_owned()];
+        report(
+            repository_id,
+            RepositoryCacheInvalidation::FilesChanged(&paths),
+        );
+        for _ in 0..400 {
+            if states()[1] != before[1] {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        runs();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!is_loaded());
 
         // An index from the user wins, also where there is no tool that could have made it.
         let place = serde_json::json!({"symbol": "other . . . app/", "range": [0, 0, 3]});

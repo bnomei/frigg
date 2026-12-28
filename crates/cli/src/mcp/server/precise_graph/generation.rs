@@ -1859,6 +1859,7 @@ impl FriggMcpServer {
                                 &pending_changed,
                                 &pending_deleted,
                             );
+                            return;
                         }
                     } else {
                         tracing::info!(
@@ -1869,6 +1870,22 @@ impl FriggMcpServer {
                             "workspace precise generation dropped pending replay because the repository is no longer adopted"
                         );
                     }
+                }
+                // What is new is loaded before someone asks. Not earlier, because no other task starts
+                // as long as this one is active. Without an earlier version nobody asks, or the
+                // repository gave its caches back. A call that is running loads it itself, and both at
+                // once take longer.
+                let uses = &server.runtime_state.repository_uses;
+                let is_awaited = uses.has_running_call(&workspace.repository_id);
+                let is_in_use = || {
+                    let cache = server.cache_state.precise_graph_cache.write();
+                    let mut cache = cache.unwrap_or_else(|poisoned| poisoned.into_inner());
+                    cache.get(workspace.repository_id.as_str()).is_some()
+                };
+                if !is_awaited && is_in_use() {
+                    with_listed_files(&workspace.root, None, || {
+                        server.maybe_spawn_precise_prewarm(&workspace);
+                    });
                 }
             },
         );

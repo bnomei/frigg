@@ -882,16 +882,17 @@ impl FriggMcpServer {
     /// The indexes that Frigg made itself and that a request can use now.
     ///
     /// Without one Frigg still finds its way in the code, so an outdated one with the wrong line
-    /// numbers would only do harm. A navigation request that finds one starts the run that replaces
-    /// it. `others` are the SCIP files that Frigg did not make itself. Also returns the names of the
-    /// resolvers whose index the request has to do without, but which will be ready shortly.
+    /// numbers would only do harm. `others` are the SCIP files that Frigg did not make itself. Also
+    /// returns the names of the resolvers whose index is missing now, but will be ready shortly, or
+    /// soon after the next question.
     pub(super) fn usable_own_indexes(
         &self,
         repository_id: &str,
         root: &Path,
-        corpus_signature: Option<&str>,
+        lookup: ScipLookup<'_>,
         others: &ScipFileSet,
     ) -> (Vec<ScipFileSet>, Vec<&'static str>) {
+        let is_question = matches!(lookup, ScipLookup::Question(_));
         let builds = self.symbol_corpus_builds(repository_id);
         let mut checks = lock(&builds.own_indexes);
         let files = RepositoryFiles::new(root);
@@ -921,14 +922,14 @@ impl FriggMcpServer {
             };
             digests.extend_from_slice(files.settings());
             let check = || own.is_current(&files);
-            let is_current = match corpus_signature {
-                Some(signature) => {
+            let is_current = match lookup {
+                ScipLookup::Question(signature) | ScipLookup::Ahead(signature) => {
                     let question = (signature.to_owned(), digests, others.clone());
                     remembered(&mut last.is_current, question, check)
                 }
-                None => check(),
+                ScipLookup::Status => check(),
             };
-            let is_reported = corpus_signature.is_some() && std::mem::take(&mut last.is_reported);
+            let is_reported = is_question && std::mem::take(&mut last.is_reported);
             match is_current {
                 true => usable.push(ScipFileSet {
                     resolver: Some(own.resolver.name()),
@@ -940,7 +941,7 @@ impl FriggMcpServer {
                 }),
                 false => {
                     outdated.push(own);
-                    if let Some(signature) = corpus_signature {
+                    if let ScipLookup::Question(signature) = lookup {
                         let last = last.outdated_since.replace(signature.to_owned());
                         is_edited |= !is_reported && last.as_deref() != Some(signature);
                     }
@@ -952,8 +953,10 @@ impl FriggMcpServer {
             // Without a watcher only requests notice an edit. What failed can succeed now.
             self.scip_invalidate_repository_precise_generation_cache(repository_id);
         }
-        if corpus_signature.is_some() {
+        if is_question {
             being_written.extend(self.refresh_own_indexes(repository_id, &outdated, &[]));
+        } else {
+            being_written.extend(outdated.iter().map(|own| own.resolver.name()));
         }
         (usable, being_written)
     }

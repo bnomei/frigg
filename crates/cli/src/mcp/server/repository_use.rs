@@ -51,6 +51,12 @@ impl RepositoryUses {
         true
     }
 
+    pub(super) fn has_running_call(&self, repository_id: &str) -> bool {
+        lock(&self.repositories)
+            .get(repository_id)
+            .is_some_and(|repository| repository.running_calls > 0)
+    }
+
     fn end(&self, repository_id: &str) {
         if let Some(repository) = lock(&self.repositories).get_mut(repository_id) {
             repository.running_calls -= 1;

@@ -430,17 +430,14 @@ impl FriggMcpServer {
 
     /// The SCIP files that a request can use now, in the sets that are loaded together, and what is
     /// just being written, see [`PreciseIngestStats::being_written`].
-    ///
-    /// `corpus_signature` tells the state of the source files. Without it, the files are looked at.
     fn scip_file_sets(
         &self,
         repository_id: &str,
         root: &Path,
-        corpus_signature: Option<&str>,
+        lookup: ScipLookup<'_>,
     ) -> (Vec<ScipFileSet>, Vec<&'static str>) {
         let others = Self::other_scip_files(root);
-        let (own, being_written) =
-            self.usable_own_indexes(repository_id, root, corpus_signature, &others);
+        let (own, being_written) = self.usable_own_indexes(repository_id, root, lookup, &others);
         (std::iter::once(others).chain(own).collect(), being_written)
     }
 
@@ -449,7 +446,11 @@ impl FriggMcpServer {
         &self,
         workspace: &AttachedWorkspace,
     ) -> ScipArtifactDiscovery {
-        let (sets, _) = self.scip_file_sets(&workspace.repository_id, &workspace.root, None);
+        let (sets, _) = self.scip_file_sets(
+            &workspace.repository_id,
+            &workspace.root,
+            ScipLookup::Status,
+        );
         Self::join_scip_discoveries(sets.iter())
     }
 
@@ -472,7 +473,7 @@ impl FriggMcpServer {
         repository_id: &str,
         root: &Path,
     ) -> Option<Arc<CachedPreciseGraph>> {
-        let (sets, _) = self.scip_file_sets(repository_id, root, None);
+        let (sets, _) = self.scip_file_sets(repository_id, root, ScipLookup::Status);
         self.cached_scip_data(repository_id, &sets)
     }
 
@@ -494,8 +495,8 @@ impl FriggMcpServer {
         corpus: &RepositorySymbolCorpus,
         budgets: FindReferencesResourceBudgets,
     ) -> Result<CachedPreciseGraph, ErrorData> {
-        let signature = Some(corpus.root_signature.as_str());
-        self.load_precise_graph(&corpus.repository_id, &corpus.root, signature, budgets)
+        let lookup = ScipLookup::Question(&corpus.root_signature);
+        self.load_precise_graph(&corpus.repository_id, &corpus.root, lookup, budgets)
     }
 
     /// The SCIP data for a question about a name in a file.
@@ -547,18 +548,18 @@ impl FriggMcpServer {
         root: &Path,
         budgets: FindReferencesResourceBudgets,
     ) -> Result<CachedPreciseGraph, ErrorData> {
-        self.load_precise_graph(repository_id, root, None, budgets)
+        self.load_precise_graph(repository_id, root, ScipLookup::Status, budgets)
     }
 
     /// Returns the SCIP data of a repository, loading it at most once for all waiting requests, and
     /// only the sets of files that changed.
     ///
     /// Decoding a large SCIP file takes about a second and several times the memory of the result.
-    fn load_precise_graph(
+    pub(in crate::mcp::server) fn load_precise_graph(
         &self,
         repository_id: &str,
         root: &Path,
-        corpus_signature: Option<&str>,
+        lookup: ScipLookup<'_>,
         budgets: FindReferencesResourceBudgets,
     ) -> Result<CachedPreciseGraph, ErrorData> {
         let answer = |cached: Arc<CachedPreciseGraph>, being_written| {
@@ -566,13 +567,13 @@ impl FriggMcpServer {
             data.ingest_stats.being_written = being_written;
             Ok(data)
         };
-        let (sets, being_written) = self.scip_file_sets(repository_id, root, corpus_signature);
+        let (sets, being_written) = self.scip_file_sets(repository_id, root, lookup);
         if let Some(cached) = self.cached_scip_data(repository_id, &sets) {
             return answer(cached, being_written);
         }
         let builds = self.symbol_corpus_builds(repository_id);
         let _one_load = lock(&builds.precise_graph_load);
-        let (sets, being_written) = self.scip_file_sets(repository_id, root, corpus_signature);
+        let (sets, being_written) = self.scip_file_sets(repository_id, root, lookup);
         if let Some(cached) = self.cached_scip_data(repository_id, &sets) {
             return answer(cached, being_written);
         }

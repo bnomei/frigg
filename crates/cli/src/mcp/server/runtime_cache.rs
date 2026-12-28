@@ -287,7 +287,9 @@ impl FriggMcpServer {
             )
             .map_err(|err| err.message.to_string())?;
 
-        self.precise_graph_for_corpus(corpus.as_ref(), self.find_references_resource_budgets())
+        let lookup = precise_graph::ScipLookup::Ahead(&corpus.root_signature);
+        let budgets = self.find_references_resource_budgets();
+        self.load_precise_graph(&corpus.repository_id, &corpus.root, lookup, budgets)
             .map(|_| ())
             .map_err(|err| err.message.to_string())
     }

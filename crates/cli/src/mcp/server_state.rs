@@ -849,8 +849,8 @@ pub(crate) struct CachedPreciseGraph {
     pub discovery: ScipArtifactDiscovery,
     pub coverage_mode: PreciseCoverageMode,
     pub parts: Vec<Arc<LoadedScipFiles>>,
-    /// What indexes contained that are being written again. No request sees it, but most of it is
-    /// still true for the next index.
+    /// What indexes contained that are outdated now. No request sees it, but most of it is still
+    /// true for the next index.
     pub outdated: Vec<Arc<LoadedScipFiles>>,
 }
 

@@ -51,6 +51,21 @@ pub(super) struct WorkspacePreciseConfig {
     generator_extra_args: BTreeMap<String, Vec<String>>,
 }
 
+/// What the SCIP files of a repository are looked up for.
+///
+/// The signature of the symbol corpus tells the state of the source files. With it, the server
+/// remembers whether an index fits them.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum ScipLookup<'a> {
+    /// A question. It starts a run for every index that is outdated.
+    Question(&'a str),
+    /// To load what the next question needs. Nobody asks yet, so no run starts. Otherwise one would
+    /// follow the other as long as files change, because each run loads what it wrote.
+    Ahead(&'a str),
+    /// The state of the repository, for which the files are looked at each time.
+    Status,
+}
+
 /// Whether to start a generator again whose last run failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RepeatFailed {

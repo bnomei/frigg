@@ -425,6 +425,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - SCIP data stays loaded while source files change, and concurrent calls share one load. On Ruff with a
   SCIP file of 139 MB, the first `find_references` after an edit takes 0.22 seconds instead of 0.64,
   and memory under load peaks at 0.8 GB instead of 1.1.
+- After an edit, Frigg loads the new precise index as soon as it is written, not at the next request.
+  On Ruff, the first `find_references` 1.5 seconds after an edit takes 0.04 seconds instead of 0.14.
 - `find_references` in PHP projects with SCIP files again lists the rows that come from PHP and Blade
   relations, such as implementing classes and including views.
 - Navigation tools and `search_batch` no longer block other requests while a symbol corpus builds,
