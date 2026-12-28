@@ -508,6 +508,19 @@ $x->other();                                 //= x? Other#other().
     ]);
 }
 
+/// The code declares less than the comment, but nobody can tell whether `A` is a `B`.
+#[test]
+fn code_says_which_types_of_a_comment_count() {
+    expect(&[(
+        "a.php",
+        r"class A extends \Vendor\Base { function run() {} } class B extends \Vendor\Base { function run() {} }
+/** @param A|B $x */ function f(B $x) { $x->run(); } //= A# B# B# B#run().
+/** @param callable(A|B|null): mixed $f */ function g($f) {} g(fn (B $x) => $x->run()); //= A# B# g(). B# B#run().
+/** @param A $x */ function h(B $x) { $x->run(); }  //= A# B# A#run().
+",
+    )]);
+}
+
 #[test]
 fn functions_of_php_hand_on_what_they_get() {
     expect(&[

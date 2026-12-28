@@ -311,6 +311,24 @@ impl<'v, 'c> Infer<'v, 'c> {
         });
     }
 
+    /// The classes of a comment that `native` allows for certain, unless that is none of them.
+    fn certain(&self, doc: &Ty, native: &Ty) -> Ty {
+        let is_certain = |ty: &Ty| {
+            match ty {
+            Ty::Class((name, _)) => native.alternatives().iter().any(|native| {
+                matches!(native, Ty::Class((native, _)) if self.is_a(*name, *native) == Some(true))
+            }),
+            _ => false,
+        }
+        };
+        let parts = doc.alternatives().iter();
+        let certain = parts.filter(|part| !matches!(part, Ty::Class(_)) || is_certain(part));
+        match doc {
+            Ty::Union(parts) if parts.iter().any(is_certain) => Ty::union(certain.cloned()),
+            _ => doc.clone(),
+        }
+    }
+
     /// Whether a comment can be right about something that the code declares as `native`.
     fn fits(&self, doc: &Ty, native: &Ty) -> bool {
         let fits_class = |name: Name, native: Name| {
@@ -345,7 +363,7 @@ impl<'v, 'c> Infer<'v, 'c> {
             (native, None) => native.cloned(),
             (None, doc) => doc.cloned(),
             (native, Some(Ty::Unknown)) => native.cloned(),
-            (Some(native), Some(doc)) if self.fits(doc, native) => Some(doc.clone()),
+            (Some(native), Some(doc)) if self.fits(doc, native) => Some(self.certain(doc, native)),
             (native, _) => native.cloned(),
         }
     }
