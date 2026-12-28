@@ -473,6 +473,15 @@ pub(crate) struct ResultHandleSourceRevision {
     pub(crate) byte_len: usize,
 }
 
+impl ResultHandleSourceRevision {
+    pub(crate) fn of(raw_bytes: &[u8]) -> Self {
+        Self {
+            blake3: blake3::hash(raw_bytes),
+            byte_len: raw_bytes.len(),
+        }
+    }
+}
+
 /// Source identity and revision shared by all anchors for one repository-relative file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ResultHandleSourceSnapshot {
@@ -610,10 +619,7 @@ impl FileContentSnapshot {
 
     /// Revision proof calculated from the exact raw bytes already owned by this snapshot.
     pub(crate) fn source_revision(&self) -> ResultHandleSourceRevision {
-        ResultHandleSourceRevision {
-            blake3: blake3::hash(&self.raw_bytes),
-            byte_len: self.raw_bytes.len(),
-        }
+        ResultHandleSourceRevision::of(&self.raw_bytes)
     }
 
     /// Full-file lossy UTF-8 decode of the raw buffer (read_file text path).

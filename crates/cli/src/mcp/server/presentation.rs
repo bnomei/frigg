@@ -905,7 +905,7 @@ impl FriggMcpServer {
             if resolved_repository_id != repository_id {
                 continue;
             }
-            let Ok(snapshot) = self.file_content_snapshot(&canonical_path) else {
+            let Ok(revision) = self.file_source_revision(&canonical_path) else {
                 continue;
             };
             snapshots.insert(
@@ -913,7 +913,7 @@ impl FriggMcpServer {
                 Arc::new(crate::mcp::server_cache::ResultHandleSourceSnapshot {
                     repository_id,
                     path,
-                    revision: snapshot.source_revision(),
+                    revision,
                 }),
             );
         }

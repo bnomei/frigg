@@ -4,6 +4,7 @@
 //! caches with approximate serialized-size accounting instead of entry count alone.
 
 use super::*;
+use crate::mcp::server_cache::ResultHandleSourceRevision;
 use serde::Serialize;
 
 impl FriggMcpServer {
@@ -128,6 +129,15 @@ impl FriggMcpServer {
     ) -> Result<Arc<FileContentSnapshot>, ErrorData> {
         let bytes = self.read_file_content_bytes_bounded(canonical_path)?;
         Ok(Arc::new(FileContentSnapshot::from_bytes(bytes)))
+    }
+
+    /// Revision of a file that a result row names. A snapshot would also split and decode its text.
+    pub(super) fn file_source_revision(
+        &self,
+        canonical_path: &Path,
+    ) -> Result<ResultHandleSourceRevision, ErrorData> {
+        let bytes = self.read_file_content_bytes_bounded(canonical_path)?;
+        Ok(ResultHandleSourceRevision::of(&bytes))
     }
 
     pub(super) fn runtime_cache_contract_summary(&self, families: &[RuntimeCacheFamily]) -> Value {
