@@ -7,6 +7,17 @@ The storage schema changed. Frigg replaces the index of an older version by itse
 again, which costs API calls with a hosted provider. Restart running servers after upgrading: an
 older Frigg refuses the new index. Frigg also refuses an index written by a newer version.
 
+- Added MCP `2026-07-28`, over stdio and HTTP, with `server/discover`, cache hints on lists and
+  resources, and the new error codes. Clients of older versions keep their sessions. Over HTTP the
+  new version has none, so all its clients share what is open:
+  - A call that names no repository uses the only open one. When several are open, it fails and
+    lists up to ten of them. An absolute `path` names the repository that contains it.
+  - `workspace` with a `path` opens a repository and returns a `close_key`, in every version. A call
+    with this key closes the repository, once every client that opened it has done so.
+  - Result handles and continuations work in every later request. They end when a file changes, the
+    repository closes, or the server restarts, and not after five minutes or 64 results.
+  - A repository without calls for 15 minutes loses its watcher and its caches until the next call.
+  - A search stops when its client closes the connection.
 - A repository gives its caches back when the last session that uses it ends. They used to stay until
   the server stopped.
 - Added Blood: symbols, dotted names, navigation, structural search, and ranking of entry points
@@ -23,19 +34,17 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   returned, file-open events stay out of the watch queue, and on Linux with glibc freed memory goes
   back to the system.
 - Upgraded `rmcp`, the MCP library, from 2.2.0 to 3.17.0. The old version kept about 4 KB per
-  request until the session ended. Tool names, descriptions, input schemas and tool answers stay the
-  same. Clients can notice this:
+  request until the session ended. The upgrade changes no tool name, description, input schema or
+  tool answer. Clients can notice this:
   - Current clients that ask `server/discover` first can use Frigg. Over stdio the server exited at
     that request, so the Python, Go and C# SDKs and mcp-go could not connect, and the C# SDK failed
-    over HTTP too. They now go on to `initialize`.
+    over HTTP too.
   - A session stays open while the client listens on its `GET` stream. It used to end after five
     minutes without a request.
   - Output schemas in `tools/list` also require the optional fields that Frigg always writes, as
     `null` when they are empty.
-  - Protocol 2026-07-28 is not offered, because it has no sessions and result handles need one. A
-    client that asks for it in `initialize` gets 2025-11-25, and a missing resource is then error
-    -32002, not -32602. Without `initialize`, `tools/list` and `tools/call` get an error that lists
-    the supported versions. A version header with 2026-07-28 inside a session is refused with 400.
+  - A client that asks for 2026-07-28 in `initialize`, which this version no longer has, gets
+    2025-11-25. A missing resource is then error -32002, not -32602.
   - `tools/list` with a `cursor`, even an empty one, is error -32602. The cursor was ignored before.
   - HTTP request bodies above 4 MiB are refused with 413.
   - `Accept` and `Content-Type` are compared exactly and in any case. Upper case and several

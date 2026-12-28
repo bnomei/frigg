@@ -220,7 +220,8 @@ impl ContinuationValidationError {
         }
     }
 
-    /// Continuation token does not bind this tool, request shape, repository scope, or session.
+    /// Continuation token does not bind this tool, request shape, repository scope, session, or server
+    /// process.
     pub fn scope_mismatch() -> Self {
         Self {
             kind: ContinuationErrorKind::ScopeMismatch,

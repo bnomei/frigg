@@ -1,7 +1,7 @@
-//! Compact versus full response shaping, text-first read surfaces, and session `result_handle` allocation.
+//! Compact versus full response shaping, text-first read surfaces, and `result_handle` allocation.
 //!
-//! Shapes compact versus full tool payloads and allocates session-local `result_handle` ids for
-//! deferred `read_match` follow-ups.
+//! Shapes compact versus full tool payloads and allocates `result_handle` ids for deferred
+//! `read_match` follow-ups. A session stores what its ids mean. Without one, see `sessionless`.
 
 use super::*;
 use crate::domain::model::TextMatch;
@@ -457,6 +457,9 @@ impl FriggMcpServer {
     /// Allocate an opaque, metadata-only v2 continuation in this MCP session.
     #[allow(dead_code)] // public-to-crate lifecycle hook consumed by subsequent surface tasks.
     pub(crate) fn store_session_continuation(&self, binding: ContinuationBinding) -> String {
+        if let Some(call) = &self.session_state.call {
+            return call.continuation(&binding);
+        }
         let now = Instant::now();
         let mut cache = self
             .session_state
@@ -489,9 +492,19 @@ impl FriggMcpServer {
         token
     }
 
-    /// Where the page of a token starts, before anything about the token is checked.
-    pub(crate) fn session_continuation_position(&self, token: &str) -> Option<usize> {
-        self.session_state
+    /// Where the page of a token starts, for a search that keeps no more rows than it needs.
+    /// `binding` describes the request, still without its files. Without a session this refuses a
+    /// token of another request, because its position could be any number.
+    pub(crate) fn session_continuation_position(
+        &self,
+        token: &str,
+        binding: ContinuationBinding,
+    ) -> Result<usize, ContinuationValidationError> {
+        if let Some(call) = &self.session_state.call {
+            return call.continuation_position(token, binding);
+        }
+        let position = self
+            .session_state
             .inner
             .result_handles
             .read()
@@ -499,7 +512,8 @@ impl FriggMcpServer {
             .continuations
             .entries
             .get(token)
-            .map(|entry| entry.binding.next_position)
+            .map_or(0, |entry| entry.binding.next_position);
+        Ok(position)
     }
 
     /// Resolve a continuation only when all behavior-affecting request and snapshot bindings
@@ -509,12 +523,23 @@ impl FriggMcpServer {
     pub(crate) fn session_continuation_lookup(
         &self,
         token: &str,
-        tool: &str,
+        tool: &'static str,
         request_digest: &str,
         repository_ids: &[String],
         snapshot_fingerprints: &[String],
         unit: ResultUnit,
     ) -> Result<ContinuationBinding, ContinuationValidationError> {
+        if let Some(call) = &self.session_state.call {
+            let binding = ContinuationBinding {
+                tool,
+                request_digest: request_digest.to_owned(),
+                repository_ids: repository_ids.to_vec(),
+                snapshot_fingerprints: snapshot_fingerprints.to_vec(),
+                unit,
+                next_position: 0,
+            };
+            return call.continue_from(token, binding);
+        }
         let now = Instant::now();
         let session_prefix = self.session_state.display_session_id();
         let expected_prefix = format!("continuation-{session_prefix}-");
@@ -580,6 +605,12 @@ impl FriggMcpServer {
         result_handle: &str,
         match_id: &str,
     ) -> SessionResultHandleLookup {
+        if let Some(call) = &self.session_state.call {
+            return match call.anchor(result_handle, match_id) {
+                Some((_, anchor)) => SessionResultHandleLookup::Found(anchor),
+                None => SessionResultHandleLookup::StaleHandle,
+            };
+        }
         let now = Instant::now();
         let mut cache = self
             .session_state
@@ -840,14 +871,23 @@ impl FriggMcpServer {
         )
     }
 
+    /// When the handles of this answer end: with the session, or once the file has changed.
+    pub(super) fn handle_expires(&self) -> String {
+        match &self.session_state.call {
+            Some(_) => "source_change".to_owned(),
+            None => "session".to_owned(),
+        }
+    }
+
     fn attach_handle_metadata(
+        &self,
         result_handle: &Option<String>,
         tool_name: &str,
     ) -> (Option<String>, Option<String>) {
         if result_handle.is_some() {
             (
                 Some(Self::result_handle_scope_for_tool(tool_name).to_owned()),
-                Some("session".to_owned()),
+                Some(self.handle_expires()),
             )
         } else {
             (None, None)
@@ -896,6 +936,34 @@ impl FriggMcpServer {
         snapshots
     }
 
+    /// Stores the anchors of one result and returns its handle with one match id per anchor.
+    fn issue_result_handle(
+        &self,
+        tool_name: &'static str,
+        anchors: Vec<Option<crate::mcp::server_cache::ResultHandleMatchAnchor>>,
+    ) -> (Option<String>, Vec<Option<String>>) {
+        if anchors.iter().all(Option::is_none) {
+            return (None, vec![None; anchors.len()]);
+        }
+        if let Some(call) = &self.session_state.call {
+            let (handle, match_ids) = call.issue_match_ids(tool_name, &anchors);
+            return (Some(handle), match_ids);
+        }
+        let scope = Self::result_handle_scope_for_tool(tool_name);
+        let mut stored = BTreeMap::new();
+        let match_ids = anchors
+            .into_iter()
+            .enumerate()
+            .map(|(index, anchor)| {
+                let match_id = Self::scoped_match_id(scope, index);
+                stored.insert(match_id.clone(), anchor?);
+                Some(match_id)
+            })
+            .collect();
+        let handle = self.store_session_result_handle(tool_name, stored);
+        (handle, match_ids)
+    }
+
     /// The only result-handle assignment path. It binds sources before exposing match ids so
     /// every tool family shares identical containment and bounded-snapshot behavior.
     fn assign_bound_result_handle<T>(
@@ -909,37 +977,24 @@ impl FriggMcpServer {
             let (repository_id, path, _, _, _) = source(found);
             (repository_id, path)
         }));
-        let scope = Self::result_handle_scope_for_tool(tool_name);
-        let mut stored = BTreeMap::new();
-        let mut assigned = Vec::with_capacity(matches.len());
-        for (index, found) in matches.iter_mut().enumerate() {
-            let (repository_id, path, line, column, stable_symbol_id) = source(found);
-            let Some(snapshot) = snapshots.get(&(repository_id, path)).cloned() else {
-                assign_match_id(found, None, None);
-                assigned.push(None);
-                continue;
-            };
-            let match_id = Self::scoped_match_id(scope, index);
-            stored.insert(
-                match_id.clone(),
-                crate::mcp::server_cache::ResultHandleMatchAnchor {
-                    source: snapshot,
+        let anchors = matches
+            .iter()
+            .map(|found| {
+                let (repository_id, path, line, column, stable_symbol_id) = source(found);
+                Some(crate::mcp::server_cache::ResultHandleMatchAnchor {
+                    source: snapshots.get(&(repository_id, path)).cloned()?,
                     line,
                     column,
                     stable_symbol_id,
-                },
-            );
-            assigned.push(Some(match_id.clone()));
-            assign_match_id(found, Some(match_id), None);
-        }
-        let handle = self.store_session_result_handle(tool_name, stored);
-        for (found, match_id) in matches.iter_mut().zip(assigned) {
+                })
+            })
+            .collect();
+        let (handle, match_ids) = self.issue_result_handle(tool_name, anchors);
+        for (found, match_id) in matches.iter_mut().zip(match_ids) {
             let target = handle
                 .clone()
                 .and_then(|handle| self.result_target(handle, match_id.clone()?));
-            if target.is_some() {
-                assign_match_id(found, match_id, target);
-            }
+            assign_match_id(found, match_id, target);
         }
         handle
     }
@@ -1146,71 +1201,52 @@ impl FriggMcpServer {
         tool_name: &'static str,
         symbols: &mut [DocumentSymbolItem],
     ) -> Option<String> {
-        let scope = Self::result_handle_scope_for_tool(tool_name);
-        fn pending_sources(symbols: &[DocumentSymbolItem], pending: &mut Vec<(String, String)>) {
+        /// Lists symbols with their children, each parent first.
+        fn flatten<'a>(symbols: &'a [DocumentSymbolItem], all: &mut Vec<&'a DocumentSymbolItem>) {
             for symbol in symbols {
-                pending.push((symbol.repository_id.clone(), symbol.path.clone()));
-                pending_sources(&symbol.children, pending);
+                all.push(symbol);
+                flatten(&symbol.children, all);
             }
         }
-        fn visit(
-            scope: &str,
-            symbols: &mut [DocumentSymbolItem],
-            next_id: &mut usize,
-            stored: &mut BTreeMap<String, crate::mcp::server_cache::ResultHandleMatchAnchor>,
-            snapshots: &BTreeMap<
-                (String, String),
-                Arc<crate::mcp::server_cache::ResultHandleSourceSnapshot>,
-            >,
-        ) {
-            for symbol in symbols {
-                let match_id = format!("{scope}:m{}", *next_id);
-                *next_id = next_id.saturating_add(1);
-                if let Some(snapshot) = snapshots
-                    .get(&(symbol.repository_id.clone(), symbol.path.clone()))
-                    .cloned()
-                {
-                    stored.insert(
-                        match_id.clone(),
-                        crate::mcp::server_cache::ResultHandleMatchAnchor {
-                            source: snapshot,
-                            line: symbol.line,
-                            column: Some(symbol.column),
-                            stable_symbol_id: symbol.stable_symbol_id.clone(),
-                        },
-                    );
-                    symbol.match_id = Some(match_id);
-                } else {
-                    symbol.match_id = None;
-                }
-                visit(scope, &mut symbol.children, next_id, stored, snapshots);
-            }
-        }
-
-        fn assign_targets(
+        /// Takes one match id per symbol, in the order of [`flatten`].
+        fn assign(
             server: &FriggMcpServer,
             result_handle: &Option<String>,
             symbols: &mut [DocumentSymbolItem],
+            match_ids: &mut impl Iterator<Item = Option<String>>,
         ) {
             for symbol in symbols {
+                symbol.match_id = match_ids.next().flatten();
                 symbol.target_ref = result_handle
                     .as_ref()
                     .zip(symbol.match_id.as_ref())
                     .and_then(|(handle, match_id)| {
                         server.result_target(handle.clone(), match_id.clone())
                     });
-                assign_targets(server, result_handle, &mut symbol.children);
+                assign(server, result_handle, &mut symbol.children, match_ids);
             }
         }
 
-        let mut pending = Vec::new();
-        pending_sources(symbols, &mut pending);
-        let snapshots = self.bind_result_handle_source_snapshots(pending);
-        let mut stored = BTreeMap::new();
-        let mut next_id = 1usize;
-        visit(scope, symbols, &mut next_id, &mut stored, &snapshots);
-        let result_handle = self.store_session_result_handle(tool_name, stored);
-        assign_targets(self, &result_handle, symbols);
+        let mut all = Vec::new();
+        flatten(symbols, &mut all);
+        let snapshots = self.bind_result_handle_source_snapshots(
+            all.iter()
+                .map(|symbol| (symbol.repository_id.clone(), symbol.path.clone())),
+        );
+        let anchors = all
+            .iter()
+            .map(|symbol| {
+                let source = (symbol.repository_id.clone(), symbol.path.clone());
+                Some(crate::mcp::server_cache::ResultHandleMatchAnchor {
+                    source: snapshots.get(&source).cloned()?,
+                    line: symbol.line,
+                    column: Some(symbol.column),
+                    stable_symbol_id: symbol.stable_symbol_id.clone(),
+                })
+            })
+            .collect();
+        let (result_handle, match_ids) = self.issue_result_handle(tool_name, anchors);
+        assign(self, &result_handle, symbols, &mut match_ids.into_iter());
         result_handle
     }
 
@@ -1299,7 +1335,7 @@ impl FriggMcpServer {
             &[],
         );
         let (handle_scope, handle_expires) =
-            Self::attach_handle_metadata(&response.result_handle, "search_text");
+            self.attach_handle_metadata(&response.result_handle, "search_text");
         response.handle_scope = handle_scope;
         response.handle_expires = handle_expires;
         if response.latency_class.is_none() {
@@ -1392,7 +1428,7 @@ impl FriggMcpServer {
         response.result_handle =
             self.assign_result_handle_for_hybrid_matches("search_hybrid", &mut response.matches);
         let (handle_scope, handle_expires) =
-            Self::attach_handle_metadata(&response.result_handle, "search_hybrid");
+            self.attach_handle_metadata(&response.result_handle, "search_hybrid");
         response.handle_scope = handle_scope;
         response.handle_expires = handle_expires;
         if response.latency_class.is_none() {
@@ -1586,7 +1622,7 @@ impl FriggMcpServer {
             held_corpora,
         );
         let (handle_scope, handle_expires) =
-            Self::attach_handle_metadata(&response.result_handle, "search_symbol");
+            self.attach_handle_metadata(&response.result_handle, "search_symbol");
         response.handle_scope = handle_scope;
         response.handle_expires = handle_expires;
         if response.latency_class.is_none() {
@@ -1708,7 +1744,7 @@ impl FriggMcpServer {
             held_corpora,
         );
         let (handle_scope, handle_expires) =
-            Self::attach_handle_metadata(&response.result_handle, "find_references");
+            self.attach_handle_metadata(&response.result_handle, "find_references");
         response.handle_scope = handle_scope;
         response.handle_expires = handle_expires;
         if response.total_matches == 0 || response.matches.is_empty() {
@@ -1751,7 +1787,7 @@ impl FriggMcpServer {
             held_corpora,
         );
         let (handle_scope, handle_expires) =
-            Self::attach_handle_metadata(&response.result_handle, "go_to_definition");
+            self.attach_handle_metadata(&response.result_handle, "go_to_definition");
         response.handle_scope = handle_scope;
         response.handle_expires = handle_expires;
         if response.matches.is_empty() {

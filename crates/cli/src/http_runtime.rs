@@ -2,8 +2,9 @@
 //!
 //! Builds the Axum router, optional bearer middleware, and streamable HTTP MCP transport used when
 //! `frigg serve` runs as a loopback or remote HTTP service instead of stdio. Each invocation emits
-//! a process-instance header, while missing stateful sessions retain rmcp's 404 contract and add a
-//! diagnostic reinitialization hint; this layer never revives sessions or replays requests.
+//! a process-instance header. Clients of MCP versions with `initialize` have a session. When it is
+//! missing, they get rmcp's 404 and a diagnostic reinitialization hint; this layer never revives
+//! sessions or replays requests. Requests of later versions stand alone.
 
 use std::error::Error;
 use std::io;
@@ -152,7 +153,6 @@ pub(super) async fn serve_http(
     info!(
         bind_addr = %runtime.bind_addr,
         instance_id = %instance_id,
-        session_mode = "stateful",
         "serving MCP over streamable HTTP at /mcp"
     );
     output.progress_event(

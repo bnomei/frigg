@@ -11,8 +11,9 @@ use crate::indexer::{
 use crate::languages::BladeSourceEvidence;
 use crate::mcp::server_cache::ContinuationBinding;
 use crate::mcp::types::{
-    DocumentSymbolsParams, NextActionRole, NextActionTarget, ResultCompleteness,
-    ResultIncompleteReason, ResultTruncationReason, ResultUnit, canonical_next_action,
+    ContinuationValidationError, DocumentSymbolsParams, NextActionRole, NextActionTarget,
+    ResultCompleteness, ResultIncompleteReason, ResultTruncationReason, ResultUnit,
+    canonical_next_action,
 };
 use crate::mcp::types::{StructuralAnchorSelection, StructuralCaptureItem, StructuralResultMode};
 use rayon::prelude::*;
@@ -569,12 +570,35 @@ impl FriggMcpServer {
                     }
                 }
 
-                let page_end = params_for_blocking
-                    .continuation
-                    .as_deref()
-                    .and_then(|token| server.session_continuation_position(token))
-                    .unwrap_or(0)
-                    .saturating_add(limit);
+                let request_digest = Self::search_structural_continuation_digest(
+                    &query,
+                    &params_for_blocking,
+                    &scoped_repository_ids,
+                    result_mode,
+                );
+                let continuation_error = |error: ContinuationValidationError| {
+                    Self::invalid_params(
+                        error.message.clone(),
+                        Some(json!({ "continuation": error })),
+                    )
+                };
+                let page_start = match params_for_blocking.continuation.as_deref() {
+                    Some(token) => server
+                        .session_continuation_position(
+                            token,
+                            ContinuationBinding {
+                                tool: "search_structural",
+                                request_digest: request_digest.clone(),
+                                repository_ids: scoped_repository_ids.clone(),
+                                snapshot_fingerprints: Vec::new(),
+                                unit: ResultUnit::StructuralMatch,
+                                next_position: 0,
+                            },
+                        )
+                        .map_err(continuation_error)?,
+                    None => 0,
+                };
+                let page_end = page_start.saturating_add(limit);
                 let page_rows = Mutex::new(StructuralPageRows {
                     wanted: page_end,
                     kept: 0,
@@ -774,12 +798,6 @@ impl FriggMcpServer {
                 }
 
                 snapshot_fingerprints.sort();
-                let request_digest = Self::search_structural_continuation_digest(
-                    &query,
-                    &params_for_blocking,
-                    &scoped_repository_ids,
-                    result_mode,
-                );
                 let resume_offset = match params_for_blocking.continuation.as_deref() {
                     Some(token) => server
                         .session_continuation_lookup(
@@ -791,7 +809,7 @@ impl FriggMcpServer {
                             ResultUnit::StructuralMatch,
                         )
                         .map(|binding| binding.next_position)
-                        .map_err(|error| Self::invalid_params(error.message.clone(), Some(json!({ "continuation": error }))))?,
+                        .map_err(continuation_error)?,
                     None => 0,
                 };
                 let matches = page_rows

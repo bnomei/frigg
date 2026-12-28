@@ -23,26 +23,59 @@ impl FriggMcpSessionState {
                 runtime_state: runtime_state.clone(),
                 cache_state: cache_state.clone(),
                 adopted_repository_ids: RwLock::new(BTreeSet::new()),
+                openings: Mutex::default(),
+                closed_repository: AtomicBool::new(false),
                 workspace_attach_states: RwLock::new(BTreeMap::new()),
                 session_default_repository_id: RwLock::new(None),
                 result_handles,
             }),
+            call: None,
         }
     }
 
-    /// Opaque session id used in display/progress events (not the MCP transport session token).
+    /// Opaque session id used in display/progress events (not the MCP transport session token), or
+    /// `server` for a request without a session.
     pub(super) fn display_session_id(&self) -> String {
-        self.inner.display_session_id.clone()
+        match &self.call {
+            Some(_) => "server".to_owned(),
+            None => self.inner.display_session_id.clone(),
+        }
     }
 }
 
 impl FriggMcpSessionStateInner {
     /// Ends this session's use of a repository. The last session also ends the watcher, and with
-    /// it the caches: nobody would report the edits that make them wrong.
+    /// it the caches: nobody would report the edits that make them wrong. Freeing them takes a
+    /// while, so this must not run on an async thread.
     fn release_repository_id(&self, repository_id: &str) {
+        Self::release(&self.runtime_state, &self.cache_state, repository_id);
+    }
+
+    /// Does [`Self::release_repository_id`] for a caller that may run on an async thread.
+    fn release_in_background(&self, repository_ids: Vec<String>) {
+        if repository_ids.is_empty() {
+            return;
+        }
+        let runtime_state = self.runtime_state.clone();
+        let cache_state = self.cache_state.clone();
+        let release = move || {
+            for repository_id in &repository_ids {
+                Self::release(&runtime_state, &cache_state, repository_id);
+            }
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(release)),
+            Err(_) => release(),
+        }
+    }
+
+    fn release(
+        runtime_state: &FriggMcpRuntimeState,
+        cache_state: &FriggMcpCacheState,
+        repository_id: &str,
+    ) {
         let released_by_all = {
-            let mut registry = self
-                .runtime_state
+            let mut registry = runtime_state
                 .workspace_registry
                 .write()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -53,11 +86,9 @@ impl FriggMcpSessionStateInner {
         };
         // The caches go first, so a session that gets a new watcher from here on finds none.
         if let Some(workspace) = &released_by_all {
-            self.cache_state
-                .forget_repository(&self.runtime_state, workspace);
+            cache_state.forget_repository(runtime_state, workspace);
         }
-        if let Some(watch_runtime) = self
-            .runtime_state
+        if let Some(watch_runtime) = runtime_state
             .watch_runtime
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -67,7 +98,7 @@ impl FriggMcpSessionStateInner {
             watch_runtime.release_lease(repository_id);
         }
         if released_by_all.is_some() {
-            self.runtime_state
+            runtime_state
                 .workspace_registry
                 .write()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -267,7 +298,7 @@ impl WorkspaceAttachRollbackGuard {
 
         self.session_state
             .inner
-            .release_repository_id(&self.repository_id);
+            .release_in_background(vec![self.repository_id.clone()]);
     }
 
     fn restore_previous_default(&self, previous_default_repository_id: Option<String>) {
@@ -311,9 +342,7 @@ impl Drop for FriggMcpSessionStateInner {
             .iter()
             .cloned()
             .collect::<Vec<_>>();
-        for repository_id in adopted_repository_ids {
-            self.release_repository_id(&repository_id);
-        }
+        self.release_in_background(adopted_repository_ids);
         self.runtime_state
             .session_result_handle_caches
             .write()
@@ -346,8 +375,12 @@ impl FriggMcpServer {
         self.startup_workspaces()
     }
 
-    /// Session-visible repositories: adopted plus still-known startup roots.
+    /// Session-visible repositories: adopted plus still-known startup roots. Without a session, all
+    /// open ones.
     pub(super) fn visible_workspaces(&self) -> Vec<AttachedWorkspace> {
+        if let Some(call) = &self.session_state.call {
+            return call.open_workspaces();
+        }
         let mut visible = BTreeMap::new();
         {
             let registry = self
@@ -374,8 +407,12 @@ impl FriggMcpServer {
         visible.into_values().collect()
     }
 
-    /// Repositories this session has adopted (session default may be a subset).
+    /// Repositories this session has adopted (session default may be a subset). Without a session,
+    /// all open ones.
     pub(super) fn attached_workspaces(&self) -> Vec<AttachedWorkspace> {
+        if let Some(call) = &self.session_state.call {
+            return call.open_workspaces();
+        }
         let adopted_repository_ids = self
             .session_state
             .inner
@@ -571,6 +608,16 @@ impl FriggMcpServer {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(&canonical_repository_id);
+        self.session_state
+            .inner
+            .openings
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&canonical_repository_id);
+        self.session_state
+            .inner
+            .closed_repository
+            .store(true, Ordering::Relaxed);
 
         if self.current_repository_id().as_deref() == Some(canonical_repository_id.as_str()) {
             self.set_current_repository_id(None);
@@ -589,7 +636,39 @@ impl FriggMcpServer {
         Ok(detached_workspace)
     }
 
+    /// Returns the key that removes a repository opened by path from this session, unless it stays.
+    pub(super) fn close_key_for_session(&self, workspace: &AttachedWorkspace) -> Option<String> {
+        if self.stays_open(workspace) {
+            return None;
+        }
+        let opening = *self
+            .session_state
+            .inner
+            .openings
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(workspace.repository_id.clone())
+            .or_insert_with(|| self.sessionless.next_number());
+        Some(
+            self.sessionless
+                .close_key(&self.result_target_scope(), 0, opening),
+        )
+    }
+
+    pub(super) fn has_closed_repository(&self) -> bool {
+        self.session_state
+            .inner
+            .closed_repository
+            .load(Ordering::Relaxed)
+    }
+
     pub(super) fn session_has_adopted_repository(&self, repository_id: &str) -> bool {
+        if let Some(call) = &self.session_state.call {
+            return call
+                .open_workspaces()
+                .iter()
+                .any(|workspace| workspace.repository_id == repository_id);
+        }
         self.session_state
             .inner
             .adopted_repository_ids
@@ -660,6 +739,10 @@ impl FriggMcpServer {
         &self,
         repository_id: Option<&str>,
     ) -> Result<Vec<AttachedWorkspace>, ErrorData> {
+        if let Some(call) = &self.session_state.call {
+            let workspace = self.workspace_without_session(call, repository_id)?;
+            return Ok(vec![workspace]);
+        }
         let workspaces = self.adopted_workspaces_for_repository(repository_id)?;
         for workspace in &workspaces {
             self.watch_replaced_directory(workspace);
@@ -751,7 +834,9 @@ impl FriggMcpServer {
                 self.adopt_workspace(workspace, true)?;
                 return Ok(vec![workspace.clone()]);
             }
-            if let Ok(current_dir) = std::env::current_dir() {
+            if !self.has_closed_repository()
+                && let Ok(current_dir) = std::env::current_dir()
+            {
                 let current_dir = current_dir.display().to_string();
                 if let Ok((workspace, _, _, _)) = self.resolve_workspace_target(
                     Some(&current_dir),

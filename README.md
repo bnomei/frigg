@@ -260,10 +260,10 @@ This uses stdio because there is no `serve` subcommand and no `--mcp-http-port`.
 
 The normal MCP loop is:
 
-1. Omit `repository_id` in normal single-repo work. Frigg uses the session default, adopted repositories, or auto-adopts a sensible default when possible.
-2. Call `workspace` only when you want compact workspace status or need to adopt a specific `path` or `repository_id`.
+1. Omit `repository_id` in normal single-repo work. Frigg uses the session default, the only open repository, or auto-adopts a sensible default when possible.
+2. Call `workspace` only when you want compact workspace status or need to [open a repository](#open-and-close-repositories).
 3. Use `list_files` when you would otherwise run `rg --files`, `find`, or `fd`.
-4. Use `workspace` when you need the session default, known repositories, or runtime task state.
+4. Use `workspace` when you need the default repository, known repositories, or runtime task state.
 5. Use `search_hybrid` for broad discovery when you do not have an exact string, symbol, or path anchor.
 6. Use `search_text` for literal, safe-regex, and `rg`-shaped matches.
 7. Use `search_symbol` for known identifiers.
@@ -308,6 +308,24 @@ maps to:
 
 Use shell only for git state and diffs, non-code files, build/test output, generated or unindexed files, explicit live-disk verification, ripgrep-specific flags outside `search_text`, or unavailable Frigg results. When shell finds relevant code, return to Frigg for `read_match`, `read_file`, symbols, or navigation when possible.
 
+### Open and close repositories
+
+What clients share depends on the transport and on their MCP version:
+
+| Client | Open repositories | Result handles |
+| --- | --- | --- |
+| Stdio, any version | Belong to the process, which serves one client | Last for 5 minutes, up to 64 results |
+| HTTP, MCP `2025-11-25` or older | Belong to the client's session | Last for 5 minutes, up to 64 results per session |
+| HTTP, MCP `2026-07-28` | Shared by all clients of this version | Last until the file changes, the repository closes, or the server restarts |
+
+MCP `2026-07-28` has no sessions, so every HTTP request stands alone:
+
+- A call that names no repository uses the only open one. When several are open, it fails and lists up to ten of them. An absolute `path` names the repository that contains it.
+- `workspace` with a `path` opens a repository for all of these clients and returns a `close_key`. Open a repository once, use its `repository_id` after that, and pass the `close_key` to `workspace` at the end. The repository closes when every client that opened it has closed it.
+- Repositories from `--workspace-root` stay open and have no `close_key`. Neither has the Git repository that the server was started in, which opens when a call needs a repository and no client has opened one.
+- After 15 minutes without a call, a repository loses its watcher and its caches. The next call starts them again and takes longer.
+- A search stops when its client closes the connection.
+
 ### Bounded-result truth and continuation
 
 Every bounded collection now carries a `completeness` envelope. Read it before treating an
@@ -324,7 +342,8 @@ empty or short page as absence:
   `merge_page_limit`. `incomplete_reasons` instead explain coverage Frigg cannot prove, such as
   diagnostics, unreadable candidates, ranked discovery, or partial/heuristic navigation.
 - A non-empty opaque `completeness.continuation` is the canonical way to fetch the next
-  exhaustive page. It is v2, session/request/tool/repository-snapshot bound, and must be sent
+  exhaustive page. It is v2, bound to the session if there is one, the request, the tool and the
+  repository snapshot, and must be sent
   back as `continuation`; a changed request or repository produces structured scope or stale
   recovery. Do not combine it with a legacy `resume_from` cursor. Valid legacy cursors remain
   accepted during the compatibility window, but Frigg emits v2 continuation as canonical output.
@@ -446,9 +465,10 @@ different value returns `TARGET_REPOSITORY_MISMATCH`. Do not combine `target` wi
 `path`, `line`, or `column`; that returns `CONFLICTING_TARGET_INPUT`. Without `target`, those
 direct inputs keep their existing ad-hoc/compatibility behavior and ambiguity handling.
 
-`result_match` is scoped to the session that issued it and its observed source anchor. Its
-`target_scope` is an opaque correlation value, **not an authentication credential**. A target
-from another session returns `TARGET_SCOPE_MISMATCH`; stale handles or proof anchors must be
+`result_match` is scoped to its observed source anchor and to the session that got it, or
+[without sessions](#open-and-close-repositories) to the running server. Its `target_scope` is an
+opaque correlation value, **not an authentication credential**. A target from another session
+returns `TARGET_SCOPE_MISMATCH`; stale handles or proof anchors must be
 reissued by rerunning the producer and selecting a fresh row. Frigg does not retain historical
 source for target navigation.
 
@@ -483,7 +503,7 @@ Frigg returns handles, recovery hints, and citation-ready source windows so an a
 
 - Multi-hypothesis probes: `search_batch` (concurrent merge of several search probes).
 - Impact navigation: `impact_bundle` when one symbol needs defs/refs/calls together.
-- Revision-bound proof pairs: a `result_handle` + `match_id` is session-local and proves the source revision observed when that pair was issued. `read_match` rejects changed, deleted, or unverifiable source with `STALE_PROOF_ANCHOR`; it never substitutes current bytes as historical proof.
+- Revision-bound proof pairs: a `result_handle` + `match_id` only works together and proves the source revision observed when that pair was issued. `read_match` rejects changed, deleted, or unverifiable source with `STALE_PROOF_ANCHOR`; it never substitutes current bytes as historical proof.
 - Structured zero-hit / recovery fields, explicit `STALE_HANDLE`, `MIXED_HANDLE`, and `STALE_PROOF_ANCHOR` failures, plus workspace freshness gates (dirty paths, path-scoped live-disk when needed).
 - Citation-friendly reads: `presentation_mode=citation` on `read_file` / `read_match` (`LINE|content`).
 - Local routing stats: start the HTTP service with `FRIGG_ROUTING_STATS=1 frigg serve`, then run `frigg stats` or read `frigg://stats/routing`.
@@ -568,7 +588,7 @@ Frigg exposes the `extended` MCP tool surface by default. On default builds (wit
 
 Core tool groups (product surface):
 
-- Workspace status and adoption: `workspace`.
+- Workspace status, opening and closing repositories: `workspace`.
 - File listing: `list_files`.
 - Source reads: `read_file`, `read_match`.
 - Discovery: `search_text`, `search_hybrid`, `search_symbol`, `search_batch`.
@@ -616,7 +636,7 @@ Precedence is `CLI flag > environment variable > default`.
 | `--semantic-runtime-strict-mode` / `FRIGG_SEMANTIC_RUNTIME_STRICT_MODE` | `false` | Convert semantic provider failures into user-visible errors instead of graceful fallback. |
 | `--semantic-runtime-openai-compat-endpoint` / `FRIGG_SEMANTIC_RUNTIME_OPENAI_COMPAT_ENDPOINT` | (required for `openai_compat`) | Full embeddings POST URL for OpenAI-compatible servers. |
 
-Built-in watch mode runs behind `frigg serve` and refreshes adopted repositories while active MCP sessions hold watcher leases. It updates `.frigg/storage.sqlite3`; it does not create a separate sidecar index.
+Built-in watch mode runs behind `frigg serve` and refreshes a repository while an MCP session has adopted it, or for 15 minutes after the last request without a session. It updates `.frigg/storage.sqlite3`; it does not create a separate sidecar index.
 
 ## Semantic search
 
@@ -888,7 +908,8 @@ just index /absolute/path/to/repo
 
 HTTP reports `404 Not Found: Session not found` after idle time, sleep/resume, or restart:
 
-- Frigg uses stateful MCP sessions. Restarting the process or container loses those sessions;
+- Clients of MCP `2025-11-25` and older have a session. Later versions have none and never get
+  this error. Restarting the process or container loses the sessions;
   rmcp also expires sessions after five minutes without a request, unless the client keeps the
   session's `GET` stream open. HTTP liveness probes do not keep MCP sessions alive. A healthy
   `/healthz` does not imply an existing session is valid.
@@ -902,12 +923,12 @@ HTTP reports `404 Not Found: Session not found` after idle time, sleep/resume, o
   requires clients to initialize again **without** the stale `Mcp-Session-Id`, complete the
   handshake, and use the newly issued ID. In Amp, reload/reconnect the MCP servers after a
   Frigg restart if automatic recovery does not happen. Reattach repositories with `workspace`
-  and rerun searches to obtain new result handles; session-local defaults and proof handles
+  and rerun searches to obtain new result handles; the default repository and proof handles
   do not survive reconnection. Do not blindly replay interrupted mutating tool calls.
-- Keep orb setup/resume service startup idempotent to avoid unnecessary restarts. Stateless
-  HTTP or accepting an unknown session ID is not a safe workaround: Frigg relies on session
-  isolation for repository adoption, watch leases, and result handles. Disabling idle cleanup
-  would retain abandoned sessions and their leases indefinitely.
+- Keep orb setup/resume service startup idempotent to avoid unnecessary restarts. Accepting an
+  unknown session ID is not a safe workaround: adopted repositories, watch leases, and result
+  handles belong to the session that was lost. Disabling idle cleanup would retain abandoned
+  sessions and their leases indefinitely.
 
 To test the transport with a temporary source build (no local embedding runtime required):
 
@@ -931,8 +952,8 @@ No repositories appear in a client:
 
 1. For HTTP, confirm `frigg serve` is running. For stdio, confirm the MCP client launches `frigg` with the intended `--workspace-root`.
 2. Call `workspace`.
-3. If needed, call `workspace` with the repository path or repository id.
-4. Check the `workspace` response for the session default and known repositories.
+3. If needed, call `workspace` with the repository path.
+4. Check the `workspace` response for the default and known repositories.
 
 Search misses a recent change:
 

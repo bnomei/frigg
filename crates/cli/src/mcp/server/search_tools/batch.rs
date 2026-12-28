@@ -187,7 +187,7 @@ impl FriggMcpServer {
                 .assign_result_handle_for_batch_matches("search_batch", &mut response.matches);
             if response.result_handle.is_some() {
                 response.handle_scope = Some("batch".to_owned());
-                response.handle_expires = Some("session".to_owned());
+                response.handle_expires = Some(server.handle_expires());
             }
             for summary in &mut response.probe_summary {
                 if summary.hits != 0 {
@@ -382,7 +382,7 @@ impl FriggMcpServer {
             error.message.clone(),
             Some(serde_json::json!({
                 "continuation": error,
-                "next_actions": [action],
+                "next_actions": [self.name_used_repository(action)],
             })),
         )
     }
@@ -409,10 +409,21 @@ impl FriggMcpServer {
             match probes {
                 [] => Ok(Vec::new()),
                 [only] => {
-                    let one = self
+                    let (mut summary, rows) = self
                         .search_batch_run_probe(only, batch_repository_id, response_mode)
                         .await?;
-                    Ok(vec![one])
+                    let named = only.repository_id.as_deref().or(batch_repository_id);
+                    if self.session_state.call.is_some()
+                        && let Some(repository_id) = named
+                    {
+                        let actions = std::mem::take(&mut summary.next_actions);
+                        summary.set_next_actions(
+                            actions
+                                .into_iter()
+                                .map(|action| action.in_repository(repository_id)),
+                        );
+                    }
+                    Ok(vec![(summary, rows)])
                 }
                 _ => {
                     let mid = probes.len() / 2;

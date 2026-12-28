@@ -83,13 +83,7 @@ impl FriggMcpServer {
         storage: WorkspaceStorageSummary,
         health: Option<WorkspaceIndexHealthSummary>,
     ) -> RepositorySummary {
-        let session_adopted = self
-            .session_state
-            .inner
-            .adopted_repository_ids
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .contains(&workspace.repository_id);
+        let session_adopted = self.session_has_adopted_repository(&workspace.repository_id);
         let active_session_count = self
             .runtime_state
             .workspace_registry

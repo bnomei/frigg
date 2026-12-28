@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::{
     DocumentSymbolsParams, ExploreParams, FindDeclarationsParams, FindImplementationsParams,
@@ -127,6 +128,34 @@ impl NextActionTarget {
     }
 }
 
+impl NextActionTarget {
+    /// Fills in `repository_id` where the arguments leave it out. A `target`, a handle and the path
+    /// of `workspace` name a repository already.
+    pub fn in_repository(self, repository_id: &str) -> Self {
+        fn fill(call: &mut Value, repository_id: &str) {
+            let tool = call["tool"].as_str().unwrap_or_default().to_owned();
+            let arguments = &mut call["arguments"];
+            match tool.as_str() {
+                "read_match" if arguments["origin"].is_object() => {
+                    fill(&mut arguments["origin"], repository_id);
+                }
+                "read_match" => {}
+                "workspace" if !arguments["path"].is_null() => {}
+                _ if arguments["target"].is_null() && arguments["repository_id"].is_null() => {
+                    arguments["repository_id"] = repository_id.into();
+                }
+                _ => {}
+            }
+        }
+        serde_json::to_value(&self)
+            .and_then(|mut call| {
+                fill(&mut call, repository_id);
+                serde_json::from_value(call)
+            })
+            .unwrap_or(self)
+    }
+}
+
 impl ReplayOriginTarget {
     /// Promote a non-recursive stale-read origin into the exact producer retry action.
     /// The conversion is intentionally one way: `read_match` is not an origin variant, so a
@@ -195,6 +224,14 @@ pub struct NextAction {
 }
 
 impl NextAction {
+    /// See [`NextActionTarget::in_repository`].
+    pub fn in_repository(self, repository_id: &str) -> Self {
+        Self {
+            target: self.target.in_repository(repository_id),
+            ..self
+        }
+    }
+
     /// One-way, lossy compatibility projection. Canonical actions always remain authoritative.
     pub fn to_legacy_suggestion(&self) -> SuggestedNext {
         let mut suggestion = SuggestedNext::tool(self.target.tool_name()).with_reason(&self.reason);

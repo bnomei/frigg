@@ -244,9 +244,8 @@ async fn run_post_edit_dirty_gate(report: &Mutex<harness::BenchReport>, fixture:
         let before = server
             .workspace(Parameters(WorkspaceParams {
                 path: Some(root.display().to_string()),
-                repository_id: None,
                 set_default: Some(true),
-                resolve_mode: None,
+                ..WorkspaceParams::default()
             }))
             .await
             .map_err(|e| format!("workspace before edit failed: {e}"))?
@@ -269,12 +268,7 @@ async fn run_post_edit_dirty_gate(report: &Mutex<harness::BenchReport>, fixture:
 
         // Without a path, because a call with one indexes the edit before it answers.
         let response = server
-            .workspace(Parameters(WorkspaceParams {
-                path: None,
-                repository_id: None,
-                set_default: None,
-                resolve_mode: None,
-            }))
+            .workspace(Parameters(WorkspaceParams::default()))
             .await
             .map_err(|e| format!("workspace after edit failed: {e}"))?
             .0;

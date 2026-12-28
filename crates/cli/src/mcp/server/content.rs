@@ -518,7 +518,8 @@ impl FriggMcpServer {
         match_id: &str,
         anchor: &ResultHandleMatchAnchor,
     ) -> Result<(), ErrorData> {
-        let Some(origin_tool) = self.session_result_handle_origin_tool(result_handle) else {
+        let Some(origin_tool) = self.session_result_handle_origin_tool(result_handle, match_id)
+        else {
             return Err(Self::resource_not_found(
                 "source proof anchor is stale",
                 Some(json!({
@@ -582,7 +583,14 @@ impl FriggMcpServer {
         })
     }
 
-    fn session_result_handle_origin_tool(&self, result_handle: &str) -> Option<&'static str> {
+    fn session_result_handle_origin_tool(
+        &self,
+        result_handle: &str,
+        match_id: &str,
+    ) -> Option<&'static str> {
+        if let Some(call) = &self.session_state.call {
+            return call.anchor(result_handle, match_id).map(|(tool, _)| tool);
+        }
         self.session_state
             .inner
             .result_handles
@@ -675,7 +683,8 @@ impl FriggMcpServer {
         params: ReadMatchParams,
     ) -> Result<ReadMatchResponse, ErrorData> {
         let started_at = Instant::now();
-        let origin_tool = self.session_result_handle_origin_tool(&params.result_handle);
+        let origin_tool =
+            self.session_result_handle_origin_tool(&params.result_handle, &params.match_id);
         let anchor = match self
             .session_result_handle_lookup(&params.result_handle, &params.match_id)
         {

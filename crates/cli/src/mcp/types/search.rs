@@ -196,7 +196,7 @@ pub struct SearchTextResponse {
     /// Short scope label for `match_id` values (for example `search`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handle_scope: Option<String>,
-    /// Handle lifetime. Session-scoped handles use `"session"`.
+    /// Handle lifetime: `"session"`, or `"source_change"` for a client without a session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handle_expires: Option<String>,
     /// Echo of `count_only` when the request asked for counts without match rows.
@@ -618,7 +618,7 @@ pub struct SearchHybridResponse {
     /// Short scope label for `match_id` values (for example `hybrid`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handle_scope: Option<String>,
-    /// Handle lifetime. Session-scoped handles use `"session"`.
+    /// Handle lifetime: `"session"`, or `"source_change"` for a client without a session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handle_expires: Option<String>,
     /// Always-on compact note: hybrid is discovery-only, not final proof.
@@ -670,7 +670,7 @@ pub struct SearchSymbolResponse {
     /// Short scope label for `match_id` values (for example `symbols`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handle_scope: Option<String>,
-    /// Handle lifetime. Session-scoped handles use `"session"`.
+    /// Handle lifetime: `"session"`, or `"source_change"` for a client without a session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handle_expires: Option<String>,
     /// Approximate search latency class for agent tool-cost guidance.

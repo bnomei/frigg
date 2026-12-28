@@ -80,9 +80,8 @@ async fn run_workspace_recommended_action(report: &Mutex<harness::BenchReport>, 
         let response = server
             .workspace(Parameters(WorkspaceParams {
                 path: Some(root.display().to_string()),
-                repository_id: None,
                 set_default: Some(true),
-                resolve_mode: None,
+                ..WorkspaceParams::default()
             }))
             .await
             .map_err(|e| format!("workspace failed: {e}"))?

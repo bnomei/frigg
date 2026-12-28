@@ -106,10 +106,9 @@ async fn repository_scoped_tools_require_explicit_workspace_adoption() {
 
     server
         .workspace(Parameters(WorkspaceParams {
-            path: None,
             repository_id: Some(repo_a.clone()),
             set_default: Some(true),
-            resolve_mode: None,
+            ..WorkspaceParams::default()
         }))
         .await
         .expect("workspace should adopt repo a");
@@ -143,10 +142,9 @@ async fn repository_scoped_tools_require_explicit_workspace_adoption() {
 
     server
         .workspace(Parameters(WorkspaceParams {
-            path: None,
             repository_id: Some(repo_b.clone()),
             set_default: Some(true),
-            resolve_mode: None,
+            ..WorkspaceParams::default()
         }))
         .await
         .expect("workspace should adopt repo b explicitly");

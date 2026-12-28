@@ -31,6 +31,7 @@ impl FriggMcpServer {
             runtime_state: self.runtime_state.clone(),
             session_state: FriggMcpSessionState::new(&self.runtime_state, &self.cache_state),
             cache_state: self.cache_state.clone(),
+            sessionless: Arc::clone(&self.sessionless),
         }
     }
 
@@ -59,6 +60,9 @@ impl FriggMcpServer {
                 }
             };
             server.report_symbol_corpus_files(repository_id, dirty_paths);
+            if dirty_paths.is_none_or(|paths| !paths.is_empty()) {
+                server.sessionless.report_change(repository_id);
+            }
             server.invalidate_repository_response_freshness_cache(repository_id);
             server.invalidate_repository_precise_generator_probe_cache(repository_id);
             server.scip_invalidate_repository_precise_generation_cache(repository_id);

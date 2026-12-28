@@ -69,7 +69,7 @@ impl<'de> Deserialize<'de> for TargetRef {
 }
 
 impl TargetRef {
-    /// Builds a session-bound result-match target when all identity fields are non-empty.
+    /// Builds a result-match target when all identity fields are non-empty.
     pub fn result_match(
         result_handle: String,
         match_id: String,
@@ -84,7 +84,7 @@ impl TargetRef {
         )
     }
 
-    /// Session correlation scope for `ResultMatch`; `None` for snapshot-bound stable symbols.
+    /// The session, or the server without one, that a `ResultMatch` belongs to; `None` for snapshot-bound stable symbols.
     pub fn target_scope(&self) -> Option<&str> {
         match self {
             Self::ResultMatch { target_scope, .. } => Some(target_scope),

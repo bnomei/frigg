@@ -1,5 +1,5 @@
-//! MCP server orchestration: tool routing, session-scoped workspace adoption, runtime caches,
-//! and the public tool handlers agents invoke over streamable HTTP or stdio.
+//! MCP server orchestration: tool routing, open repositories per session and for requests without
+//! one, runtime caches, and the public tool handlers agents invoke over streamable HTTP or stdio.
 //!
 //! Hygiene (EXP-split-mega-modules): prefer opportunistic extracts into `server/*` when editing
 //! for behavior — not LOC-only splits. Keep tool registration discoverable in this crate;
@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex, OnceLock, RwLock, Weak,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -60,7 +60,7 @@ use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::model::{
-    CallToolResult, ContentBlock, GetPromptResponse, Implementation, ProtocolVersion,
+    CacheScope, CallToolResult, ContentBlock, ErrorCode, GetPromptResponse, Implementation,
     ReadResourceResponse, RequestMetaObject, ServerCapabilities, ServerConfig,
 };
 use rmcp::transport::{
@@ -177,10 +177,13 @@ mod provenance;
 mod runtime_cache;
 mod runtime_status;
 mod search_tools;
+mod sessionless;
 mod symbol_index;
 mod workspace;
 mod workspace_freshness;
 mod workspace_session;
+
+use sessionless::{SessionlessCall, SessionlessState};
 
 /// Aggregate counts from building repository symbol corpora for diagnostics benchmarks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -379,6 +382,7 @@ pub struct FriggMcpServer {
     runtime_state: FriggMcpRuntimeState,
     session_state: FriggMcpSessionState,
     cache_state: FriggMcpCacheState,
+    sessionless: Arc<SessionlessState>,
 }
 
 #[derive(Clone)]
@@ -406,6 +410,9 @@ struct FriggMcpRuntimeState {
 #[derive(Clone)]
 struct FriggMcpSessionState {
     inner: Arc<FriggMcpSessionStateInner>,
+    /// Set while a request without a session is served. Then `inner` only holds the default
+    /// repository of that request.
+    call: Option<Arc<SessionlessCall>>,
 }
 
 struct FriggMcpSessionStateInner {
@@ -413,6 +420,11 @@ struct FriggMcpSessionStateInner {
     runtime_state: FriggMcpRuntimeState,
     cache_state: FriggMcpCacheState,
     adopted_repository_ids: RwLock<BTreeSet<String>>,
+    /// Repositories that this session opened by path, with the number in their close key.
+    openings: Mutex<BTreeMap<String, u64>>,
+    /// Whether the session has closed a repository. From then on, a call that names none must not
+    /// get the working directory instead.
+    closed_repository: AtomicBool,
     workspace_attach_states: RwLock<BTreeMap<String, WorkspaceAttachSessionState>>,
     session_default_repository_id: RwLock<Option<String>>,
     result_handles: Arc<RwLock<SessionResultHandleCache>>,
@@ -587,6 +599,7 @@ impl FriggMcpServer {
         } else {
             ToolSurfaceProfile::Core
         };
+        let sessionless = SessionlessState::new(workspace_registry.startup_workspaces());
         let runtime_state = FriggMcpRuntimeState {
             runtime_profile,
             runtime_watch_active,
@@ -626,6 +639,7 @@ impl FriggMcpServer {
             session_state: FriggMcpSessionState::new(&runtime_state, &cache_state),
             runtime_state,
             cache_state,
+            sessionless: Arc::new(sessionless),
         }
     }
 
@@ -712,11 +726,21 @@ impl FriggMcpServer {
         let repository = current_workspace
             .as_ref()
             .map(|workspace| self.public_repository_summary(workspace));
-        let repositories = self
-            .visible_workspaces()
-            .into_iter()
-            .map(|workspace| self.public_repository_summary(&workspace))
-            .collect::<Vec<_>>();
+        let open = self
+            .session_state
+            .call
+            .as_ref()
+            .map(|call| call.open_repositories());
+        let repositories = match open {
+            // Others opened most of these, and describing each one reads its database.
+            Some(_) => Vec::new(),
+            None => self
+                .visible_workspaces()
+                .into_iter()
+                .map(|workspace| self.public_repository_summary(&workspace))
+                .collect(),
+        };
+        let (open_repositories, open_repository_total) = open.unzip();
         let runtime = self.runtime_status_summary();
         let watch_active = runtime.watch_active;
         let freshness = self.workspace_freshness_summary(current_workspace.as_ref(), &runtime);
@@ -729,10 +753,14 @@ impl FriggMcpServer {
                     && task.repository_id == workspace.repository_id
             })
         });
+        // Without a session, only the one open repository is the default of the next call.
+        let is_default_of_next_call = open_repository_total.is_none_or(|total| total == 1);
         WorkspaceResponse {
             repository,
-            session_default: current_workspace.is_some(),
+            session_default: current_workspace.is_some() && is_default_of_next_call,
             repositories,
+            open_repositories: open_repositories.unwrap_or_default(),
+            open_repository_total,
             runtime: Some(runtime),
             freshness: freshness.clone(),
             recommended_action: Some(compatibility.recommended_action),
@@ -749,6 +777,8 @@ impl FriggMcpServer {
             lexical_ready: None,
             semantic_ready: None,
             routing_stats,
+            close_key: None,
+            closing: None,
         }
     }
 
@@ -1018,7 +1048,15 @@ impl FriggMcpServer {
             .mark_dirty_root(root);
     }
 
-    async fn ensure_workspace_for_status(&self, params: &WorkspaceParams) -> Result<(), ErrorData> {
+    /// Adopts the repository of a `workspace` call. Returns the key that closes it again when the
+    /// call opened it by path.
+    async fn ensure_workspace_for_status(
+        &self,
+        params: &WorkspaceParams,
+    ) -> Result<Option<String>, ErrorData> {
+        if let Some(call) = &self.session_state.call {
+            return self.select_workspace_without_session(call, params).await;
+        }
         let set_default = params.set_default.unwrap_or(true);
         let resolve_mode = params.resolve_mode.unwrap_or(WorkspaceResolveMode::GitRoot);
         let target_path = params.path.as_deref();
@@ -1033,16 +1071,19 @@ impl FriggMcpServer {
                 WorkspaceAttachIndexMode::Ensure,
             )?;
             let repository_id = outcome.response.repository.repository_id.clone();
-            if let Some(workspace) = self.workspace_by_repository_id(&repository_id) {
+            let workspace = self.workspace_by_repository_id(&repository_id);
+            if let Some(workspace) = &workspace {
                 let (index_lifecycle, index_summary) = self
-                    .ensure_workspace_index_for_attach(&workspace, true, Duration::from_secs(10))
+                    .ensure_workspace_index_for_attach(workspace, true, Duration::from_secs(10))
                     .await;
                 let _ = (index_lifecycle, index_summary);
             }
             if let Some(guard) = outcome.rollback_guard {
                 guard.disarm();
             }
-            return Ok(());
+            return Ok(workspace
+                .filter(|_| target_path.is_some())
+                .and_then(|workspace| self.close_key_for_session(&workspace)));
         }
 
         let adopted_workspaces = self.attached_workspaces();
@@ -1050,16 +1091,18 @@ impl FriggMcpServer {
             for workspace in &adopted_workspaces {
                 self.watch_replaced_directory(workspace);
             }
-            return Ok(());
+            return Ok(None);
         }
 
         let auto_adoptable_workspaces = self.auto_adoptable_workspaces();
         if let [workspace] = auto_adoptable_workspaces.as_slice() {
             self.adopt_workspace(workspace, true)?;
-            return Ok(());
+            return Ok(None);
         }
 
-        if let Ok(current_dir) = std::env::current_dir() {
+        if !self.has_closed_repository()
+            && let Ok(current_dir) = std::env::current_dir()
+        {
             let current_dir = current_dir.display().to_string();
             let outcome = self.attach_workspace_target_internal(
                 Some(&current_dir),
@@ -1080,17 +1123,18 @@ impl FriggMcpServer {
             }
         }
 
-        Ok(())
+        Ok(None)
     }
 }
 
 #[tool_router(router = all_tools)]
 impl FriggMcpServer {
-    /// Session adoption + workspace freshness gate: compact status, optional path/`repository_id`
-    /// adopt, and auto-adopt when detached. Prefer this before repo-aware tools in multi-root work.
+    /// Workspace freshness gate and the way to open and close repositories: compact status, optional
+    /// path/`repository_id` to use, and auto-adoption when a session has none. Prefer this before
+    /// repo-aware tools in multi-root work.
     #[tool(
         name = "workspace",
-        description = "Show workspace status; adopt path/repository_id or auto-adopt a default when detached.",
+        description = "Show open repositories. Open one by path once, use its repository_id after that, and pass its close_key at the end.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -1104,12 +1148,43 @@ impl FriggMcpServer {
         let params = params.0;
         let repository_hint = params.repository_id.clone();
         let started_at = Instant::now();
-        self.ensure_workspace_for_status(&params).await?;
-        let response = self.workspace_response();
+        let response = if let Some(close_key) = &params.close_key {
+            if params.path.is_some() || params.repository_id.is_some() {
+                return Err(Self::invalid_params(
+                    "close_key cannot be combined with path or repository_id",
+                    None,
+                ));
+            }
+            // The last holder of a repository frees its caches, which takes a while.
+            let server = self.clone();
+            let close_key = close_key.clone();
+            let closing = task::spawn_blocking(move || server.close_workspace(&close_key))
+                .await
+                .map_err(|err| {
+                    Self::internal(format!("closing a repository failed: {err}"), None)
+                })??;
+            WorkspaceResponse {
+                closing: Some(closing),
+                ..self.workspace_response()
+            }
+        } else {
+            let close_key = self.ensure_workspace_for_status(&params).await?;
+            WorkspaceResponse {
+                close_key,
+                ..self.workspace_response()
+            }
+        };
         let repository_ids = response
             .repositories
             .iter()
-            .map(|repository| repository.repository_id.clone())
+            .map(|repository| &repository.repository_id)
+            .chain(
+                response
+                    .open_repositories
+                    .iter()
+                    .map(|repository| &repository.repository_id),
+            )
+            .cloned()
             .collect::<Vec<_>>();
         let current_repository_id = response
             .repository
@@ -2402,18 +2477,21 @@ impl FriggMcpServer {
     }
 }
 
-/// Result handles and the default repository belong to a session. Protocol versions without
-/// `initialize` have no sessions, so tools refuse them.
-fn require_session(
-    context: &rmcp::service::RequestContext<rmcp::RoleServer>,
-) -> Result<(), ErrorData> {
-    match context.protocol_version() {
-        Some(version) if !version.has_initialize() => Err(ErrorData::unsupported_protocol_version(
-            version,
-            ProtocolVersion::known_up_to(&ProtocolVersion::V_2025_11_25),
-        )),
-        _ => Ok(()),
-    }
+/// How long a client may keep the lists of tools, resources and prompts. They only change with the
+/// Frigg version and its settings, so this bounds how long a client uses the lists of a server that
+/// was replaced.
+const LIST_TTL_MS: u64 = 5 * 60 * 1000;
+
+/// Whether a request stands alone. Over stdio, one process serves one client in every version. Over
+/// HTTP, versions without `initialize` have no sessions.
+fn has_no_session(context: &rmcp::service::RequestContext<rmcp::RoleServer>) -> bool {
+    context
+        .extensions
+        .get::<axum::http::request::Parts>()
+        .is_some()
+        && context
+            .protocol_version()
+            .is_some_and(|version| !version.has_initialize())
 }
 
 #[tool_handler(router = self.tool_router())]
@@ -2452,31 +2530,33 @@ impl ServerHandler for FriggMcpServer {
                     .with_description("Local-first code search + navigation MCP server"),
             )
             .with_instructions(agent_directive::mcp_instructions(&format!(
-                "Runtime profile: `{runtime_profile}`. Tool surface: `{tool_surface_profile}`. Omit repository_id in normal single-repo work; call workspace for compact status or to adopt a target path/repository. Repo-aware tools auto-adopt sensible defaults when possible. Detailed routing lives in `{SUPPORT_MATRIX_RESOURCE_URI}`, `{SEMANTIC_MODELS_RESOURCE_URI}`, `{TOOL_SURFACE_RESOURCE_URI}`, `{SHELL_REPLACEMENT_MAP_RESOURCE_URI}`, `{SHELL_GUIDANCE_RESOURCE_URI}`, optional local stats `{ROUTING_STATS_RESOURCE_URI}` (enable FRIGG_ROUTING_STATS=1), and prompt `{ROUTING_GUIDE_PROMPT_NAME}`.{playbook_guidance} {tool_surface_note}"
+                "Runtime profile: `{runtime_profile}`. Tool surface: `{tool_surface_profile}`. Omit repository_id in normal single-repo work; call workspace for compact status or to open a repository by path. Clients without an MCP session share the open repositories, so pass repository_id when several are open. Detailed routing lives in `{SUPPORT_MATRIX_RESOURCE_URI}`, `{SEMANTIC_MODELS_RESOURCE_URI}`, `{TOOL_SURFACE_RESOURCE_URI}`, `{SHELL_REPLACEMENT_MAP_RESOURCE_URI}`, `{SHELL_GUIDANCE_RESOURCE_URI}`, optional local stats `{ROUTING_STATS_RESOURCE_URI}` (enable FRIGG_ROUTING_STATS=1), and prompt `{ROUTING_GUIDE_PROMPT_NAME}`.{playbook_guidance} {tool_surface_note}"
             )))
     }
 
-    /// "Method not found" sends a client that asks this first on to `initialize`. With rmcp's own
-    /// answer for a version that is not supported, mcp-go and rmcp's client give up instead.
     async fn discover(
         &self,
         _context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::DiscoverResult, ErrorData> {
-        Err(ErrorData::method_not_found::<
-            rmcp::model::DiscoverRequestMethod,
-        >())
+        Ok(rmcp::model::DiscoverResult::from_server_info(
+            self.supported_protocol_versions().into_owned(),
+            self.get_info(),
+        )
+        .with_ttl_ms(LIST_TTL_MS)
+        .with_cache_scope(CacheScope::Public))
     }
 
     async fn list_tools(
         &self,
         request: Option<rmcp::model::PaginatedRequestParams>,
-        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::ListToolsResult, ErrorData> {
-        require_session(&context)?;
         reject_cursor(request.as_ref())?;
-        Ok(rmcp::model::ListToolsResult::with_all_items(
-            self.tool_router().list_all(),
-        ))
+        Ok(
+            rmcp::model::ListToolsResult::with_all_items(self.tool_router().list_all())
+                .with_ttl_ms(LIST_TTL_MS)
+                .with_cache_scope(CacheScope::Public),
+        )
     }
 
     async fn call_tool(
@@ -2484,16 +2564,47 @@ impl ServerHandler for FriggMcpServer {
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
-        require_session(&context)?;
+        let has_initialize = context
+            .protocol_version()
+            .is_none_or(|version| version.has_initialize());
         // The workspace tools can index in the middle, so they look at the files each time.
         let indexes = request.name.starts_with("workspace");
-        let router = self.tool_router();
-        let call = router.call(ToolCallContext::new(self, request, context));
-        if indexes {
-            call.await
+        let result = async {
+            let without_session;
+            let server = if has_no_session(&context) {
+                without_session = self.without_session();
+                if let Some(call) = &without_session.session_state.call
+                    && request.name != "workspace"
+                {
+                    without_session.use_repository_of_path(call, request.arguments.as_ref())?;
+                }
+                &without_session
+            } else {
+                self
+            };
+            let cancelled = context.ct.clone();
+            tokio::select! {
+                result = server
+                    .tool_router()
+                    .call(ToolCallContext::new(server, request, context)) => result,
+                // Nobody waits for the answer. Dropping the call stops its search.
+                () = cancelled.cancelled() => {
+                    Err(Self::internal("the request was cancelled", None))
+                }
+            }
+        };
+        let result = if indexes {
+            result.await
         } else {
-            crate::manifest_validation::sharing_file_checks(call).await
-        }
+            crate::manifest_validation::sharing_file_checks(result).await
+        };
+        result.map_err(|mut error| {
+            // This code left the protocol with `initialize`. rmcp replaces it for all other methods.
+            if !has_initialize && error.code == ErrorCode::RESOURCE_NOT_FOUND {
+                error.code = ErrorCode::INVALID_PARAMS;
+            }
+            error
+        })
     }
 
     async fn on_initialized(&self, _context: rmcp::service::NotificationContext<rmcp::RoleServer>) {
@@ -2510,9 +2621,11 @@ impl ServerHandler for FriggMcpServer {
         _request: Option<rmcp::model::PaginatedRequestParams>,
         _context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::ListResourcesResult, ErrorData> {
-        Ok(rmcp::model::ListResourcesResult::with_all_items(
-            policy_resources(),
-        ))
+        Ok(
+            rmcp::model::ListResourcesResult::with_all_items(policy_resources())
+                .with_ttl_ms(LIST_TTL_MS)
+                .with_cache_scope(CacheScope::Public),
+        )
     }
 
     async fn read_resource(
@@ -2520,8 +2633,18 @@ impl ServerHandler for FriggMcpServer {
         request: rmcp::model::ReadResourceRequestParams,
         _context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
+        // The statistics change with every call, unlike everything else here.
+        let ttl_ms = match request.uri.as_str() {
+            ROUTING_STATS_RESOURCE_URI => 0,
+            _ => LIST_TTL_MS,
+        };
         read_policy_resource(&request.uri, self.tool_surface_profile)
-            .map(Into::into)
+            .map(|resource| {
+                resource
+                    .with_ttl_ms(ttl_ms)
+                    .with_cache_scope(CacheScope::Public)
+                    .into()
+            })
             .ok_or_else(|| {
                 Self::resource_not_found(
                     format!("unknown resource `{}`", request.uri),
@@ -2535,9 +2658,11 @@ impl ServerHandler for FriggMcpServer {
         _request: Option<rmcp::model::PaginatedRequestParams>,
         _context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::ListPromptsResult, ErrorData> {
-        Ok(rmcp::model::ListPromptsResult::with_all_items(
-            guidance_prompts(),
-        ))
+        Ok(
+            rmcp::model::ListPromptsResult::with_all_items(guidance_prompts())
+                .with_ttl_ms(LIST_TTL_MS)
+                .with_cache_scope(CacheScope::Public),
+        )
     }
 
     async fn get_prompt(

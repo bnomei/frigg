@@ -16,6 +16,16 @@ use crate::mcp::types::{
 };
 
 impl FriggMcpServer {
+    /// Without a session, names the repository of this call in `action`. The next call has no
+    /// default repository.
+    pub(super) fn name_used_repository(&self, action: NextAction) -> NextAction {
+        let call = self.session_state.call.as_ref();
+        match call.and_then(|call| call.only_used_repository_id()) {
+            Some(repository_id) => action.in_repository(&repository_id),
+            None => action,
+        }
+    }
+
     /// Filter canonical actions against this server's live, profile-filtered router.
     ///
     /// Invalid advisory rows are suppressed rather than turning an otherwise useful primary
@@ -25,6 +35,9 @@ impl FriggMcpServer {
         &self,
         actions: impl IntoIterator<Item = NextAction>,
     ) -> Vec<NextAction> {
+        let actions = actions
+            .into_iter()
+            .map(|action| self.name_used_repository(action));
         validate_next_actions_for_router(self.tool_router(), actions)
     }
 

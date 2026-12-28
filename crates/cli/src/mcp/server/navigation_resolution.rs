@@ -100,7 +100,7 @@ impl FriggMcpServer {
                     return Err(Self::target_invalid_params(
                         "TARGET_SCOPE_MISMATCH",
                         "result target belongs to a different session",
-                        "Use a target issued by this session.",
+                        "Run the search again and use a target from its answer.",
                     ));
                 }
                 match self.session_result_handle_lookup(result_handle, match_id) {
@@ -203,7 +203,7 @@ impl FriggMcpServer {
                     return Err(Self::target_invalid_params(
                         "TARGET_SCOPE_MISMATCH",
                         "result target belongs to a different session",
-                        "Use a target issued by this session.",
+                        "Run the search again and use a target from its answer.",
                     ));
                 }
                 let anchor = match self.session_result_handle_lookup(result_handle, match_id) {

@@ -135,10 +135,8 @@ impl FriggMcpServer {
                 NextActionRole::Diagnose,
                 0,
                 NextActionTarget::Workspace(WorkspaceParams {
-                    path: None,
                     repository_id: params.repository_id.clone(),
-                    set_default: None,
-                    resolve_mode: None,
+                    ..WorkspaceParams::default()
                 }),
                 "inspect the active workspace before supplying an exact impact symbol",
             )]);

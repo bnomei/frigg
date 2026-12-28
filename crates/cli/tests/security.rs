@@ -63,10 +63,9 @@ async fn attach_session_repositories(server: &FriggMcpServer) {
     for repository_id in public_repository_ids(server).await {
         server
             .workspace(Parameters(WorkspaceParams {
-                path: None,
                 repository_id: Some(repository_id),
                 set_default: Some(true),
-                resolve_mode: None,
+                ..WorkspaceParams::default()
             }))
             .await
             .expect("workspace should adopt the startup repository");

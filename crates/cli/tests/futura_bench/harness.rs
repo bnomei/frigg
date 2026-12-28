@@ -218,9 +218,8 @@ pub async fn adopt_workspace(server: &FriggMcpServer, workspace_root: &Path) {
     let response = server
         .workspace(Parameters(WorkspaceParams {
             path: Some(path),
-            repository_id: None,
             set_default: Some(true),
-            resolve_mode: None,
+            ..WorkspaceParams::default()
         }))
         .await
         .unwrap_or_else(|err| panic!("workspace(path=...) should adopt fixture: {err}"));

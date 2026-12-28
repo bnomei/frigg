@@ -56,7 +56,7 @@ pub enum WorkspaceRecommendedAction {
     UseHeuristicMode,
 }
 
-/// Session gate action for `workspace` status responses.
+/// Gate action for `workspace` status responses.
 ///
 /// Distinct from [`WorkspaceRecommendedAction`], which is precise-generation oriented.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -529,32 +529,42 @@ pub struct WorkspaceAttachParams {
     pub wait_for_precise: Option<bool>,
 }
 
-/// Parameters for `workspace`, Frigg's compact workspace status and auto-adoption entrypoint.
+/// Parameters for `workspace`, which shows, opens and closes repositories.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default)]
 pub struct WorkspaceParams {
-    /// File or directory path to adopt before returning status.
+    /// File or directory path to open. Open a repository once, then use its `repository_id`.
+    /// Without a session, all clients can use it.
     pub path: Option<String>,
-    /// Visible repository id to adopt before returning status.
+    /// Id of an open repository to show and use.
     pub repository_id: Option<String>,
-    /// When adopting, make the repository the session default. Defaults true.
+    /// Key from the answer that opened a repository. Closes it when no other client has it open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_key: Option<String>,
+    /// In a session, make the repository the default of later calls. Defaults true.
     pub set_default: Option<bool>,
     /// Path resolution for `path`. Defaults to the enclosing Git root.
     pub resolve_mode: Option<WorkspaceResolveMode>,
 }
 
-/// Response from `workspace` with current session status and the known repository list.
+/// Response from `workspace` with the used repository and the list of known ones.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct WorkspaceResponse {
     pub repository: Option<RepositorySummary>,
     pub session_default: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<RepositorySummary>,
+    /// Without a session, instead of `repositories`: the first ten open ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_repositories: Vec<OpenRepositorySummary>,
+    /// Without a session, how many repositories are open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_repository_total: Option<usize>,
     #[serde(skip_serializing)]
     #[schemars(skip)]
     pub runtime: Option<RuntimeStatusSummary>,
     /// Authoritative freshness state. The following top-level gate fields are compatibility projections.
     pub freshness: WorkspaceFreshnessSummary,
-    /// Session gate: what the agent should do next.
+    /// What the agent should do next.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recommended_action: Option<WorkspaceGateAction>,
     /// Short explanation of recommended_action when non-obvious. For reindex: use CLI `frigg index`, not an MCP tool.
@@ -586,6 +596,39 @@ pub struct WorkspaceResponse {
     /// Process-local only; never cloud telemetry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub routing_stats: Option<crate::mcp::routing_stats::RoutingStatsSnapshot>,
+    /// Closes the repository that this call opened with `path`. Pass it to `workspace` at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_key: Option<String>,
+    /// What the `close_key` of this call did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closing: Option<WorkspaceClosing>,
+}
+
+/// An open repository that a call without a session can name.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct OpenRepositorySummary {
+    pub repository_id: String,
+    pub root_path: String,
+}
+
+/// Result of a `workspace` call with a `close_key`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WorkspaceClosing {
+    pub state: WorkspaceClosingState,
+    /// Missing when the repository was already closed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository_id: Option<String>,
+    /// The key was used before, so this call changed nothing.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub key_already_used: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceClosingState {
+    Closed,
+    /// Another client that opened the repository has not closed it yet.
+    OpenForOtherClients,
 }
 
 /// Response from `workspace_attach` with storage and an internal preparation lifecycle.
@@ -1054,6 +1097,8 @@ mod tests {
             repository: None,
             session_default: false,
             repositories: Vec::new(),
+            open_repositories: Vec::new(),
+            open_repository_total: None,
             runtime: None,
             freshness: fixture_freshness(WorkspacePostEditStrategy::RunCliIndex),
             recommended_action: Some(WorkspaceGateAction::Reindex),
@@ -1066,6 +1111,8 @@ mod tests {
             lexical_ready: None,
             semantic_ready: None,
             routing_stats: None,
+            close_key: None,
+            closing: None,
         };
         let value = serde_json::to_value(&response).expect("workspace response should serialize");
         assert_eq!(value["recommended_action"], "reindex");
@@ -1078,6 +1125,8 @@ mod tests {
             repository: None,
             session_default: false,
             repositories: Vec::new(),
+            open_repositories: Vec::new(),
+            open_repository_total: None,
             runtime: None,
             freshness: fixture_freshness(WorkspacePostEditStrategy::AdoptRepo),
             recommended_action: Some(WorkspaceGateAction::AdoptRepo),
@@ -1090,6 +1139,8 @@ mod tests {
             lexical_ready: Some(true),
             semantic_ready: Some(false),
             routing_stats: None,
+            close_key: None,
+            closing: None,
         };
         let value = serde_json::to_value(&response).expect("serialize workspace response");
         assert_eq!(value["recommended_action"], "adopt_repo");

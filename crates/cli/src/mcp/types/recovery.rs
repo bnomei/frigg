@@ -1405,12 +1405,7 @@ impl RecoveryFields {
             "definition-workspace",
             NextActionRole::Diagnose,
             0,
-            NextActionTarget::Workspace(WorkspaceParams {
-                path: None,
-                repository_id: None,
-                set_default: None,
-                resolve_mode: None,
-            }),
+            NextActionTarget::Workspace(WorkspaceParams::default()),
             "inspect the active workspace before supplying an exact symbol or source location",
         )]);
         recovery
@@ -1488,7 +1483,7 @@ impl RecoveryFields {
         .with_next_actions(legacy_actions(suggested_next))
     }
 
-    /// Stale result_handle / match_id after reindex or session expiry.
+    /// Stale result_handle / match_id after reindex, or after the session or the server ended.
     pub fn stale_handle(result_handle: Option<&str>, match_id: Option<&str>) -> Self {
         let handle = result_handle.unwrap_or("<missing>");
         let match_id = match_id.unwrap_or("<missing>");
@@ -1706,8 +1701,7 @@ fn legacy_target(suggestion: &CanonicalActionDraft) -> Option<NextActionTarget> 
         "workspace" => Some(NextActionTarget::Workspace(WorkspaceParams {
             path: non_empty(suggestion.path.as_deref()),
             repository_id,
-            set_default: None,
-            resolve_mode: None,
+            ..WorkspaceParams::default()
         })),
         "search_text" => Some(NextActionTarget::SearchText(SearchTextParams {
             query: non_empty(suggestion.query.as_deref())?,

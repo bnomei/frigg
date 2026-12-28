@@ -17,6 +17,7 @@ mod supervisor;
 #[path = "watch/tests.rs"]
 mod tests;
 
+pub(crate) use repository::DirectoryIdentity;
 pub use scheduler::WatchRepositoryQueueSnapshot;
 pub use supervisor::{
     RepositoryCacheInvalidation, RepositoryCacheInvalidationCallback, WatchEvent,

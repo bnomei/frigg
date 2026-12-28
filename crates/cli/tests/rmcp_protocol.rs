@@ -828,8 +828,8 @@ async fn workspace_answers_while_precise_data_is_generated_and_says_so() {
 
 #[tokio::test]
 async fn rmcp_resource_not_found_keeps_its_error_code_for_every_client() {
-    // A client that asks for 2026-07-28 used to get -32602. That code belongs to 2026-07-28, which
-    // `initialize` cannot negotiate since rmcp 3, so such a client also talks 2025-11-25.
+    // Version 2026-07-28 has another code, but `initialize` cannot negotiate it: a client that asks
+    // for it there talks 2025-11-25.
     for requested in [ProtocolVersion::V_2025_11_25, ProtocolVersion::V_2026_07_28] {
         let (negotiated, error) = read_missing_policy_resource_error(requested.clone()).await;
         assert_eq!(negotiated, ProtocolVersion::V_2025_11_25, "{requested}");
@@ -843,9 +843,16 @@ async fn rmcp_resource_not_found_keeps_its_error_code_for_every_client() {
 }
 
 #[tokio::test]
-async fn rmcp_client_that_probes_for_2026_07_28_falls_back_to_a_session() {
-    let config = FriggConfig::from_optional_workspace_roots(Vec::new())
-        .expect("empty serving config must be valid");
+async fn rmcp_client_of_2026_07_28_keeps_its_default_repository_over_stdio() {
+    let directory = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("frigg-rmcp-protocol-{}", uuid::Uuid::now_v7()));
+    let roots = ["first", "second"].map(|name| {
+        let root = directory.join(name);
+        std::fs::create_dir_all(root.join(".git")).expect("create repository");
+        std::fs::write(root.join("name.txt"), name).expect("write file");
+        root
+    });
+    let config = FriggConfig::from_workspace_roots(roots.to_vec()).expect("roots are valid");
     let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
     let server_handle = tokio::spawn(FriggMcpServer::new(config).serve(server_transport));
 
@@ -858,21 +865,57 @@ async fn rmcp_client_that_probes_for_2026_07_28_falls_back_to_a_session() {
             },
         )
         .await
-        .expect("client should fall back to initialize");
+        .expect("server should offer the version");
     let negotiated = client
         .peer_info()
-        .expect("initialize should describe the server")
+        .expect("discovery should describe the server")
         .protocol_version
         .clone();
-    assert_eq!(negotiated, ProtocolVersion::V_2025_11_25);
+    assert_eq!(negotiated, ProtocolVersion::V_2026_07_28);
     let tools = client.list_all_tools().await.expect("tools should list");
-    assert!(tools.iter().any(|tool| tool.name == "workspace"));
+    assert!(tools.is_sorted_by_key(|tool| tool.name.clone()));
+
+    // Two repositories are open, but one process serves one client, which has chosen one of them.
+    for root in &roots {
+        for (tool, arguments) in [
+            ("workspace", json!({ "path": root })),
+            ("read_file", json!({ "path": "name.txt" })),
+        ] {
+            let arguments = arguments.as_object().expect("arguments").clone();
+            let result = client
+                .call_tool(CallToolRequestParams::new(tool).with_arguments(arguments))
+                .await
+                .expect("tool should answer");
+            let answer = serde_json::to_string(&result.content).expect("answer is JSON");
+            let name = root.file_name().and_then(|name| name.to_str());
+            assert!(answer.contains(name.expect("name")), "{tool}: {answer}");
+        }
+    }
+
+    let missing_resource = client
+        .read_resource(ReadResourceRequestParams::new(MISSING_POLICY_RESOURCE_URI))
+        .await
+        .expect_err("resource does not exist");
+    let missing_file = json!({"path": "missing.txt"});
+    let missing_file = missing_file.as_object().expect("arguments").clone();
+    let missing_file = client
+        .call_tool(CallToolRequestParams::new("read_file").with_arguments(missing_file))
+        .await
+        .expect_err("file does not exist");
+    for error in [missing_resource, missing_file] {
+        let ServiceError::McpError(error) = error else {
+            panic!("expected MCP error, got: {error:?}");
+        };
+        assert_eq!(error.code, ErrorCode::INVALID_PARAMS, "{error:?}");
+        assert_eq!(structured_error_code(&error), Some("resource_not_found"));
+    }
 
     client.cancel().await.expect("client should cancel");
     server_handle
         .await
         .expect("server task should join")
-        .expect("server should initialize over duplex transport");
+        .expect("server should answer discovery over duplex transport");
+    let _ = std::fs::remove_dir_all(directory);
 }
 
 async fn read_missing_policy_resource_error(

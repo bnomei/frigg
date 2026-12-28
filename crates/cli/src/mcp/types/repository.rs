@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::search::SearchSymbolPathClass;
 use super::workspace::{RuntimeStatusSummary, WorkspacePreciseGeneratorSummary};
 
-/// Per-session workspace adoption state for one known repository.
+/// Who uses one known repository. All requests without a session count as one session.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RepositorySessionSummary {
     pub adopted: bool,
@@ -58,8 +58,8 @@ pub struct ListRepositoriesParams {}
 /// Parameters for `list_files`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ListFilesParams {
-    /// Optional. Omit to use the current session default repository, auto-adopt the only visible
-    /// startup repository, or list across adopted repositories. Set only for multi-repo searches.
+    /// Optional. Omit to use the session default, the only open repository, or in a session all
+    /// adopted ones. Set only when several repositories are open.
     pub repository_id: Option<String>,
     /// Repository-relative path filter replacing `rg --files path/`, `find path/`, or `fd`.
     /// Example: `^crates/cli/src/`.
