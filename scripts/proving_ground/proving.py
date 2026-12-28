@@ -408,9 +408,9 @@ def gate(args) -> int:
     cargo = ["cargo", "+stable"]
     steps = [
         ("fmt", [*cargo, "fmt", "--all", "--", "--check"], 120),
-        ("clippy", [*cargo, "clippy", "-p", "frigg", "--all-targets", "--", "-D", "warnings"], 1800),
-        ("tests", [*cargo, "test", "-p", "frigg", "--all-targets", "--no-fail-fast"], 3600),
-        ("tests on 1.92", ["cargo", "+1.92", "test", "-p", "frigg", "--all-targets",
+        ("clippy", [*cargo, "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"], 1800),
+        ("tests", [*cargo, "test", "--workspace", "--all-targets", "--no-fail-fast"], 3600),
+        ("tests on 1.92", ["cargo", "+1.92", "test", "--workspace", "--all-targets",
                            "--no-fail-fast"], 3600),
         ("futura", [*cargo, "test", "-p", "frigg", "--features", "futura-bench", "--test",
                     "futura_bench", "--release", "--", "--nocapture"], 1800),
