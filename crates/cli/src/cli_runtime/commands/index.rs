@@ -116,6 +116,8 @@ pub(crate) fn run_index_command_with_output(
         let repository_id = storage
             .sole_repository_id()?
             .unwrap_or_else(|| repo.repository_id.0.clone());
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        precise_server.start_own_rust_generation(&repository_id, threads);
 
         let mut semantic_duration_ms = None;
         let summary =

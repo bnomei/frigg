@@ -363,6 +363,9 @@ pub(in crate::mcp::server) struct NavigationLocationTokenHint {
 pub type FriggMcpService = StreamableHttpService<FriggMcpServer, LocalSessionManager>;
 
 type PendingPreciseDirtyPathSets = (BTreeSet<String>, BTreeSet<String>);
+/// Runs by repository that began before the generation they belong to.
+type StartedRustGenerations =
+    BTreeMap<String, std::thread::JoinHandle<WorkspacePreciseGenerationSummary>>;
 type PendingPreciseDirtyPathMap = Arc<RwLock<BTreeMap<String, PendingPreciseDirtyPathSets>>>;
 
 /// Orchestrates Frigg's public MCP tool surface over shared config, caches, session state,
@@ -393,6 +396,7 @@ struct FriggMcpRuntimeState {
     precise_generation_status_cache:
         Arc<RwLock<BTreeMap<String, CachedWorkspacePreciseGeneration>>>,
     precise_generation_pending_dirty_paths: PendingPreciseDirtyPathMap,
+    started_rust_generations: Arc<Mutex<StartedRustGenerations>>,
     tool_call_display_sink: Arc<RwLock<Option<ToolCallDisplaySink>>>,
     /// Live session `result_handle` caches (Weak so closed HTTP sessions drop cleanly).
     /// Watch invalidation fans out here so multi-session HTTP clients stay honest.
@@ -603,6 +607,7 @@ impl FriggMcpServer {
                 runtime_cache_telemetry: Arc::new(RwLock::new(BTreeMap::new())),
                 precise_generation_status_cache: Arc::new(RwLock::new(BTreeMap::new())),
                 precise_generation_pending_dirty_paths: Arc::new(RwLock::new(BTreeMap::new())),
+                started_rust_generations: Arc::default(),
                 tool_call_display_sink: Arc::new(RwLock::new(None)),
                 session_result_handle_caches: Arc::clone(&session_result_handle_caches),
             },

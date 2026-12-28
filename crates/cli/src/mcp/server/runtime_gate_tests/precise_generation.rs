@@ -2382,6 +2382,47 @@ fn precise_config_is_read_only_from_a_regular_file_of_limited_size() {
 }
 
 #[test]
+fn a_rust_index_that_began_early_is_reported_once() {
+    let workspace_root = temp_workspace_root("early-rust-index");
+    let bin_dir = temp_workspace_root("early-rust-index-bin");
+    fs::create_dir_all(workspace_root.join("src")).expect("failed to create source fixture");
+    for (path, contents) in [
+        ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+        ("src/lib.rs", "pub fn run() {}\n"),
+    ] {
+        fs::write(workspace_root.join(path), contents).expect("failed to write fixture");
+    }
+
+    with_fake_precise_generator_path(&bin_dir, || {
+        let server = FriggMcpServer::new(
+            FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
+                .expect("workspace root must produce valid config"),
+        );
+        let repository_id = &server.known_workspaces()[0].repository_id;
+        let generate = || {
+            let plan = server.precise_generation_plan_for_repository(repository_id, &[], &[]);
+            let run = server.run_precise_generation_for_repository(repository_id, &[], &[]);
+            let run = run.expect("the generation should run").generators;
+            let planned = plan.expect("there should be a plan").generators.len();
+            assert_eq!(planned, run.len());
+            let summaries = run.into_iter().map(|item| item.summary);
+            let results = summaries.map(|summary| (summary.status, summary.detail));
+            results.collect::<Vec<_>>()
+        };
+
+        server.start_own_rust_generation(repository_id, 2);
+        // A second run would only find the index up to date.
+        let detail = Some("files=1 read=1 resolved=1".to_owned());
+        let status = crate::mcp::types::WorkspacePreciseGenerationStatus::Succeeded;
+        assert_eq!(generate(), [(status, detail)]);
+        assert!(generate().is_empty());
+    });
+
+    let _ = fs::remove_dir_all(workspace_root);
+    let _ = fs::remove_dir_all(bin_dir);
+}
+
+#[test]
 fn an_edit_loads_only_the_scip_data_that_it_makes_outdated() {
     let workspace_root = temp_workspace_root("scip-data-parts");
     let bin_dir = temp_workspace_root("scip-data-parts-bin");

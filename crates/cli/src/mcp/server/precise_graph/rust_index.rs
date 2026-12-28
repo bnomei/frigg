@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::sync::{MutexGuard, PoisonError};
 
 use frigg_scip_rust::{Document, SymbolKind};
 
@@ -416,6 +417,39 @@ impl FriggMcpServer {
             true => Ok(()),
             false => fs::remove_file(root.join(DIRECTORY).join(SOURCES)),
         }
+    }
+
+    /// Starts to write a missing index while `frigg index` still fills the database, which this
+    /// does not need. The generation that follows waits for it and reports it. One thread would
+    /// only be shared.
+    #[doc(hidden)]
+    pub fn start_own_rust_generation(&self, repository_id: &str, threads: usize) {
+        let mut specs = Self::precise_generator_specs().into_iter();
+        let spec = specs.find(|spec| spec.language == SymbolLanguage::Rust);
+        let workspace = self.workspace_for_precise_generation(repository_id);
+        let (Some(spec), Ok(workspace), 2..) = (spec, workspace, threads) else {
+            return;
+        };
+        if self.workspace_precise_generation_needed(&workspace, &spec, &[], &[])
+            && Self::probe_precise_generator_tool(&workspace.root, &spec)
+                .is_ok_and(|(tool, _)| tool.command == OWN_RUST_TOOL)
+        {
+            let root = workspace.root;
+            let run = std::thread::spawn(move || {
+                let started_at = Instant::now();
+                let now = Self::scip_now_unix_ms();
+                let mut summary = Self::run_own_rust_generation(&root, now, threads);
+                summary.duration_ms = Some(started_at.elapsed().as_millis() as u64);
+                summary
+            });
+            self.started_rust_generations()
+                .insert(workspace.repository_id, run);
+        }
+    }
+
+    pub(super) fn started_rust_generations(&self) -> MutexGuard<'_, StartedRustGenerations> {
+        let started = self.runtime_state.started_rust_generations.lock();
+        started.unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(super) fn run_own_rust_generation(

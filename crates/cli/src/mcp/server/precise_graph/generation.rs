@@ -954,13 +954,20 @@ impl FriggMcpServer {
         }
     }
 
-    fn workspace_precise_generation_needed(
+    pub(super) fn workspace_precise_generation_needed(
         &self,
         workspace: &AttachedWorkspace,
         spec: &PreciseGeneratorSpec,
         changed_paths: &[String],
         deleted_paths: &[String],
     ) -> bool {
+        if spec.language == SymbolLanguage::Rust
+            && self
+                .started_rust_generations()
+                .contains_key(&workspace.repository_id)
+        {
+            return true;
+        }
         let precise_config = Self::load_workspace_precise_config(&workspace.root);
         if Self::workspace_precise_generator_disabled(&precise_config, spec.generator_id) {
             return false;
@@ -1313,7 +1320,7 @@ impl FriggMcpServer {
         let finish =
             |mut summary: WorkspacePreciseGenerationSummary| -> WorkspacePreciseGenerationSummary {
                 let duration_ms = started_at.elapsed().as_millis() as u64;
-                summary.duration_ms.get_or_insert(duration_ms);
+                let duration_ms = *summary.duration_ms.get_or_insert(duration_ms);
                 match summary.status {
                     WorkspacePreciseGenerationStatus::Succeeded => {
                         tracing::info!(
@@ -1413,11 +1420,13 @@ impl FriggMcpServer {
         };
 
         if spec.language == SymbolLanguage::Rust && tool.command == OWN_RUST_TOOL {
-            return finish(Self::run_own_rust_generation(
-                &workspace.root,
-                generated_at_ms,
-                threads,
-            ));
+            let started = self
+                .started_rust_generations()
+                .remove(&workspace.repository_id);
+            let summary = started.and_then(|run| run.join().ok()).unwrap_or_else(|| {
+                Self::run_own_rust_generation(&workspace.root, generated_at_ms, threads)
+            });
+            return finish(summary);
         }
 
         let output_dir = workspace.root.join(".frigg").join("scip");
