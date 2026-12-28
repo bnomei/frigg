@@ -773,6 +773,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "frigg-grammar-goose"
+version = "0.11.0"
+dependencies = [
+ "frigg-syntax-tables",
+]
+
+[[package]]
 name = "frigg-grammar-java"
 version = "0.11.0"
 dependencies = [
@@ -841,6 +848,7 @@ version = "0.11.0"
 dependencies = [
  "frigg-grammar-blood",
  "frigg-grammar-go",
+ "frigg-grammar-goose",
  "frigg-grammar-java",
  "frigg-grammar-kotlin",
  "frigg-grammar-lua",

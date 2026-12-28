@@ -1,0 +1,6 @@
+repository: https://github.com/aardappel/goose
+commit: 55c1b442f617f9d57e5a05b0d0d897b94e636b23
+parser: tree-sitter/src/parser.c src
+scanner: tree-sitter/src/scanner.c
+scanner-commit: 55c1b442f617f9d57e5a05b0d0d897b94e636b23
+copy: LICENSE LICENSE

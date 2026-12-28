@@ -20,6 +20,7 @@ regex-syntax.workspace = true
 [dev-dependencies]
 frigg-grammar-blood = { path = "../grammars/blood" }
 frigg-grammar-go = { path = "../grammars/go" }
+frigg-grammar-goose = { path = "../grammars/goose" }
 frigg-grammar-java = { path = "../grammars/java" }
 frigg-grammar-kotlin = { path = "../grammars/kotlin" }
 frigg-grammar-lua = { path = "../grammars/lua" }

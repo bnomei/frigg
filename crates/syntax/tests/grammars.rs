@@ -7,13 +7,18 @@ use frigg_syntax::{Language, Parser, Query};
 use frigg_syntax_tables::LanguageFn;
 
 /// Each grammar with a file, and the kind of its first named node.
-const GRAMMARS: [(LanguageFn, &str, &str); 12] = [
+const GRAMMARS: [(LanguageFn, &str, &str); 13] = [
     (
         frigg_grammar_blood::LANGUAGE,
         "const A: u32 = 1u32\n",
         "const_item",
     ),
     (frigg_grammar_go::LANGUAGE, "package a\n", "package_clause"),
+    (
+        frigg_grammar_goose::LANGUAGE,
+        "fn a() { return b from a; /* /* */ */ }\n",
+        "function_declaration",
+    ),
     (
         frigg_grammar_java::LANGUAGE,
         "class A {}\n",

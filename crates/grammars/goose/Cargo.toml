@@ -1,0 +1,15 @@
+[package]
+name = "frigg-grammar-goose"
+description = "The Tree-sitter grammar for Goose in Rust, for Frigg's syntax runtime."
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license = "Apache-2.0"
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+frigg-syntax-tables = { path = "../../syntax-tables", version = "0.11.0" }
