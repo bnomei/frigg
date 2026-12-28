@@ -182,3 +182,30 @@ fn a_kind_table_finds_every_kind_with_a_name() {
         );
     }
 }
+
+/// Roc 0.1.0 compiles code like this.
+#[test]
+fn roc_that_roc_accepts_parses_without_errors() {
+    let sources = [
+        "app [main!] { pf: platform \"../platform/main.roc\" }\n",
+        "import src/Glue\nimport src/parts/Glue.Part as Part exposing [part]\n",
+        "platform \"\"\n    requires {} { init! : () => U64, step! : U64, U64 => U64 }\n    \
+         exposes []\n    packages {}\n    provides { \"step\": step! }\n",
+        // Types.
+        "a.Showable : where [a.to_str : a -> Str]\nshow : a -> Str where [a.Showable]\n",
+        "a.Parseable(e) :\n    where [\n        a.parse : Str -> Try(a, e),\n    ]\n",
+        "f = |x| {\n    Local := [L(U64)].{\n        get = |Local.L(n)| n\n    }\n    Id : U64\n    x\n}\n",
+        "f = || {\n    var $n : U64\n    $n = 1\n    $n\n}\n",
+        // Strings.
+        "a = \"costs \\$5\"\nb = \"$${name} $ $5 ${name}$\"\n",
+        // Values and patterns.
+        "a = (1,)\nb = (-1 + a)\nc = (-1, a)\nd = (|| 1)()\n",
+        "{ a } = b\n{ c: { d } } = f(b)?\ng = |{ h } as i| i\n",
+        "a = match b {\n    [\"-v\" as flag, .. as rest] => f(flag, rest)\n    _ => 1\n}\n",
+    ];
+    let mut parser = Parser::new(frigg_grammar_roc::LANGUAGE.into());
+    for source in sources {
+        let tree = parser.parse(source).unwrap();
+        assert!(!tree.root_node().has_error(), "{source}");
+    }
+}

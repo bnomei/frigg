@@ -1,5 +1,8 @@
 repository: https://github.com/faldor20/tree-sitter-roc
 commit: dbff3e8d78c7c2defd727188466fc91d4ee61ca8
+directory: .
+generator: tree-sitter-cli@0.25.10
+grammar: grammar.js
 parser: src/parser.c src
 scanner: src/scanner.c
 scanner-commit: dbff3e8d78c7c2defd727188466fc91d4ee61ca8

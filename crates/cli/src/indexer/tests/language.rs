@@ -546,6 +546,8 @@ fn symbols_roc_extracts_definition_metadata() -> FriggResult<()> {
         "}\n",
         "Ok(first) = parse(text)\n",
         "{ name, size: _ } = first\n",
+        "{ size } = first\n",
+        "a.Showable : where [a.to_str : a -> Str]\n",
     );
     let symbols = extract_symbols_from_source(SymbolLanguage::Roc, path, methods)?;
     let symbols = symbols
@@ -561,6 +563,8 @@ fn symbols_roc_extracts_definition_metadata() -> FriggResult<()> {
             (SymbolKind::Function, "is_eq", 9),
             (SymbolKind::Const, "first", 11),
             (SymbolKind::Const, "name", 12),
+            (SymbolKind::Const, "size", 13),
+            (SymbolKind::TypeAlias, "Showable", 14),
         ]
     );
 

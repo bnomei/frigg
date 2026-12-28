@@ -20,7 +20,7 @@ pub(crate) fn is_roc_path(path: &Path) -> bool {
 /// The reader for nodes of this kind, if they can declare a symbol.
 pub(super) fn symbol_reader(kind: &str) -> Option<SymbolReader> {
     let reader: SymbolReader = match kind {
-        "alias_type_def" | "nominal_type_def" | "opaque_type_def" => {
+        "alias_type_def" | "nominal_type_def" | "opaque_type_def" | "where_alias_def" => {
             |source, node| roc_type_name(node, source).map(|name| (SymbolKind::TypeAlias, name))
         }
         "value_declaration" => |source, node| {
