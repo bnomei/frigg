@@ -232,42 +232,44 @@ impl FriggMcpServer {
         let relative_path = Self::canonicalize_navigation_path(&corpus.root, raw_path);
         let precise_graph = Self::precise_graph_for_file(precise_graph, &relative_path);
         let graph = precise_graph.graph;
-        let precise_target = graph.select_precise_symbol_for_location(
-            &corpus.repository_id,
-            &relative_path,
-            line,
-            column,
-        )?;
-
-        let mut precise_matches = graph
-            .precise_definitions_for_symbol(&corpus.repository_id, &precise_target.symbol)
-            .into_iter()
-            .map(|occurrence| NavigationLocation {
-                match_id: None,
-                target_ref: None,
-                stable_symbol_id: None,
-                symbol: if precise_target.display_name.is_empty() {
-                    precise_target.symbol.clone()
-                } else {
-                    precise_target.display_name.clone()
-                },
-                repository_id: corpus.repository_id.clone(),
-                path: Self::canonicalize_navigation_path(&corpus.root, &occurrence.path),
-                line: occurrence.range.start_line,
-                column: occurrence.range.start_column,
-                kind: Self::display_symbol_kind(&precise_target.kind),
-                container: None,
-                signature: None,
-                precision: Some(
-                    Self::precise_match_precision(precise_graph.coverage_mode).to_owned(),
-                ),
-                follow_up_structural: Vec::new(),
-            })
-            .collect::<Vec<_>>();
-        Self::sort_navigation_locations(&mut precise_matches);
-        if precise_matches.is_empty() {
-            return None;
+        let targets =
+            graph.precise_symbols_at_location(&corpus.repository_id, &relative_path, line, column);
+        let mut precise_matches = Vec::new();
+        let mut selected = None;
+        for precise_target in targets {
+            let definitions =
+                graph.precise_definitions_for_symbol(&corpus.repository_id, &precise_target.symbol);
+            let locations = definitions
+                .into_iter()
+                .map(|occurrence| NavigationLocation {
+                    match_id: None,
+                    target_ref: None,
+                    stable_symbol_id: None,
+                    symbol: if precise_target.display_name.is_empty() {
+                        precise_target.symbol.clone()
+                    } else {
+                        precise_target.display_name.clone()
+                    },
+                    repository_id: corpus.repository_id.clone(),
+                    path: Self::canonicalize_navigation_path(&corpus.root, &occurrence.path),
+                    line: occurrence.range.start_line,
+                    column: occurrence.range.start_column,
+                    kind: Self::display_symbol_kind(&precise_target.kind),
+                    container: None,
+                    signature: None,
+                    precision: Some(
+                        Self::precise_match_precision(precise_graph.coverage_mode).to_owned(),
+                    ),
+                    follow_up_structural: Vec::new(),
+                });
+            let mut locations = locations.collect::<Vec<_>>();
+            Self::sort_navigation_locations(&mut locations);
+            if !locations.is_empty() {
+                precise_matches.append(&mut locations);
+                selected.get_or_insert(precise_target);
+            }
         }
+        let precise_target = selected?;
         if precise_matches.len() > limit {
             precise_matches.truncate(limit);
         }

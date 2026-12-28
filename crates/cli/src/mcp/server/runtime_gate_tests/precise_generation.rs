@@ -3150,7 +3150,9 @@ fn rust_navigation_is_precise_without_rust_analyzer() {
              one.apply();\ntwo.apply();\nthing.apply();\n}\n\
              pub struct Shape { size: u8 }\nimpl Shape {\n\
              fn double(&self) -> u8 { self.size + self.size }\n}\n\
-             pub fn check(size: u8) {\nassert!(size > 0);\nSome(size).take();\n}\n",
+             pub fn check(size: u8) {\nassert!(size > 0);\nSome(size).take();\n}\n\
+             pub fn shape(size: u8) -> Shape { Shape { size } }\n\
+             pub fn width(shape: Shape) -> u8 { let Shape { size } = shape; size }\n",
         ),
         ("tool.py", "def lonely():\n    return 1\n"),
     ] {
@@ -3290,6 +3292,10 @@ fn rust_navigation_is_precise_without_rust_analyzer() {
             let guess = definition(line, column);
             assert!(guess.iter().all(|(.., precision)| *precision != precise));
         }
+        // The shorthand is the field and the variable, and declares the variable in a pattern.
+        let both = [9, 17].map(|line| ("src/lib.rs".to_owned(), line, precise.clone()));
+        assert_eq!(definition(17, 43), both);
+        assert_eq!(definition(18, 48), both[..1]);
         // The keywords before a name stand for what it declares.
         let around = [("src/lib.rs".to_owned(), 13, precise.clone())];
         assert_eq!(definition(13, 6), around);
@@ -3325,7 +3331,8 @@ fn rust_navigation_is_precise_without_rust_analyzer() {
         assert_eq!(references("src/two.rs", 2, 19), two);
         assert_eq!(references("src/lib.rs", 5, 6), one);
         // Only the index knows fields and variables. They are not mistaken for what is around them.
-        let field = [31, 43].map(|column| ("src/lib.rs".to_owned(), 11, column));
+        let field = [(11, 31), (11, 43), (17, 43), (18, 48)]
+            .map(|(line, column)| ("src/lib.rs".to_owned(), line, column));
         let field = (NavigationMode::Precise, field.to_vec());
         assert_eq!(references("src/lib.rs", 9, 21), field);
         let variable = vec![("src/lib.rs".to_owned(), 6, 1)];

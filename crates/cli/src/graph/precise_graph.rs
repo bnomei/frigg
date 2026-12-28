@@ -3,6 +3,7 @@
 //! Exposes read-only lookups and navigation candidate selection over ingested SCIP records so MCP
 //! tools and graph-channel expansion can prefer precise anchors when they are available.
 
+use super::precise_store::StoredOccurrence;
 use super::*;
 use crate::languages::resolver_of_symbol;
 
@@ -153,15 +154,56 @@ impl SymbolGraph {
         line: usize,
         column: Option<usize>,
     ) -> Option<PreciseSymbolRecord> {
+        let (precise, selected) = self.occurrence_at(repository_id, path, line, column)?;
+        precise.symbol_record(repository_id, selected.symbol)
+    }
+
+    /// Like [`Self::select_precise_symbol_for_location`], but with both meanings of a name that refers
+    /// to a field and to a variable, as `port` in `Server { port }`. The field comes first.
+    pub(crate) fn precise_symbols_at_location(
+        &self,
+        repository_id: &str,
+        path: &str,
+        line: usize,
+        column: Option<usize>,
+    ) -> Vec<PreciseSymbolRecord> {
+        let Some((precise, selected)) = self.occurrence_at(repository_id, path, line, column)
+        else {
+            return Vec::new();
+        };
+        let is_local = |symbol| is_local_symbol(precise.symbols.get(symbol));
+        let other = precise.occurrences_in(path).iter().find(|other| {
+            let is_same_place = StoredOccurrence {
+                symbol: selected.symbol,
+                ..**other
+            } == *selected;
+            is_same_place
+                && !is_definition(selected.roles)
+                && is_selectable(precise, other)
+                && is_local(other.symbol) != is_local(selected.symbol)
+        });
+        let mut symbols = vec![selected.symbol];
+        symbols.extend(other.map(|other| other.symbol));
+        symbols.sort_by_key(|symbol| is_local(*symbol));
+        let records = symbols.into_iter();
+        records
+            .filter_map(|symbol| precise.symbol_record(repository_id, symbol))
+            .collect()
+    }
+
+    fn occurrence_at(
+        &self,
+        repository_id: &str,
+        path: &str,
+        line: usize,
+        column: Option<usize>,
+    ) -> Option<(&PreciseRepository, &StoredOccurrence)> {
         let precise = self.part_with_file(repository_id, path)?;
         let must_contain = self.is_file_of_own_index(repository_id, path);
-        precise
+        let selected = precise
             .occurrences_in(path)
             .iter()
-            .filter(|occurrence| {
-                precise.symbol_labels[occurrence.symbol as usize].is_some()
-                    || is_local_symbol(precise.symbols.get(occurrence.symbol))
-            })
+            .filter(|occurrence| is_selectable(precise, occurrence))
             .filter_map(|occurrence| {
                 let one_based = |value: u32| value as usize + 1;
                 let start_line = one_based(occurrence.start_line);
@@ -183,16 +225,17 @@ impl SymbolGraph {
                     _ => 0,
                 };
                 // Containing ranges first, then the nearest start; symbol order breaks ties.
-                Some((
+                let distance = (
                     is_past_end,
                     line_distance,
                     column_distance,
                     std::cmp::Reverse(start_column),
                     occurrence.symbol,
-                ))
+                );
+                Some((distance, occurrence))
             })
-            .min()
-            .and_then(|(.., symbol)| precise.symbol_record(repository_id, symbol))
+            .min_by_key(|(distance, _)| *distance)?;
+        Some((precise, selected.1))
     }
 
     /// Whether a file is in an index that Frigg made itself.
@@ -339,6 +382,12 @@ pub(crate) fn is_symbol_of_own_index(symbol: &str) -> bool {
 /// Whether a symbol stands for places that an index that Frigg made itself leaves open.
 pub(crate) fn is_open_in_own_index(symbol: &str) -> bool {
     symbol.starts_with(frigg_scip::OPEN_PREFIX)
+}
+
+/// Whether an occurrence says what its name means. An open place does not.
+fn is_selectable(precise: &PreciseRepository, occurrence: &StoredOccurrence) -> bool {
+    precise.symbol_labels[occurrence.symbol as usize].is_some()
+        || is_local_symbol(precise.symbols.get(occurrence.symbol))
 }
 
 pub(super) fn is_definition(roles: u32) -> bool {
