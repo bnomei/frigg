@@ -3,6 +3,9 @@
 //! Regression tests for precise-graph generation tasks, timeouts, and cache reuse after index.
 
 use super::*;
+use crate::mcp::types::{
+    FindDeclarationsParams, FindImplementationsParams, ImpactBundleParams, ResponseMode,
+};
 
 #[test]
 fn workspace_index_health_reports_rust_precise_generation_with_positional_path() {
@@ -2733,6 +2736,7 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
         let failed = runs();
         assert_eq!(failed[0].1, RuntimeTaskStatus::Failed);
         assert_eq!(load().parts.len(), 2);
+        assert!(load().ingest_stats.being_written.is_empty());
         assert_eq!(runs(), failed);
         fs::remove_dir(&in_the_way).expect("failed to remove a directory");
         let paths = ["toys/app.toy".to_owned()];
@@ -2823,17 +2827,85 @@ fn rust_navigation_is_precise_without_rust_analyzer() {
             panic!("the index should have been written");
         };
 
+        // Which navigation tools say that the same call finds more when the index is ready.
+        let announcing = |path: &str, line: usize, column: usize| {
+            macro_rules! ask {
+                ($($tool:ident($params:ident)),*) => {
+                    [$({
+                        let params = $params {
+                            path: Some(path.to_owned()),
+                            line: Some(line),
+                            column: Some(column),
+                            response_mode: Some(ResponseMode::Full),
+                            ..Default::default()
+                        };
+                        let response = runtime
+                            .block_on(server.$tool(Parameters(params)))
+                            .expect("there should be an answer")
+                            .0;
+                        let answer = serde_json::to_value(&response).expect("an answer is JSON");
+                        let reason = &answer["metadata"]["precise_absence_reason"];
+                        let is_awaited = reason == "precise_data_is_being_written";
+                        assert_eq!(response.recovery.announces_precise_data(), is_awaited);
+                        let hint = answer["correction_hint"].as_str().unwrap_or_default();
+                        assert_eq!(hint.contains("Repeat the same call"), is_awaited);
+                        (stringify!($tool), is_awaited)
+                    }),*]
+                };
+            }
+            let answers = ask![
+                go_to_definition(GoToDefinitionParams),
+                find_declarations(FindDeclarationsParams),
+                find_references(FindReferencesParams),
+                find_implementations(FindImplementationsParams),
+                incoming_calls(IncomingCallsParams),
+                outgoing_calls(OutgoingCallsParams)
+            ];
+            let answers = answers.into_iter().filter(|(_, is_awaited)| *is_awaited);
+            answers.map(|(tool, _)| tool).collect::<Vec<_>>()
+        };
+        let every_tool = [
+            "go_to_definition",
+            "find_declarations",
+            "find_references",
+            "find_implementations",
+            "incoming_calls",
+            "outgoing_calls",
+        ];
+        // As long as this is locked, no index can be written.
+        let hold_index = || {
+            let _ = fs::create_dir(workspace_root.join(".frigg"));
+            let path = workspace_root.join(".frigg/rust-lock.unfinished");
+            let file = fs::File::create(path).expect("failed to open the lock");
+            file.lock().expect("failed to lock");
+            file
+        };
+
+        // Without a run, nothing is on its way.
+        assert!(announcing("src/two.rs", 2, 19).is_empty());
+        let held = hold_index();
         server.maybe_spawn_workspace_precise_generation_for_paths(
             &workspace,
             &["Cargo.toml".to_owned()],
             &[],
         );
+        // The run first has to find out that rust-analyzer is not there.
+        for _ in 0..400 {
+            if !announcing("src/two.rs", 2, 19).is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(announcing("src/two.rs", 2, 19), every_tool);
+        assert!(announcing("tool.py", 1, 5).is_empty());
+        drop(held);
         let first = wait_for_another("");
         let precise = Some("precise".to_owned());
         assert_eq!(
             definition(5, 6),
             [("src/one.rs".to_owned(), 2, precise.clone())]
         );
+        assert!(announcing("src/two.rs", 2, 19).is_empty());
         assert_eq!(
             definition(6, 6),
             [("src/two.rs".to_owned(), 2, precise.clone())]
@@ -2932,16 +3004,47 @@ fn rust_navigation_is_precise_without_rust_analyzer() {
         let both = ["src/one.rs", "src/two.rs"].map(|path| (path.to_owned(), 2));
         assert_eq!(outgoing(4, 8), (partial, both.to_vec()));
 
-        // An edit makes the index outdated. The next request starts another run.
+        // An edit makes the index outdated. The next request starts another run, does not wait for
+        // it, and says so.
+        let held = hold_index();
         fs::write(
             workspace_root.join("src/two.rs"),
             "\n\npub struct Two;\nimpl Two { pub fn apply(&self) {} }\n",
         )
         .expect("failed to edit fixture");
         assert!(!definition(6, 6).is_empty());
+        assert_eq!(announcing("src/two.rs", 4, 19), every_tool);
+        assert!(announcing("tool.py", 1, 5).is_empty());
+        let impact = ImpactBundleParams {
+            symbol: "Two".to_owned(),
+            ..Default::default()
+        };
+        let impact = || runtime.block_on(server.impact_bundle(Parameters(impact.clone())));
+        let is_awaited = || {
+            let impact = impact().expect("there should be an answer").0;
+            impact.recovery.announces_precise_data()
+        };
+        assert!(is_awaited());
+        // Only the index knows fields.
+        let field = || {
+            let params = GoToDefinitionParams {
+                symbol: Some("size".to_owned()),
+                ..Default::default()
+            };
+            let answer = runtime.block_on(server.go_to_definition(Parameters(params)));
+            answer.map(|answer| answer.0.matches.len())
+        };
+        let error = field().expect_err("the field should not be known yet");
+        let detail = error.data.expect("the error should have details");
+        assert_eq!(detail["error_code"], "resource_not_found");
+        assert_eq!(detail["retryable"], true);
+        drop(held);
         wait_for_another(&first);
         let own_answer = [("src/two.rs".to_owned(), 4, precise.clone())];
         assert_eq!(definition(6, 6), own_answer);
+        assert!(announcing("src/two.rs", 4, 19).is_empty());
+        assert!(!is_awaited());
+        assert!(field().is_ok_and(|found| found > 0));
 
         // Another index wins if it is about Rust code. This one disagrees, to tell them apart.
         let place_index = |name: &str, extension: &str| {

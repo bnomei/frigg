@@ -8,6 +8,7 @@
 
 use super::symbol_index::lock;
 use super::*;
+use crate::languages::{Resolver, resolver_named};
 
 impl FriggMcpServer {
     pub(in crate::mcp::server) fn scip_candidate_directories(root: &Path) -> [PathBuf; 1] {
@@ -412,7 +413,8 @@ impl FriggMcpServer {
         }
     }
 
-    /// The SCIP files that a request can use now, in the sets that are loaded together.
+    /// The SCIP files that a request can use now, in the sets that are loaded together, and what is
+    /// just being written, see [`PreciseIngestStats::being_written`].
     ///
     /// `corpus_signature` tells the state of the source files. Without it, the files are looked at.
     fn scip_file_sets(
@@ -420,15 +422,16 @@ impl FriggMcpServer {
         repository_id: &str,
         root: &Path,
         corpus_signature: Option<&str>,
-    ) -> Vec<ScipFileSet> {
+    ) -> (Vec<ScipFileSet>, Vec<&'static str>) {
         let others = Self::other_scip_files(root);
         let config_digest = others.config_digest;
-        let own = self.usable_own_indexes(repository_id, root, corpus_signature, &others);
+        let (own, being_written) =
+            self.usable_own_indexes(repository_id, root, corpus_signature, &others);
         let own = own.into_iter().map(|discovery| ScipFileSet {
             discovery,
             config_digest,
         });
-        std::iter::once(others).chain(own).collect()
+        (std::iter::once(others).chain(own).collect(), being_written)
     }
 
     /// Every SCIP file that a request can use now.
@@ -436,7 +439,7 @@ impl FriggMcpServer {
         &self,
         workspace: &AttachedWorkspace,
     ) -> ScipArtifactDiscovery {
-        let sets = self.scip_file_sets(&workspace.repository_id, &workspace.root, None);
+        let (sets, _) = self.scip_file_sets(&workspace.repository_id, &workspace.root, None);
         Self::join_scip_discoveries(sets.iter())
     }
 
@@ -459,10 +462,8 @@ impl FriggMcpServer {
         repository_id: &str,
         root: &Path,
     ) -> Option<Arc<CachedPreciseGraph>> {
-        self.cached_scip_data(
-            repository_id,
-            &self.scip_file_sets(repository_id, root, None),
-        )
+        let (sets, _) = self.scip_file_sets(repository_id, root, None);
+        self.cached_scip_data(repository_id, &sets)
     }
 
     fn cached_scip_data(
@@ -487,6 +488,22 @@ impl FriggMcpServer {
         self.load_precise_graph(&corpus.repository_id, &corpus.root, signature, budgets)
     }
 
+    /// The SCIP data for a question about a symbol. What is being written counts only if the symbol
+    /// could be in it.
+    pub(in crate::mcp::server) fn precise_graph_for_symbol(
+        &self,
+        corpus: &RepositorySymbolCorpus,
+        symbol: &SymbolDefinition,
+        budgets: FindReferencesResourceBudgets,
+    ) -> Result<CachedPreciseGraph, ErrorData> {
+        let mut data = self.precise_graph_for_corpus(corpus, budgets)?;
+        let path = Self::relative_display_path(&corpus.root, &symbol.path);
+        let has_symbol = |own: &dyn Resolver| own.role_of(&path) == Some(frigg_scip::Role::Source);
+        let being_written = &mut data.ingest_stats.being_written;
+        being_written.retain(|name| resolver_named(name).is_some_and(has_symbol));
+        Ok(data)
+    }
+
     pub(in crate::mcp::server) fn precise_graph_for_repository_root(
         &self,
         repository_id: &str,
@@ -507,15 +524,20 @@ impl FriggMcpServer {
         corpus_signature: Option<&str>,
         budgets: FindReferencesResourceBudgets,
     ) -> Result<CachedPreciseGraph, ErrorData> {
-        let sets = self.scip_file_sets(repository_id, root, corpus_signature);
+        let answer = |cached: Arc<CachedPreciseGraph>, being_written| {
+            let mut data = (*cached).clone();
+            data.ingest_stats.being_written = being_written;
+            Ok(data)
+        };
+        let (sets, being_written) = self.scip_file_sets(repository_id, root, corpus_signature);
         if let Some(cached) = self.cached_scip_data(repository_id, &sets) {
-            return Ok((*cached).clone());
+            return answer(cached, being_written);
         }
         let builds = self.symbol_corpus_builds(repository_id);
         let _one_load = lock(&builds.precise_graph_load);
-        let sets = self.scip_file_sets(repository_id, root, corpus_signature);
+        let (sets, being_written) = self.scip_file_sets(repository_id, root, corpus_signature);
         if let Some(cached) = self.cached_scip_data(repository_id, &sets) {
-            return Ok((*cached).clone());
+            return answer(cached, being_written);
         }
 
         // What is outdated goes before its successor is loaded.
@@ -530,7 +552,7 @@ impl FriggMcpServer {
                 None => Arc::new(Self::load_scip_files(repository_id, root, files, budgets)?),
             });
         }
-        Ok((*self.cache_scip_data(repository_id, parts)).clone())
+        answer(self.cache_scip_data(repository_id, parts), being_written)
     }
 
     fn load_scip_files(

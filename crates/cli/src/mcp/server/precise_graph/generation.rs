@@ -1466,7 +1466,8 @@ impl FriggMcpServer {
         if tool.command == OWN_TOOL
             && let Some(own) = OwnIndex::of(&workspace.root, spec)
         {
-            return finish(own.run(generated_at_ms, threads));
+            let repository_id = &workspace.repository_id;
+            return finish(self.run_own_index(repository_id, &own, generated_at_ms, threads));
         }
 
         let output_dir = workspace.root.join(".frigg").join("scip");

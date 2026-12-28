@@ -388,6 +388,12 @@ pub struct ZeroHitInput<'a> {
     pub reason_override: Option<ZeroHitReason>,
 }
 
+const PRECISE_DATA_MESSAGE: &str = "Frigg is still writing the precise navigation data for this code. This answer is heuristic and \
+     can lack results, also when it is empty.";
+/// Goes with every answer and error that lacks precise data that is still being written.
+pub(crate) const PRECISE_DATA_HINT: &str =
+    "Repeat the same call in a moment. It will be precise then and can find more.";
+
 /// Embeddable recovery grammar for empty/failed search, nav, and read paths. Flatten onto responses; all fields optional.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default)]
 pub struct RecoveryFields {
@@ -433,6 +439,21 @@ impl RecoveryFields {
             && self.zero_hit_reason.is_none()
             && self.scope.as_ref().is_none_or(ZeroHitScope::is_empty)
             && self.index.as_ref().is_none_or(ZeroHitIndex::is_empty)
+    }
+
+    /// Says that precise data is being written, and that the same call will find more shortly. For
+    /// answers that had to do without that data.
+    pub fn announce_precise_data(&mut self, is_empty: bool) {
+        if is_empty {
+            self.error_code = Some("PRECISE_GRAPH_UNAVAILABLE".to_owned());
+            self.zero_hit_reason = Some(ZeroHitReason::PreciseGraphUnavailable);
+        }
+        self.message = Some(PRECISE_DATA_MESSAGE.to_owned());
+        self.correction_hint = Some(PRECISE_DATA_HINT.to_owned());
+    }
+
+    pub fn announces_precise_data(&self) -> bool {
+        self.message.as_deref() == Some(PRECISE_DATA_MESSAGE)
     }
 
     /// Normalizes canonical actions and regenerates the deprecated compatibility projection.

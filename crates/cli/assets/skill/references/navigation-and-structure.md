@@ -12,6 +12,11 @@
 
 Treat `heuristic_no_precise` as useful but weaker. Treat `unavailable_no_precise` as an honest “not enough precise data” signal, not as proof that nothing exists.
 
+After an edit, Frigg writes its precise data again. Answers do not wait for that: until it is there,
+they are heuristic and can be empty. The `message` then says that the data is still being written,
+and `metadata.precise_absence_reason` is `precise_data_is_being_written`. Repeat the same call in a
+moment before you conclude anything from what is missing.
+
 ## Navigation completeness is separate from navigation precision
 
 Bounded navigation collections expose `completeness`: `unit`, page-local `returned`,

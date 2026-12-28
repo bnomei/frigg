@@ -15,36 +15,6 @@ fn error_code_tag(error: &ErrorData) -> Option<&str> {
         .and_then(|value| value.as_str())
 }
 
-fn precise_absence_reason(
-    coverage_mode: PreciseCoverageMode,
-    stats: &PreciseIngestStats,
-    precise_match_count: usize,
-) -> &'static str {
-    if stats.artifacts_discovered == 0 {
-        return "no_scip_artifacts_discovered";
-    }
-
-    match coverage_mode {
-        PreciseCoverageMode::Partial if precise_match_count == 0 => {
-            return "precise_partial_non_authoritative_absence";
-        }
-        PreciseCoverageMode::None if stats.artifacts_failed > 0 => {
-            return "scip_artifact_ingest_failed";
-        }
-        PreciseCoverageMode::Full | PreciseCoverageMode::Partial
-            if stats.artifacts_ingested > 0 && precise_match_count == 0 =>
-        {
-            return "required_precise_matches_not_present_in_precise_graph";
-        }
-        PreciseCoverageMode::None => {
-            return "no_usable_precise_data";
-        }
-        _ => {}
-    }
-
-    "precise_unavailable"
-}
-
 fn route_definition_name_regex(route_name: &str) -> Option<regex::Regex> {
     if route_name.is_empty()
         || route_name.contains('\n')
@@ -563,10 +533,7 @@ impl FriggMcpServer {
                                 selected_symbol_id = Some(target.symbol.stable_id.clone());
                                 let target_corpus = target_resolution.corpus;
 
-                                let cached_precise_graph = server.precise_graph_for_corpus(
-                                    target_corpus.as_ref(),
-                                    resource_budgets,
-                                )?;
+                                let cached_precise_graph = server.precise_graph_for_symbol(target_corpus.as_ref(), &target.symbol, resource_budgets)?;
                                 let precise_coverage = cached_precise_graph.coverage_mode;
                                 let graph = cached_precise_graph.graph;
                                 precise_artifacts_ingested =
@@ -739,7 +706,7 @@ impl FriggMcpServer {
                                         "precision": "heuristic",
                                         "heuristic": true,
                                         "fallback_reason": "precise_absent",
-                                        "precise_absence_reason": precise_absence_reason(
+                                        "precise_absence_reason": Self::precise_absence_reason(
                                             precise_coverage,
                                             &cached_precise_graph.ingest_stats,
                                             0,
@@ -868,10 +835,7 @@ impl FriggMcpServer {
                             selected_symbol_id = Some(target.symbol.stable_id.clone());
                             let target_corpus = target_resolution.corpus;
 
-                            let cached_precise_graph = server.precise_graph_for_corpus(
-                                target_corpus.as_ref(),
-                                resource_budgets,
-                            )?;
+                            let cached_precise_graph = server.precise_graph_for_symbol(target_corpus.as_ref(), &target.symbol, resource_budgets)?;
                             let precise_coverage = cached_precise_graph.coverage_mode;
                             let graph = cached_precise_graph.graph;
                             precise_artifacts_ingested =
@@ -1036,7 +1000,7 @@ impl FriggMcpServer {
                                     "precision": "heuristic",
                                     "heuristic": true,
                                     "fallback_reason": "precise_absent",
-                                    "precise_absence_reason": precise_absence_reason(
+                                    "precise_absence_reason": Self::precise_absence_reason(
                                         precise_coverage,
                                         &cached_precise_graph.ingest_stats,
                                         0,
@@ -1164,7 +1128,7 @@ impl FriggMcpServer {
                                 let target_corpus = target_resolution.corpus;
 
                                 let cached_precise_graph = server
-                                    .precise_graph_for_corpus(target_corpus.as_ref(), resource_budgets)?;
+                                    .precise_graph_for_symbol(target_corpus.as_ref(), &target.symbol, resource_budgets)?;
                                 let precise_coverage = cached_precise_graph.coverage_mode;
                                 let graph = cached_precise_graph.graph;
                                 precise_artifacts_ingested =
@@ -1314,7 +1278,7 @@ impl FriggMcpServer {
                                         "precision": "heuristic",
                                         "heuristic": true,
                                         "fallback_reason": "precise_absent",
-                                        "precise_absence_reason": precise_absence_reason(
+                                        "precise_absence_reason": Self::precise_absence_reason(
                                             precise_coverage,
                                             &cached_precise_graph.ingest_stats,
                                             0,
@@ -1764,8 +1728,11 @@ impl FriggMcpServer {
                     selected_symbol_id = Some(target.symbol.stable_id.clone());
                     let target_corpus = target_resolution.corpus;
 
-                    let cached_precise_graph = server
-                        .precise_graph_for_corpus(target_corpus.as_ref(), resource_budgets)?;
+                    let cached_precise_graph = server.precise_graph_for_symbol(
+                        target_corpus.as_ref(),
+                        &target.symbol,
+                        resource_budgets,
+                    )?;
                     let precise_coverage = cached_precise_graph.coverage_mode;
                     let graph = cached_precise_graph.graph;
                     precise_artifacts_ingested =
@@ -1926,7 +1893,7 @@ impl FriggMcpServer {
                         "precision": "heuristic",
                         "heuristic": true,
                         "fallback_reason": "precise_absent",
-                        "precise_absence_reason": precise_absence_reason(
+                        "precise_absence_reason": Self::precise_absence_reason(
                             precise_coverage,
                             &cached_precise_graph.ingest_stats,
                             0,

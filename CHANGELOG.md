@@ -32,9 +32,10 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   overloads, structural search, and ranking of entry points and tests.
 - Navigation in Rust code is precise without rust-analyzer. Frigg links definitions, references,
   implementations and calls from the sources alone, and after an edit it resolves only the files
-  that the edit can affect. A name that the sources do not settle keeps its heuristic answer. An
-  index of Rust code in `.frigg/scip/` wins, and the order of `search_hybrid` answers stays as it
-  was. `"disabled_generators": ["rust"]` in `.frigg/precise.json` switches it off.
+  that the edit can affect. Meanwhile answers do not wait, but say that the same call finds more
+  shortly. A name that the sources do not settle keeps its heuristic answer. An index of Rust code
+  in `.frigg/scip/` wins, and the order of `search_hybrid` answers stays as it was.
+  `"disabled_generators": ["rust"]` in `.frigg/precise.json` switches it off.
 - `frigg serve` uses far less memory under searches and edits. Requests share one symbol corpus and
   one PHP and Blade graph per repository, matched lines are copied only for the rows that are
   returned, file-open events stay out of the watch queue, and on Linux with glibc freed memory goes

@@ -10,6 +10,8 @@ use crate::languages::{
 };
 use crate::mcp::types::NavigationResolutionSource;
 
+const PRECISE_DATA_IS_BEING_WRITTEN: &str = "precise_data_is_being_written";
+
 impl FriggMcpServer {
     pub(in crate::mcp::server) fn generated_follow_up_structural_for_anchor(
         root: &Path,
@@ -312,11 +314,22 @@ impl FriggMcpServer {
         serde_json::to_value(summary).expect("target selection summary should serialize")
     }
 
+    /// Whether an answer had to do without precise data that comes shortly.
+    pub(in crate::mcp::server) fn awaits_precise_data(
+        metadata: Option<&crate::mcp::types::MetadataObject>,
+    ) -> bool {
+        let reason = metadata.and_then(|metadata| metadata.get("precise_absence_reason"));
+        reason.is_some_and(|reason| reason == PRECISE_DATA_IS_BEING_WRITTEN)
+    }
+
     pub(in crate::mcp::server) fn precise_absence_reason(
         coverage_mode: PreciseCoverageMode,
         stats: &PreciseIngestStats,
         precise_match_count: usize,
     ) -> &'static str {
+        if !stats.being_written.is_empty() {
+            return PRECISE_DATA_IS_BEING_WRITTEN;
+        }
         if stats.artifacts_discovered == 0 {
             return "no_scip_artifacts_discovered";
         }

@@ -95,6 +95,10 @@ pub(crate) fn resolver_for(language: SymbolLanguage) -> Option<&'static dyn Reso
 /// The resolver that names a declaration like this.
 pub(crate) fn resolver_of_symbol(symbol: &str) -> Option<&'static dyn Resolver> {
     let (name, _) = symbol.strip_prefix(SYMBOL_PREFIX)?.split_once(' ')?;
+    resolver_named(name)
+}
+
+pub(crate) fn resolver_named(name: &str) -> Option<&'static dyn Resolver> {
     let mut resolvers = RESOLVERS.iter().map(|(_, resolver)| *resolver);
     resolvers.find(|resolver| resolver.name() == name)
 }

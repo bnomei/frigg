@@ -49,6 +49,7 @@ pub(in crate::mcp::server) struct OwnIndexCheck {
     /// Whether the index fits the sources, by the signature of the symbol corpus, the files of the
     /// index, and what `is_unwanted` depends on.
     is_current: Answered<(String, Vec<FileMetadataDigest>, ScipFileSet)>,
+    is_being_written: bool,
 }
 
 type Answered<Q> = Option<(Q, bool)>;
@@ -594,24 +595,27 @@ impl FriggMcpServer {
     ///
     /// Without one Frigg still finds its way in the code, so an outdated one with the wrong line
     /// numbers would only do harm. A navigation request that finds one starts the run that replaces
-    /// it. `others` are the SCIP files that Frigg did not make itself.
+    /// it. `others` are the SCIP files that Frigg did not make itself. Also returns the names of the
+    /// resolvers whose index the request has to do without, but which will be ready shortly.
     pub(super) fn usable_own_indexes(
         &self,
         repository_id: &str,
         root: &Path,
         corpus_signature: Option<&str>,
         others: &ScipFileSet,
-    ) -> Vec<ScipArtifactDiscovery> {
+    ) -> (Vec<ScipArtifactDiscovery>, Vec<&'static str>) {
         let builds = self.symbol_corpus_builds(repository_id);
         let mut checks = lock(&builds.own_indexes);
         let files = RepositoryFiles::new(root);
         let mut usable = Vec::new();
         let mut outdated = Vec::new();
+        let mut being_written = Vec::new();
         for own in OwnIndex::all(root) {
+            let last = checks.entry(own.resolver.name()).or_default();
             if !is_regular_file(&own.path()) {
+                being_written.extend(last.is_being_written.then(|| own.resolver.name()));
                 continue;
             }
-            let last = checks.entry(own.resolver.name()).or_default();
             if remembered(&mut last.is_unwanted, others.clone(), || own.is_unwanted()) {
                 continue;
             }
@@ -644,9 +648,31 @@ impl FriggMcpServer {
         }
         drop(checks);
         if corpus_signature.is_some() {
-            self.refresh_own_indexes(repository_id, &outdated, &[]);
+            being_written.extend(self.refresh_own_indexes(repository_id, &outdated, &[]));
         }
-        usable
+        (usable, being_written)
+    }
+
+    /// Writes an index. As long as there is none, requests learn that it is coming.
+    pub(super) fn run_own_index(
+        &self,
+        repository_id: &str,
+        own: &OwnIndex<'_>,
+        generated_at_ms: u64,
+        threads: usize,
+    ) -> WorkspacePreciseGenerationSummary {
+        let builds = self.symbol_corpus_builds(repository_id);
+        let set_being_written = |is_being_written| {
+            let mut checks = lock(&builds.own_indexes);
+            checks
+                .entry(own.resolver.name())
+                .or_default()
+                .is_being_written = is_being_written;
+        };
+        set_being_written(true);
+        let summary = own.run(generated_at_ms, threads);
+        set_being_written(false);
+        summary
     }
 
     /// Lets the next request look at the sources again, after a run that may have found an index up
@@ -702,7 +728,7 @@ impl FriggMcpServer {
         self.refresh_own_indexes(&workspace.repository_id, &outdated, &paths);
     }
 
-    /// Writes indexes again.
+    /// Writes indexes again. Returns the names of the resolvers whose index will be ready shortly.
     ///
     /// Requests go on without them meanwhile. A run that failed is not repeated before the next
     /// edit, and one that is still going looks at the sources again when it ends.
@@ -711,7 +737,7 @@ impl FriggMcpServer {
         repository_id: &str,
         outdated: &[OwnIndex<'_>],
         changed_paths: &[String],
-    ) {
+    ) -> Vec<&'static str> {
         let mut specs = Self::precise_generator_specs();
         specs.retain(|spec| {
             let has_failed = || {
@@ -723,8 +749,12 @@ impl FriggMcpServer {
         if !specs.is_empty()
             && let Ok(workspace) = self.workspace_for_precise_generation(repository_id)
         {
+            let resolvers = specs.iter().filter_map(|spec| resolver_for(spec.language));
+            let names = resolvers.map(|resolver| resolver.name()).collect();
             self.spawn_workspace_precise_generation(&workspace, specs, changed_paths, &[]);
+            return names;
         }
+        Vec::new()
     }
 
     /// Starts to write missing indexes while `frigg index` still fills the database, which this
@@ -832,6 +862,19 @@ mod tests {
     impl Drop for Repository {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Otherwise it compares answers of such an index with answers of the same index.
+    #[test]
+    fn the_proving_ground_can_switch_every_own_index_off() {
+        let script = include_str!("../../../../../../scripts/proving_ground/stress.py");
+        let list = script.split("\nOWN_GENERATORS = ").nth(1).expect("a list");
+        let (list, _) = list.split_once(']').expect("a complete list");
+        for spec in FriggMcpServer::precise_generator_specs() {
+            let is_own = resolver_for(spec.language).is_some() && spec.generator_id != "toy";
+            let is_listed = list.contains(&format!("\"{}\"", spec.generator_id));
+            assert!(is_listed || !is_own, "{} is missing", spec.generator_id);
         }
     }
 

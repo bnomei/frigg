@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::graph::is_symbol_of_own_index;
-use crate::mcp::types::ResultUnit;
+use crate::mcp::types::{PRECISE_DATA_HINT, ResultUnit};
 
 pub(in crate::mcp::server) struct DirectPreciseNavigationTarget {
     pub repository_id: String,
@@ -565,9 +565,11 @@ impl FriggMcpServer {
     ) -> Result<Option<DirectPreciseNavigationTarget>, ErrorData> {
         let mut best_rank: Option<(usize, usize, String, usize, usize, String, String)> = None;
         let mut best_target: Option<DirectPreciseNavigationTarget> = None;
+        let mut is_data_awaited = false;
         for corpus in corpora {
             let cached_precise_graph =
                 self.precise_graph_for_corpus(corpus.as_ref(), resource_budgets)?;
+            is_data_awaited |= !cached_precise_graph.ingest_stats.being_written.is_empty();
             let graph = cached_precise_graph.graph;
             for (symbol_rank, precise_target) in graph
                 .matching_precise_symbols_for_navigation(
@@ -619,6 +621,17 @@ impl FriggMcpServer {
             }
         }
 
+        // Precise data also has names that no outline of a file has, so this one can still turn up.
+        if best_target.is_none() && is_data_awaited {
+            return Err(Self::resource_not_found(
+                "symbol not found, but Frigg is still writing the precise navigation data",
+                Some(json!({
+                    "symbol": symbol_query,
+                    "retryable": true,
+                    "correction_hint": PRECISE_DATA_HINT,
+                })),
+            ));
+        }
         Ok(best_target)
     }
 

@@ -152,7 +152,7 @@ impl FriggMcpServer {
                 let target_corpus = target_resolution.corpus;
 
                 let cached_precise_graph =
-                    server.precise_graph_for_corpus(target_corpus.as_ref(), resource_budgets)?;
+                    server.precise_graph_for_symbol(target_corpus.as_ref(), &target.symbol, resource_budgets)?;
                 let precise_coverage = cached_precise_graph.coverage_mode;
                 let graph = cached_precise_graph.graph;
                 precise_artifacts_ingested = cached_precise_graph.ingest_stats.artifacts_ingested;
@@ -462,8 +462,11 @@ impl FriggMcpServer {
                 selected_symbol_id = Some(target.symbol.stable_id.clone());
 
                 let target_corpus = target_resolution.corpus;
-                let cached_precise_graph =
-                    server.precise_graph_for_corpus(target_corpus.as_ref(), resource_budgets)?;
+                let cached_precise_graph = server.precise_graph_for_symbol(
+                    target_corpus.as_ref(),
+                    &target.symbol,
+                    resource_budgets,
+                )?;
                 let precise_coverage = cached_precise_graph.coverage_mode;
                 let graph = cached_precise_graph.graph;
                 precise_artifacts_ingested = cached_precise_graph.ingest_stats.artifacts_ingested;
@@ -873,8 +876,11 @@ impl FriggMcpServer {
                 selected_symbol_id = Some(target.symbol.stable_id.clone());
 
                 let target_corpus = target_resolution.corpus;
-                let cached_precise_graph =
-                    server.precise_graph_for_corpus(target_corpus.as_ref(), resource_budgets)?;
+                let cached_precise_graph = server.precise_graph_for_symbol(
+                    target_corpus.as_ref(),
+                    &target.symbol,
+                    resource_budgets,
+                )?;
                 let precise_coverage = cached_precise_graph.coverage_mode;
                 let graph = cached_precise_graph.graph;
                 precise_artifacts_ingested = cached_precise_graph.ingest_stats.artifacts_ingested;

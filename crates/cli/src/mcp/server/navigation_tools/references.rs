@@ -852,7 +852,7 @@ impl FriggMcpServer {
                 source_files_discovered = target_corpus.source_paths.len();
 
                 let cached_precise_graph =
-                    server.precise_graph_for_corpus(target_corpus.as_ref(), resource_budgets)?;
+                    server.precise_graph_for_symbol(target_corpus.as_ref(), &target.symbol, resource_budgets)?;
                 let heuristic_scip_signature =
                     Self::scip_signature(&cached_precise_graph.discovery.artifact_digests);
                 let precise_coverage = cached_precise_graph.coverage_mode;

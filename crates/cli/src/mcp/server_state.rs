@@ -766,6 +766,9 @@ pub(crate) struct PreciseIngestStats {
     pub artifacts_failed: usize,
     pub artifacts_failed_bytes: u64,
     pub failed_artifacts: Vec<PreciseArtifactFailureSample>,
+    /// The [`RESOLVERS`](crate::languages::RESOLVERS) whose index is missing here and will be ready
+    /// shortly, for example because of an edit.
+    pub being_written: Vec<&'static str>,
 }
 
 impl PreciseIngestStats {

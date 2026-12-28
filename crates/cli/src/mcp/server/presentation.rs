@@ -1727,6 +1727,17 @@ impl FriggMcpServer {
         })
     }
 
+    /// Says that the same call finds more shortly, if precise data for it is just being written.
+    fn announce_precise_data(
+        recovery: &mut RecoveryFields,
+        metadata: Option<&crate::mcp::types::MetadataObject>,
+        is_empty: bool,
+    ) {
+        if Self::awaits_precise_data(metadata) {
+            recovery.announce_precise_data(is_empty);
+        }
+    }
+
     pub(super) fn present_find_references_response(
         &self,
         mut response: FindReferencesResponse,
@@ -1760,6 +1771,11 @@ impl FriggMcpServer {
                 Self::attach_recovery_index_if_missing(&mut response.recovery, index);
             }
         }
+        Self::announce_precise_data(
+            &mut response.recovery,
+            response.metadata.as_ref(),
+            response.matches.is_empty(),
+        );
         if !Self::should_return_full_response(response_mode) {
             response.metadata = None;
             response.note = None;
@@ -1803,6 +1819,11 @@ impl FriggMcpServer {
                 Self::attach_recovery_index_if_missing(&mut response.recovery, index);
             }
         }
+        Self::announce_precise_data(
+            &mut response.recovery,
+            response.metadata.as_ref(),
+            response.matches.is_empty(),
+        );
         if !Self::should_return_full_response(response_mode) {
             response.metadata = None;
             response.note = None;
@@ -1842,6 +1863,11 @@ impl FriggMcpServer {
                 Self::attach_recovery_index_if_missing(&mut response.recovery, index);
             }
         }
+        Self::announce_precise_data(
+            &mut response.recovery,
+            response.metadata.as_ref(),
+            response.matches.is_empty(),
+        );
         if !Self::should_return_full_response(response_mode) {
             response.metadata = None;
             response.note = None;
@@ -1881,6 +1907,11 @@ impl FriggMcpServer {
                 Self::attach_recovery_index_if_missing(&mut response.recovery, index);
             }
         }
+        Self::announce_precise_data(
+            &mut response.recovery,
+            response.metadata.as_ref(),
+            response.matches.is_empty(),
+        );
         if !Self::should_return_full_response(response_mode) {
             response.metadata = None;
             response.note = None;
@@ -1920,6 +1951,11 @@ impl FriggMcpServer {
                 Self::attach_recovery_index_if_missing(&mut response.recovery, index);
             }
         }
+        Self::announce_precise_data(
+            &mut response.recovery,
+            response.metadata.as_ref(),
+            response.matches.is_empty(),
+        );
         if !Self::should_return_full_response(response_mode) {
             response.metadata = None;
             response.note = None;
@@ -1960,6 +1996,11 @@ impl FriggMcpServer {
                 Self::attach_recovery_index_if_missing(&mut response.recovery, index);
             }
         }
+        Self::announce_precise_data(
+            &mut response.recovery,
+            response.metadata.as_ref(),
+            response.matches.is_empty(),
+        );
         if !Self::should_return_full_response(response_mode) {
             response.metadata = None;
             response.note = None;
