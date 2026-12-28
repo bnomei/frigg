@@ -188,7 +188,10 @@ fn hybrid_search_reads_changed_files_once_per_change() -> FriggResult<()> {
     index(&root, IndexMode::ChangedOnly)?;
     let (_, excerpts) = ask()?;
     assert!(excerpts.contains("OtherName"), "{excerpts}");
-    assert_eq!(Arc::strong_count(&second), 1, "indexing frees the rows");
+    assert!(
+        !service.has_changed_files("repo-001"),
+        "after indexing, questions use the validated snapshot again"
+    );
 
     cleanup_workspace(&root);
     Ok(())
