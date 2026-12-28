@@ -4,9 +4,21 @@
 //! and kind. Storing each string once, without a separate allocation, is what keeps graphs small.
 
 use std::hash::{BuildHasher, RandomState};
+use std::sync::LazyLock;
 
 /// Marks an unused slot, so a table holds fewer than `u32::MAX` strings.
 const EMPTY: u32 = u32::MAX;
+
+/// All tables hash alike, so that [`Interner::intern_all`] can take over hashes.
+static HASHER: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+
+/// A place in the hash table.
+#[derive(Debug, Clone, Copy)]
+struct Slot {
+    hash: u32,
+    /// Number of the string, or [`EMPTY`].
+    id: u32,
+}
 
 /// Read-only strings in one buffer.
 #[derive(Debug, Clone, Default)]
@@ -43,9 +55,8 @@ pub(super) struct TableFull;
 #[derive(Debug, Clone)]
 pub(super) struct Interner {
     table: StringTable,
-    /// Open-addressing hash table of string numbers; the length is a power of two.
-    slots: Vec<u32>,
-    hasher: RandomState,
+    /// Open-addressing hash table; the length is a power of two.
+    slots: Vec<Slot>,
 }
 
 impl Default for Interner {
@@ -59,7 +70,6 @@ impl Interner {
         let mut interner = Self {
             table,
             slots: Vec::new(),
-            hasher: RandomState::new(),
         };
         interner.rebuild_slots();
         interner
@@ -72,7 +82,7 @@ impl Interner {
     pub(super) fn heap_bytes(&self) -> usize {
         self.table.text.capacity()
             + self.table.spans.capacity() * size_of::<(u32, u32)>()
-            + self.slots.capacity() * size_of::<u32>()
+            + self.slots.capacity() * size_of::<Slot>()
     }
 
     pub(super) fn get(&self, id: u32) -> &str {
@@ -81,15 +91,19 @@ impl Interner {
 
     /// Returns the number of `value` if it was added before.
     pub(super) fn find(&self, value: &str) -> Option<u32> {
-        let id = self.slots[self.slot_for(value)];
+        let id = self.slots[self.slot_for(value, hash(value))].id;
         (id != EMPTY).then_some(id)
     }
 
     /// Returns the number of `value`, adding it when it is new.
     pub(super) fn intern(&mut self, value: &str) -> Result<u32, TableFull> {
-        let slot = self.slot_for(value);
-        if self.slots[slot] != EMPTY {
-            return Ok(self.slots[slot]);
+        self.intern_hashed(value, hash(value))
+    }
+
+    fn intern_hashed(&mut self, value: &str, hash: u32) -> Result<u32, TableFull> {
+        let slot = self.slot_for(value, hash);
+        if self.slots[slot].id != EMPTY {
+            return Ok(self.slots[slot].id);
         }
         let start = u32::try_from(self.table.text.len()).map_err(|_| TableFull)?;
         let end = u32::try_from(self.table.text.len() + value.len()).map_err(|_| TableFull)?;
@@ -99,17 +113,23 @@ impl Interner {
         }
         self.table.text.push_str(value);
         self.table.spans.push((start, end));
-        self.slots[slot] = id;
+        self.slots[slot] = Slot { hash, id };
         if self.table.len() * 4 > self.slots.len() * 3 {
-            self.rebuild_slots();
+            let slots = std::mem::take(&mut self.slots);
+            self.enter(slots.into_iter().filter(|slot| slot.id != EMPTY));
         }
         Ok(id)
     }
 
     /// Adds the strings of another table and returns their numbers here, in the order of `other`.
     pub(super) fn intern_all(&mut self, other: &Self) -> Result<Vec<u32>, TableFull> {
-        (0..other.len() as u32)
-            .map(|id| self.intern(other.get(id)))
+        let mut hashes = vec![0; other.len()];
+        for slot in other.slots.iter().filter(|slot| slot.id != EMPTY) {
+            hashes[slot.id as usize] = slot.hash;
+        }
+        (0..)
+            .zip(hashes)
+            .map(|(id, hash)| self.intern_hashed(other.get(id), hash))
             .collect()
     }
 
@@ -150,21 +170,44 @@ impl Interner {
     }
 
     /// Finds the slot that holds `value`, or the empty slot where it belongs.
-    fn slot_for(&self, value: &str) -> usize {
+    fn slot_for(&self, value: &str, hash: u32) -> usize {
         let mask = self.slots.len() - 1;
-        let mut slot = self.hasher.hash_one(value) as usize & mask;
-        while self.slots[slot] != EMPTY && self.get(self.slots[slot]) != value {
-            slot = (slot + 1) & mask;
+        let mut index = hash as usize & mask;
+        loop {
+            let slot = self.slots[index];
+            if slot.id == EMPTY || slot.hash == hash && self.get(slot.id) == value {
+                return index;
+            }
+            index = (index + 1) & mask;
         }
-        slot
     }
 
-    /// Sizes the slots for twice the current number of strings and enters them again.
+    /// Hashes all strings and enters them into new slots.
     fn rebuild_slots(&mut self) {
-        self.slots = vec![EMPTY; (self.table.len() * 2).next_power_of_two().max(16)];
-        for id in 0..self.table.len() as u32 {
-            let slot = self.slot_for(self.table.get(id));
-            self.slots[slot] = id;
-        }
+        let slots = (0..self.table.len() as u32)
+            .map(|id| Slot {
+                hash: hash(self.table.get(id)),
+                id,
+            })
+            .collect::<Vec<_>>();
+        self.enter(slots.into_iter());
     }
+
+    /// Replaces the slots by twice as many as there are strings, and fills them.
+    fn enter(&mut self, strings: impl Iterator<Item = Slot>) {
+        let count = (self.table.len() * 2).next_power_of_two().max(16);
+        let mut slots = vec![Slot { hash: 0, id: EMPTY }; count];
+        for string in strings {
+            let mut index = string.hash as usize & (count - 1);
+            while slots[index].id != EMPTY {
+                index = (index + 1) & (count - 1);
+            }
+            slots[index] = string;
+        }
+        self.slots = slots;
+    }
+}
+
+fn hash(value: &str) -> u32 {
+    HASHER.hash_one(value) as u32
 }
