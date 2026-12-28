@@ -1,0 +1,455 @@
+//! Finds everything that the names in one file refer to.
+
+use frigg_syntax::Node;
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use crate::ast::{
+    Ast, Import, Intern, Item, ItemData, List, LocalNames, Path, PathId, Segment, Span, Visibility,
+};
+use crate::body::{Body, Links, Text};
+use crate::cfg::Removal;
+use crate::lower::Lower;
+use crate::project::{DefId, FileId, ModuleId, Res, Space, is_std_derive};
+use crate::syntax::{Field, Kind, NodeExt, parse};
+use crate::tokens::{Origin, TokenKind, inside, split_tokens, tokenize};
+use crate::types::{DefTypes, NO_VARIANT, Signature, Target, Ty, View};
+
+#[derive(Debug, Default)]
+pub(crate) struct FileLinks {
+    /// Places that declare something, sorted.
+    pub definitions: Vec<(Span, Target)>,
+    /// Places that refer to something, sorted, without what is outside of the repository.
+    pub references: Vec<(Span, Target)>,
+}
+
+struct FileResolver<'v, 'p> {
+    view: &'v View<'p>,
+    names: &'v mut LocalNames<'p>,
+    out: Links,
+    definitions: Vec<(Span, Target)>,
+}
+
+/// Resolves the names in a file. `names` gets those that only this file has.
+pub(crate) fn resolve_file<'p>(
+    view: &View<'p>,
+    names: &mut LocalNames<'p>,
+    file: FileId,
+    text: &str,
+) -> FileLinks {
+    let mut resolver = FileResolver {
+        view,
+        names,
+        out: Links::default(),
+        definitions: Vec::new(),
+    };
+    let Some(tree) = parse(text) else {
+        return FileLinks::default();
+    };
+    let mut origin = Origin::Offset(0);
+    let project = view.unrecorded();
+    for unit in project.units_in_file(file) {
+        let snippet;
+        let (tree, text) = match unit.call {
+            None => (tree.clone(), text),
+            Some(call) => {
+                let Some(expanded) = view.expand_call(call) else {
+                    continue;
+                };
+                snippet = expanded;
+                let Some(tree) = parse(&snippet.text) else {
+                    continue;
+                };
+                origin = snippet.origin;
+                (tree, &*snippet.text)
+            }
+        };
+        let s = Text {
+            text,
+            origin: &origin,
+        };
+        resolver.unit(s, tree.root_node(), unit.items);
+        if let Some(module) = project.module_of_file[file as usize] {
+            resolver.attributes(s, tree.root_node(), module);
+        }
+    }
+    resolver.finish(text, tree.root_node())
+}
+
+impl<'v, 'p> FileResolver<'v, 'p> {
+    fn unit(&mut self, s: Text<'_>, root: Node<'_>, items: std::ops::Range<u32>) {
+        let view = self.view;
+        let is_block = |id: &DefId| matches!(view.item(*id).data, ItemData::Block);
+        let blocks = items.clone().map(DefId).filter(is_block);
+        let blocks = blocks.map(|id| (view.item(id).place.start, id));
+        let blocks = blocks.collect::<FxHashMap<_, _>>();
+        let places = items.clone().map(|id| view.item(DefId(id)).place);
+        let mut nodes = places
+            .map(|place| (place, root))
+            .collect::<FxHashMap<_, _>>();
+        for node in root.descendants().filter(|node| node.is_named()) {
+            // Of several nodes in the same place, the innermost is the last.
+            if let Some(found) = nodes.get_mut(&node.place()) {
+                *found = node;
+            }
+        }
+        for id in items.map(DefId) {
+            let item = view.item(id);
+            view.set_removal(view.def(id).removal);
+            self.item(s, nodes[&item.place], id, item, &blocks);
+        }
+        view.set_removal(Removal::KEPT);
+    }
+
+    /// Attribute macros, such as `#[tokio::test]`. Their scope is nearly always that of the file.
+    fn attributes(&mut self, s: Text<'_>, node: Node<'_>, scope: ModuleId) {
+        for part in node.parts() {
+            match part.k() {
+                Kind::AttributeItem => {
+                    let Some(attribute) = part.part(Kind::Attribute) else {
+                        continue;
+                    };
+                    let Some(path) = attribute.parts().first().copied() else {
+                        continue;
+                    };
+                    let mut ast = Ast::default();
+                    let mut lower = Lower {
+                        text: s.text,
+                        origin: s.origin,
+                        ast: &mut ast,
+                        names: self.names,
+                    };
+                    let Some(name) = lower.path(path) else {
+                        continue;
+                    };
+                    if path.text(s.text) != "cfg_attr" {
+                        self.attribute(&ast, name, scope);
+                        continue;
+                    }
+                    let Some(arguments) = attribute.field(Field::Arguments) else {
+                        continue;
+                    };
+                    let arguments = lower.snippet(arguments);
+                    let tokens = tokenize(&arguments.text, &arguments.origin);
+                    // `cfg_attr(condition, attribute, ..)`.
+                    for part in split_tokens(inside(&tokens), ",").into_iter().skip(1) {
+                        let mut ast = Ast::default();
+                        let names = part.iter().step_by(2);
+                        let names = names.take_while(|token| token.kind == TokenKind::Ident);
+                        let segments = names.map(|token| Segment {
+                            name: self
+                                .names
+                                .intern(token.text.strip_prefix("r#").unwrap_or(token.text)),
+                            span: token.span,
+                            arguments: List::default(),
+                            has_arguments: false,
+                        });
+                        let segments = List::of(&mut ast.segments, segments);
+                        let path = ast.add_path(Path {
+                            segments,
+                            ..Path::default()
+                        });
+                        self.attribute(&ast, path, scope);
+                    }
+                }
+                Kind::ModItem
+                | Kind::DeclarationList
+                | Kind::ImplItem
+                | Kind::TraitItem
+                | Kind::Block
+                | Kind::FunctionItem => self.attributes(s, part, scope),
+                _ => {}
+            }
+        }
+    }
+
+    /// Reports the name of an attribute macro of the project.
+    fn attribute(&mut self, ast: &Ast, path: PathId, scope: ModuleId) {
+        let (found, _) = self.view.resolve_path(scope, ast, path, |_, _| ());
+        if !matches!(found.get(Space::Macros), Some(Res::Def(_))) {
+            return;
+        }
+        let segments = ast.segments(path);
+        let out = &mut self.out;
+        self.view.resolve_path(scope, ast, path, |index, meaning| {
+            let is_last = index + 1 == segments.len();
+            let space = if is_last { Space::Macros } else { Space::Types };
+            if let Some(res) = meaning.get(space) {
+                out.add(segments[index].span, Target::from(res));
+            }
+        });
+    }
+
+    fn define(&mut self, span: Span, target: Target) {
+        if !span.is_none() {
+            self.definitions.push((span, target));
+        }
+    }
+
+    fn item(
+        &mut self,
+        s: Text<'_>,
+        node: Node<'_>,
+        id: DefId,
+        item: &Item,
+        blocks: &FxHashMap<u32, DefId>,
+    ) {
+        let ast = self.view.ast(id);
+        let scope = self.view.scope_of(id);
+        if let Visibility::In(path) = item.visibility {
+            self.visibility(ast, scope, path);
+        }
+        match &item.data {
+            ItemData::Block => return,
+            ItemData::Module { .. } => {
+                if let Some(module) = self.view.module_of(id) {
+                    match self.view.is_file(module) {
+                        true => self.out.add(item.span, Target::Module(module)),
+                        false => self.define(item.span, Target::Module(module)),
+                    }
+                }
+                return;
+            }
+            ItemData::Use(imports) => {
+                for import in imports {
+                    self.import(ast, id, import);
+                }
+                return;
+            }
+            ItemData::ExternCrate { name } => {
+                let found = self.view.lookup(scope, *name).get(Space::Types);
+                self.out
+                    .add(item.span, found.map_or(Target::Open, Target::from));
+                return;
+            }
+            ItemData::MacroCall { path, .. } => {
+                self.body(id, blocks).find_macro(ast, *path);
+                return;
+            }
+            _ => {}
+        }
+        self.define(item.span, Target::Def(id));
+        for (index, parameter) in (0..).zip(&item.generics.parameters) {
+            self.define(parameter.span, Target::Parameter(id, index));
+        }
+        let out = &mut self.out;
+        let types = DefTypes::read(self.view, id, &mut |span, target| out.add(span, target));
+        if !matches!(item.data, ItemData::Function { .. }) {
+            self.body(id, blocks).lengths(s, signature_part(node));
+        }
+        match &item.data {
+            ItemData::Struct {
+                fields, derives, ..
+            } => {
+                for (index, field) in (0..).zip(fields) {
+                    self.define(field.span, Target::Field(id, NO_VARIANT, index));
+                }
+                self.derives(ast, id, derives);
+                let fields = node.field(Field::Body).map(|body| body.parts());
+                for field in fields.unwrap_or_default() {
+                    let mut ast = Ast::default();
+                    let mut lower = Lower {
+                        text: s.text,
+                        origin: s.origin,
+                        ast: &mut ast,
+                        names: self.names,
+                    };
+                    if let Visibility::In(path) = lower.visibility(field) {
+                        self.visibility(&ast, scope, path);
+                    }
+                }
+            }
+            ItemData::Enum { variants, derives } => {
+                for (number, variant) in (0..).zip(variants) {
+                    self.define(variant.span, Target::Variant(id, number));
+                    for (index, field) in (0..).zip(&variant.fields) {
+                        self.define(field.span, Target::Field(id, number, index));
+                    }
+                }
+                self.derives(ast, id, derives);
+                let variants = node.field(Field::Body).map(|body| body.parts());
+                for variant in variants.unwrap_or_default() {
+                    if let Some(value) = variant.field(Field::Value) {
+                        self.body(id, blocks).value(s, value, &Ty::Unknown);
+                    }
+                }
+            }
+            ItemData::Function { .. } => self.body(id, blocks).function(s, node, id),
+            ItemData::Const(_) | ItemData::Static(_) => {
+                if let Some(value) = node.field(Field::Value)
+                    && let Signature::Value(ty) = &types.signature
+                {
+                    self.body(id, blocks).value(s, value, ty);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The path in `pub(in path)`.
+    fn visibility(&mut self, ast: &Ast, scope: ModuleId, path: PathId) {
+        let out = &mut self.out;
+        self.view.resolve_path(scope, ast, path, |index, meaning| {
+            let found = meaning.get(Space::Types);
+            out.add(
+                ast.segments(path)[index].span,
+                found.map_or(Target::Open, Target::from),
+            );
+        });
+    }
+
+    fn body<'b>(&'b mut self, id: DefId, blocks: &'b FxHashMap<u32, DefId>) -> Body<'b, 'p> {
+        let scope = self.view.scope_of(id);
+        Body::new(self.view, self.names, &mut self.out, id, scope, blocks)
+    }
+
+    fn import(&mut self, ast: &Ast, id: DefId, import: &Import) {
+        let (view, scope) = (self.view, self.view.scope_of(id));
+        let place = (id, view.item(id).place.start);
+        self.out.add_import(ast, import, |visit| {
+            view.resolve_import(scope, ast, import, place, visit)
+        });
+    }
+
+    /// Names of derive macros, which are traits of the standard library or unknown.
+    fn derives(&mut self, ast: &Ast, id: DefId, derives: &[u32]) {
+        for path in derives {
+            let segments = ast.segments(*path);
+            let mut found = vec![None; segments.len()];
+            self.view
+                .resolve_path(self.view.scope_of(id), ast, *path, |index, meaning| {
+                    let is_last = index + 1 == segments.len();
+                    found[index] = meaning.get(if is_last { Space::Macros } else { Space::Types });
+                });
+            for (segment, found) in segments.iter().zip(found) {
+                let target = match found {
+                    Some(found) => Target::from(found),
+                    None if is_std_derive(self.view.names.text(segment.name)) => Target::Outside,
+                    None if !self.view.declares(segment.name) => Target::Outside,
+                    None => Target::Open,
+                };
+                self.out.add(segment.span, target);
+            }
+        }
+    }
+
+    /// Sorts what was found, and marks the names that nothing was said about.
+    fn finish(mut self, text: &str, root: Node<'_>) -> FileLinks {
+        let view = self.view;
+        let mut definitions = std::mem::take(&mut self.definitions);
+        definitions.sort_unstable();
+        definitions.dedup();
+        let mut links = std::mem::take(&mut self.out.links);
+        // A macro can use a part of its arguments several times, for example as code and as text.
+        links.sort_unstable();
+        links.dedup();
+        let mut references = Vec::<(Span, Target)>::with_capacity(links.len());
+        let mut seen = FxHashSet::default();
+        seen.extend(definitions.iter().map(|(span, _)| *span));
+        for group in links.chunk_by(|one, other| one.0 == other.0) {
+            let span = group[0].0;
+            let is_new = seen.insert(span);
+            let targets = group.iter().map(|(_, target)| *target);
+            let targets = targets.filter(|target| match target {
+                Target::Def(def) | Target::Variant(def, _) | Target::Field(def, ..) => {
+                    !view.is_std(*def)
+                }
+                Target::Module(module) => !view.is_std_module(*module),
+                Target::Outside => false,
+                _ => true,
+            });
+            let targets = targets.collect::<Vec<_>>();
+            let has_open = targets.contains(&Target::Open);
+            for target in targets {
+                match target {
+                    Target::Local(number) if self.out.locals[number as usize] == span => {
+                        definitions.push((span, target));
+                    }
+                    Target::Open => {
+                        let name = text.get(span.start as usize..span.end as usize);
+                        if is_new && name.is_some_and(|name| self.is_declared(name)) {
+                            references.push((span, target));
+                        }
+                    }
+                    _ if has_open && !matches!(target, Target::Field(..) | Target::Local(_)) => {}
+                    _ => references.push((span, target)),
+                }
+            }
+        }
+        self.add_unseen(text, root, &seen, &mut references);
+        definitions.sort_unstable();
+        references.sort_unstable();
+        FileLinks {
+            definitions,
+            references,
+        }
+    }
+
+    fn is_declared(&mut self, name: &str) -> bool {
+        let name = self.names.intern(name.strip_prefix("r#").unwrap_or(name));
+        self.view.declares(name)
+    }
+
+    fn add_unseen(
+        &mut self,
+        text: &str,
+        node: Node<'_>,
+        seen: &FxHashSet<Span>,
+        references: &mut Vec<(Span, Target)>,
+    ) {
+        let is_name = matches!(
+            node.k(),
+            Kind::Identifier
+                | Kind::TypeIdentifier
+                | Kind::FieldIdentifier
+                | Kind::ShorthandFieldIdentifier
+        );
+        if is_name {
+            let span = node.place();
+            if !seen.contains(&span) && self.is_declared(node.text(text)) {
+                references.push((span, Target::Open));
+            }
+            return;
+        }
+        if matches!(node.k(), Kind::AttributeItem | Kind::InnerAttribute)
+            && is_plain_attribute(node, text)
+        {
+            return;
+        }
+        for part in node.parts() {
+            self.add_unseen(text, part, seen, references);
+        }
+        if node.k() == Kind::TokenTree {
+            // This name is a keyword to the grammar where it does not know better.
+            for token in node.children().filter(|token| token.kind() == "default") {
+                if !seen.contains(&token.place()) && self.is_declared("default") {
+                    references.push((token.place(), Target::Open));
+                }
+            }
+        }
+    }
+}
+
+/// The item without its body, for enums and structs all of it.
+fn signature_part(node: Node<'_>) -> Node<'_> {
+    match node.k() {
+        Kind::ImplItem | Kind::ConstItem | Kind::StaticItem => {
+            node.field(Field::Type).unwrap_or(node)
+        }
+        Kind::TraitItem => node.field(Field::Name).unwrap_or(node),
+        _ => node,
+    }
+}
+
+/// Attributes of the language, which do not name anything that a project declares.
+fn is_plain_attribute(node: Node<'_>, text: &str) -> bool {
+    let attribute = node.part(Kind::Attribute);
+    let name = attribute.and_then(|attribute| attribute.parts().first().copied());
+    let Some(name) = name else {
+        return true;
+    };
+    let has_arguments = attribute.is_some_and(|attribute| {
+        attribute.field(Field::Arguments).is_some() || attribute.field(Field::Value).is_some()
+    });
+    !has_arguments && name.k() == Kind::Identifier
+        || crate::lower::is_plain_attribute(name.text(text))
+}

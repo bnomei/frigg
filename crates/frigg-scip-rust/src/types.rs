@@ -1,0 +1,1764 @@
+//! Types whose names are resolved, and what the signature of a definition says.
+//!
+//! [`Reader`] turns written types into [`Ty`] and reports what every name in them refers to.
+//! Whatever it does not understand becomes [`Ty::Unknown`], which fits everything and proves
+//! nothing.
+
+use std::cell::{Cell, RefCell};
+use std::ops::Deref;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use rustc_hash::FxHashSet;
+
+use crate::ast::{
+    Argument, Ast, Field, Import, Item, ItemData, List, Name, Names, ParameterKind, PathId,
+    Segment, SelfKind, Span, Type, TypeId,
+};
+use crate::cfg::Removal;
+use crate::project::{
+    Crate, Def, DefId, Head, ImplHeader, Lang, Meaning, ModuleId, Primitive, Project, Res, STD,
+    Space,
+};
+use crate::stable::Question;
+use crate::tokens::{Snippet, Token};
+
+/// How many parts a type can have. The code decides how types grow, for example with
+/// `type A<T> = (T, T)`, so larger ones become unknown. That also limits recursion over types.
+pub(crate) const MAX_SIZE: usize = 500;
+
+fn are_large<'t>(mut types: impl Iterator<Item = &'t Ty>) -> bool {
+    let mut left = MAX_SIZE;
+    let count = &mut |_: &Ty| {
+        left = left.saturating_sub(1);
+        left == 0
+    };
+    types.any(|ty| ty.any(count))
+}
+
+/// Several types, such as arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Args(Arc<[Ty]>);
+
+impl Deref for Args {
+    type Target = [Ty];
+
+    fn deref(&self) -> &[Ty] {
+        &self.0
+    }
+}
+
+impl From<Vec<Ty>> for Args {
+    fn from(mut types: Vec<Ty>) -> Self {
+        if are_large(types.iter()) {
+            types.fill(Ty::Unknown);
+        }
+        Self(types.into())
+    }
+}
+
+impl From<&[Ty]> for Args {
+    fn from(types: &[Ty]) -> Self {
+        types.to_vec().into()
+    }
+}
+
+impl<const COUNT: usize> From<[Ty; COUNT]> for Args {
+    fn from(types: [Ty; COUNT]) -> Self {
+        Vec::from(types).into()
+    }
+}
+
+impl FromIterator<Ty> for Args {
+    fn from_iter<I: IntoIterator<Item = Ty>>(types: I) -> Self {
+        types.into_iter().collect::<Vec<_>>().into()
+    }
+}
+
+/// The type inside of another one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Inner(Arc<Ty>);
+
+impl Inner {
+    pub(crate) fn ty(&self) -> Ty {
+        self.0.as_ref().clone()
+    }
+}
+
+impl Deref for Inner {
+    type Target = Ty;
+
+    fn deref(&self) -> &Ty {
+        &self.0
+    }
+}
+
+impl From<Ty> for Inner {
+    fn from(ty: Ty) -> Self {
+        let is_large = are_large(std::iter::once(&ty));
+        Self(Arc::new(if is_large { Ty::Unknown } else { ty }))
+    }
+}
+
+/// What a type has to implement.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Bounds(Arc<[Bound]>);
+
+impl Deref for Bounds {
+    type Target = [Bound];
+
+    fn deref(&self) -> &[Bound] {
+        &self.0
+    }
+}
+
+impl From<Vec<Bound>> for Bounds {
+    fn from(mut bounds: Vec<Bound>) -> Self {
+        let types = bounds.iter().flat_map(|bound| {
+            let bindings = bound.bindings.iter().map(|(_, ty)| ty);
+            bound.arguments.iter().chain(bindings)
+        });
+        if are_large(types) {
+            for bound in &mut bounds {
+                bound.arguments = vec![Ty::Unknown; bound.arguments.len()].into();
+                bound.bindings = Arc::default();
+            }
+        }
+        Self(bounds.into())
+    }
+}
+
+impl FromIterator<Bound> for Bounds {
+    fn from_iter<I: IntoIterator<Item = Bound>>(bounds: I) -> Self {
+        bounds.into_iter().collect::<Vec<_>>().into()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Ty {
+    /// Could be anything.
+    Unknown,
+    /// Some type from a crate that is not in the repository.
+    External,
+    Never,
+    Primitive(Primitive),
+    /// A struct, enum or union.
+    Adt(DefId, Args),
+    Ref(bool, Inner),
+    Pointer(bool, Inner),
+    Slice(Inner),
+    Array(Inner),
+    Tuple(Args),
+    /// Parameters and, last, the result.
+    Function(Args),
+    Dyn(Bounds),
+    /// `impl Trait`: one type of which only the traits are known.
+    Impl(Bounds),
+    /// Type parameter of the definition that the type belongs to. The parameters of a trait or impl
+    /// come before those of its members, and `Self` of a trait is number 0.
+    Parameter(u16),
+    /// `<own as through>::name` that nothing more is known about.
+    Projection(Arc<Projection>),
+    /// To be found out, in a function body.
+    Var(u32),
+    Closure(u32),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Projection {
+    pub own: Ty,
+    pub through: DefId,
+    pub arguments: Args,
+    pub name: Name,
+}
+
+/// A trait with its arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Bound {
+    /// `None` for a trait from outside the repository.
+    pub implemented: Option<DefId>,
+    /// Without `Self`.
+    pub arguments: Args,
+    /// `Item = Type`.
+    pub bindings: Arc<[(Name, Ty)]>,
+}
+
+impl Bound {
+    pub(crate) fn plain(implemented: DefId) -> Self {
+        Self {
+            implemented: Some(implemented),
+            arguments: Args::default(),
+            bindings: Arc::default(),
+        }
+    }
+
+    fn change(&self, change: &mut dyn FnMut(&Ty) -> Option<Ty>) -> Option<Self> {
+        let arguments = change_all(&self.arguments, change);
+        let mut bindings = None;
+        for (index, (_, bound)) in self.bindings.iter().enumerate() {
+            if let Some(new) = bound.change(change) {
+                bindings.get_or_insert_with(|| self.bindings.to_vec())[index].1 = new;
+            }
+        }
+        if arguments.is_none() && bindings.is_none() {
+            return None;
+        }
+        Some(Self {
+            implemented: self.implemented,
+            arguments: arguments.unwrap_or_else(|| self.arguments.clone()),
+            bindings: bindings.map_or_else(|| self.bindings.clone(), Arc::from),
+        })
+    }
+
+    pub(crate) fn substitute(&self, arguments: &[Ty]) -> Self {
+        let change = &mut |ty: &Ty| ty.parameter_from(arguments);
+        self.change(change).unwrap_or_else(|| self.clone())
+    }
+
+    pub(crate) fn map(&self, change: &mut dyn FnMut(&Ty) -> Option<Ty>) -> Self {
+        self.change(change).unwrap_or_else(|| self.clone())
+    }
+}
+
+fn change_all(list: &Args, change: &mut dyn FnMut(&Ty) -> Option<Ty>) -> Option<Args> {
+    let mut changed: Option<Vec<Ty>> = None;
+    for (index, ty) in list.iter().enumerate() {
+        if let Some(new) = ty.change(change) {
+            changed.get_or_insert_with(|| list.to_vec())[index] = new;
+        }
+    }
+    changed.map(Args::from)
+}
+
+impl Ty {
+    pub(crate) fn unit() -> Self {
+        Self::Tuple(Args::default())
+    }
+
+    pub(crate) fn reference(self) -> Self {
+        Self::Ref(false, self.into())
+    }
+
+    pub(crate) fn project(projection: Projection) -> Self {
+        let own = std::iter::once(&projection.own);
+        if are_large(own.chain(projection.arguments.iter())) {
+            return Self::Unknown;
+        }
+        Self::Projection(Arc::new(projection))
+    }
+
+    pub(crate) fn bool() -> Self {
+        Self::Primitive(Primitive::BOOL)
+    }
+
+    pub(crate) fn is_unit(&self) -> bool {
+        matches!(self, Self::Tuple(parts) if parts.is_empty())
+    }
+
+    /// Replaces parts of the type. `change` returns `None` for parts to look into. The result is
+    /// `None` if nothing changed.
+    pub(crate) fn change(&self, change: &mut dyn FnMut(&Ty) -> Option<Ty>) -> Option<Self> {
+        if let Some(new) = change(self) {
+            return Some(new);
+        }
+        Some(match self {
+            Self::Adt(def, arguments) => Self::Adt(*def, change_all(arguments, change)?),
+            Self::Ref(is_mutable, inner) => Self::Ref(*is_mutable, inner.change(change)?.into()),
+            Self::Pointer(is_mutable, inner) => {
+                Self::Pointer(*is_mutable, inner.change(change)?.into())
+            }
+            Self::Slice(inner) => Self::Slice(inner.change(change)?.into()),
+            Self::Array(inner) => Self::Array(inner.change(change)?.into()),
+            Self::Tuple(parts) => Self::Tuple(change_all(parts, change)?),
+            Self::Function(parts) => Self::Function(change_all(parts, change)?),
+            Self::Dyn(bounds) => Self::Dyn(change_bounds(bounds, change)?),
+            Self::Impl(bounds) => Self::Impl(change_bounds(bounds, change)?),
+            Self::Projection(projection) => {
+                let own = projection.own.change(change);
+                let arguments = change_all(&projection.arguments, change);
+                if own.is_none() && arguments.is_none() {
+                    return None;
+                }
+                Self::project(Projection {
+                    own: own.unwrap_or_else(|| projection.own.clone()),
+                    through: projection.through,
+                    arguments: arguments.unwrap_or_else(|| projection.arguments.clone()),
+                    name: projection.name,
+                })
+            }
+            _ => return None,
+        })
+    }
+
+    fn parameter_from(&self, arguments: &[Ty]) -> Option<Self> {
+        match self {
+            Self::Parameter(number) => {
+                let found = arguments.get(*number as usize);
+                Some(found.cloned().unwrap_or(Self::Unknown))
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn substitute(&self, arguments: &[Ty]) -> Self {
+        let change = &mut |ty: &Self| ty.parameter_from(arguments);
+        self.change(change).unwrap_or_else(|| self.clone())
+    }
+
+    /// Whether a part of the type satisfies `test`.
+    pub(crate) fn any(&self, test: &mut dyn FnMut(&Ty) -> bool) -> bool {
+        if test(self) {
+            return true;
+        }
+        match self {
+            Self::Ref(_, inner)
+            | Self::Pointer(_, inner)
+            | Self::Slice(inner)
+            | Self::Array(inner) => inner.any(test),
+            Self::Adt(_, parts) | Self::Tuple(parts) | Self::Function(parts) => {
+                parts.iter().any(|part| part.any(test))
+            }
+            Self::Dyn(bounds) | Self::Impl(bounds) => bounds.iter().any(|bound| {
+                bound.arguments.iter().any(|ty| ty.any(test))
+                    || bound.bindings.iter().any(|(_, ty)| ty.any(test))
+            }),
+            Self::Projection(projection) => {
+                projection.own.any(test) || projection.arguments.iter().any(|ty| ty.any(test))
+            }
+            _ => false,
+        }
+    }
+
+    /// How many parts the type has.
+    fn size(&self) -> usize {
+        let mut size = 0;
+        self.any(&mut |_| {
+            size += 1;
+            false
+        });
+        size
+    }
+
+    /// By what impls for the type are found. `None` if every impl could be meant.
+    pub(crate) fn head(&self) -> Option<Head> {
+        Some(match self {
+            Self::External => Head::External,
+            Self::Never => Head::Never,
+            Self::Primitive(primitive) => Head::Primitive(*primitive),
+            Self::Adt(def, _) => Head::Adt(*def),
+            Self::Ref(..) => Head::Ref,
+            Self::Pointer(..) => Head::Pointer,
+            Self::Slice(_) => Head::Slice,
+            Self::Array(_) => Head::Array,
+            Self::Tuple(_) => Head::Tuple,
+            Self::Function(_) => Head::Function,
+            Self::Dyn(bounds) => match bounds.first()?.implemented {
+                Some(implemented) => Head::Dyn(implemented),
+                None => Head::External,
+            },
+            _ => return None,
+        })
+    }
+}
+
+fn change_bounds(bounds: &Bounds, change: &mut dyn FnMut(&Ty) -> Option<Ty>) -> Option<Bounds> {
+    let mut changed: Option<Vec<Bound>> = None;
+    for (index, bound) in bounds.iter().enumerate() {
+        if let Some(new) = bound.change(change) {
+            changed.get_or_insert_with(|| bounds.to_vec())[index] = new;
+        }
+    }
+    changed.map(Bounds::from)
+}
+
+/// What a name refers to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum Target {
+    Def(DefId),
+    Module(ModuleId),
+    Variant(DefId, u16),
+    /// Definition, variant or [`NO_VARIANT`], and field.
+    Field(DefId, u16, u16),
+    /// Type parameter of a definition, by its position in the generics of that definition.
+    Parameter(DefId, u16),
+    Local(u32),
+    /// Certainly nothing from the repository.
+    Outside,
+    /// The code does not settle it, or it is not understood.
+    Open,
+}
+
+pub(crate) const NO_VARIANT: u16 = u16::MAX;
+
+impl From<Res> for Target {
+    fn from(res: Res) -> Self {
+        match res {
+            Res::Module(module) => Self::Module(module),
+            Res::Def(def) => Self::Def(def),
+            Res::Variant(def, variant) => Self::Variant(def, variant),
+            Res::Primitive(_) | Res::External => Self::Outside,
+            Res::Unknown => Self::Open,
+        }
+    }
+}
+
+/// The project as one file sees it.
+///
+/// This is the only way for a file to look at the project. It remembers what was asked, because
+/// only a change of one of the answers can change what is found out about the file.
+pub(crate) struct View<'p> {
+    project: &'p Project,
+    pub names: &'p Names,
+    pub lang: &'p Lang,
+    /// Nothing is remembered for what belongs to the project itself.
+    asked: Option<RefCell<FxHashSet<Question>>>,
+    /// Whether and why `cfg` removes the code that is read now.
+    removal: Cell<Removal>,
+    /// Whether what `cfg` removes counts too, because nothing else fits.
+    allows_removed: Cell<bool>,
+    has_skipped: Cell<bool>,
+    /// The flags that would have changed an answer.
+    disputed_by: Rc<Cell<Removal>>,
+    /// What the blocks of macro expansions around the code declare, the innermost last.
+    made: RefCell<Vec<Made>>,
+    /// Work that can still be done. The code decides how much it takes to understand it, so there
+    /// has to be an end. What is not known by then stays open.
+    work: Rc<Cell<usize>>,
+}
+
+/// What a statement in a macro expansion declares. The project does not know these items.
+pub(crate) struct Made {
+    /// Nothing for a glob import, which brings in what is inside of its meaning.
+    pub name: Option<Name>,
+    pub meaning: Meaning,
+    /// How many variables there are around the block, which the item can hide.
+    pub variables: usize,
+}
+
+/// The work for the types in the header of one definition, without reading the header itself.
+const MAX_HEADER_WORK: usize = 10_000;
+
+impl<'p> View<'p> {
+    /// `work` is how many steps can be done for the file.
+    pub(crate) fn new(project: &'p Project, work: usize) -> Self {
+        Self {
+            asked: Some(RefCell::default()),
+            work: Rc::new(Cell::new(work)),
+            ..Self::silent(project)
+        }
+    }
+
+    pub(crate) fn silent(project: &'p Project) -> Self {
+        Self {
+            project,
+            names: &project.names,
+            lang: &project.lang,
+            asked: None,
+            removal: Cell::default(),
+            allows_removed: Cell::new(false),
+            has_skipped: Cell::new(false),
+            disputed_by: Rc::default(),
+            made: RefCell::default(),
+            work: Rc::new(Cell::new(MAX_HEADER_WORK)),
+        }
+    }
+
+    /// Counts steps that were done or will be done. Returns false if there is nothing left.
+    pub(crate) fn spend(&self, amount: usize) -> bool {
+        self.work.set(self.work.get().saturating_sub(amount));
+        !self.is_spent()
+    }
+
+    pub(crate) fn is_spent(&self) -> bool {
+        self.work.get() == 0
+    }
+
+    pub(crate) fn removal(&self) -> Removal {
+        self.removal.get()
+    }
+
+    /// Whether something counts for the code that is read now. What `cfg` removes only counts for
+    /// code that it removes for the same reason.
+    pub(crate) fn keeps(&self, removal: Removal) -> bool {
+        let keeps =
+            removal.is_kept() || removal.shares_flag(self.removal()) || self.allows_removed.get();
+        if !keeps {
+            self.has_skipped.set(true);
+        }
+        keeps
+    }
+
+    pub(crate) fn allow_removed(&self, allows: bool) {
+        self.allows_removed.set(allows);
+    }
+
+    /// Whether [`Self::keeps`] said no since the last call. From now on `value` counts for that.
+    pub(crate) fn replace_skipped(&self, value: bool) -> bool {
+        self.has_skipped.replace(value)
+    }
+
+    /// Says why `cfg` removes the code that is read from now on. Returns what was said before.
+    pub(crate) fn set_removal(&self, removal: Removal) -> Removal {
+        self.removal.replace(removal)
+    }
+
+    fn seen(&self, meaning: Meaning) -> Meaning {
+        let disputed_by = self.disputed_by.get().and(meaning.disputed_by);
+        self.disputed_by.set(disputed_by);
+        meaning.seen_by(self.removal())
+    }
+
+    pub(crate) fn into_asked(self) -> FxHashSet<Question> {
+        self.asked.map(RefCell::into_inner).unwrap_or_default()
+    }
+
+    /// For reading what another definition says. The question about that definition covers it.
+    fn for_other(&self, id: DefId) -> Self {
+        self.ask_def(id);
+        Self {
+            removal: Cell::new(self.removal().and(self.project.def(id).removal)),
+            disputed_by: Rc::clone(&self.disputed_by),
+            work: Rc::clone(&self.work),
+            ..Self::silent(self.project)
+        }
+    }
+
+    /// The project for questions that have the same answer as long as the symbols stay the same.
+    pub(crate) fn unrecorded(&self) -> &'p Project {
+        self.project
+    }
+
+    fn ask(&self, question: Question) {
+        if let Some(asked) = &self.asked {
+            asked.borrow_mut().insert(question);
+        }
+    }
+
+    fn ask_def(&self, id: DefId) {
+        if !self.project.is_std(id) {
+            self.ask(Question::Def(id));
+        }
+    }
+
+    fn ask_meaning(&self, meaning: Meaning) {
+        for res in meaning.each.into_iter().flatten() {
+            match res {
+                Res::Def(def) | Res::Variant(def, _) => self.ask_def(def),
+                Res::Module(module) => self.ask(Question::Module(module)),
+                Res::Primitive(_) | Res::External | Res::Unknown => {}
+            }
+        }
+    }
+
+    fn ask_path(&self, ast: &Ast, path: PathId) {
+        for segment in ast.segments(path) {
+            self.ask(Question::Scope(segment.name));
+        }
+    }
+
+    pub(crate) fn is_std(&self, id: DefId) -> bool {
+        self.project.is_std(id)
+    }
+
+    pub(crate) fn item(&self, id: DefId) -> &'p Item {
+        self.ask_def(id);
+        self.project.item(id)
+    }
+
+    pub(crate) fn def(&self, id: DefId) -> &'p Def {
+        self.ask_def(id);
+        self.project.def(id)
+    }
+
+    pub(crate) fn ast(&self, id: DefId) -> &'p Ast {
+        self.ask_def(id);
+        self.project.ast(id)
+    }
+
+    pub(crate) fn types(&self, id: DefId) -> &'p DefTypes {
+        self.ask_def(id);
+        let types = self.project.types(id);
+        match &types.elsewhere {
+            Some((removal, elsewhere)) if removal.shares_flag(self.removal()) => elsewhere,
+            _ => types,
+        }
+    }
+
+    pub(crate) fn header(&self, id: DefId) -> Option<ImplHeader> {
+        self.ask_def(id);
+        self.project.header(id)
+    }
+
+    pub(crate) fn is_trait(&self, id: DefId) -> bool {
+        self.ask_def(id);
+        self.project.is_trait(id)
+    }
+
+    pub(crate) fn scope_of(&self, id: DefId) -> ModuleId {
+        self.project.scope_of(id)
+    }
+
+    /// The module of a `mod` item or block.
+    pub(crate) fn module_of(&self, id: DefId) -> Option<ModuleId> {
+        self.project.module_of(id)
+    }
+
+    /// Whether a module is a file.
+    pub(crate) fn is_file(&self, id: ModuleId) -> bool {
+        self.ask(Question::Module(id));
+        self.project.module(id).file.is_some()
+    }
+
+    pub(crate) fn module_name(&self, id: ModuleId) -> &'p str {
+        self.project.names.text(self.project.module(id).name)
+    }
+
+    pub(crate) fn is_std_module(&self, id: ModuleId) -> bool {
+        self.project.module(id).krate == STD
+    }
+
+    pub(crate) fn crate_at(&self, id: ModuleId) -> &'p Crate {
+        self.project.crate_at(id)
+    }
+
+    /// Whether and why a condition of a statement or expression removes it.
+    pub(crate) fn removal_by(&self, module: ModuleId, condition: Option<&str>) -> Removal {
+        self.project.removal(module, condition)
+    }
+
+    pub(crate) fn std_item(&self, path: &str) -> Option<DefId> {
+        self.project.std_item(path)
+    }
+
+    pub(crate) fn as_type(&self, res: Res) -> Res {
+        self.project.as_type(res)
+    }
+
+    /// Whether something in the project has this name.
+    pub(crate) fn declares(&self, name: Name) -> bool {
+        self.ask(Question::Declared(name));
+        self.project.declares(name)
+    }
+
+    pub(crate) fn derives(&self, id: DefId, implemented: DefId) -> bool {
+        self.ask_def(id);
+        self.project.derives(id, implemented)
+    }
+
+    pub(crate) fn derives_more(&self, id: DefId) -> bool {
+        self.ask_def(id);
+        self.project.derives_more(id)
+    }
+
+    pub(crate) fn variant_number(&self, id: DefId, name: Name) -> Option<u16> {
+        if let ItemData::Enum { variants, .. } = &self.item(id).data {
+            self.spend(variants.len() / 4);
+        }
+        self.project.variant_number(id, name, self.removal())
+    }
+
+    pub(crate) fn field_number(&self, id: DefId, variant: u16, name: Name) -> Option<u16> {
+        if let ItemData::Struct { fields, .. } = &self.item(id).data {
+            self.spend(fields.len() / 16);
+        }
+        self.project.field_number(id, variant, name, self.removal())
+    }
+
+    /// Whether a struct has a field that code in a module can use.
+    pub(crate) fn has_field(&self, from: ModuleId, id: DefId, name: Name) -> bool {
+        self.field_number(id, NO_VARIANT, name)
+            .is_some_and(|number| {
+                let field = self.field(id, NO_VARIANT, number);
+                field.is_some_and(|field| self.keeps(field.removal))
+                    && self.sees_field(from, id, number)
+            })
+    }
+
+    /// The fields of a struct or of a variant.
+    pub(crate) fn fields(&self, id: DefId, variant: u16) -> Option<&'p [Field]> {
+        match &self.item(id).data {
+            ItemData::Struct { fields, .. } => Some(fields),
+            ItemData::Enum { variants, .. } => Some(&variants.get(variant as usize)?.fields),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn field(&self, id: DefId, variant: u16, number: u16) -> Option<&'p Field> {
+        self.fields(id, variant)?.get(number as usize)
+    }
+
+    pub(crate) fn sees_field(&self, from: ModuleId, id: DefId, number: u16) -> bool {
+        self.ask_def(id);
+        self.project.sees_field(from, id, number)
+    }
+
+    pub(crate) fn sees_item(&self, from: ModuleId, id: DefId) -> bool {
+        self.ask_def(id);
+        self.project.sees_item(from, id)
+    }
+
+    /// Adds what a block of a macro expansion declares. Returns what [`Self::forget_made`] needs to
+    /// remove it again.
+    pub(crate) fn add_made(&self, made: Vec<Made>) -> usize {
+        let mut all = self.made.borrow_mut();
+        let count = all.len();
+        all.extend(made);
+        count
+    }
+
+    pub(crate) fn forget_made(&self, count: usize) {
+        self.made.borrow_mut().truncate(count);
+    }
+
+    /// What a macro expansion around the code declares a name as, and does so inside of the block
+    /// of a variable, if one is given by its position.
+    fn made(&self, name: Name, variable: Option<usize>) -> Meaning {
+        let made = self.made.borrow();
+        let inside = made.iter().rev();
+        let inside =
+            inside.take_while(|made| variable.is_none_or(|variable| variable < made.variables));
+        inside.fold(Meaning::default(), |found, made| match made.name {
+            Some(own) if own == name => found.or(made.meaning),
+            Some(_) => found,
+            None => {
+                self.ask(Question::Scope(name));
+                found.or(self.project.inside(made.meaning, name))
+            }
+        })
+    }
+
+    /// What a block declares a name as, looking from `from` outwards until `until`. `variable` is
+    /// the position of the variable with this name, if there is one.
+    pub(crate) fn declared_between(
+        &self,
+        from: ModuleId,
+        until: Option<ModuleId>,
+        name: Name,
+        space: Space,
+        variable: Option<usize>,
+    ) -> Option<Res> {
+        let made = self.made(name, variable).get(space);
+        if made.is_some() {
+            return made;
+        }
+        let mut at = from;
+        while Some(at) != until && self.project.module(at).is_block {
+            self.ask(Question::Scope(name));
+            let found = self.project.in_module(at, name).get(space);
+            if found.is_some() {
+                return found;
+            }
+            at = self.project.module(at).parent?;
+        }
+        None
+    }
+
+    /// What a single name means in a scope and everything around it.
+    pub(crate) fn lookup(&self, from: ModuleId, name: Name) -> Meaning {
+        self.ask(Question::Scope(name));
+        let meaning = self.seen(self.project.lookup(from, name));
+        self.ask_meaning(meaning);
+        meaning
+    }
+
+    pub(crate) fn resolve_path(
+        &self,
+        from: ModuleId,
+        ast: &Ast,
+        path: PathId,
+        mut visit: impl FnMut(usize, Meaning),
+    ) -> (Meaning, usize) {
+        self.ask_path(ast, path);
+        let first = ast.segments(path).first();
+        let first = first.map_or(Meaning::default(), |first| self.made(first.name, None));
+        let (meaning, understood) =
+            self.project
+                .resolve_path(from, ast, path, first, |index, meaning| {
+                    if let Some(Res::Variant(def, _)) = meaning.get(Space::Types)
+                        && let ItemData::Enum { variants, .. } = &self.project.item(def).data
+                    {
+                        self.spend(variants.len() / 4);
+                    }
+                    let meaning = self.seen(meaning);
+                    self.ask_meaning(meaning);
+                    visit(index, meaning);
+                });
+        (self.seen(meaning), understood)
+    }
+
+    pub(crate) fn resolve_import(
+        &self,
+        from: ModuleId,
+        ast: &Ast,
+        import: &Import,
+        place: (DefId, u32),
+        mut visit: impl FnMut(usize, Meaning),
+    ) -> (Meaning, usize) {
+        self.ask_path(ast, import.path);
+        let code = self.removal();
+        let (meaning, understood) =
+            self.project
+                .resolve_import(from, ast, import, code, place, |index, meaning| {
+                    let meaning = self.seen(meaning);
+                    self.ask_meaning(meaning);
+                    visit(index, meaning);
+                });
+        (self.seen(meaning), understood)
+    }
+
+    /// The trait that a path in the header of an item means.
+    pub(crate) fn trait_at(&self, id: DefId, path: PathId) -> Option<DefId> {
+        self.ask_def(id);
+        let ast = self.project.ast(id);
+        let scope = self.project.scope_of(id);
+        let (meaning, understood) = self.for_other(id).resolve_path(scope, ast, path, |_, _| ());
+        self.ask_path(ast, path);
+        self.ask_meaning(meaning);
+        match meaning.get(Space::Types) {
+            Some(Res::Def(def)) if understood == ast.segments(path).len() => {
+                self.project.is_trait(def).then_some(def)
+            }
+            _ => None,
+        }
+    }
+
+    /// The macro of a call that is at an offset in the text around a definition.
+    pub(crate) fn find_macro(
+        &self,
+        from: ModuleId,
+        ast: &Ast,
+        path: PathId,
+        place: (DefId, u32),
+    ) -> Option<Res> {
+        self.ask_path(ast, path);
+        if let [only] = ast.segments(path)
+            && let Some(made) = self.made(only.name, None).get(Space::Macros)
+        {
+            return Some(made);
+        }
+        let found = self
+            .project
+            .find_macro(from, ast, path, self.removal(), place);
+        if let Some(Res::Def(def)) = found {
+            self.ask_def(def);
+        }
+        found
+    }
+
+    pub(crate) fn expand_macro<'a>(
+        &self,
+        definition: DefId,
+        arguments: &[Token<'a>],
+        run: impl FnOnce(Vec<Token<'_>>),
+    ) {
+        self.ask_def(definition);
+        let mut work = self.work.get();
+        self.project
+            .expand_macro(definition, arguments, &mut work, run);
+        self.work.set(work);
+    }
+
+    /// The items that a macro call of this file stands for, as text.
+    pub(crate) fn expand_call(&self, call: DefId) -> Option<Snippet> {
+        let scope = self.scope_of(call);
+        let item = self.item(call);
+        if let ItemData::MacroCall { path, .. } = &item.data {
+            self.find_macro(scope, self.ast(call), *path, (call, item.place.start));
+        }
+        let mut work = self.work.get();
+        let snippet = self.project.expand_call(scope, call, &mut work);
+        self.work.set(work);
+        snippet
+    }
+
+    /// Traits whose impl or declaration a definition is in.
+    pub(crate) fn traits_around(&self, id: Option<DefId>) -> (Vec<DefId>, bool) {
+        let mut next = id;
+        while let Some(at) = next {
+            if let Some(container) = self.def(at).container {
+                self.ask_def(container);
+            }
+            next = self.project.owner(at);
+        }
+        self.project.traits_around(id)
+    }
+
+    /// A trait and everything it requires.
+    pub(crate) fn with_supers(&self, implemented: DefId) -> &'p [DefId] {
+        self.ask_def(implemented);
+        self.project.with_supers(implemented)
+    }
+
+    pub(crate) fn member(&self, container: DefId, name: Name, space: Space) -> Option<DefId> {
+        self.ask_def(container);
+        if !self.spend(self.project.members(container).len() / 16) {
+            return None;
+        }
+        self.project.member(container, name, space, self.removal())
+    }
+
+    /// What `Trait::name` means: an item of the trait itself, or else of one that it requires.
+    pub(crate) fn member_of_trait(&self, id: DefId, name: Name, space: Space) -> Option<DefId> {
+        let own = self.member(id, name, space);
+        own.or_else(|| {
+            let required = self.with_supers(id).iter().skip(1);
+            let mut found = required.filter_map(|id| self.member(*id, name, space));
+            let only = found.next().filter(|_| found.next().is_none());
+            only.filter(|_| !self.is_spent())
+        })
+    }
+
+    pub(crate) fn inherent(&self, head: Head, name: Name) -> &'p [(DefId, DefId)] {
+        self.ask(Question::Inherent(head, name));
+        self.project.inherent(head, name)
+    }
+
+    pub(crate) fn traits_with(&self, name: Name) -> &'p [(DefId, DefId)] {
+        self.ask(Question::TraitsWith(name));
+        self.project.traits_with(name)
+    }
+
+    pub(crate) fn trait_impls(&self, implemented: DefId, head: Option<Head>) -> &'p [DefId] {
+        self.ask(Question::Impls(implemented, head));
+        self.project.trait_impls(implemented, head)
+    }
+
+    pub(crate) fn is_trait_in_scope(&self, from: ModuleId, wanted: DefId) -> bool {
+        self.ask(Question::Scope(self.project.item(wanted).name));
+        let made = self.made.borrow();
+        let mut made = made
+            .iter()
+            .filter_map(|made| made.meaning.get(Space::Types));
+        made.any(|made| match made {
+            Res::Def(def) => def == wanted,
+            Res::Module(module) => self.project.is_trait_in_scope(module, wanted),
+            _ => false,
+        }) || self.project.is_trait_in_scope(from, wanted)
+    }
+
+    pub(crate) fn may_have_foreign_traits(&self, from: ModuleId) -> bool {
+        let mut scope = Some(from);
+        while let Some(at) = scope {
+            self.ask(Question::Module(at));
+            let module = self.project.module(at);
+            scope = module.parent.filter(|_| module.is_block);
+        }
+        let made = self.made.borrow();
+        let mut made = made.iter().map(|made| made.meaning.get(Space::Types));
+        made.any(|made| made == Some(Res::External)) || self.project.may_have_foreign_traits(from)
+    }
+
+    /// Number of the first own type parameter.
+    pub(crate) fn first_parameter(&self, id: DefId) -> u16 {
+        self.ask_def(id);
+        self.project.first_parameter(id)
+    }
+
+    fn own_parameters(&self, id: DefId) -> Args {
+        self.ask_def(id);
+        self.project.own_parameters(id)
+    }
+
+    /// What an alias stands for. This does not use the cache, because aliases can be circular.
+    fn read_alias(&self, id: DefId, depth: u8) -> Ty {
+        let view = self.for_other(id);
+        let ItemData::Alias { ty: Some(ty), .. } = view.item(id).data else {
+            return Ty::Unknown;
+        };
+        let mut reader = Reader {
+            view: &view,
+            ast: view.ast(id),
+            scope: view.scope_of(id),
+            owner: Some(id),
+            link: &mut |_, _| (),
+            elide: &mut || Ty::Unknown,
+            depth: depth + 1,
+            infers: false,
+        };
+        if depth > 8 {
+            Ty::Unknown
+        } else {
+            reader.ty(ty)
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum Signature {
+    None,
+    Function {
+        /// With the receiver, if there is one.
+        parameters: Args,
+        has_receiver: bool,
+        result: Ty,
+    },
+    /// Type of a constant or static, or what an alias stands for.
+    Value(Ty),
+    /// An associated type of a trait.
+    Associated(Bounds),
+    Struct(Args),
+    Enum(Box<[Args]>),
+    Impl {
+        own: Ty,
+        implemented: Option<Bound>,
+    },
+}
+
+/// Types of one definition.
+#[derive(Debug)]
+pub(crate) struct DefTypes {
+    /// How many parameters there are, with those of the trait or impl around the definition.
+    pub parameters: u16,
+    /// Traits that types have to implement, without those that the trait or impl around the
+    /// definition asks for.
+    pub predicates: Box<[(Ty, Bound)]>,
+    pub signature: Signature,
+    /// The same for code that `cfg` removes because of flags that choose between names in here.
+    pub elsewhere: Option<(Removal, Box<DefTypes>)>,
+}
+
+impl DefTypes {
+    pub(crate) fn new(project: &Project, id: DefId) -> Self {
+        let view = View::silent(project);
+        let removal = project.def(id).removal;
+        view.set_removal(removal);
+        let mut types = Self::read(&view, id, &mut |_, _| ());
+        let disputed_by = view.disputed_by.get();
+        if removal.is_kept() && !disputed_by.is_kept() {
+            view.set_removal(disputed_by);
+            let elsewhere = Self::read(&view, id, &mut |_, _| ());
+            types.elsewhere = Some((disputed_by, Box::new(elsewhere)));
+        }
+        types
+    }
+
+    /// Reads the types and reports what the names in them refer to.
+    pub(crate) fn read(view: &View<'_>, id: DefId, link: &mut dyn FnMut(Span, Target)) -> Self {
+        let item = view.item(id);
+        let mut reader = Reader {
+            view,
+            ast: view.ast(id),
+            scope: view.scope_of(id),
+            owner: Some(id),
+            link,
+            elide: &mut || Ty::Unknown,
+            depth: 0,
+            infers: false,
+        };
+        let mut predicates = Vec::new();
+        let first = view.first_parameter(id);
+        for (index, parameter) in (0..).zip(&item.generics.parameters) {
+            let own = Ty::Parameter(first + index);
+            for bound in reader.bounds(parameter.bounds, Some(&own)).iter() {
+                predicates.push((own.clone(), bound.clone()));
+            }
+            if let Some(default) = parameter.default {
+                reader.ty(default);
+            }
+        }
+        for (own, bounds) in &item.generics.predicates {
+            let own = reader.ty(*own);
+            for bound in reader.bounds(*bounds, Some(&own)).iter() {
+                predicates.push((own.clone(), bound.clone()));
+            }
+        }
+        let signature = reader.signature(id, item);
+        Self {
+            parameters: first + item.generics.parameters.len() as u16,
+            predicates: predicates.into(),
+            signature,
+            elsewhere: None,
+        }
+    }
+}
+
+impl Project {
+    /// Number of the first own type parameter.
+    pub(crate) fn first_parameter(&self, id: DefId) -> u16 {
+        match self.def(id).container {
+            Some(container) => self.parameter_count(container),
+            None => u16::from(matches!(self.item(id).data, ItemData::Trait)),
+        }
+    }
+
+    pub(crate) fn parameter_count(&self, id: DefId) -> u16 {
+        self.first_parameter(id) + self.item(id).generics.parameters.len() as u16
+    }
+
+    /// A definition with its own parameters as arguments.
+    fn own_parameters(&self, id: DefId) -> Args {
+        (0..self.parameter_count(id)).map(Ty::Parameter).collect()
+    }
+}
+
+/// The types that type parameters have by default, by the position of the parameter.
+pub(crate) fn defaults(project: &Project, id: DefId, removal: Removal) -> Vec<(u16, Ty)> {
+    let view = View::silent(project);
+    view.set_removal(removal);
+    let mut reader = Reader {
+        view: &view,
+        ast: project.ast(id),
+        scope: project.scope_of(id),
+        owner: Some(id),
+        link: &mut |_, _| (),
+        elide: &mut || Ty::Unknown,
+        depth: 0,
+        infers: false,
+    };
+    let parameters = (0..).zip(&project.item(id).generics.parameters);
+    let defaults = parameters.filter_map(|(at, parameter)| Some((at, parameter.default?)));
+    defaults
+        .map(|(at, default)| (at, reader.ty(default)))
+        .collect()
+}
+
+/// How a path starts, before the names of associated items.
+#[derive(Debug, Clone)]
+pub(crate) enum Start {
+    Ty(Ty),
+    /// `<Type as Trait>`.
+    Through(Ty, Bound),
+    Res(Res),
+    /// Not understood. Its names were reported as open.
+    Nothing,
+}
+
+/// Reads types in the scope of a definition or a function body.
+pub(crate) struct Reader<'a, 'p> {
+    pub view: &'a View<'p>,
+    pub ast: &'a Ast,
+    pub scope: ModuleId,
+    /// The definition whose type parameters can be used.
+    pub owner: Option<DefId>,
+    pub link: &'a mut dyn FnMut(Span, Target),
+    /// Makes a type for `_` and for arguments that are left out.
+    pub elide: &'a mut dyn FnMut() -> Ty,
+    pub depth: u8,
+    /// Whether a path of an expression or pattern is read, whose missing arguments are inferred.
+    pub infers: bool,
+}
+
+impl Reader<'_, '_> {
+    fn signature(&mut self, id: DefId, item: &Item) -> Signature {
+        match &item.data {
+            ItemData::Struct { fields, .. } => {
+                Signature::Struct(fields.iter().map(|field| self.ty(field.ty)).collect())
+            }
+            ItemData::Enum { variants, .. } => {
+                let mut types = Vec::with_capacity(variants.len());
+                for variant in variants {
+                    types.push(
+                        variant
+                            .fields
+                            .iter()
+                            .map(|field| self.ty(field.ty))
+                            .collect(),
+                    );
+                }
+                Signature::Enum(types.into())
+            }
+            ItemData::Impl {
+                implemented, ty, ..
+            } => {
+                let own = self.ty(*ty);
+                let implemented = implemented.map(|path| self.bound(path, Some(&own)));
+                Signature::Impl { own, implemented }
+            }
+            ItemData::Function {
+                receiver,
+                parameters,
+                result,
+                is_async,
+                ..
+            } => {
+                let mut types = Vec::with_capacity(parameters.len() + 1);
+                match receiver {
+                    SelfKind::None | SelfKind::Typed => {}
+                    SelfKind::Value => types.push(self.self_type()),
+                    SelfKind::Ref => types.push(self.self_type().reference()),
+                    SelfKind::RefMut => types.push(Ty::Ref(true, self.self_type().into())),
+                }
+                types.extend(parameters.iter().map(|parameter| self.ty(*parameter)));
+                let mut output = match result {
+                    Some(result) => self.ty(*result),
+                    None => Ty::unit(),
+                };
+                if *is_async {
+                    output = match self.view.lang.future {
+                        Some(future) => Ty::Impl(
+                            vec![Bound {
+                                bindings: Arc::from([(Name::OUTPUT, output)]),
+                                ..Bound::plain(future)
+                            }]
+                            .into(),
+                        ),
+                        None => Ty::Unknown,
+                    };
+                }
+                Signature::Function {
+                    parameters: types.into(),
+                    has_receiver: *receiver != SelfKind::None,
+                    result: output,
+                }
+            }
+            ItemData::Const(ty) | ItemData::Static(ty) => Signature::Value(self.ty(*ty)),
+            ItemData::Alias { ty: Some(ty), .. } => Signature::Value(self.ty(*ty)),
+            ItemData::Alias { ty: None, bounds } => {
+                let own = self.view.def(id).container.map(|through| {
+                    Ty::project(Projection {
+                        own: Ty::Parameter(0),
+                        through,
+                        arguments: self
+                            .view
+                            .own_parameters(through)
+                            .get(1..)
+                            .unwrap_or(&[])
+                            .into(),
+                        name: item.name,
+                    })
+                });
+                Signature::Associated(self.bounds(*bounds, own.as_ref()))
+            }
+            _ => Signature::None,
+        }
+    }
+
+    /// What `Self` means.
+    pub(crate) fn self_type(&mut self) -> Ty {
+        let Some(owner) = self.owner else {
+            return Ty::Unknown;
+        };
+        let around = self.view.def(owner).container.unwrap_or(owner);
+        match self.view.item(around).data {
+            ItemData::Trait => Ty::Parameter(0),
+            ItemData::Struct { .. } | ItemData::Enum { .. } => {
+                Ty::Adt(around, self.view.own_parameters(around))
+            }
+            ItemData::Impl { ty, .. } if self.depth < 8 => {
+                let view = self.view.for_other(around);
+                let mut inner = Reader {
+                    view: &view,
+                    ast: view.ast(around),
+                    scope: view.scope_of(around),
+                    owner: Some(around),
+                    link: &mut |_, _| (),
+                    elide: &mut || Ty::Unknown,
+                    depth: self.depth + 1,
+                    infers: false,
+                };
+                inner.ty(ty)
+            }
+            _ => Ty::Unknown,
+        }
+    }
+
+    pub(crate) fn ty(&mut self, id: TypeId) -> Ty {
+        // Definitions can mean each other in very many ways.
+        if self.depth > 0 && !self.view.spend(1) {
+            return Ty::Unknown;
+        }
+        let infers = std::mem::replace(&mut self.infers, false);
+        let ty = self.any_ty(id);
+        self.infers = infers;
+        ty
+    }
+
+    fn any_ty(&mut self, id: TypeId) -> Ty {
+        match self.ast.types[id as usize] {
+            Type::Unknown => (self.elide)(),
+            Type::Never => Ty::Never,
+            Type::Path(path) => self.path_type(path),
+            Type::Ref(is_mutable, inner) => Ty::Ref(is_mutable, self.ty(inner).into()),
+            Type::Pointer(is_mutable, inner) => Ty::Pointer(is_mutable, self.ty(inner).into()),
+            Type::Slice(inner) => Ty::Slice(self.ty(inner).into()),
+            Type::Array(inner) => Ty::Array(self.ty(inner).into()),
+            Type::Tuple(parts) => Ty::Tuple(self.type_list(parts)),
+            Type::Function(parts) => Ty::Function(self.type_list(parts)),
+            Type::Dyn(bounds) => Ty::Dyn(self.bounds(bounds, None)),
+            Type::Impl(bounds) => Ty::Impl(self.bounds(bounds, None)),
+        }
+    }
+
+    fn type_list(&mut self, parts: List) -> Args {
+        let parts = &self.ast.type_lists[parts.range()];
+        parts.iter().map(|part| self.ty(*part)).collect()
+    }
+
+    pub(crate) fn bounds(&mut self, bounds: List, own: Option<&Ty>) -> Bounds {
+        let paths = &self.ast.bounds[bounds.range()];
+        paths.iter().map(|path| self.bound(*path, own)).collect()
+    }
+
+    /// Reads a trait with its arguments. `own` is the type that implements it.
+    pub(crate) fn bound(&mut self, path: PathId, own: Option<&Ty>) -> Bound {
+        let (start, _) = self.start(path, Space::Types);
+        let implemented = match start {
+            Start::Res(Res::Def(def)) if self.view.is_trait(def) => Some(def),
+            _ => None,
+        };
+        let last = self.ast.segments(path).last().copied();
+        let written = last.map(|last| last.arguments).unwrap_or_default();
+        let mut arguments = Vec::new();
+        let mut bindings = Vec::new();
+        for argument in &self.ast.arguments[written.range()] {
+            match *argument {
+                Argument::Type(ty) => arguments.push(self.ty(ty)),
+                Argument::Constant => arguments.push(Ty::Unknown),
+                Argument::Binding(name, span, ty) => {
+                    let ty = self.ty(ty);
+                    bindings.push((name, ty));
+                    self.link_associated(implemented, name, span);
+                }
+                Argument::Bounded(name, span, bounds) => {
+                    let ty = Ty::Impl(self.bounds(bounds, None));
+                    bindings.push((name, ty));
+                    self.link_associated(implemented, name, span);
+                }
+            }
+        }
+        if let Some(implemented) = implemented {
+            let parameters = self.view.item(implemented).generics.parameters.len();
+            if arguments.len() < parameters {
+                let mut known = vec![own.cloned().unwrap_or(Ty::Unknown)];
+                known.append(&mut arguments);
+                self.add_defaults(implemented, &mut known);
+                arguments = known.split_off(1);
+            }
+            arguments.truncate(parameters);
+        }
+        Bound {
+            implemented,
+            arguments: arguments.into(),
+            bindings: bindings.into(),
+        }
+    }
+
+    fn link_associated(&mut self, implemented: Option<DefId>, name: Name, span: Span) {
+        let Some(implemented) = implemented else {
+            return (self.link)(span, Target::Outside);
+        };
+        let found = self.view.member_of_trait(implemented, name, Space::Types);
+        (self.link)(span, found.map_or(Target::Open, Target::Def));
+    }
+
+    /// Completes a list of arguments, which starts with `Self` for a trait.
+    fn add_defaults(&mut self, def: DefId, known: &mut Vec<Ty>) {
+        let first = self.view.first_parameter(def) as usize;
+        let parameters = &self.view.item(def).generics.parameters;
+        for parameter in parameters.iter().skip(known.len() - first) {
+            let default = match parameter.default {
+                Some(default) if self.depth < 8 => {
+                    let view = self.view.for_other(def);
+                    let mut inner = Reader {
+                        view: &view,
+                        ast: view.ast(def),
+                        scope: view.scope_of(def),
+                        owner: Some(def),
+                        link: &mut |_, _| (),
+                        elide: &mut || Ty::Unknown,
+                        depth: self.depth + 1,
+                        infers: false,
+                    };
+                    let default = inner.ty(default);
+                    self.view.spend(default.size());
+                    default.substitute(known)
+                }
+                _ => match parameter.kind {
+                    ParameterKind::Type => (self.elide)(),
+                    ParameterKind::Const => Ty::Unknown,
+                },
+            };
+            known.push(default);
+        }
+    }
+
+    /// Reads the arguments that a segment gives to a definition.
+    pub(crate) fn arguments(&mut self, def: DefId, segment: &Segment) -> Args {
+        let first = self.view.first_parameter(def) as usize;
+        let parameters = self.view.item(def).generics.parameters.len();
+        let mut known = vec![Ty::Unknown; first];
+        if self.infers && !segment.has_arguments {
+            known.extend((0..parameters).map(|_| (self.elide)()));
+            return known.into();
+        }
+        for argument in &self.ast.arguments[segment.arguments.range()] {
+            known.push(match *argument {
+                Argument::Type(ty) => self.ty(ty),
+                _ => Ty::Unknown,
+            });
+        }
+        known.truncate(first + parameters);
+        self.add_defaults(def, &mut known);
+        known.into()
+    }
+
+    /// Reads arguments only for the names in them.
+    pub(crate) fn skip_arguments(&mut self, segment: &Segment) {
+        for argument in &self.ast.arguments[segment.arguments.range()] {
+            if let Argument::Type(ty) = *argument {
+                self.ty(ty);
+            }
+        }
+    }
+
+    /// The type parameter that a name means: its owner, its position there, and its number.
+    fn parameter(&self, name: Name) -> Option<(DefId, u16, u16)> {
+        let mut owner = self.owner;
+        while let Some(def) = owner {
+            let parameters = &self.view.item(def).generics.parameters;
+            if let Some(at) = parameters.iter().position(|other| other.name == name) {
+                let number = self.view.first_parameter(def) + at as u16;
+                return Some((def, at as u16, number));
+            }
+            owner = self.view.def(def).container;
+        }
+        None
+    }
+
+    /// Finds what a path starts with, and how many of its segments belong to that.
+    pub(crate) fn start(&mut self, path: PathId, space: Space) -> (Start, usize) {
+        let written = self.ast.paths[path as usize];
+        let segments = self.ast.segments(path);
+        if let Some(own) = written.own {
+            let own = self.ty(own);
+            return match written.through {
+                Some(through) => {
+                    let bound = self.bound(through, Some(&own));
+                    (Start::Through(own, bound), 0)
+                }
+                None => (Start::Ty(own), 0),
+            };
+        }
+        let Some(first) = segments.first().copied() else {
+            return (Start::Nothing, 0);
+        };
+        if !written.is_global {
+            if first.name == Name::SELF_TYPE {
+                return (Start::Ty(self.self_type()), 1);
+            }
+            let outer = self.owner.map(|owner| self.view.scope_of(owner));
+            let first_space = if segments.len() > 1 {
+                Space::Types
+            } else {
+                space
+            };
+            if self
+                .view
+                .declared_between(self.scope, outer, first.name, first_space, None)
+                .is_some()
+            {
+                // An item of a block hides the parameters of the function.
+            } else if space == Space::Types || segments.len() > 1 {
+                if let Some((def, at, number)) = self.parameter(first.name) {
+                    (self.link)(first.span, Target::Parameter(def, at));
+                    return (Start::Ty(Ty::Parameter(number)), 1);
+                }
+            } else if let Some((def, at, _)) = self.parameter(first.name)
+                && self.view.item(def).generics.parameters[at as usize].kind == ParameterKind::Const
+            {
+                (self.link)(first.span, Target::Parameter(def, at));
+                return (Start::Ty(Ty::Unknown), 1);
+            }
+        }
+        let count = segments.len();
+        let mut found = Vec::with_capacity(count);
+        let (meaning, understood) =
+            self.view
+                .resolve_path(self.scope, self.ast, path, |_, meaning| found.push(meaning));
+        let mut last = None;
+        for (index, meaning) in found.iter().enumerate() {
+            let res = match space {
+                Space::Types if count == 1 => meaning.get(space).map(|res| self.view.as_type(res)),
+                _ if index + 1 == count => meaning.get(space),
+                _ => meaning.get(Space::Types),
+            };
+            // `u32::MAX` after `use std::u32`, which is a module and a type.
+            if res.is_none()
+                && let Some(Res::Primitive(primitive)) = last.map(|last| self.view.as_type(last))
+            {
+                return (Start::Ty(Ty::Primitive(primitive)), index);
+            }
+            (self.link)(segments[index].span, res.map_or(Target::Open, Target::from));
+            last = res;
+        }
+        let _ = meaning;
+        let Some(res) = last else {
+            for segment in &segments[understood.min(count)..] {
+                (self.link)(segment.span, Target::Open);
+            }
+            return (Start::Nothing, count);
+        };
+        if understood < count
+            && let Res::Def(def) = res
+            && !self.view.is_trait(def)
+        {
+            return (
+                Start::Ty(self.def_type(def, &segments[understood - 1])),
+                understood,
+            );
+        }
+        if understood < count
+            && let Res::Primitive(primitive) = res
+        {
+            return (Start::Ty(Ty::Primitive(primitive)), understood);
+        }
+        (Start::Res(res), understood)
+    }
+
+    /// The type that a struct, enum or alias stands for.
+    pub(crate) fn def_type(&mut self, def: DefId, segment: &Segment) -> Ty {
+        match self.view.item(def).data {
+            ItemData::Struct { .. } | ItemData::Enum { .. } => {
+                Ty::Adt(def, self.arguments(def, segment))
+            }
+            ItemData::Alias { .. } => {
+                let arguments = self.arguments(def, segment);
+                let alias = self.view.read_alias(def, self.depth);
+                self.view.spend(alias.size());
+                alias.substitute(&arguments)
+            }
+            // Before 2021 `dyn` could be left out.
+            ItemData::Trait => Ty::Dyn(
+                vec![Bound {
+                    arguments: self.arguments(def, segment).get(1..).unwrap_or(&[]).into(),
+                    ..Bound::plain(def)
+                }]
+                .into(),
+            ),
+            _ => Ty::Unknown,
+        }
+    }
+
+    fn path_type(&mut self, path: PathId) -> Ty {
+        let (start, used) = self.start(path, Space::Types);
+        let segments = self.ast.segments(path);
+        let mut rest = segments[used.min(segments.len())..].iter();
+        let mut ty = match start {
+            Start::Ty(ty) => ty,
+            Start::Through(own, bound) => {
+                let Some(name) = rest.next() else {
+                    return own;
+                };
+                self.skip_arguments(name);
+                self.link_associated(bound.implemented, name.name, name.span);
+                match bound.implemented {
+                    Some(through) => self.project_type(own, through, bound.arguments, name.name),
+                    None => Ty::Unknown,
+                }
+            }
+            Start::Res(res) => match self.view.as_type(res) {
+                Res::Primitive(primitive) => Ty::Primitive(primitive),
+                Res::External => match (segments.last(), self.view.lang.result) {
+                    // By convention this is an alias that only leaves out the error.
+                    (Some(last), Some(result))
+                        if last.has_arguments && self.view.item(result).name == last.name =>
+                    {
+                        self.def_type(result, last)
+                    }
+                    _ => {
+                        for segment in segments {
+                            self.skip_arguments(segment);
+                        }
+                        Ty::External
+                    }
+                },
+                Res::Def(def) => match segments.get(used.wrapping_sub(1)) {
+                    Some(segment) => self.def_type(def, segment),
+                    None => Ty::Unknown,
+                },
+                Res::Unknown => {
+                    for segment in segments {
+                        self.skip_arguments(segment);
+                    }
+                    return Ty::Unknown;
+                }
+                _ => Ty::Unknown,
+            },
+            Start::Nothing => {
+                for segment in segments {
+                    self.skip_arguments(segment);
+                }
+                return Ty::Unknown;
+            }
+        };
+        for segment in rest {
+            self.skip_arguments(segment);
+            ty = self.associated_type(ty, segment);
+        }
+        ty
+    }
+
+    /// `<own as through>::name`, looked up in the trait or what it requires.
+    fn project_type(&self, own: Ty, through: DefId, arguments: Args, name: Name) -> Ty {
+        let member = self.view.member_of_trait(through, name, Space::Types);
+        let Some(def) = member.and_then(|member| self.view.def(member).container) else {
+            return Ty::Unknown;
+        };
+        let around = self
+            .owner
+            .map(|owner| self.view.def(owner).container.unwrap_or(owner));
+        let arguments = if own == Ty::Parameter(0) && around == Some(def) {
+            self.view.own_parameters(def).get(1..).unwrap_or(&[]).into()
+        } else if def == through {
+            arguments
+        } else {
+            let count = self.view.item(def).generics.parameters.len();
+            vec![Ty::Unknown; count].into()
+        };
+        Ty::project(Projection {
+            own,
+            through: def,
+            arguments,
+            name,
+        })
+    }
+
+    /// The type in `Type::Name`.
+    pub(crate) fn associated_type(&mut self, own: Ty, segment: &Segment) -> Ty {
+        let name = segment.name;
+        // In an impl, `Self::Name` is what the impl says.
+        let container = self
+            .owner
+            .map(|owner| self.view.def(owner).container.unwrap_or(owner));
+        if let Some(container) = container
+            && let ItemData::Impl { implemented, .. } = self.view.item(container).data
+            && !matches!(own, Ty::Parameter(_) | Ty::Unknown | Ty::External)
+            && own == self.self_type()
+        {
+            let member = self.view.member(container, name, Space::Types);
+            if let Some(path) = implemented {
+                let through = self.view.trait_at(container, path);
+                self.link_associated(through, name, segment.span);
+                return match (member, through) {
+                    (Some(member), _) => self.view.read_alias(member, self.depth),
+                    (None, Some(through)) => self.project_type(own, through, Args::default(), name),
+                    (None, None) => Ty::Unknown,
+                };
+            }
+        }
+        let traits = self.traits_of(&own, 0);
+        let mut found = Vec::new();
+        for through in &traits {
+            for def in self.view.with_supers(*through) {
+                let member = self.view.member(*def, name, Space::Types);
+                if let Some(member) = member.filter(|new| found.iter().all(|(_, old)| old != new)) {
+                    found.push((*through, member));
+                }
+            }
+        }
+        if let [(through, member)] = found[..]
+            && !self.view.is_spent()
+        {
+            (self.link)(segment.span, Target::Def(member));
+            let count = self.view.item(through).generics.parameters.len();
+            return self.project_type(own, through, vec![Ty::Unknown; count].into(), name);
+        }
+        (self.link)(segment.span, Target::Open);
+        Ty::Unknown
+    }
+
+    /// Traits that a type parameter or associated type is declared to implement.
+    fn traits_of(&self, ty: &Ty, depth: u8) -> Vec<DefId> {
+        let mut traits = Vec::new();
+        if depth > 4 {
+            return traits;
+        }
+        if let Ty::Projection(projection) = ty
+            && let Some(member) =
+                self.view
+                    .member(projection.through, projection.name, Space::Types)
+            && let ItemData::Alias { bounds, .. } = self.view.item(member).data
+        {
+            let ast = self.view.ast(member);
+            let paths = ast.bounds[bounds.range()].iter();
+            traits.extend(paths.filter_map(|path| self.view.trait_at(member, *path)));
+        }
+        let mut owner = self.owner;
+        while let Some(def) = owner {
+            let item = self.view.item(def);
+            let ast = self.view.ast(def);
+            let first = self.view.first_parameter(def);
+            if let Ty::Parameter(number) = ty {
+                if *number == 0 && matches!(item.data, ItemData::Trait) {
+                    traits.push(def);
+                }
+                let own = number.checked_sub(first);
+                if let Some(parameter) =
+                    own.and_then(|own| item.generics.parameters.get(own as usize))
+                {
+                    let paths = ast.bounds[parameter.bounds.range()].iter();
+                    traits.extend(paths.filter_map(|path| self.view.trait_at(def, *path)));
+                }
+            }
+            for (left, bounds) in &item.generics.predicates {
+                let paths = ast.bounds[bounds.range()].iter();
+                let mut paths = paths
+                    .filter_map(|path| self.view.trait_at(def, *path))
+                    .peekable();
+                if paths.peek().is_some() && self.is_same(def, ast, *left, ty, depth) {
+                    traits.extend(paths);
+                }
+            }
+            owner = self.view.def(def).container;
+        }
+        traits
+    }
+
+    /// Whether the left side of a predicate is `ty`.
+    fn is_same(&self, def: DefId, ast: &Ast, written: TypeId, ty: &Ty, depth: u8) -> bool {
+        let Type::Path(path) = ast.types[written as usize] else {
+            return false;
+        };
+        let segments = ast.segments(path);
+        match ty {
+            Ty::Parameter(number) => {
+                let Some(only) = ast.single_name(path) else {
+                    return false;
+                };
+                if only.name == Name::SELF_TYPE {
+                    return *number == 0
+                        && matches!(
+                            self.view
+                                .item(self.view.def(def).container.unwrap_or(def))
+                                .data,
+                            ItemData::Trait
+                        );
+                }
+                let reader = Reader {
+                    view: self.view,
+                    ast,
+                    scope: self.scope,
+                    owner: Some(def),
+                    link: &mut |_, _| (),
+                    elide: &mut || Ty::Unknown,
+                    depth: self.depth,
+                    infers: false,
+                };
+                reader
+                    .parameter(only.name)
+                    .is_some_and(|found| found.2 == *number)
+            }
+            // `T::Item: Trait`. The name is compared first, because reading the type asks for
+            // these predicates again.
+            Ty::Projection(projection) => {
+                let last = segments.last().map(|last| last.name);
+                if last != Some(projection.name) || self.depth + depth > 6 {
+                    return false;
+                }
+                let mut reader = Reader {
+                    view: self.view,
+                    ast,
+                    scope: self.view.scope_of(def),
+                    owner: Some(def),
+                    link: &mut |_, _| (),
+                    elide: &mut || Ty::Unknown,
+                    depth: self.depth + 3,
+                    infers: false,
+                };
+                matches!(reader.path_type(path), Ty::Projection(other)
+                    if other.own == projection.own && other.name == projection.name)
+            }
+            _ => false,
+        }
+    }
+}

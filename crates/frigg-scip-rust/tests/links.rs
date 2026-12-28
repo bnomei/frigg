@@ -1,0 +1,430 @@
+//! What names lead to, for the rules that decide between a link and an open name.
+
+use frigg_scip_rust::{Document, File, update};
+
+const MANIFEST: (&str, &str) = (
+    "Cargo.toml",
+    "[package]\nname = \"demo\"\nedition = \"2021\"\n[dependencies]\noutside = \"1\"\n",
+);
+
+/// What the names between `<<` and `>>` lead to, in the order of the files.
+fn links(files: &[(&str, &str)]) -> Vec<String> {
+    let mut wanted = Vec::new();
+    let mut texts = vec![(MANIFEST.0.to_owned(), MANIFEST.1.to_owned())];
+    for (path, marked) in files {
+        let mut text = String::new();
+        for (index, part) in marked.split("<<").enumerate() {
+            let (name, rest) = if index == 0 {
+                ("", part)
+            } else {
+                part.split_once(">>").expect("`<<` needs `>>`")
+            };
+            if index > 0 {
+                let line = text.matches('\n').count() as u32;
+                let column = text.len() - text.rfind('\n').map_or(0, |at| at + 1);
+                wanted.push(((*path).to_owned(), line, column as u32));
+            }
+            text.push_str(name);
+            text.push_str(rest);
+        }
+        texts.push(((*path).to_owned(), text));
+    }
+    texts.sort();
+    let files = texts.iter().map(|(path, _)| File {
+        path: path.clone(),
+        signature: 1,
+    });
+    let mut documents = Vec::new();
+    update(
+        &files.collect::<Vec<_>>(),
+        |path| {
+            texts
+                .iter()
+                .find(|(other, _)| other == path)
+                .map(|(_, text)| text.clone())
+        },
+        None,
+        |document: Document| document,
+        |_, document| {
+            documents.extend(document);
+            Ok(())
+        },
+    )
+    .expect("nothing here can fail");
+    let target = |(path, line, column): &(String, u32, u32)| {
+        let document = documents
+            .iter()
+            .find(|document| document.path == *path)
+            .expect("every file has a document");
+        let mut found = document.occurrences.iter().filter(|occurrence| {
+            let place = occurrence.place;
+            (place.start_line, place.start_column) == (*line, *column) && !occurrence.is_definition
+        });
+        let Some(occurrence) = found.next() else {
+            return "nothing".to_owned();
+        };
+        assert!(
+            found.next().is_none(),
+            "two links at {path}:{line}:{column}"
+        );
+        let symbol = &document.symbols[occurrence.symbol as usize];
+        match symbol.strip_prefix("frigg cargo demo . ") {
+            Some(symbol) => symbol.to_owned(),
+            None => symbol
+                .split(['/', ' '])
+                .find(|part| *part == "open")
+                .expect("only open names have other symbols")
+                .to_owned(),
+        }
+    };
+    wanted.iter().map(target).collect()
+}
+
+#[test]
+fn names_follow_imports_types_and_signatures() {
+    let found = links(&[
+        (
+            "src/lib.rs",
+            "mod shapes;\n\
+             pub use shapes::{Circle as Round, traits::*};\n\
+             macro_rules! make { ($name:ident) => { $name::new() }; }\n\
+             fn run(all: Vec< <<Round>> >) {\n\
+                 let one = make!(<<Round>>);\n\
+                 one.<<grow>>().<<area>>();\n\
+                 all.iter().map(|each| each.<<size>>);\n\
+             }\n\
+             fn any<T: <<Area>>>(one: T) { one.<<area>>(); one.<<missing>>(); }\n",
+        ),
+        (
+            "src/shapes.rs",
+            "pub struct Circle { pub size: u32 }\n\
+             impl Circle { pub fn new() -> Self { todo!() } pub fn grow(&self) -> Circle { todo!() } }\n\
+             impl traits::Area for Circle { fn area(&self) {} }\n\
+             pub mod traits { pub trait Area { fn area(&self); } }\n",
+        ),
+    ]);
+    let expected = [
+        "lib/shapes/Circle#",
+        "lib/shapes/Circle#",
+        "lib/shapes/impl#[Circle]grow().",
+        "lib/shapes/impl#[Circle][Area]area().",
+        "lib/shapes/Circle#size.",
+        "lib/shapes/traits/Area#",
+        "lib/shapes/traits/Area#area().",
+        // Nothing in the project has this name.
+        "nothing",
+    ];
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_module_does_not_hide_the_primitive_type_with_its_name() {
+    let source = "mod bool { pub fn run() {} }\nfn yes(one: <<bool>>) { <<bool>>::<<run>>(); }\n";
+    assert_eq!(
+        links(&[("src/lib.rs", source)]),
+        ["nothing", "lib/bool/", "lib/bool/run()."]
+    );
+}
+
+#[test]
+fn code_sees_the_declarations_of_its_own_configuration() {
+    let found = links(&[(
+        "src/lib.rs",
+        "#[cfg(not(other))] mod imp { pub struct Handle; impl Handle { pub fn close(&self) {} } }\n\
+         #[cfg(other)] mod imp { pub struct Handle; impl Handle { pub fn close(&self) {} } }\n\
+         pub struct Owner { inner: imp::Handle }\n\
+         fn kept(owner: Owner, one: imp::<<Handle>>) { one.<<close>>(); owner.inner.<<close>>(); }\n\
+         #[cfg(other)] fn removed(owner: Owner, one: imp::<<Handle>>) { one.<<close>>(); owner.<<inner>>.<<close>>(); }\n\
+         fn both(owner: Owner) { #[cfg(other)] { owner.<<inner>>.<<close>>(); } }\n",
+    )]);
+    let kept = [
+        "lib/imp/Handle#",
+        "lib/imp/impl#[Handle]close().",
+        "lib/imp/impl#[Handle]close().",
+    ];
+    let removed = ["open", "open", "lib/Owner#inner.", "open"];
+    let both = ["lib/Owner#inner.", "open"];
+    assert_eq!(found, [&kept[..], &removed, &both].concat());
+}
+
+#[test]
+fn what_cfg_removes_hides_nothing_that_is_kept() {
+    let found = links(&[(
+        "src/lib.rs",
+        "mod a { pub struct Shape; pub struct Pair(u8, u8); }\n\
+         mod b { pub struct Shape; }\n\
+         use a::*;\n\
+         #[cfg(other)] use b::Shape;\n\
+         #[cfg(other)] use a::Pair as Guard;\n\
+         #[cfg(not(other))] use std::sync::Condvar as Guard;\n\
+         fn run(one: <<Shape>>, two: <<Guard>>) {}\n",
+    )]);
+    // `Condvar` has no public constructor, but `Pair` does.
+    assert_eq!(found, ["lib/a/Shape#", "nothing"]);
+}
+
+#[test]
+fn an_import_from_outside_shares_its_name_with_a_declaration() {
+    let source = "use outside::Error;\n\
+                  #[derive(Error)] pub enum Error { Io }\n\
+                  fn run() -> Result<(), <<Error>>> { Err(<<Error>>::<<Io>>) }\n";
+    let own = ["lib/Error#", "lib/Error#", "lib/Error#Io#"];
+    assert_eq!(links(&[("src/lib.rs", source)]), own);
+    // Here the condition can choose between the two.
+    let source = "#[cfg(fast)] use outside::Error;\n\
+                  #[cfg(not(fast))] pub struct Error;\n\
+                  fn run(one: <<Error>>) {}\n";
+    let script = ("build.rs", "fn main() {}\n");
+    assert_eq!(links(&[("src/lib.rs", source), script]), ["open"]);
+}
+
+#[test]
+fn a_flag_that_a_build_script_can_set_leaves_both_choices() {
+    let source = "#[cfg(fast)] mod imp { pub fn run() {} }\n\
+                  #[cfg(not(fast))] mod imp { pub fn run() {} }\n\
+                  fn main() { imp::<<run>>(); }\n";
+    assert_eq!(links(&[("src/lib.rs", source)]), ["lib/`imp[1]`/run()."]);
+    let script = ("build.rs", "fn main() {}\n");
+    assert_eq!(links(&[("src/lib.rs", source), script]), ["open"]);
+}
+
+#[test]
+fn a_trait_from_outside_can_have_more_impls_than_the_project_shows() {
+    let found = links(&[(
+        "src/lib.rs",
+        "use outside::Stream;\n\
+         struct Numbers;\n\
+         impl Stream for Numbers { fn size_hint(&self) {} fn poll(&mut self) {} }\n\
+         fn run(mut own: Numbers, lent: &mut Numbers, boxed: Box<Numbers>) {\n\
+             own.<<size_hint>>(); own.<<poll>>();\n\
+             lent.<<poll>>(); lent.<<size_hint>>(); boxed.<<size_hint>>();\n\
+         }\n",
+    )]);
+    let own = [
+        "lib/impl#[Numbers][Stream]size_hint().",
+        "lib/impl#[Numbers][Stream]poll().",
+    ];
+    // `&mut S` and `Box<S>` can be streams too, and their `size_hint` comes first.
+    let lent = ["lib/impl#[Numbers][Stream]poll().", "open", "open"];
+    assert_eq!(found, [&own[..], &lent].concat());
+}
+
+const SHAPES: &str = "pub struct A; impl A { pub fn m(&self) {} }\n\
+                      pub struct B; impl B { pub fn m(&self) {} }\n";
+const A_M: &str = "lib/impl#[A]m().";
+const B_M: &str = "lib/impl#[B]m().";
+
+/// Like [`links`], for one file that declares `A` and `B`, both with a method `m`.
+fn links_of(source: &str) -> Vec<String> {
+    links(&[("src/lib.rs", &format!("{SHAPES}{source}"))])
+}
+
+#[test]
+fn items_in_a_block_hide_variables_and_type_parameters_around_it() {
+    let found = links_of(
+        "fn one(x: A) { { static x: B = B; x.<<m>>(); } x.<<m>>(); }\n\
+         mod deep { pub fn x() -> super::B { super::B } }\n\
+         fn two(x: A) { { use deep::*; <<x>>().<<m>>(); let x = A; x.<<m>>(); } }\n\
+         fn three<T>(t: T) { struct T; impl T { fn own(&self) {} } T.<<own>>(); }\n",
+    );
+    let own = "lib/three()./impl#[T]own().";
+    let own = own.replace("three()./", "three().");
+    let expected = [B_M, A_M, "lib/deep/x().", B_M, A_M, &own];
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_macro_counts_from_its_declaration_on() {
+    let found = links(&[
+        (
+            "src/lib.rs",
+            "mod early;\n\
+             macro_rules! make { () => { 1 }; }\n\
+             mod late;\n\
+             fn run() { <<make>>!(); macro_rules! make { () => { 2 }; } <<make>>!(); }\n\
+             #[macro_use] mod macros;\n\
+             fn used() { <<other>>!(); }\n\
+             pub(crate) use other as renamed;\n",
+        ),
+        (
+            "src/early.rs",
+            "fn run() { <<make>>!(); crate::<<renamed>>!(); }\n",
+        ),
+        ("src/late.rs", "fn run() { <<make>>!(); }\n"),
+        ("src/macros.rs", "macro_rules! other { () => {}; }\n"),
+    ]);
+    let make = "lib/make!";
+    let other = "lib/macros/other!";
+    let root = [make, "lib/run().make!", other];
+    let (early, late) = (["open", other], [make]);
+    assert_eq!(found, [&root[..], &early, &late].concat());
+}
+
+#[test]
+fn a_macro_in_a_function_sees_the_variables_before_it() {
+    let found = links_of(
+        "fn one() -> B { B }\n\
+         macro_rules! outer { () => { one }; }\n\
+         fn run() { let one = A; macro_rules! inner { () => { one }; } inner!().<<m>>(); }\n\
+         fn call() { outer!()().<<m>>(); }\n",
+    );
+    assert_eq!(found, ["open", B_M]);
+}
+
+#[test]
+fn items_in_the_arguments_of_a_macro_belong_to_their_block() {
+    let found = links_of(
+        "fn pick() -> A { A }\n\
+         mod other { pub fn pick() -> super::B { super::B } }\n\
+         fn run() {\n\
+             assert!({ use other::<<pick>>; <<pick>>().<<m>>(); true });\n\
+             assert!({ fn pick() -> B { B } <<pick>>().<<m>>(); true });\n\
+             assert!({ use other::*; <<pick>>().<<m>>(); true });\n\
+             <<pick>>().<<m>>();\n\
+         }\n",
+    );
+    let other = ["lib/other/pick().", "lib/other/pick().", B_M];
+    // It is not known what a function in there returns.
+    let unknown = ["open", "open"];
+    let glob = ["lib/other/pick().", B_M];
+    assert_eq!(
+        found,
+        [&other[..], &unknown, &glob, &["lib/pick().", A_M]].concat()
+    );
+}
+
+#[test]
+fn a_macro_from_outside_can_declare_the_names_in_its_call() {
+    let found = links_of(
+        "mod glob { pub struct Config; impl Config { pub fn m(&self) {} } }\n\
+         mod user { use crate::glob::*; outside::declare!(Config); fn run(one: <<Config>>) {} }\n\
+         mod check { use crate::glob::*; outside::assert_size!(Config, 0); fn run(one: <<Config>>) {} }\n\
+         struct Outer(A); impl Outer { outside::delegate!(m); }\n\
+         impl std::ops::Deref for Outer { type Target = A; fn deref(&self) -> &A { &self.0 } }\n\
+         fn config() -> A { A }\n\
+         fn run(outer: Outer) {\n\
+             outer.<<m>>();\n\
+             outer.0.<<m>>();\n\
+             outside::let_assert!(Some(<<config>>) = None::<B>);\n\
+             <<config>>.<<m>>();\n\
+         }\n\
+         fn after() { <<config>>().<<m>>(); }\n",
+    );
+    let items = ["open", "lib/glob/Config#"];
+    let members = ["open", A_M];
+    let variables = ["open", "open", "open"];
+    let after = ["lib/config().", A_M];
+    assert_eq!(found, [&items[..], &members, &variables, &after].concat());
+}
+
+#[test]
+fn a_type_that_is_not_known_proves_nothing() {
+    let found = links_of(
+        "trait P { fn p(&self) {} } impl P for Vec<A> { fn p(&self) {} } impl P for [B] { fn p(&self) {} }\n\
+         struct W<T>(T); impl W<A> { fn q(&self) {} } impl B { fn q(&self) {} }\n\
+         impl<T> std::ops::Deref for W<T> { type Target = T; fn deref(&self) -> &T { &self.0 } }\n\
+         impl<T> W<T> { fn any(&self) {} }\n\
+         fn run(given: Vec<A>) {\n\
+             W(outside::make()).<<q>>(); vec![outside::make()].<<p>>();\n\
+             W(A).<<q>>(); W(B).<<q>>(); W(outside::make()).<<any>>();\n\
+             given.<<p>>();\n\
+             let made = given.iter().map(|_| B).collect::<Vec<_>>(); made.<<p>>();\n\
+         }\n",
+    );
+    let unknown = ["open", "open"];
+    let known = [
+        "lib/impl#[`W<A>`]q().",
+        "lib/`impl[1]`#[B]q().",
+        "lib/impl#[`W<T>`]any().",
+    ];
+    let lists = [
+        "lib/impl#[`Vec<A>`][P]p().",
+        // The slice behind the vector.
+        "lib/impl#[`[B]`][P]p().",
+    ];
+    assert_eq!(found, [&unknown[..], &known, &lists].concat());
+}
+
+#[test]
+fn an_argument_that_is_left_out_is_inferred_in_expressions() {
+    let found = links_of(
+        "struct List<T = A> { one: T } impl<T> List<T> { fn new(one: T) -> Self { List { one } } }\n\
+         fn run(typed: List) { List::new(B).one.<<m>>(); typed.one.<<m>>(); }\n",
+    );
+    assert_eq!(found, [B_M, A_M]);
+}
+
+#[test]
+fn cfg_chooses_between_members_with_one_name() {
+    let found = links_of(
+        "struct Pair { #[cfg(other)] part: B, #[cfg(not(other))] part: A }\n\
+         enum Kind { #[cfg(other)] One(B), #[cfg(not(other))] One(A) }\n\
+         #[cfg(other)] impl Pair { fn get(&self) -> B { B } }\n\
+         #[cfg(not(other))] impl Pair { fn get(&self) -> A { A } }\n\
+         fn run(pair: Pair, kind: Kind) {\n\
+             pair.<<part>>.<<m>>(); pair.<<get>>().<<m>>();\n\
+             match kind { Kind::<<One>>(one) => one.<<m>>() }\n\
+         }\n\
+         #[cfg(other)] fn removed(pair: Pair) { pair.<<part>>.<<m>>(); }\n",
+    );
+    let kept = [
+        "lib/Pair#part.",
+        A_M,
+        "lib/`impl[1]`#[Pair]get().",
+        A_M,
+        "lib/Kind#One#",
+        A_M,
+    ];
+    assert_eq!(found, [&kept[..], &["open", "open"]].concat());
+}
+
+#[test]
+fn more_members_than_a_number_can_count_lead_to_no_wrong_one() {
+    let variants = (0..=65_536).map(|number| format!("V{number},"));
+    let variants = variants.collect::<String>();
+    let source =
+        format!("enum Many {{ {variants} }}\nfn run() {{ Many::<<V65536>>; Many::<<V7>>; }}\n");
+    assert_eq!(links(&[("src/lib.rs", &source)]), ["open", "lib/Many#V7#"]);
+}
+
+#[test]
+fn code_that_asks_for_endless_work_ends_and_leaves_names_open() {
+    // Every macro calls the next one twice, and every trait requires the next ones.
+    let mut source = String::from("fn last() {}\n");
+    for number in 0..40 {
+        source += &format!(
+            "macro_rules! m{number} {{ () => {{ m{0}!(); m{0}!(); }}; }}\n",
+            number + 1
+        );
+    }
+    source += "macro_rules! m40 { () => { last(); }; }\nfn run() { m0!(); }\nmod other;\n";
+    for number in 0..400 {
+        source += &format!(
+            "trait T{number}: T{} + T{} {{ fn f{number}(&self); }}\n",
+            number + 1,
+            number + 2
+        );
+    }
+    source += "trait T400 {} trait T401 {}\n";
+    // A chain of modules that is deeper than any stack.
+    let path = |number: u32| format!("src/f{number}.rs");
+    let chain = |number: u32| format!("#[path = \"f{}.rs\"] mod next;\n", number + 1);
+    source += "#[path = \"f0.rs\"] mod next;\n";
+    let mut files = vec![("src/lib.rs".to_owned(), source)];
+    files.extend((0..3000).map(|number| (path(number), chain(number))));
+    let other = "fn run() { crate::<<last>>(); }\n";
+    files.push(("src/other.rs".to_owned(), other.to_owned()));
+    let files = files.iter().map(|(path, text)| (&**path, &**text));
+    let found = links(&files.collect::<Vec<_>>());
+    assert_eq!(found, ["lib/last()."]);
+}
+
+#[test]
+fn code_that_is_nested_too_deeply_hides_only_its_own_names() {
+    let (open, close) = ("(".repeat(1000), ")".repeat(1000));
+    let source = format!(
+        "fn seen() {{}}\nfn run() {{ <<seen>>(); {open}<<seen>>(){close}; <<seen>>(); }}\n"
+    );
+    let found = links(&[("src/lib.rs", &source)]);
+    assert_eq!(found, ["lib/seen().", "nothing", "lib/seen()."]);
+}
