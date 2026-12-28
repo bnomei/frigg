@@ -659,6 +659,54 @@ namespace App\\B {\n\
 }
 
 #[test]
+fn php_source_evidence_of_a_deeply_nested_file_fits_a_small_stack() -> FriggResult<()> {
+    let (open, close) = ("[".repeat(5_000), "]".repeat(5_000));
+    let source = format!(
+        "<?php\n\
+         namespace App;\n\
+         class Service {{\n\
+             public function run() {{\n\
+                 $all = {open}new class {{ function build() {{ return new Inner(); }} }}{close};\n\
+                 return new Target();\n\
+             }}\n\
+         }}\n\
+         function after() {{ return new Late(); }}\n"
+    );
+    let owners = std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || -> FriggResult<BTreeMap<String, String>> {
+            let path = Path::new("src/Service.php");
+            let symbols = extract_symbols_from_source(SymbolLanguage::Php, path, &source)?;
+            let evidence = extract_php_source_evidence_from_source(path, &source, &symbols)?;
+            Ok(evidence
+                .target_evidence
+                .into_iter()
+                .filter_map(|target| {
+                    let owner = symbols.iter().find(|symbol| {
+                        Some(&symbol.stable_id) == target.owner_symbol_id.as_ref()
+                    })?;
+                    Some((target.target_canonical_name, owner.name.clone()))
+                })
+                .collect())
+        })
+        .expect("the thread should start")
+        .join()
+        .expect("the thread should finish")?;
+
+    let expected = [
+        ("App\\Inner", "build"),
+        ("App\\Late", "after"),
+        ("App\\Target", "run"),
+    ];
+    assert_eq!(
+        owners,
+        BTreeMap::from(expected.map(|(target, owner)| (target.to_owned(), owner.to_owned())))
+    );
+
+    Ok(())
+}
+
+#[test]
 fn blade_source_evidence_extracts_relations_livewire_wire_and_flux_hints() -> FriggResult<()> {
     let path = Path::new("resources/views/dashboard/show.blade.php");
     let source = blade_source_evidence_fixture();

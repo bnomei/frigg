@@ -78,6 +78,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   were never indexed, and its rows and `read_file` could name or open the other repository.
 - A file that is not valid UTF-8 no longer stops semantic indexing of the whole repository.
   `frigg index` leaves it out, counts it in `diagnostics_read` and names it with `--verbose`.
+- PHP files with thousands of nested brackets, joined strings or `if` blocks no longer end
+  `frigg index` or a running server with a stack overflow.
 - SCIP relations now count in `search_hybrid`, which changes the order of some answers. Frigg reads
   SCIP files of up to 8 MB in total for this, and one file may use all of it, where 2 MB was the
   limit for one file. Only the strongest SCIP relation of a file counts, so a file with many
