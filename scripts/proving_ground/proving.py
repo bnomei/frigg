@@ -91,6 +91,15 @@ def prepare_corpus(corpus: dict) -> str:
     return corpus["slug"]
 
 
+def planned(corpus: dict) -> tuple[pathlib.Path, list[dict]]:
+    """Return the clone and its questions, read while no other run has edited the files."""
+    prepare_corpus(corpus)
+    root = checkout(corpus)
+    with golden.corpus_lock(root):
+        golden.restore(root)
+        return root, plan.cached(root, corpus, showcase(corpus), HOME / "plans")
+
+
 def prepare(args) -> int:
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         for slug in pool.map(prepare_corpus, select(args)):
@@ -117,8 +126,7 @@ def record_all(binary: pathlib.Path, corpora, out: pathlib.Path, jobs: int, phas
 
     def one(corpus):
         started = time.monotonic()
-        root = prepare_corpus(corpus) and checkout(corpus)
-        queries = plan.cached(root, corpus, showcase(corpus), HOME / "plans")
+        root, queries = planned(corpus)
         wanted = [p for p in phases if corpus["tier"] != "large" or p in LARGE_PHASES]
         progress = out / f"{directory(corpus['slug'])}.progress" if corpus["tier"] == "large" else None
         recording = golden.record(
@@ -338,9 +346,7 @@ def ask_at_once(args) -> int:
     failed = False
     for corpus in select(args) if args.corpus else with_scip:
         slug = corpus["slug"]
-        prepare_corpus(corpus)
-        root = checkout(corpus)
-        queries = plan.cached(root, corpus, showcase(corpus), HOME / "plans")
+        root, queries = planned(corpus)
         artifacts = sorted((HOME / "scip" / directory(slug)).glob("*.scip"))
         if slug in scip.INDEXERS and not artifacts:
             raise SystemExit(f"{slug} has no SCIP files here; run `proving.py scip` once")
@@ -383,9 +389,7 @@ def benchmark(args) -> int:
         if corpus["slug"] in document["corpora"]:
             continue
         started = time.monotonic()
-        prepare_corpus(corpus)
-        root = checkout(corpus)
-        queries = plan.cached(root, corpus, showcase(corpus), HOME / "plans")
+        root, queries = planned(corpus)
         document["corpora"][corpus["slug"]] = bench.measure(
             binary, root, queries, HOME, args.budget, corpus["tier"] == "large"
         )
