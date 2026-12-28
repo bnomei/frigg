@@ -8,7 +8,7 @@
 
 use super::symbol_index::lock;
 use super::*;
-use crate::languages::{Resolver, resolver_named};
+use crate::languages::resolver_named;
 
 impl FriggMcpServer {
     pub(in crate::mcp::server) fn scip_candidate_directories(root: &Path) -> [PathBuf; 1] {
@@ -408,6 +408,7 @@ impl FriggMcpServer {
     /// The SCIP files that Frigg did not make itself.
     pub(super) fn other_scip_files(root: &Path) -> ScipFileSet {
         ScipFileSet {
+            resolver: None,
             discovery: Self::collect_scip_artifact_digests(root),
             config_digest: Self::precise_config_digest(root),
         }
@@ -424,13 +425,8 @@ impl FriggMcpServer {
         corpus_signature: Option<&str>,
     ) -> (Vec<ScipFileSet>, Vec<&'static str>) {
         let others = Self::other_scip_files(root);
-        let config_digest = others.config_digest;
         let (own, being_written) =
             self.usable_own_indexes(repository_id, root, corpus_signature, &others);
-        let own = own.into_iter().map(|discovery| ScipFileSet {
-            discovery,
-            config_digest,
-        });
         (std::iter::once(others).chain(own).collect(), being_written)
     }
 
@@ -488,20 +484,52 @@ impl FriggMcpServer {
         self.load_precise_graph(&corpus.repository_id, &corpus.root, signature, budgets)
     }
 
-    /// The SCIP data for a question about a symbol. What is being written counts only if the symbol
-    /// could be in it.
+    /// The SCIP data for a question about a symbol.
     pub(in crate::mcp::server) fn precise_graph_for_symbol(
         &self,
         corpus: &RepositorySymbolCorpus,
         symbol: &SymbolDefinition,
         budgets: FindReferencesResourceBudgets,
     ) -> Result<CachedPreciseGraph, ErrorData> {
-        let mut data = self.precise_graph_for_corpus(corpus, budgets)?;
         let path = Self::relative_display_path(&corpus.root, &symbol.path);
-        let has_symbol = |own: &dyn Resolver| own.role_of(&path) == Some(frigg_scip::Role::Source);
-        let being_written = &mut data.ingest_stats.being_written;
-        being_written.retain(|name| resolver_named(name).is_some_and(has_symbol));
+        self.precise_graph_for_file(corpus, &path, budgets)
+    }
+
+    /// The SCIP data for a question about a name in a file.
+    ///
+    /// An index that Frigg makes itself has one language. For a file of another one it is no coverage,
+    /// and does not tell why precise data is missing.
+    pub(in crate::mcp::server) fn precise_graph_for_file(
+        &self,
+        corpus: &RepositorySymbolCorpus,
+        path: &str,
+        budgets: FindReferencesResourceBudgets,
+    ) -> Result<CachedPreciseGraph, ErrorData> {
+        let mut data = self.precise_graph_for_corpus(corpus, budgets)?;
+        let has_file = |name: &str| {
+            resolver_named(name)
+                .is_some_and(|own| own.role_of(path) == Some(frigg_scip::Role::Source))
+        };
+        let mut ingest_stats = Self::ingest_stats_of(
+            data.parts
+                .iter()
+                .filter(|part| part.files.resolver.is_none_or(has_file)),
+        );
+        ingest_stats.being_written = data.ingest_stats.being_written;
+        ingest_stats.being_written.retain(|name| has_file(name));
+        data.coverage_mode = Self::precise_coverage_mode(&ingest_stats);
+        data.ingest_stats = ingest_stats;
         Ok(data)
+    }
+
+    fn ingest_stats_of<'a>(
+        parts: impl Iterator<Item = &'a Arc<LoadedScipFiles>>,
+    ) -> PreciseIngestStats {
+        let mut ingest_stats = PreciseIngestStats::default();
+        for part in parts {
+            ingest_stats.add(&part.ingest_stats);
+        }
+        ingest_stats
     }
 
     pub(in crate::mcp::server) fn precise_graph_for_repository_root(
@@ -600,10 +628,7 @@ impl FriggMcpServer {
         parts: Vec<Arc<LoadedScipFiles>>,
     ) -> Arc<CachedPreciseGraph> {
         let graph = SymbolGraph::sharing_precise_data(parts.iter().map(|part| &part.graph));
-        let mut ingest_stats = PreciseIngestStats::default();
-        for part in &parts {
-            ingest_stats.add(&part.ingest_stats);
-        }
+        let ingest_stats = Self::ingest_stats_of(parts.iter());
         let bytes = graph.estimated_heap_bytes();
         let cached = Arc::new(CachedPreciseGraph {
             graph: Arc::new(graph),

@@ -3096,6 +3096,18 @@ fn rust_navigation_is_precise_without_rust_analyzer() {
             incoming("tool.py", 1, 5),
             (NavigationMode::HeuristicNoPrecise, false, Vec::new())
         );
+        let params = IncomingCallsParams {
+            path: Some("tool.py".to_owned()),
+            line: Some(1),
+            column: Some(5),
+            ..Default::default()
+        };
+        let response = runtime.block_on(server.incoming_calls(Parameters(params)));
+        let availability = response.expect("there should be an answer").0.availability;
+        assert_eq!(
+            availability.and_then(|availability| availability.reason),
+            Some("no_scip_artifacts_discovered".to_owned())
+        );
         let outgoing = |line: usize, column: usize| {
             let params = OutgoingCallsParams {
                 path: Some("src/lib.rs".to_owned()),

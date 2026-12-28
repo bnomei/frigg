@@ -819,6 +819,8 @@ pub(crate) struct CachedPreciseGraph {
 /// The files in `.frigg/scip` are one such set, and each index that Frigg makes itself is another.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ScipFileSet {
+    /// The one of the [`RESOLVERS`](crate::languages::RESOLVERS) that made these files.
+    pub resolver: Option<&'static str>,
     pub discovery: ScipArtifactDiscovery,
     /// Size and modification time of the precise config, which can exclude SCIP files.
     pub config_digest: Option<(u64, Option<u64>)>,

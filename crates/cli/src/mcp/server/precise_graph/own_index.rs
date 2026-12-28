@@ -631,7 +631,7 @@ impl FriggMcpServer {
         root: &Path,
         corpus_signature: Option<&str>,
         others: &ScipFileSet,
-    ) -> (Vec<ScipArtifactDiscovery>, Vec<&'static str>) {
+    ) -> (Vec<ScipFileSet>, Vec<&'static str>) {
         let builds = self.symbol_corpus_builds(repository_id);
         let mut checks = lock(&builds.own_indexes);
         let files = RepositoryFiles::new(root);
@@ -668,9 +668,13 @@ impl FriggMcpServer {
                 None => check(),
             };
             match is_current {
-                true => usable.push(ScipArtifactDiscovery {
-                    candidate_directories: vec![own.directory().display().to_string()],
-                    artifact_digests: vec![index],
+                true => usable.push(ScipFileSet {
+                    resolver: Some(own.resolver.name()),
+                    discovery: ScipArtifactDiscovery {
+                        candidate_directories: vec![own.directory().display().to_string()],
+                        artifact_digests: vec![index],
+                    },
+                    config_digest: others.config_digest,
                 }),
                 false => outdated.push(own),
             }

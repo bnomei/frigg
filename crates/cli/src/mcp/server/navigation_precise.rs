@@ -241,12 +241,14 @@ impl FriggMcpServer {
             {
                 continue;
             }
-            let Ok(cached_precise_graph) = self
-                .precise_graph_for_corpus(corpus.as_ref(), self.find_references_resource_budgets())
-            else {
+            let relative_path = Self::canonicalize_navigation_path(&corpus.root, raw_path);
+            let Ok(cached_precise_graph) = self.precise_graph_for_file(
+                corpus.as_ref(),
+                &relative_path,
+                self.find_references_resource_budgets(),
+            ) else {
                 continue;
             };
-            let relative_path = Self::canonicalize_navigation_path(&corpus.root, raw_path);
             let graph = cached_precise_graph.graph;
             let Some(precise_target) = graph.select_precise_symbol_for_location(
                 &corpus.repository_id,
@@ -398,12 +400,12 @@ impl FriggMcpServer {
         let [corpus] = corpora else {
             return None;
         };
+        let path = Self::canonicalize_navigation_path(&corpus.root, raw_path);
         let cached_precise_graph = self
-            .precise_graph_for_corpus(corpus, self.find_references_resource_budgets())
+            .precise_graph_for_file(corpus, &path, self.find_references_resource_budgets())
             .ok()?;
         let graph = cached_precise_graph.graph;
         let repository_id = &corpus.repository_id;
-        let path = Self::canonicalize_navigation_path(&corpus.root, raw_path);
         if !graph.is_file_of_own_index(repository_id, &path) {
             return None;
         }
