@@ -31,7 +31,7 @@ pub(super) struct State {
     order: u32,
     /// How many of the captures `next_capture` returned.
     consumed: u32,
-    start_depth: u16,
+    start_depth: u32,
     step: u16,
     pub(super) pattern: u16,
     /// The next node has to match.
@@ -194,14 +194,14 @@ impl<'q, 't> Search<'q, 't> {
                 let step_depth = self.patterns.steps[usize::from(state.step)].depth;
                 if step_depth == DONE {
                     // The match waited for a longer one inside this node.
-                    let is_finished = u32::from(state.start_depth) > depth || depth == 0;
+                    let is_finished = state.start_depth > depth || depth == 0;
                     if is_finished {
                         self.finish(*state);
                         did_match = true;
                     }
                     return !is_finished;
                 }
-                let can_go_on = u32::from(state.start_depth) + u32::from(step_depth) <= depth;
+                let can_go_on = state.start_depth + u32::from(step_depth) <= depth;
                 if !can_go_on {
                     self.captures.free(state.captures);
                 }
@@ -285,13 +285,22 @@ impl<'q, 't> Search<'q, 't> {
 
     fn add_state(&mut self, start: Start) {
         let step_depth = self.patterns.steps[usize::from(start.step)].depth;
-        let start_depth = self.depth.wrapping_sub(u32::from(step_depth));
+        // A pattern that can match nothing also starts at its end. Such a match comes after those
+        // that begin with the node.
+        let start_depth = if step_depth == DONE {
+            self.depth + 1
+        } else if let Some(depth) = self.depth.checked_sub(u32::from(step_depth)) {
+            depth
+        } else {
+            // The pattern starts with the parent, and the root has none.
+            return;
+        };
         let mut index = self.states.len();
         while let Some(previous) = index.checked_sub(1).map(|index| &self.states[index]) {
-            if u32::from(previous.start_depth) < start_depth {
+            if previous.start_depth < start_depth {
                 break;
             }
-            if u32::from(previous.start_depth) == start_depth {
+            if previous.start_depth == start_depth {
                 if (previous.pattern, previous.step) == (start.pattern, start.step) {
                     return;
                 }
@@ -306,7 +315,7 @@ impl<'q, 't> Search<'q, 't> {
             captures: NO_CAPTURES,
             order: 0,
             consumed: 0,
-            start_depth: start_depth as u16,
+            start_depth,
             step: start.step,
             pattern: start.pattern,
             is_immediate: true,
@@ -358,7 +367,8 @@ impl<'q, 't> Search<'q, 't> {
             let state = &mut self.states[index];
             state.has_longer_alternatives = false;
             let step_depth = self.patterns.steps[usize::from(state.step)].depth;
-            if u32::from(state.start_depth) + u32::from(step_depth) == self.depth {
+            let is_next = state.start_depth + u32::from(step_depth) == self.depth;
+            if is_next && step_depth != DONE {
                 index += self.step_state(index, &current, stop_early, &mut did_match);
             } else {
                 index += 1;

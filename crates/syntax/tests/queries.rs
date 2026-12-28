@@ -185,3 +185,17 @@ fn repeating_what_can_match_nothing_ends() {
         assert_eq!(run(query, source), run(same_as, source), "{query}");
     }
 }
+
+/// C 0.26.13 counts the depth of a match in 16 bits, and loses matches in deeper nodes.
+#[test]
+fn matches_can_be_deep() {
+    let source = "[".repeat(70_000) + "1" + &"]".repeat(70_000);
+    let tree = json::parse(&source);
+    // The second pattern also matches nothing, at each of 210,002 nodes.
+    for (query, count) in [("(array) @a", 70_000), ("(number)? @a", 210_003)] {
+        let query = Query::new(json::language(), query).unwrap();
+        let mut matches = query.matches(&tree, source.as_bytes());
+        let found = std::iter::from_fn(|| matches.next_match().map(|_| ())).count();
+        assert_eq!(found, count);
+    }
+}
