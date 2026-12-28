@@ -95,3 +95,13 @@ unwrap_used = "warn"
 # Without optimization a debug build needs minutes for what the arithmetic does in a second.
 [profile.dev.package.frigg-embed]
 opt-level = 3
+
+# Their tests parse and resolve whole projects again and again.
+[profile.dev.package.frigg-scip]
+opt-level = 2
+
+[profile.dev.package.frigg-scip-lua]
+opt-level = 2
+
+[profile.dev.package.frigg-syntax]
+opt-level = 2
