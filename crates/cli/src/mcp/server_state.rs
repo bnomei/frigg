@@ -363,6 +363,8 @@ pub(crate) struct SearchHybridExecution {
 }
 
 const RUNTIME_TASK_RECENT_LIMIT: usize = 16;
+/// Phase of a precise generation that has not found an installed tool yet.
+pub const PRECISE_TOOL_LOOKUP_PHASE: &str = "precise_tool_lookup";
 
 /// Tracks in-flight and recently completed runtime work so long-lived servers can coordinate
 /// background activity without duplicating the same repository task.
@@ -533,6 +535,15 @@ impl RuntimeTaskRegistry {
     /// Returns recently completed tasks newest-first for runtime status payloads.
     pub fn recent_tasks(&self) -> Vec<RuntimeTaskSummary> {
         self.recent.iter().rev().cloned().collect::<Vec<_>>()
+    }
+
+    /// Moves the active tasks of one kind and repository to their next phase.
+    pub fn set_active_phase(&mut self, kind: RuntimeTaskKind, repository_id: &str, phase: &str) {
+        for task in self.active.values_mut() {
+            if task.kind == kind && task.repository_id == repository_id {
+                task.phase = phase.to_owned();
+            }
+        }
     }
 
     /// Updates task detail in active or recent history when late error context becomes available.

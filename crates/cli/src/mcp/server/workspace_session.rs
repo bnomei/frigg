@@ -613,8 +613,8 @@ impl FriggMcpServer {
     }
 
     /// Runs the durable attach preparation pipeline.  The request that started this work may
-    /// time out, but this worker owns all three stages and therefore continues through precise
-    /// generation and semantic refresh without requiring another attach.
+    /// time out, but this worker continues through the lexical stage, the start of precise
+    /// generation and the semantic refresh without requiring another attach.
     fn run_workspace_attach_pipeline(
         &self,
         workspace: &AttachedWorkspace,
@@ -650,14 +650,14 @@ impl FriggMcpServer {
         tracing::info!(
             repository_id = %workspace.repository_id,
             precise_action = ?precise_action,
-            "attach preparation completed lexical stage; waiting for precise generation"
+            "attach preparation completed lexical stage"
         );
-        self.wait_for_repository_precise_generation_blocking(&workspace.repository_id);
 
         // Semantic is deliberately last.  A real provider failure is reported on the internal
         // task and leaves the prior semantic head/fallback intact; this worker makes no hidden
         // retry and does not re-run the lexical stage.
         if semantic_runtime.enabled {
+            self.wait_for_repository_precise_generation_blocking(&workspace.repository_id);
             index_repository_with_runtime_config(
                 &workspace.runtime_repository_id,
                 &workspace.root,
@@ -667,9 +667,28 @@ impl FriggMcpServer {
                 &credentials,
             )
             .map_err(|err| err.to_string())?;
+        } else {
+            // Nothing here needs the precise data, so the generator goes on by itself and
+            // `workspace` says that it runs. When its tool is missing, it ends right after looking
+            // for it, and `workspace` must not promise data that never comes.
+            while self.precise_generation_looks_for_its_tool(&workspace.repository_id) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
 
         Ok(summary)
+    }
+
+    fn precise_generation_looks_for_its_tool(&self, repository_id: &str) -> bool {
+        self.runtime_state
+            .runtime_task_registry
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .has_active_task(
+                RuntimeTaskKind::PreciseGenerate,
+                repository_id,
+                PRECISE_TOOL_LOOKUP_PHASE,
+            )
     }
 
     fn wait_for_repository_precise_generation_blocking(&self, repository_id: &str) {

@@ -113,6 +113,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   seconds.
 - `workspace` no longer keeps a processor busy for up to 10 seconds, and other requests waiting, when
   a file is not indexed yet and a precise generator runs.
+- `workspace` no longer waits up to 10 seconds for a precise generator when semantic search is off.
+  It answers once the lexical index is ready. While a generator runs, the answer has a
+  `precise_hint`, because navigation can be heuristic until it ends.
 - The index no longer depends on how the root is written. After `frigg index` inside a repository, a
   server or a command with the full path or a symlink took every unchanged file for a new one.
 - On Linux, the watcher no longer hears of files that are only read, so searches cost less CPU time.

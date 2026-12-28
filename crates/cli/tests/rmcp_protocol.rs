@@ -757,6 +757,75 @@ async fn every_call_sees_the_files_created_before_it_without_a_watcher() {
     std::fs::remove_dir_all(root).expect("remove fixture");
 }
 
+/// The fake generator runs until the test creates `finish`, or for 20 seconds, so the first answers
+/// can only come from a server that does not wait for it.
+#[cfg(unix)]
+#[tokio::test]
+async fn workspace_answers_while_precise_data_is_generated_and_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    let root = std::env::temp_dir().join(format!("frigg-generating-{}", uuid::Uuid::now_v7()));
+    let tools = root.join("node_modules/.bin");
+    std::fs::create_dir_all(&tools).expect("fixture tool directory");
+    std::fs::create_dir(root.join(".git")).expect("fixture repository marker");
+    std::fs::write(root.join("pyproject.toml"), "[project]\nname = \"demo\"\n").expect("manifest");
+    std::fs::write(root.join("app.py"), "def alpha():\n    return 1\n").expect("fixture source");
+    let finish = root.join("node_modules/finish");
+    let generator = format!(
+        "#!/bin/sh\n\
+         case \"$1 $2\" in --version*) echo 'scip-python 0.6.6'; exit;; *--help) exit;; esac\n\
+         for i in $(seq 200); do [ -e '{}' ] && break; sleep 0.1; done\n\
+         : > \"$6\"\n",
+        finish.display()
+    );
+    let script = tools.join("scip-python");
+    std::fs::write(&script, generator).expect("fake generator");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("executable");
+
+    let server = FriggMcpServer::new(
+        FriggConfig::from_workspace_roots(vec![root.clone()]).expect("fixture configuration"),
+    );
+    let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
+    tokio::spawn(async move {
+        let service = server.serve(server_transport).await.expect("server starts");
+        service.waiting().await
+    });
+    let client = ().serve(client_transport).await.expect("client starts");
+    let workspace = async || {
+        let arguments = json!({ "path": root }).as_object().expect("object").clone();
+        let request = CallToolRequestParams::new("workspace").with_arguments(arguments);
+        let result = client.call_tool(request).await.expect("the call succeeds");
+        result.structured_content.expect("an answer")
+    };
+
+    let started = Instant::now();
+    for call in ["first", "second"] {
+        let answer = workspace().await;
+        assert_eq!(answer["recommended_action"], "ready", "{call}: {answer}");
+        let hint = answer["precise_hint"].as_str().unwrap_or_default();
+        assert!(hint.contains("still being generated"), "{call}: {answer}");
+    }
+    let waited = started.elapsed();
+    assert!(
+        waited < Duration::from_secs(8),
+        "waited {waited:?} for the generator"
+    );
+
+    std::fs::write(&finish, "").expect("let the generator finish");
+    while workspace().await.get("precise_hint").is_some() {
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the hint stays"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(root.join(".frigg/scip/python.scip").exists());
+
+    client.cancel().await.expect("client should cancel");
+    std::fs::remove_dir_all(root).expect("remove fixture");
+}
+
 #[tokio::test]
 async fn rmcp_resource_not_found_keeps_its_error_code_for_every_client() {
     // A client that asks for 2026-07-28 used to get -32602. That code belongs to 2026-07-28, which

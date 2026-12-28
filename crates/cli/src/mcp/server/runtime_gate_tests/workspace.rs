@@ -5,7 +5,7 @@
 use super::*;
 use crate::mcp::types::{
     ListRepositoriesParams, ResultUnit, WorkspaceAttachAction, WorkspaceAttachIndexMode,
-    WorkspaceIndexAction, WorkspaceIndexLifecyclePhase,
+    WorkspaceIndexAction, WorkspaceIndexLifecyclePhase, WorkspaceParams,
 };
 use crate::settings::{SemanticRuntimeConfig, SemanticRuntimeCredentials};
 
@@ -1335,8 +1335,8 @@ async fn workspace_attach_failed_watch_lease_rolls_back_and_prunes_ephemeral_wor
 }
 
 #[tokio::test]
-async fn workspace_attach_wait_for_precise_reports_completed_lifecycle() {
-    let workspace_root = temp_workspace_root("attach-wait-for-precise");
+async fn workspace_attach_generates_precise_data_before_semantic_refresh() {
+    let workspace_root = temp_workspace_root("attach-precise-before-semantic");
     fs::create_dir_all(workspace_root.join("src")).expect("failed to create python src fixture");
     fs::create_dir_all(workspace_root.join("node_modules/.bin"))
         .expect("failed to create local node bin directory");
@@ -1351,10 +1351,14 @@ async fn workspace_attach_wait_for_precise_reports_completed_lifecycle() {
     )
     .expect("failed to write python source fixture");
 
-    let server = FriggMcpServer::new(
-        FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
-            .expect("workspace root must produce valid config"),
-    );
+    let mut config = FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
+        .expect("workspace root must produce valid config");
+    config.semantic_runtime = SemanticRuntimeConfig {
+        provider: Some(SemanticRuntimeProvider::OpenAiCompat),
+        openai_compat_endpoint: Some("http://127.0.0.1:1/v1/embeddings".to_owned()),
+        ..semantic_runtime_enabled_openai()
+    };
+    let server = FriggMcpServer::new(config);
     let workspace = server
         .known_workspaces()
         .into_iter()
@@ -1378,6 +1382,7 @@ if [ "${{1:-}}" != "index" ] || [ "${{2:-}}" != "--quiet" ] || [ "${{3:-}}" != "
   printf '%s\n' "unexpected python args: $*" >&2
   exit 81
 fi
+sleep 1
 printf '%s' "local-python-scip" > "${{6}}"
 "#
         ),
@@ -1400,6 +1405,45 @@ printf '%s' "local-python-scip" > "${{6}}"
         fs::read(&expected_artifact).expect("background pipeline should publish precise output"),
         b"local-python-scip"
     );
+
+    let _ = fs::remove_dir_all(workspace_root);
+}
+
+/// The lookup takes 0.3 seconds, so an answer that does not wait for it still sees the generation.
+#[test]
+fn workspace_promises_no_precise_data_when_the_tool_is_missing() {
+    let workspace_root = temp_workspace_root("attach-missing-precise-tool");
+    let tools = workspace_root.join("node_modules/.bin");
+    fs::create_dir_all(&tools).expect("tool directory");
+    fs::write(workspace_root.join("pyproject.toml"), "[project]\n").expect("manifest");
+    fs::write(workspace_root.join("app.py"), "def alpha():\n    pass\n").expect("source");
+    write_fake_precise_generator_script_with_body(
+        &tools,
+        "scip-python",
+        "#!/bin/sh\nsleep 0.1\nexit 1\n",
+    );
+    let server = FriggMcpServer::new(
+        FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
+            .expect("workspace root must produce valid config"),
+    );
+
+    let nothing_installed = workspace_root.join("node_modules");
+    let answer = with_fake_precise_generator_path(&nothing_installed, || {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        runtime.block_on(server.workspace(Parameters(WorkspaceParams {
+            path: Some(workspace_root.display().to_string()),
+            resolve_mode: Some(WorkspaceResolveMode::Direct),
+            ..WorkspaceParams::default()
+        })))
+    });
+    let answer = answer.expect("the workspace is attached").0;
+    let tasks = answer.runtime.expect("status").recent_tasks;
+    assert!(
+        tasks
+            .iter()
+            .any(|task| task.kind == RuntimeTaskKind::PreciseGenerate)
+    );
+    assert_eq!(answer.precise_hint, None);
 
     let _ = fs::remove_dir_all(workspace_root);
 }

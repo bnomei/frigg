@@ -103,12 +103,12 @@ use crate::mcp::server_cache::{
 use crate::mcp::server_state::{
     CachedPreciseGraph, DeterministicSignatureHasher, DisambiguationRequiredSymbolTarget,
     ExploreExecution, FindReferencesExecution, FindReferencesResourceBudgets, LoadedScipFiles,
-    NavigationTargetSelection, PreciseArtifactFailureSample, PreciseCoverageMode,
-    PreciseIngestStats, RankedSymbolMatch, ReadFileExecution, RepositoryDiagnosticsSummary,
-    RepositorySymbolCorpus, ResolvedNavigationTarget, ResolvedSymbolTarget, RuntimeTaskGuard,
-    RuntimeTaskRegistry, ScipArtifactDigest, ScipArtifactDiscovery, ScipArtifactFormat,
-    ScipFileSet, SearchHybridExecution, SearchSymbolExecution, SearchTextExecution,
-    SymbolCandidate,
+    NavigationTargetSelection, PRECISE_TOOL_LOOKUP_PHASE, PreciseArtifactFailureSample,
+    PreciseCoverageMode, PreciseIngestStats, RankedSymbolMatch, ReadFileExecution,
+    RepositoryDiagnosticsSummary, RepositorySymbolCorpus, ResolvedNavigationTarget,
+    ResolvedSymbolTarget, RuntimeTaskGuard, RuntimeTaskRegistry, ScipArtifactDigest,
+    ScipArtifactDiscovery, ScipArtifactFormat, ScipFileSet, SearchHybridExecution,
+    SearchSymbolExecution, SearchTextExecution, SymbolCandidate,
 };
 use crate::mcp::tool_surface::{
     TOOL_SURFACE_PROFILE_ENV, ToolSurfaceParityDiff, ToolSurfaceProfile,
@@ -728,6 +728,12 @@ impl FriggMcpServer {
         let compatibility = freshness.compatibility_projection();
         let routing_stats = crate::mcp::routing_stats::routing_stats_enabled()
             .then(crate::mcp::routing_stats::snapshot);
+        let generating_precise = current_workspace.as_ref().is_some_and(|workspace| {
+            runtime.active_tasks.iter().any(|task| {
+                task.kind == RuntimeTaskKind::PreciseGenerate
+                    && task.repository_id == workspace.repository_id
+            })
+        });
         WorkspaceResponse {
             repository,
             session_default: current_workspace.is_some(),
@@ -736,6 +742,11 @@ impl FriggMcpServer {
             freshness: freshness.clone(),
             recommended_action: Some(compatibility.recommended_action),
             gate_hint: compatibility.gate_hint,
+            precise_hint: generating_precise.then(|| {
+                "Precise navigation data is still being generated. Until this hint is gone, \
+                 definitions, references, implementations and calls can be heuristic or incomplete."
+                    .to_owned()
+            }),
             working_tree_dirty: Some(freshness.dirty_scope != WorkspaceDirtyScope::Clean),
             changed_paths_since_snapshot: freshness.changed_paths_since_snapshot.clone(),
             watch_active: Some(watch_active),

@@ -1418,6 +1418,15 @@ impl FriggMcpServer {
                 return finish(Self::precise_failed_summary(generated_at_ms, None, error));
             }
         };
+        self.runtime_state
+            .runtime_task_registry
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .set_active_phase(
+                crate::mcp::types::RuntimeTaskKind::PreciseGenerate,
+                &workspace.repository_id,
+                "precise_generation",
+            );
 
         if spec.language == SymbolLanguage::Rust && tool.command == OWN_RUST_TOOL {
             let started = self
@@ -1729,7 +1738,7 @@ impl FriggMcpServer {
                 &[workspace.repository_id.as_str()],
                 crate::mcp::types::RuntimeTaskKind::PreciseGenerate,
                 workspace.repository_id.clone(),
-                "precise_generation",
+                PRECISE_TOOL_LOOKUP_PHASE,
                 Some(format!(
                     "changed_paths={} deleted_paths={}",
                     changed_paths.len(),
