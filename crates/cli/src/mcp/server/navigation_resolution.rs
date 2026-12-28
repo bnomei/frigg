@@ -647,14 +647,14 @@ impl FriggMcpServer {
         blood_symbols_named(
             query,
             &corpus.symbols,
-            &corpus.symbol_indices_by_lower_name,
+            corpus.symbols_by_name(),
             &corpus.canonical_symbol_names,
         )
         .into_iter()
         .chain(goose_symbols_named(
             query,
             &corpus.symbols,
-            &corpus.symbol_indices_by_lower_name,
+            corpus.symbols_by_name(),
             &corpus.canonical_symbol_names,
         ))
         .filter_map(|(symbol_index, name_match)| {
@@ -697,7 +697,6 @@ impl FriggMcpServer {
         path_class_filter: Option<SearchSymbolPathClass>,
     ) -> Result<NavigationTargetSelection, ErrorData> {
         let mut candidates = Vec::new();
-        let query_lower = symbol_query.to_ascii_lowercase();
         let query_looks_canonical = symbol_query.contains('\\')
             || symbol_query.contains("::")
             || symbol_query.contains('$');
@@ -708,14 +707,14 @@ impl FriggMcpServer {
             for (symbol_index, name_match) in blood_symbols_named(
                 symbol_query,
                 &corpus.symbols,
-                &corpus.symbol_indices_by_lower_name,
+                corpus.symbols_by_name(),
                 &corpus.canonical_symbol_names,
             )
             .into_iter()
             .chain(goose_symbols_named(
                 symbol_query,
                 &corpus.symbols,
-                &corpus.symbol_indices_by_lower_name,
+                corpus.symbols_by_name(),
                 &corpus.canonical_symbol_names,
             )) {
                 if name_match < BloodNameMatch::Prefix {
@@ -724,52 +723,21 @@ impl FriggMcpServer {
                 }
             }
             if query_looks_canonical {
-                if let Some(symbol_indices) =
-                    corpus.symbol_indices_by_canonical_name.get(symbol_query)
+                for position in corpus
+                    .symbols_by_canonical_name()
+                    .ignoring_case(symbol_query)
                 {
-                    for symbol_index in symbol_indices {
-                        Self::push_symbol_candidate(&mut candidates, corpus, *symbol_index, 1);
-                    }
-                }
-                if let Some(symbol_indices) = corpus
-                    .symbol_indices_by_lower_canonical_name
-                    .get(&query_lower)
-                {
-                    for symbol_index in symbol_indices {
-                        if corpus.canonical_symbol_names[*symbol_index]
-                            .as_deref()
-                            .is_some_and(|canonical_name| canonical_name != symbol_query)
-                        {
-                            Self::push_symbol_candidate(&mut candidates, corpus, *symbol_index, 2);
-                        }
-                    }
+                    let name = corpus.canonical_symbol_names[position].as_deref();
+                    let rank = if name == Some(symbol_query) { 1 } else { 2 };
+                    Self::push_symbol_candidate(&mut candidates, corpus, position, rank);
                 }
             }
             let name_rank_offset = if query_looks_canonical { 3 } else { 1 };
-            if let Some(symbol_indices) = corpus.symbol_indices_by_name.get(symbol_query) {
-                for symbol_index in symbol_indices {
-                    let symbol = &corpus.symbols[*symbol_index];
-                    if navigation_symbol_target_rank(symbol, symbol_query) == Some(1) {
-                        Self::push_symbol_candidate(
-                            &mut candidates,
-                            corpus,
-                            *symbol_index,
-                            name_rank_offset,
-                        );
-                    }
-                }
-            }
-            if let Some(symbol_indices) = corpus.symbol_indices_by_lower_name.get(&query_lower) {
-                for symbol_index in symbol_indices {
-                    let symbol = &corpus.symbols[*symbol_index];
-                    if navigation_symbol_target_rank(symbol, symbol_query) == Some(2) {
-                        Self::push_symbol_candidate(
-                            &mut candidates,
-                            corpus,
-                            *symbol_index,
-                            name_rank_offset + 1,
-                        );
-                    }
+            for position in corpus.symbols_by_name().ignoring_case(symbol_query) {
+                let symbol = &corpus.symbols[position];
+                if let Some(rank @ 1..=2) = navigation_symbol_target_rank(symbol, symbol_query) {
+                    let rank = name_rank_offset + rank - 1;
+                    Self::push_symbol_candidate(&mut candidates, corpus, position, rank);
                 }
             }
         }
@@ -1441,7 +1409,7 @@ impl FriggMcpServer {
                 blood_symbols_named(
                     name,
                     &corpus.symbols,
-                    &corpus.symbol_indices_by_lower_name,
+                    corpus.symbols_by_name(),
                     &corpus.canonical_symbol_names,
                 )
                 .iter()

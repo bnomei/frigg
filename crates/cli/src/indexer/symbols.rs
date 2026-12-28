@@ -22,6 +22,7 @@ mod extraction;
 mod heuristics;
 mod inspection;
 mod model;
+mod names;
 mod spans;
 mod syntax;
 
@@ -43,6 +44,7 @@ pub use inspection::{
     search_structural_in_source, search_structural_with_follow_up_in_source,
 };
 pub use model::*;
+pub(crate) use names::{Names, SymbolsByFullName, SymbolsByName, name_order, order_by_name};
 pub(crate) use spans::{
     byte_offset_for_line_column, line_column_for_offset, source_span, source_span_from_offsets,
 };

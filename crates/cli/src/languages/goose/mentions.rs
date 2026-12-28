@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use frigg_syntax::Node;
 
-use crate::indexer::{SymbolDefinition, SymbolKind};
+use crate::indexer::{SymbolDefinition, SymbolKind, SymbolsByName};
 use crate::languages::registry::{SymbolLanguage, parser_for_language};
 
 use super::imports::GooseImports;
@@ -33,7 +33,7 @@ const MAX_STEPS: usize = 32;
 #[derive(Clone, Copy)]
 pub(crate) struct GooseSymbols<'a> {
     pub(crate) symbols: &'a [SymbolDefinition],
-    pub(crate) indices_by_name: &'a BTreeMap<String, Vec<usize>>,
+    pub(crate) by_name: SymbolsByName<'a>,
     pub(crate) full_names: &'a [Option<Box<str>>],
     pub(crate) imports: &'a GooseImports,
 }
@@ -243,21 +243,16 @@ impl<'a> Lookup<'a> {
     }
 
     fn named(&self, name: &str) -> impl Iterator<Item = usize> {
-        self.symbols
-            .indices_by_name
-            .get(name)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|index| {
-                let path = self.symbols.symbols[*index].path.as_path();
-                self.files.contains(path)
-            })
+        self.symbols.by_name.named(name).filter(|index| {
+            let path = self.symbols.symbols[*index].path.as_path();
+            self.files.contains(path)
+        })
     }
 
     /// Thousands of functions can have one name, so this reads them once.
     fn kinds(&self, name: &str) -> Option<Rc<Kinds<'a>>> {
-        let (name, _) = self.symbols.indices_by_name.get_key_value(name)?;
+        let first = self.symbols.by_name.named(name).next()?;
+        let name = self.symbols.symbols[first].name.as_str();
         let mut kinds_by_name = self.kinds_by_name.borrow_mut();
         let kinds = kinds_by_name.entry(name).or_insert_with(|| {
             let mut kinds = Kinds::new();

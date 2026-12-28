@@ -729,14 +729,14 @@ async fn find_references_lists_php_and_blade_relations_with_and_without_scip_dat
     let workspace_root = temp_workspace_root("find-references-relations");
     // The first row of each answer comes from a relation and is the line where its source starts.
     // The second row is the line that has the name.
-    let cases = [
+    let cases: [(_, _, _, _, _, &[usize]); 4] = [
         (
             "Contract",
             "app/Contract.php",
             "<?php\nnamespace App;\ninterface Contract {}\n",
             "app/Report.php",
             "<?php\nnamespace App;\nclass Report\n    implements Contract {}\n",
-            [3, 4],
+            &[3, 4],
         ),
         (
             "Mail",
@@ -744,7 +744,7 @@ async fn find_references_lists_php_and_blade_relations_with_and_without_scip_dat
             "<?php\nnamespace App;\nclass Mail {}\n",
             "app/Sender.php",
             "<?php\nnamespace App;\nclass Sender {\n    public function send() {\n        new Mail();\n    }\n}\n",
-            [4, 5],
+            &[4, 5],
         ),
         (
             "layout",
@@ -752,7 +752,16 @@ async fn find_references_lists_php_and_blade_relations_with_and_without_scip_dat
             "<main></main>\n",
             "resources/views/page.blade.php",
             "<p></p>\n@include('layout')\n",
-            [1, 2],
+            &[1, 2],
+        ),
+        // PHP finds a class by any case of its name.
+        (
+            "Base",
+            "app/Base.php",
+            "<?php\nnamespace App;\nclass Base {}\n",
+            "app/Child.php",
+            "<?php\nnamespace App;\nclass Child\n    extends base {}\n",
+            &[3],
         ),
     ];
     for (_, target, target_source, user, user_source, _) in cases {
@@ -763,6 +772,12 @@ async fn find_references_lists_php_and_blade_relations_with_and_without_scip_dat
             fs::write(path, source).expect("failed to seed temporary fixture");
         }
     }
+    // `Contract` in another case does not make the name ambiguous.
+    fs::write(
+        workspace_root.join("app/OtherContract.php"),
+        "<?php\nnamespace Other;\ninterface CONTRACT {}\n",
+    )
+    .expect("failed to seed temporary fixture");
 
     for with_scip_data in [false, true] {
         if with_scip_data {
@@ -794,7 +809,7 @@ async fn find_references_lists_php_and_blade_relations_with_and_without_scip_dat
                 .collect::<Vec<_>>();
             assert_eq!(
                 rows,
-                lines.map(|line| (user, line)),
+                lines.iter().map(|line| (user, *line)).collect::<Vec<_>>(),
                 "{symbol}, with SCIP data: {with_scip_data}"
             );
         }

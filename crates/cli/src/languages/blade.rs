@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::graph::RelationKind;
 use crate::indexer::{
-    SymbolDefinition, SymbolKind, line_column_for_offset, push_symbol_definition,
+    SymbolDefinition, SymbolKind, SymbolsByName, line_column_for_offset, push_symbol_definition,
     source_span_from_offsets,
 };
 
@@ -289,8 +289,7 @@ pub(crate) fn extract_source_evidence_from_source(
 pub(crate) fn resolve_relation_evidence_edges(
     symbols: &[SymbolDefinition],
     symbol_index_by_stable_id: impl Fn(&str) -> Option<usize>,
-    symbol_indices_by_name: &BTreeMap<String, Vec<usize>>,
-    symbol_indices_by_lower_name: &BTreeMap<String, Vec<usize>>,
+    symbols_by_name: SymbolsByName<'_>,
     evidence: &BladeSourceEvidence,
 ) -> Vec<(usize, usize, RelationKind)> {
     let mut edges = Vec::new();
@@ -301,12 +300,9 @@ pub(crate) fn resolve_relation_evidence_edges(
         let Some(source_symbol_index) = symbol_index_by_stable_id(source_symbol_id) else {
             continue;
         };
-        let Some(target_symbol_index) = resolve_relation_target_symbol_index(
-            symbols,
-            symbol_indices_by_name,
-            symbol_indices_by_lower_name,
-            relation,
-        ) else {
+        let Some(target_symbol_index) =
+            resolve_relation_target_symbol_index(symbols, symbols_by_name, relation)
+        else {
             continue;
         };
         if source_symbol_index == target_symbol_index {
@@ -442,30 +438,24 @@ fn collect_property_symbols(
 
 fn resolve_relation_target_symbol_index(
     symbols: &[SymbolDefinition],
-    symbol_indices_by_name: &BTreeMap<String, Vec<usize>>,
-    symbol_indices_by_lower_name: &BTreeMap<String, Vec<usize>>,
+    symbols_by_name: SymbolsByName<'_>,
     relation: &BladeRelationEvidence,
 ) -> Option<usize> {
-    if let Some(indices) = symbol_indices_by_name.get(&relation.target_name) {
-        let matches = indices
-            .iter()
-            .copied()
-            .filter(|index| symbols[*index].kind == relation.target_symbol_kind)
-            .collect::<Vec<_>>();
-        if matches.len() == 1 {
-            return matches.first().copied();
-        }
-        if !matches.is_empty() {
-            return None;
-        }
+    let has_kind = |index: &usize| symbols[*index].kind == relation.target_symbol_kind;
+    let matches = symbols_by_name
+        .named(&relation.target_name)
+        .filter(has_kind)
+        .collect::<Vec<_>>();
+    if matches.len() == 1 {
+        return matches.first().copied();
+    }
+    if !matches.is_empty() {
+        return None;
     }
 
-    let matches = symbol_indices_by_lower_name
-        .get(&relation.target_name.to_ascii_lowercase())
-        .into_iter()
-        .flatten()
-        .copied()
-        .filter(|index| symbols[*index].kind == relation.target_symbol_kind)
+    let matches = symbols_by_name
+        .ignoring_case(&relation.target_name)
+        .filter(has_kind)
         .collect::<Vec<_>>();
     if matches.len() == 1 {
         matches.first().copied()

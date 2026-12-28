@@ -8,7 +8,10 @@ use std::sync::{MutexGuard, TryLockError};
 use rayon::prelude::*;
 
 use super::*;
-use crate::indexer::{SourceEvidence, SourceFacts, StoredSourceFacts};
+use crate::indexer::{
+    Names, SourceEvidence, SourceFacts, StoredSourceFacts, SymbolsByFullName, SymbolsByName,
+    name_order,
+};
 use crate::languages::{
     BladeSourceEvidence, GooseImport, GooseSymbols, PhpSourceEvidence, RustIndexedSourceAnalysis,
     analyze_rust_indexed_source, assign_blood_containers, assign_goose_containers,
@@ -82,16 +85,32 @@ impl ReportedFiles {
     }
 }
 
-/// Adds a position to the ones listed under `key`, which stay ordered by `order`.
-fn insert_position<'a, T: Ord>(
-    positions_by_key: &mut BTreeMap<String, Vec<usize>>,
-    key: String,
-    position: usize,
-    order: impl Fn(usize) -> T + 'a,
+/// Lets `positions`, which are in the order of `order`, follow the symbols to `new_positions` and
+/// merges `added` into them.
+fn update_positions(
+    positions: &mut Vec<usize>,
+    new_positions: Option<&[usize]>,
+    mut added: Vec<usize>,
+    order: impl Fn(usize, usize) -> std::cmp::Ordering,
 ) {
-    let positions = positions_by_key.entry(key).or_default();
-    let place = positions.partition_point(|other| order(*other) < order(position));
-    positions.insert(place, position);
+    let order = |left: usize, right: usize| order(left, right).then(left.cmp(&right));
+    let mut old = std::mem::take(positions);
+    if let Some(new_positions) = new_positions {
+        old.retain_mut(|position| {
+            *position = new_positions[*position];
+            *position != REMOVED
+        });
+    }
+    added.sort_unstable_by(|left, right| order(*left, *right));
+    positions.reserve_exact(old.len() + added.len());
+    let mut old = old.as_slice();
+    for position in added {
+        let before = old.partition_point(|other| order(*other, position).is_lt());
+        positions.extend(&old[..before]);
+        positions.push(position);
+        old = &old[before..];
+    }
+    positions.extend(old);
 }
 
 impl RepositorySymbolCorpus {
@@ -102,6 +121,17 @@ impl RepositorySymbolCorpus {
         let end = positions.partition_point(|position| id(*position) <= stable_id);
         let position = *positions[..end].last()?;
         (id(position) == stable_id).then_some(position)
+    }
+
+    pub(super) fn symbols_by_name(&self) -> SymbolsByName<'_> {
+        SymbolsByName::new(&self.symbols, &self.positions_by_name)
+    }
+
+    pub(super) fn symbols_by_canonical_name(&self) -> SymbolsByFullName<'_> {
+        SymbolsByFullName::new(
+            &self.canonical_symbol_names,
+            &self.positions_by_canonical_name,
+        )
     }
 
     pub(super) fn canonical_symbol_name(&self, stable_id: &str) -> Option<&str> {
@@ -117,7 +147,7 @@ impl RepositorySymbolCorpus {
     pub(super) fn goose_symbols(&self) -> GooseSymbols<'_> {
         GooseSymbols {
             symbols: &self.symbols,
-            indices_by_name: &self.symbol_indices_by_name,
+            by_name: self.symbols_by_name(),
             full_names: &self.canonical_symbol_names,
             imports: &self.goose_imports,
         }
@@ -132,8 +162,7 @@ impl RepositorySymbolCorpus {
                     relative_path,
                     &self.symbols,
                     &self.symbols_by_relative_path,
-                    &self.symbol_indices_by_name,
-                    &self.symbol_indices_by_lower_name,
+                    self.symbols_by_name(),
                     &evidence.declaration_relations,
                 )
             });
@@ -141,8 +170,7 @@ impl RepositorySymbolCorpus {
                 resolve_php_target_evidence_edges(
                     &self.symbols,
                     |id| self.symbol_index(id),
-                    &self.symbol_indices_by_canonical_name,
-                    &self.symbol_indices_by_lower_canonical_name,
+                    self.symbols_by_canonical_name(),
                     evidence,
                 )
             });
@@ -151,8 +179,7 @@ impl RepositorySymbolCorpus {
                 resolve_blade_relation_evidence_edges(
                     &self.symbols,
                     |id| self.symbol_index(id),
-                    &self.symbol_indices_by_name,
-                    &self.symbol_indices_by_lower_name,
+                    self.symbols_by_name(),
                     evidence,
                 )
             });
@@ -376,30 +403,30 @@ impl RepositorySymbolCorpus {
             .iter()
             .enumerate()
             .any(|(old, new)| old != *new);
-        let follow = |positions_by_key: &mut BTreeMap<String, Vec<usize>>| {
-            if moved {
-                positions_by_key.retain(|_, positions| {
-                    positions.retain_mut(|position| {
-                        *position = new_positions[*position];
-                        *position != REMOVED
-                    });
-                    !positions.is_empty()
-                });
-            }
-        };
-        let symbols = &self.symbols;
-        let names = &self.canonical_symbol_names;
+        let symbols = self.symbols.as_slice();
+        let names = self.canonical_symbol_names.as_slice();
         let files = &self.source_files;
-        let read_symbols = || {
+        let read_symbols = move || {
             read_files.iter().flat_map(|file| {
                 let file = files[*file];
                 file.first_symbol..file.first_symbol + file.symbol_count
             })
         };
-        let stable_id = |position: usize| symbols[position].stable_id.as_str();
+        let stable_id = move |position: usize| symbols[position].stable_id.as_str();
+        let by_stable_id = &mut self.positions_by_stable_id;
+        let by_name = &mut self.positions_by_name;
+        let by_canonical_name = &mut self.positions_by_canonical_name;
         rayon::scope(|scope| {
             scope.spawn(|_| {
-                follow(&mut self.symbols_by_relative_path);
+                if moved {
+                    self.symbols_by_relative_path.retain(|_, positions| {
+                        positions.retain_mut(|position| {
+                            *position = new_positions[*position];
+                            *position != REMOVED
+                        });
+                        !positions.is_empty()
+                    });
+                }
                 for file in read_files {
                     let CorpusSourceFile {
                         first_symbol,
@@ -424,72 +451,31 @@ impl RepositorySymbolCorpus {
                     );
                 }
             });
-            scope.spawn(|_| {
-                let mut added = read_symbols().collect::<Vec<_>>();
-                added.sort_unstable_by_key(|position| (stable_id(*position), *position));
-                let mut old = std::mem::take(&mut self.positions_by_stable_id);
-                if moved {
-                    old.retain_mut(|position| {
-                        *position = new_positions[*position];
-                        *position != REMOVED
-                    });
-                }
-                let mut old = old.as_slice();
-                self.positions_by_stable_id.reserve_exact(symbols.len());
-                for position in added {
-                    let key = (stable_id(position), position);
-                    let before = old.partition_point(|other| (stable_id(*other), *other) < key);
-                    self.positions_by_stable_id.extend(&old[..before]);
-                    self.positions_by_stable_id.push(position);
-                    old = &old[before..];
-                }
-                self.positions_by_stable_id.extend(old);
+            let new_positions = moved.then_some(new_positions);
+            scope.spawn(move |_| {
+                let added = read_symbols().collect();
+                update_positions(by_stable_id, new_positions, added, |left, right| {
+                    stable_id(left).cmp(stable_id(right))
+                });
             });
-            scope.spawn(|_| {
-                follow(&mut self.symbol_indices_by_name);
-                for position in read_symbols() {
-                    let name = symbols[position].name.clone();
-                    insert_position(&mut self.symbol_indices_by_name, name, position, |at| at);
-                }
+            scope.spawn(move |_| {
+                let added = read_symbols().collect();
+                update_positions(by_name, new_positions, added, |left, right| {
+                    name_order(&symbols[left].name, &symbols[right].name)
+                });
             });
-            scope.spawn(|_| {
-                follow(&mut self.symbol_indices_by_lower_name);
-                for position in read_symbols() {
-                    let name = symbols[position].name.to_ascii_lowercase();
-                    insert_position(
-                        &mut self.symbol_indices_by_lower_name,
-                        name,
-                        position,
-                        |at| at,
-                    );
-                }
-            });
-            // Only PHP has names at this point. Blood and Goose lookups do not need these two.
-            scope.spawn(|_| {
-                follow(&mut self.symbol_indices_by_canonical_name);
-                for position in read_symbols() {
-                    if let Some(name) = names[position].as_deref() {
-                        insert_position(
-                            &mut self.symbol_indices_by_canonical_name,
-                            name.to_owned(),
-                            position,
-                            stable_id,
-                        );
-                    }
-                }
-            });
-            scope.spawn(|_| {
-                follow(&mut self.symbol_indices_by_lower_canonical_name);
-                for position in read_symbols() {
-                    if let Some(name) = names[position].as_deref() {
-                        insert_position(
-                            &mut self.symbol_indices_by_lower_canonical_name,
-                            name.to_ascii_lowercase(),
-                            position,
-                            stable_id,
-                        );
-                    }
-                }
+            // Only PHP has names at this point.
+            scope.spawn(move |_| {
+                let added = read_symbols().filter(|position| names[*position].is_some());
+                update_positions(
+                    by_canonical_name,
+                    new_positions,
+                    added.collect(),
+                    |left, right| {
+                        name_order(names.name(left), names.name(right))
+                            .then_with(|| stable_id(left).cmp(stable_id(right)))
+                    },
+                );
             });
         });
         self.rust_implementation_facts.retain_mut(|fact| {
@@ -1039,7 +1025,11 @@ mod tests {
         let cached = server
             .cached_symbol_corpus("repo", &manifest())
             .expect("the retry should find the finished corpus");
-        let inner = cached.symbol_indices_by_name["inner"][0];
+        let inner = cached
+            .symbols_by_name()
+            .named("inner")
+            .next()
+            .expect("the corpus should hold the inner symbol");
         let container = cached.container_symbol_index_by_index[inner]
             .expect("containers should be resolved for every symbol");
         assert_eq!(cached.symbols[container].name, "outer");

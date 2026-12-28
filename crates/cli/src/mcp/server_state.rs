@@ -54,12 +54,13 @@ pub(crate) struct RepositorySymbolCorpus {
     pub symbols_by_relative_path: BTreeMap<String, Vec<usize>>,
     /// Positions of all symbols, ordered by stable id and position.
     pub positions_by_stable_id: Vec<usize>,
-    pub symbol_indices_by_name: BTreeMap<String, Vec<usize>>,
-    pub symbol_indices_by_lower_name: BTreeMap<String, Vec<usize>>,
+    /// Positions of all symbols, ordered by name without regard to case, then by position.
+    pub positions_by_name: Vec<usize>,
     /// Full name of each symbol, such as `App\\Report::send`, where its language has one.
     pub canonical_symbol_names: Vec<Option<Box<str>>>,
-    pub symbol_indices_by_canonical_name: BTreeMap<String, Vec<usize>>,
-    pub symbol_indices_by_lower_canonical_name: BTreeMap<String, Vec<usize>>,
+    /// Positions of PHP symbols that have a full name, ordered by it without regard to case, then
+    /// by stable id. Lookups of Blood and Goose start from the short name.
+    pub positions_by_canonical_name: Vec<usize>,
     pub rust_symbol_context_by_index: Vec<Option<RustSymbolContext>>,
     pub rust_implementation_facts: Vec<RustImplementationFact>,
     pub php_evidence_by_relative_path: BTreeMap<String, PhpSourceEvidence>,
@@ -84,8 +85,7 @@ impl RepositorySymbolCorpus {
             + self.container_symbol_index_by_index.capacity() * size_of::<Option<usize>>()
             + string_vec_map_bytes(&self.symbols_by_relative_path)
             + size_of_val(self.positions_by_stable_id.as_slice())
-            + string_vec_map_bytes(&self.symbol_indices_by_name)
-            + string_vec_map_bytes(&self.symbol_indices_by_lower_name)
+            + size_of_val(self.positions_by_name.as_slice())
             + size_of_val(self.canonical_symbol_names.as_slice())
             + self
                 .canonical_symbol_names
@@ -93,8 +93,7 @@ impl RepositorySymbolCorpus {
                 .flatten()
                 .map(|name| name.len())
                 .sum::<usize>()
-            + string_vec_map_bytes(&self.symbol_indices_by_canonical_name)
-            + string_vec_map_bytes(&self.symbol_indices_by_lower_canonical_name)
+            + size_of_val(self.positions_by_canonical_name.as_slice())
             + self.rust_symbol_context_by_index.capacity() * size_of::<Option<RustSymbolContext>>()
             + rust_implementation_fact_vec_bytes(&self.rust_implementation_facts)
             + php_evidence_map_bytes(&self.php_evidence_by_relative_path)

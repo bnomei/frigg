@@ -705,8 +705,10 @@ fn concurrent_requests_share_one_symbol_corpus_and_see_later_edits() {
     for corpus in concurrent_corpora() {
         assert!(
             corpus
-                .symbol_indices_by_name
-                .contains_key("after_edit_with_another_length"),
+                .symbols_by_name()
+                .named("after_edit_with_another_length")
+                .next()
+                .is_some(),
             "a request that arrives after an edit must see it"
         );
     }
@@ -798,7 +800,7 @@ fn symbol_corpus_outlives_index_runs_but_not_edits_that_keep_size_and_time() {
             watcher_reports(paths);
         }
         assert!(
-            corpus().symbol_indices_by_name.contains_key(name),
+            corpus().symbols_by_name().named(name).next().is_some(),
             "the edit must be seen: {reported:?}"
         );
     }
@@ -943,7 +945,7 @@ fn updated_symbol_corpus_equals_one_of_a_new_server_after_every_edit() {
             "step {step}, edits {edits:?}: updated {updated:#?}, built {built:#?}"
         );
         rust_facts += built.rust_implementation_facts.len();
-        php_names += built.symbol_indices_by_canonical_name.len();
+        php_names += built.positions_by_canonical_name.len();
         types_in_other_files += built
             .container_symbol_index_by_index
             .iter()
@@ -1035,8 +1037,8 @@ fn symbol_corpus_from_stored_parse_results_equals_one_parsed_from_disk() {
     assert_eq!(removed_rows, files.len());
     let parsed = corpus();
 
-    assert!(stored.symbol_indices_by_name.contains_key("Delta"));
-    assert!(!stored.symbol_indices_by_name.contains_key("Gamma"));
+    assert_eq!(stored.symbols_by_name().named("Delta").count(), 1);
+    assert_eq!(stored.symbols_by_name().named("Gamma").count(), 0);
     assert!(!stored.php_evidence_by_relative_path.is_empty());
     assert!(!stored.blade_evidence_by_relative_path.is_empty());
     assert_eq!(stored.symbols, parsed.symbols);

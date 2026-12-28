@@ -17,13 +17,12 @@ use crate::domain::{
 };
 use crate::graph::{AdjacentSymbol, HeuristicConfidence, RelationKind, SymbolGraph};
 use crate::indexer::{
-    SourceEvidence, StoredSourceFacts, SymbolDefinition,
-    php_declaration_relation_edges_for_relations, register_symbol_definitions,
+    SourceEvidence, StoredSourceFacts, SymbolDefinition, SymbolsByFullName, SymbolsByName,
+    order_by_name, php_declaration_relation_edges_for_relations, register_symbol_definitions,
     resolve_php_target_evidence_edges,
 };
 use crate::languages::{
-    BladeSourceEvidence, PhpSourceEvidence, SymbolLanguage, php_symbol_indices_by_lower_name,
-    php_symbol_indices_by_name, resolve_blade_relation_evidence_edges,
+    BladeSourceEvidence, PhpSourceEvidence, SymbolLanguage, resolve_blade_relation_evidence_edges,
 };
 use crate::mcp::{ByteLruCache, search_work_should_stop, string_vec_map_bytes, symbol_vec_bytes};
 use crate::storage::PathRelationProjection;
@@ -1192,15 +1191,14 @@ fn register_search_php_declaration_relations(
     symbols: &[SymbolDefinition],
     symbols_by_relative_path: &BTreeMap<String, Vec<usize>>,
 ) {
-    let symbol_indices_by_name = php_symbol_indices_by_name(symbols);
-    let symbol_indices_by_lower_name = php_symbol_indices_by_lower_name(symbols);
+    let positions_by_name = order_by_name(symbols, 0..symbols.len());
+    let symbols_by_name = SymbolsByName::new(symbols, &positions_by_name);
     for (relative_path, evidence) in php_evidence_by_relative_path {
         let edges = php_declaration_relation_edges_for_relations(
             relative_path,
             symbols,
             symbols_by_relative_path,
-            &symbol_indices_by_name,
-            &symbol_indices_by_lower_name,
+            symbols_by_name,
             &evidence.declaration_relations,
         );
         for (source_symbol_index, target_symbol_index, relation) in edges {
@@ -1221,35 +1219,24 @@ fn register_search_php_target_evidence_relations(
     symbol_index_by_stable_id: &BTreeMap<String, usize>,
     php_evidence_by_relative_path: &BTreeMap<String, PhpSourceEvidence>,
 ) {
-    let mut canonical_symbol_name_by_stable_id = BTreeMap::new();
-
+    let mut names = vec![None; symbols.len()];
     for evidence in php_evidence_by_relative_path.values() {
-        canonical_symbol_name_by_stable_id.extend(evidence.canonical_names_by_stable_id.clone());
+        for (stable_id, name) in &evidence.canonical_names_by_stable_id {
+            if let Some(position) = symbol_index_by_stable_id.get(stable_id) {
+                names[*position] = Some(name.as_str().into());
+            }
+        }
     }
-
-    let mut symbol_indices_by_canonical_name = BTreeMap::<String, Vec<usize>>::new();
-    let mut symbol_indices_by_lower_canonical_name = BTreeMap::<String, Vec<usize>>::new();
-    for (stable_id, canonical_name) in &canonical_symbol_name_by_stable_id {
-        let Some(symbol_index) = symbol_index_by_stable_id.get(stable_id).copied() else {
-            continue;
-        };
-        symbol_indices_by_canonical_name
-            .entry(canonical_name.clone())
-            .or_default()
-            .push(symbol_index);
-        symbol_indices_by_lower_canonical_name
-            .entry(canonical_name.to_ascii_lowercase())
-            .or_default()
-            .push(symbol_index);
-    }
+    let named = (0..symbols.len()).filter(|position| names[*position].is_some());
+    let positions_by_name = order_by_name(names.as_slice(), named);
+    let symbols_by_full_name = SymbolsByFullName::new(&names, &positions_by_name);
 
     for evidence in php_evidence_by_relative_path.values() {
         for (source_symbol_index, target_symbol_index, relation) in
             resolve_php_target_evidence_edges(
                 symbols,
                 |id| symbol_index_by_stable_id.get(id).copied(),
-                &symbol_indices_by_canonical_name,
-                &symbol_indices_by_lower_canonical_name,
+                symbols_by_full_name,
                 evidence,
             )
         {
@@ -1270,26 +1257,15 @@ fn register_search_blade_relation_evidence(
     symbol_index_by_stable_id: &BTreeMap<String, usize>,
     blade_evidence_by_relative_path: &BTreeMap<String, BladeSourceEvidence>,
 ) {
-    let mut symbol_indices_by_name = BTreeMap::<String, Vec<usize>>::new();
-    let mut symbol_indices_by_lower_name = BTreeMap::<String, Vec<usize>>::new();
-    for (index, symbol) in symbols.iter().enumerate() {
-        symbol_indices_by_name
-            .entry(symbol.name.clone())
-            .or_default()
-            .push(index);
-        symbol_indices_by_lower_name
-            .entry(symbol.name.to_ascii_lowercase())
-            .or_default()
-            .push(index);
-    }
+    let positions_by_name = order_by_name(symbols, 0..symbols.len());
+    let symbols_by_name = SymbolsByName::new(symbols, &positions_by_name);
 
     for evidence in blade_evidence_by_relative_path.values() {
         for (source_symbol_index, target_symbol_index, relation) in
             resolve_blade_relation_evidence_edges(
                 symbols,
                 |id| symbol_index_by_stable_id.get(id).copied(),
-                &symbol_indices_by_name,
-                &symbol_indices_by_lower_name,
+                symbols_by_name,
                 evidence,
             )
         {

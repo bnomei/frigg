@@ -85,15 +85,26 @@ async fn search_symbol_preserves_exact_case_prefix_and_infix_rank_order() {
     let workspace_root = temp_workspace_root("search-symbol-rank-order");
     let src_root = workspace_root.join("src");
     fs::create_dir_all(&src_root).expect("failed to create temporary fixture");
+    // The names are compared in blocks of 4,096. These come first, so the others are in the second.
+    let many = (0..4_100).map(|number| format!("fn filler_{number}() {{}}\n"));
+    fs::write(src_root.join("filler.rs"), many.collect::<String>())
+        .expect("failed to seed temporary fixture source");
     fs::write(
         src_root.join("lib.rs"),
-        "pub fn target() {}\n\
+        "pub fn target_first() {}\n\
+         pub fn target() {}\n\
          pub fn Target() {}\n\
          pub fn target_prefix() {}\n\
-         pub fn other_target() {}\n",
+         pub fn other_target() {}\n\
+         pub fn otherTarget() {}\n",
     )
     .expect("failed to seed temporary fixture source");
-    seed_manifest_snapshot(&workspace_root, "repo-001", "snapshot-001", &["src/lib.rs"]);
+    seed_manifest_snapshot(
+        &workspace_root,
+        "repo-001",
+        "snapshot-001",
+        &["src/filler.rs", "src/lib.rs"],
+    );
     let server = server_for_workspace_root(&workspace_root).await;
 
     let response = server
@@ -117,7 +128,14 @@ async fn search_symbol_preserves_exact_case_prefix_and_infix_rank_order() {
         .collect::<Vec<_>>();
     assert_eq!(
         symbols,
-        vec!["target", "Target", "target_prefix", "other_target"]
+        vec![
+            "target",
+            "Target",
+            "target_first",
+            "target_prefix",
+            "other_target",
+            "otherTarget"
+        ]
     );
 
     cleanup_workspace_root(&workspace_root);
@@ -644,6 +662,8 @@ async fn search_symbol_resolves_php_canonical_queries() {
          }\n",
     )
     .expect("failed to seed temporary fixture source");
+    fs::write(src_root.join("empty.php"), "<?php\nnamespace App\\Empty;\n")
+        .expect("failed to seed temporary fixture source");
     let server = server_for_workspace_root(&workspace_root).await;
 
     let class_response = server
@@ -701,6 +721,22 @@ async fn search_symbol_resolves_php_canonical_queries() {
     assert!(method_match.stable_symbol_id.is_some());
     assert_eq!(method_match.container.as_deref(), Some("OrderHandler"));
     assert!(method_match.signature.is_some());
+
+    // The name of a namespace is also its full name.
+    let namespace_response = server
+        .search_symbol(Parameters(SearchSymbolParams {
+            query: "App\\Empty".to_owned(),
+            repository_id: Some("repo-001".to_owned()),
+            path_class: None,
+            path_regex: None,
+            limit: Some(20),
+            continuation: None,
+            response_mode: Some(ResponseMode::Full),
+        }))
+        .await
+        .expect("search_symbol should resolve php namespaces")
+        .0;
+    assert_eq!(namespace_response.matches.len(), 1);
 
     cleanup_workspace_root(&workspace_root);
 }

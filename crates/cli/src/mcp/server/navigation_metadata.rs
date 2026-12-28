@@ -628,8 +628,7 @@ impl FriggMcpServer {
             &target_corpus.php_evidence_by_relative_path,
             &target_corpus.symbols,
             &target_corpus.symbols_by_relative_path,
-            &target_corpus.symbol_indices_by_name,
-            &target_corpus.symbol_indices_by_lower_name,
+            target_corpus.symbols_by_name(),
         ) {
             let source_symbol = &target_corpus.symbols[source_symbol_index];
             if source_symbol.stable_id == target_symbol.stable_id {

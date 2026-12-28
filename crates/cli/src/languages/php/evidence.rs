@@ -11,7 +11,7 @@ use frigg_syntax::{Node, Tree};
 
 use crate::domain::{FriggError, FriggResult};
 use crate::graph::RelationKind;
-use crate::indexer::{SourceSpan, SymbolDefinition, SymbolKind, source_span};
+use crate::indexer::{SourceSpan, SymbolDefinition, SymbolKind, SymbolsByFullName, source_span};
 
 use super::super::registry::{SymbolLanguage, parser_for_language};
 use super::declarations::{PhpDeclarationRelation, collect_declaration_relations};
@@ -137,8 +137,7 @@ pub(crate) fn extract_source_evidence_from_tree(
 pub(crate) fn resolve_target_evidence_edges(
     symbols: &[SymbolDefinition],
     symbol_index_by_stable_id: impl Fn(&str) -> Option<usize>,
-    symbol_indices_by_canonical_name: &BTreeMap<String, Vec<usize>>,
-    symbol_indices_by_lower_canonical_name: &BTreeMap<String, Vec<usize>>,
+    symbols_by_full_name: SymbolsByFullName<'_>,
     evidence: &PhpSourceEvidence,
 ) -> Vec<(usize, usize, RelationKind)> {
     let mut edges = Vec::new();
@@ -149,12 +148,9 @@ pub(crate) fn resolve_target_evidence_edges(
         let Some(source_symbol_index) = symbol_index_by_stable_id(source_symbol_id) else {
             continue;
         };
-        let Some(target_symbol_index) = resolve_target_symbol_index(
-            symbols,
-            symbol_indices_by_canonical_name,
-            symbol_indices_by_lower_canonical_name,
-            target,
-        ) else {
+        let Some(target_symbol_index) =
+            resolve_target_symbol_index(symbols, symbols_by_full_name, target)
+        else {
             continue;
         };
         if source_symbol_index == target_symbol_index {
@@ -828,16 +824,14 @@ fn named_argument_keys(source: &str, node: Node<'_>) -> Option<Vec<String>> {
 
 fn resolve_target_symbol_index(
     symbols: &[SymbolDefinition],
-    symbol_indices_by_canonical_name: &BTreeMap<String, Vec<usize>>,
-    symbol_indices_by_lower_canonical_name: &BTreeMap<String, Vec<usize>>,
+    symbols_by_full_name: SymbolsByFullName<'_>,
     target: &PhpTargetEvidence,
 ) -> Option<usize> {
     if let Some(member_name) = target.target_member_name.as_deref() {
         let candidate = format!("{}::{member_name}", target.target_canonical_name);
         if let Some(index) = resolve_unique_canonical_symbol_index(
             symbols,
-            symbol_indices_by_canonical_name,
-            symbol_indices_by_lower_canonical_name,
+            symbols_by_full_name,
             &candidate,
             Some(&[
                 SymbolKind::Method,
@@ -851,8 +845,7 @@ fn resolve_target_symbol_index(
     }
     resolve_unique_canonical_symbol_index(
         symbols,
-        symbol_indices_by_canonical_name,
-        symbol_indices_by_lower_canonical_name,
+        symbols_by_full_name,
         &target.target_canonical_name,
         Some(&[
             SymbolKind::Class,
@@ -865,33 +858,25 @@ fn resolve_target_symbol_index(
 
 fn resolve_unique_canonical_symbol_index(
     symbols: &[SymbolDefinition],
-    symbol_indices_by_canonical_name: &BTreeMap<String, Vec<usize>>,
-    symbol_indices_by_lower_canonical_name: &BTreeMap<String, Vec<usize>>,
+    symbols_by_full_name: SymbolsByFullName<'_>,
     target_name: &str,
     allowed_kinds: Option<&[SymbolKind]>,
 ) -> Option<usize> {
-    if let Some(indices) = symbol_indices_by_canonical_name.get(target_name) {
-        let matches = indices
-            .iter()
-            .copied()
-            .filter(|index| {
-                allowed_kinds.is_none_or(|allowed| allowed.contains(&symbols[*index].kind))
-            })
-            .collect::<Vec<_>>();
-        if matches.len() == 1 {
-            return matches.first().copied();
-        }
-        if !matches.is_empty() {
-            return None;
-        }
+    let is_allowed =
+        |index: &usize| allowed_kinds.is_none_or(|allowed| allowed.contains(&symbols[*index].kind));
+    let matches = symbols_by_full_name
+        .named(target_name)
+        .filter(is_allowed)
+        .collect::<Vec<_>>();
+    if matches.len() == 1 {
+        return matches.first().copied();
     }
-    let lower = target_name.to_ascii_lowercase();
-    let matches = symbol_indices_by_lower_canonical_name
-        .get(&lower)
-        .into_iter()
-        .flatten()
-        .copied()
-        .filter(|index| allowed_kinds.is_none_or(|allowed| allowed.contains(&symbols[*index].kind)))
+    if !matches.is_empty() {
+        return None;
+    }
+    let matches = symbols_by_full_name
+        .ignoring_case(target_name)
+        .filter(is_allowed)
         .collect::<Vec<_>>();
     if matches.len() == 1 {
         matches.first().copied()

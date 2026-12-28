@@ -16,8 +16,7 @@ mod resolution;
 #[allow(unused_imports)]
 pub(crate) use declarations::{
     PhpDeclarationRelation, declaration_relation_edges_for_relations,
-    heuristic_implementation_candidates_for_target, symbol_indices_by_lower_name,
-    symbol_indices_by_name,
+    heuristic_implementation_candidates_for_target,
 };
 #[allow(unused_imports)]
 pub(crate) use evidence::{

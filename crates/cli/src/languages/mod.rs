@@ -50,8 +50,6 @@ pub(crate) use php::{
     heuristic_implementation_candidates_for_target as php_heuristic_implementation_candidates_for_target,
     php_relation_targets_symbol_name, resolve_php_declaration_relation_indices,
     resolve_target_evidence_edges as resolve_php_target_evidence_edges,
-    symbol_indices_by_lower_name as php_symbol_indices_by_lower_name,
-    symbol_indices_by_name as php_symbol_indices_by_name,
 };
 pub(crate) use registry::{
     HeuristicImplementationStrategy, LanguageCapability, LanguageSupportCapability, SymbolLanguage,

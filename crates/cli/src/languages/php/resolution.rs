@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use frigg_syntax::Node;
 
 use crate::graph::RelationKind;
-use crate::indexer::{SymbolDefinition, SymbolKind};
+use crate::indexer::{SymbolDefinition, SymbolKind, SymbolsByName};
 
 use super::super::registry::{SymbolLanguage, node_field_text};
 use super::declarations::PhpDeclarationRelation;
@@ -284,8 +284,7 @@ fn collect_php_namespace_use_clause(
 pub(crate) struct PhpSymbolLookup<'a> {
     pub(crate) symbols: &'a [SymbolDefinition],
     pub(crate) symbols_by_relative_path: &'a BTreeMap<String, Vec<usize>>,
-    pub(crate) symbol_indices_by_name: &'a BTreeMap<String, Vec<usize>>,
-    pub(crate) symbol_indices_by_lower_name: &'a BTreeMap<String, Vec<usize>>,
+    pub(crate) symbols_by_name: SymbolsByName<'a>,
 }
 
 pub(crate) fn resolve_php_declaration_relation_indices(
@@ -364,12 +363,10 @@ fn resolve_php_relation_target_symbol(
 
     let mut exact_matches = BTreeSet::new();
     for candidate in &candidates {
-        if let Some(indices) = lookup.symbol_indices_by_name.get(candidate) {
-            for index in indices {
-                let symbol = &lookup.symbols[*index];
-                if symbol.language == SymbolLanguage::Php && allowed_kinds.contains(&symbol.kind) {
-                    exact_matches.insert(*index);
-                }
+        for index in lookup.symbols_by_name.named(candidate) {
+            let symbol = &lookup.symbols[index];
+            if symbol.language == SymbolLanguage::Php && allowed_kinds.contains(&symbol.kind) {
+                exact_matches.insert(index);
             }
         }
     }
@@ -382,13 +379,10 @@ fn resolve_php_relation_target_symbol(
 
     let mut case_insensitive_matches = BTreeSet::new();
     for candidate in &candidates {
-        let lower = candidate.to_ascii_lowercase();
-        if let Some(indices) = lookup.symbol_indices_by_lower_name.get(&lower) {
-            for index in indices {
-                let symbol = &lookup.symbols[*index];
-                if symbol.language == SymbolLanguage::Php && allowed_kinds.contains(&symbol.kind) {
-                    case_insensitive_matches.insert(*index);
-                }
+        for index in lookup.symbols_by_name.ignoring_case(candidate) {
+            let symbol = &lookup.symbols[index];
+            if symbol.language == SymbolLanguage::Php && allowed_kinds.contains(&symbol.kind) {
+                case_insensitive_matches.insert(index);
             }
         }
     }

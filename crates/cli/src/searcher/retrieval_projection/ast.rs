@@ -12,10 +12,12 @@ use std::sync::mpsc;
 use rayon::prelude::*;
 
 use crate::graph::RelationKind;
-use crate::indexer::{SourceEvidence, SourceFacts, SymbolDefinition, SymbolKind, source_facts_key};
+use crate::indexer::{
+    SourceEvidence, SourceFacts, SymbolDefinition, SymbolKind, SymbolsByFullName, SymbolsByName,
+    order_by_name, source_facts_key,
+};
 use crate::languages::{
-    SymbolLanguage, php_symbol_indices_by_lower_name, php_symbol_indices_by_name,
-    resolve_blade_relation_evidence_edges, resolve_php_target_evidence_edges,
+    SymbolLanguage, resolve_blade_relation_evidence_edges, resolve_php_target_evidence_edges,
 };
 use crate::storage::{
     PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection,
@@ -207,25 +209,17 @@ pub(super) fn push_symbol_relations(
         .map(|(index, symbol)| (symbol.stable_id.clone(), index))
         .collect::<BTreeMap<_, _>>();
 
-    let mut canonical_names = BTreeMap::new();
+    let mut full_names = vec![None; symbols.len()];
     for evidence in &mut php_evidence {
-        canonical_names.extend(std::mem::take(&mut evidence.canonical_names_by_stable_id));
+        for (stable_id, full_name) in std::mem::take(&mut evidence.canonical_names_by_stable_id) {
+            if let Some(position) = symbol_index_by_stable_id.get(&stable_id) {
+                full_names[*position] = Some(full_name.into_boxed_str());
+            }
+        }
     }
-    let mut symbol_indices_by_canonical_name = BTreeMap::<String, Vec<usize>>::new();
-    let mut symbol_indices_by_lower_canonical_name = BTreeMap::<String, Vec<usize>>::new();
-    for (stable_id, canonical_name) in canonical_names {
-        let Some(index) = symbol_index_by_stable_id.get(&stable_id).copied() else {
-            continue;
-        };
-        symbol_indices_by_lower_canonical_name
-            .entry(canonical_name.to_ascii_lowercase())
-            .or_default()
-            .push(index);
-        symbol_indices_by_canonical_name
-            .entry(canonical_name)
-            .or_default()
-            .push(index);
-    }
+    let named = (0..symbols.len()).filter(|position| full_names[*position].is_some());
+    let positions_by_full_name = order_by_name(full_names.as_slice(), named);
+    let symbols_by_full_name = SymbolsByFullName::new(&full_names, &positions_by_full_name);
 
     let relations_before = path_relations.len();
     let mut push_edges = |edges: Vec<(usize, usize, RelationKind)>| {
@@ -244,20 +238,20 @@ pub(super) fn push_symbol_relations(
         push_edges(resolve_php_target_evidence_edges(
             &symbols,
             |id| symbol_index_by_stable_id.get(id).copied(),
-            &symbol_indices_by_canonical_name,
-            &symbol_indices_by_lower_canonical_name,
+            symbols_by_full_name,
             evidence,
         ));
     }
     if !blade_evidence.is_empty() {
-        let symbol_indices_by_name = php_symbol_indices_by_name(&symbols);
-        let symbol_indices_by_lower_name = php_symbol_indices_by_lower_name(&symbols);
+        let php_symbols = (0..symbols.len())
+            .filter(|position| symbols[*position].language == SymbolLanguage::Php);
+        let positions_by_name = order_by_name(symbols.as_slice(), php_symbols);
+        let symbols_by_name = SymbolsByName::new(&symbols, &positions_by_name);
         for evidence in &blade_evidence {
             push_edges(resolve_blade_relation_evidence_edges(
                 &symbols,
                 |id| symbol_index_by_stable_id.get(id).copied(),
-                &symbol_indices_by_name,
-                &symbol_indices_by_lower_name,
+                symbols_by_name,
                 evidence,
             ));
         }

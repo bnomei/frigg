@@ -8,8 +8,12 @@ use crate::mcp::server_cache::ContinuationBinding;
 use crate::mcp::types::{
     ResultCompleteness, ResultIncompleteReason, ResultTruncationReason, ResultUnit,
 };
+use rayon::prelude::*;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+
+/// How many symbol names one thread compares with a query at a time.
+const NAMES_PER_TASK: usize = 4096;
 
 impl FriggMcpServer {
     pub(crate) async fn search_symbol_impl(
@@ -288,141 +292,68 @@ impl FriggMcpServer {
                 path_class_filter,
                 path_regex,
             ));
-            if query_looks_canonical {
-                if let Some(symbol_indices) = corpus.symbol_indices_by_canonical_name.get(query) {
-                    for symbol_index in symbol_indices {
-                        if let Some(candidate) = Self::build_ranked_symbol_match(
-                            corpus,
-                            *symbol_index,
-                            0,
-                            path_class_filter,
-                            path_regex,
-                        ) {
-                            ranked_matches.push(candidate);
-                        }
-                    }
-                }
-                if let Some(symbol_indices) = corpus
-                    .symbol_indices_by_lower_canonical_name
-                    .get(&query_lower)
-                {
-                    for symbol_index in symbol_indices {
-                        if corpus.canonical_symbol_names[*symbol_index]
-                            .as_deref()
-                            .is_some_and(|canonical| canonical != query)
-                            && let Some(candidate) = Self::build_ranked_symbol_match(
-                                corpus,
-                                *symbol_index,
-                                1,
-                                path_class_filter,
-                                path_regex,
-                            )
-                        {
-                            ranked_matches.push(candidate);
-                        }
-                    }
-                }
-                let canonical_matches: std::collections::btree_map::Range<'_, String, Vec<usize>> =
-                    corpus
-                        .symbol_indices_by_lower_canonical_name
-                        .range(query_lower.clone()..);
-                for (canonical_name, symbol_indices) in canonical_matches {
-                    if !canonical_name.starts_with(&query_lower) {
-                        break;
-                    }
-                    if canonical_name == &query_lower {
-                        continue;
-                    }
-                    for symbol_index in symbol_indices {
-                        if let Some(candidate) = Self::build_ranked_symbol_match(
-                            corpus,
-                            *symbol_index,
-                            2,
-                            path_class_filter,
-                            path_regex,
-                        ) {
-                            ranked_matches.push(candidate);
-                        }
-                    }
-                }
-            }
-
             let name_rank_offset = if query_looks_canonical { 3 } else { 0 };
-            if let Some(symbol_indices) = corpus.symbol_indices_by_name.get(query) {
-                for symbol_index in symbol_indices {
-                    if let Some(candidate) = Self::build_ranked_symbol_match(
-                        corpus,
-                        *symbol_index,
-                        name_rank_offset,
-                        path_class_filter,
-                        path_regex,
-                    ) {
-                        ranked_matches.push(candidate);
-                    }
+            // The names start with the query, at least in another case.
+            let mut add = |symbol_index: usize, name: &str, rank_offset: u8| {
+                let rank = match name {
+                    _ if name == query => 0,
+                    _ if name.len() == query.len() => 1,
+                    _ => 2,
+                };
+                ranked_matches.extend(Self::build_ranked_symbol_match(
+                    corpus,
+                    symbol_index,
+                    rank_offset + rank,
+                    path_class_filter,
+                    path_regex,
+                ));
+            };
+            if query_looks_canonical {
+                for position in corpus.symbols_by_canonical_name().starting_with(query) {
+                    let name = corpus.canonical_symbol_names[position].as_deref();
+                    add(position, name.unwrap_or_default(), 0);
                 }
             }
-            if let Some(symbol_indices) = corpus.symbol_indices_by_lower_name.get(&query_lower) {
-                for symbol_index in symbol_indices {
-                    if corpus.symbols[*symbol_index].name != query
-                        && let Some(candidate) = Self::build_ranked_symbol_match(
-                            corpus,
-                            *symbol_index,
-                            name_rank_offset + 1,
-                            path_class_filter,
-                            path_regex,
-                        )
-                    {
-                        ranked_matches.push(candidate);
-                    }
-                }
-            }
-            let normalized_matches: std::collections::btree_map::Range<'_, String, Vec<usize>> =
-                corpus
-                    .symbol_indices_by_lower_name
-                    .range(query_lower.clone()..);
-            for (normalized_name, symbol_indices) in normalized_matches {
-                if !normalized_name.starts_with(&query_lower) {
-                    break;
-                }
-                if normalized_name == &query_lower {
-                    continue;
-                }
-                for symbol_index in symbol_indices {
-                    if let Some(candidate) = Self::build_ranked_symbol_match(
-                        corpus,
-                        *symbol_index,
-                        name_rank_offset + 2,
-                        path_class_filter,
-                        path_regex,
-                    ) {
-                        ranked_matches.push(candidate);
-                    }
-                }
+            for position in corpus.symbols_by_name().starting_with(query) {
+                add(position, &corpus.symbols[position].name, name_rank_offset);
             }
         }
-        // Names that only contain the query. The index has each lowercase name once.
+        // Names that only contain the query. They are read in the order of the corpus, because the
+        // ordered list leads to another place in memory for each name.
         let contains_query = memchr::memmem::Finder::new(&query_lower);
+        let cancellation = crate::mcp::search_work_cancellation_token();
+        let containing_in = |(chunk, symbols): (usize, &[SymbolDefinition])| {
+            crate::mcp::with_search_work_cancellation(cancellation.clone(), || {
+                let mut containing = Vec::new();
+                if crate::mcp::search_work_should_stop() {
+                    return containing;
+                }
+                let mut lower_name = Vec::new();
+                for (index, symbol) in symbols.iter().enumerate() {
+                    lower_name.clear();
+                    lower_name.extend_from_slice(symbol.name.as_bytes());
+                    lower_name.make_ascii_lowercase();
+                    if contains_query.find(&lower_name).is_some_and(|at| at > 0) {
+                        containing.push(chunk * NAMES_PER_TASK + index);
+                    }
+                }
+                containing
+            })
+        };
         for corpus in corpora {
-            let mut containing = Vec::new();
-            for (name_index, (lower_name, symbol_indices)) in
-                corpus.symbol_indices_by_lower_name.iter().enumerate()
-            {
-                if name_index % 256 == 0 && crate::mcp::search_work_should_stop() {
-                    return Err(Self::timeout(
-                        "search_symbol was cancelled",
-                        Some(json!({ "operation": "search_symbol" })),
-                    ));
-                }
-                if contains_query
-                    .find(lower_name.as_bytes())
-                    .is_some_and(|at| at > 0)
-                {
-                    containing.extend_from_slice(symbol_indices);
-                }
+            let containing = corpus
+                .symbols
+                .par_chunks(NAMES_PER_TASK)
+                .enumerate()
+                .map(containing_in)
+                .collect::<Vec<_>>();
+            if crate::mcp::search_work_should_stop() {
+                return Err(Self::timeout(
+                    "search_symbol was cancelled",
+                    Some(json!({ "operation": "search_symbol" })),
+                ));
             }
-            // Of two symbols that make the same row, the first in the corpus stays.
-            containing.sort_unstable();
-            for symbol_index in containing {
+            for symbol_index in containing.into_iter().flatten() {
                 if let Some(candidate) = Self::build_ranked_symbol_match(
                     corpus,
                     symbol_index,

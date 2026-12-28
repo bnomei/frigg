@@ -2,7 +2,7 @@
 
 use crate::languages::resolve_php_target_evidence_edges;
 
-use super::super::extract_symbols_for_paths_with_root;
+use super::super::{SymbolsByFullName, extract_symbols_for_paths_with_root, order_by_name};
 use super::support::*;
 
 #[test]
@@ -1064,27 +1064,20 @@ fn php_source_evidence_resolves_nested_callable_literal_edges() -> FriggResult<(
         .collect::<BTreeMap<_, _>>();
     let mut canonical_names_by_stable_id = handler_evidence.canonical_names_by_stable_id.clone();
     canonical_names_by_stable_id.extend(listener_evidence.canonical_names_by_stable_id.clone());
-    let mut symbol_indices_by_canonical_name = BTreeMap::<String, Vec<usize>>::new();
-    let mut symbol_indices_by_lower_canonical_name = BTreeMap::<String, Vec<usize>>::new();
-    for (stable_id, canonical_name) in &canonical_names_by_stable_id {
-        let Some(symbol_index) = symbol_index_by_stable_id.get(stable_id).copied() else {
-            continue;
-        };
-        symbol_indices_by_canonical_name
-            .entry(canonical_name.clone())
-            .or_default()
-            .push(symbol_index);
-        symbol_indices_by_lower_canonical_name
-            .entry(canonical_name.to_ascii_lowercase())
-            .or_default()
-            .push(symbol_index);
-    }
+    let full_names = symbols
+        .iter()
+        .map(|symbol| {
+            let name = canonical_names_by_stable_id.get(&symbol.stable_id)?;
+            Some(name.as_str().into())
+        })
+        .collect::<Vec<_>>();
+    let named = (0..symbols.len()).filter(|position| full_names[*position].is_some());
+    let positions_by_name = order_by_name(full_names.as_slice(), named);
 
     let edges = resolve_php_target_evidence_edges(
         &symbols,
         |id| symbol_index_by_stable_id.get(id).copied(),
-        &symbol_indices_by_canonical_name,
-        &symbol_indices_by_lower_canonical_name,
+        SymbolsByFullName::new(&full_names, &positions_by_name),
         &listener_evidence,
     );
     let handler_method = symbols

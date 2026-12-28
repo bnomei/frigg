@@ -5,9 +5,8 @@ use std::collections::BTreeMap;
 use frigg_syntax::Node;
 
 use crate::graph::RelationKind;
-use crate::indexer::{SymbolDefinition, SymbolKind, source_span};
+use crate::indexer::{SymbolDefinition, SymbolKind, SymbolsByName, source_span};
 
-use super::super::registry::SymbolLanguage;
 use super::evidence::PhpSourceEvidence;
 use super::resolution::{
     PhpSymbolLookup, php_relation_targets_symbol_name, resolve_php_declaration_relation_indices,
@@ -24,47 +23,17 @@ pub(crate) struct PhpDeclarationRelation {
     pub(crate) relation: RelationKind,
 }
 
-pub(crate) fn symbol_indices_by_name(symbols: &[SymbolDefinition]) -> BTreeMap<String, Vec<usize>> {
-    let mut indices = BTreeMap::new();
-    for (index, symbol) in symbols.iter().enumerate() {
-        if symbol.language == SymbolLanguage::Php {
-            indices
-                .entry(symbol.name.clone())
-                .or_insert_with(Vec::new)
-                .push(index);
-        }
-    }
-    indices
-}
-
-pub(crate) fn symbol_indices_by_lower_name(
-    symbols: &[SymbolDefinition],
-) -> BTreeMap<String, Vec<usize>> {
-    let mut indices = BTreeMap::new();
-    for (index, symbol) in symbols.iter().enumerate() {
-        if symbol.language == SymbolLanguage::Php {
-            indices
-                .entry(symbol.name.to_ascii_lowercase())
-                .or_insert_with(Vec::new)
-                .push(index);
-        }
-    }
-    indices
-}
-
 pub(crate) fn declaration_relation_edges_for_relations(
     relative_path: &str,
     symbols: &[SymbolDefinition],
     symbols_by_relative_path: &BTreeMap<String, Vec<usize>>,
-    symbol_indices_by_name: &BTreeMap<String, Vec<usize>>,
-    symbol_indices_by_lower_name: &BTreeMap<String, Vec<usize>>,
+    symbols_by_name: SymbolsByName<'_>,
     relations: &[PhpDeclarationRelation],
 ) -> Vec<(usize, usize, RelationKind)> {
     let lookup = PhpSymbolLookup {
         symbols,
         symbols_by_relative_path,
-        symbol_indices_by_name,
-        symbol_indices_by_lower_name,
+        symbols_by_name,
     };
 
     let mut edges = Vec::new();
@@ -90,8 +59,7 @@ pub(crate) fn heuristic_implementation_candidates_for_target(
     evidence_by_relative_path: &BTreeMap<String, PhpSourceEvidence>,
     symbols: &[SymbolDefinition],
     symbols_by_relative_path: &BTreeMap<String, Vec<usize>>,
-    symbol_indices_by_name: &BTreeMap<String, Vec<usize>>,
-    symbol_indices_by_lower_name: &BTreeMap<String, Vec<usize>>,
+    symbols_by_name: SymbolsByName<'_>,
 ) -> Vec<(usize, RelationKind)> {
     let target_name = target_symbol.name.trim();
     if target_name.is_empty() {
@@ -113,8 +81,7 @@ pub(crate) fn heuristic_implementation_candidates_for_target(
     let lookup = PhpSymbolLookup {
         symbols,
         symbols_by_relative_path,
-        symbol_indices_by_name,
-        symbol_indices_by_lower_name,
+        symbols_by_name,
     };
 
     let mut matches = Vec::new();

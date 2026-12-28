@@ -13,7 +13,7 @@ use std::path::Path;
 
 use frigg_syntax::Node;
 
-use crate::indexer::{SourceSpan, SymbolDefinition, SymbolKind, source_span};
+use crate::indexer::{SourceSpan, SymbolDefinition, SymbolKind, SymbolsByName, source_span};
 
 use super::blood::BloodNameMatch;
 use super::registry::SymbolLanguage;
@@ -246,13 +246,13 @@ pub(crate) fn assign_goose_containers(
 pub(crate) fn goose_symbols_named(
     query: &str,
     symbols: &[SymbolDefinition],
-    indices_by_lower_name: &BTreeMap<String, Vec<usize>>,
+    symbols_by_name: SymbolsByName<'_>,
     full_names: &[Option<Box<str>>],
 ) -> Vec<(usize, BloodNameMatch)> {
     let Some(leaf_start) = query.rfind([':', '.']).map(|separator| separator + 1) else {
         return Vec::new();
     };
-    let leaf = query[leaf_start..].to_ascii_lowercase();
+    let leaf = &query[leaf_start..];
     let (query, is_global) = match query.strip_prefix("::") {
         Some(query) => (query, true),
         None => (query, false),
@@ -263,12 +263,10 @@ pub(crate) fn goose_symbols_named(
         name.strip_suffix(tail)
             .is_some_and(|rest| rest.is_empty() || (!is_global && rest.ends_with("::")))
     };
-    indices_by_lower_name
-        .range(leaf.clone()..)
-        .take_while(|(name, _)| name.starts_with(&leaf))
-        .flat_map(|(_, indices)| indices)
-        .filter(|index| symbols[**index].language == SymbolLanguage::Goose)
-        .filter_map(|&index| {
+    symbols_by_name
+        .starting_with(leaf)
+        .filter(|index| symbols[*index].language == SymbolLanguage::Goose)
+        .filter_map(|index| {
             let name = full_names[index].as_deref()?;
             let name_match = if name == query {
                 BloodNameMatch::Whole

@@ -13,7 +13,7 @@ use std::path::Path;
 
 use frigg_syntax::Node;
 
-use crate::indexer::{SourceSpan, SymbolDefinition, SymbolKind, source_span};
+use crate::indexer::{SourceSpan, SymbolDefinition, SymbolKind, SymbolsByName, source_span};
 
 use super::registry::{SymbolLanguage, node_field_text};
 use super::rust::ImplementationMatchCandidate;
@@ -292,7 +292,7 @@ pub(crate) enum BloodNameMatch {
 pub(crate) fn blood_symbols_named(
     query: &str,
     symbols: &[SymbolDefinition],
-    indices_by_lower_name: &BTreeMap<String, Vec<usize>>,
+    symbols_by_name: SymbolsByName<'_>,
     full_names: &[Option<Box<str>>],
 ) -> Vec<(usize, BloodNameMatch)> {
     let query_lower = query.to_ascii_lowercase();
@@ -303,12 +303,10 @@ pub(crate) fn blood_symbols_named(
         name.strip_suffix(tail)
             .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
     };
-    indices_by_lower_name
-        .range(leaf.to_owned()..)
-        .take_while(|(name, _)| name.starts_with(leaf))
-        .flat_map(|(_, indices)| indices)
-        .filter(|index| symbols[**index].language == SymbolLanguage::Blood)
-        .filter_map(|&index| {
+    symbols_by_name
+        .starting_with(leaf)
+        .filter(|index| symbols[*index].language == SymbolLanguage::Blood)
+        .filter_map(|index| {
             let symbol = &symbols[index];
             let name = full_names[index].as_deref()?;
             let name_match = if name == query {
