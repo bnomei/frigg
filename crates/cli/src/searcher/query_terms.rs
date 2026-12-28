@@ -7,33 +7,22 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use super::lexical_recall::{is_hybrid_recall_token, normalize_hybrid_recall_token};
+use super::surfaces::identifier_words;
 
 pub(super) fn hybrid_query_exact_terms(query_text: &str) -> Vec<String> {
-    let mut seen = BTreeSet::new();
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-
-    for ch in query_text.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' {
-            current.push(ch.to_ascii_lowercase());
-            continue;
-        }
-
-        if let Some(token) = normalize_hybrid_recall_token(&current)
-            && seen.insert(token.clone())
-        {
-            tokens.push(token);
-        }
-        current.clear();
-    }
-
-    if let Some(token) = normalize_hybrid_recall_token(&current)
-        && seen.insert(token.clone())
-    {
-        tokens.push(token);
-    }
-
-    tokens
+    let words = query_text.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_');
+    let mut tokens = words
+        .filter_map(normalize_hybrid_recall_token)
+        .enumerate()
+        .collect::<Vec<_>>();
+    // Keeps the first of equal tokens. A pasted question can have thousands of different ones, so
+    // each is not compared with all others.
+    tokens.sort_unstable_by(|(place, token), (other_place, other)| {
+        token.cmp(other).then(place.cmp(other_place))
+    });
+    tokens.dedup_by(|(_, later), (_, first)| later == first);
+    tokens.sort_unstable_by_key(|(place, _)| *place);
+    tokens.into_iter().map(|(_, token)| token).collect()
 }
 
 pub(super) fn hybrid_specific_witness_query_terms(query_text: &str) -> Vec<String> {
@@ -269,30 +258,9 @@ pub(super) fn hybrid_path_overlap_count(path: &str, query_text: &str) -> usize {
 }
 
 pub(super) fn hybrid_identifier_tokens(raw: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut previous_was_lowercase = false;
-
-    for ch in raw.chars() {
-        if ch == '_' || ch == '-' || ch == ' ' {
-            push_hybrid_identifier_token(&mut tokens, &mut current);
-            previous_was_lowercase = false;
-            continue;
-        }
-        if !ch.is_ascii_alphanumeric() {
-            push_hybrid_identifier_token(&mut tokens, &mut current);
-            previous_was_lowercase = false;
-            continue;
-        }
-        if ch.is_ascii_uppercase() && previous_was_lowercase {
-            push_hybrid_identifier_token(&mut tokens, &mut current);
-        }
-        current.push(ch.to_ascii_lowercase());
-        previous_was_lowercase = ch.is_ascii_lowercase();
-    }
-
-    push_hybrid_identifier_token(&mut tokens, &mut current);
-    tokens
+    identifier_words(raw)
+        .filter_map(normalize_hybrid_overlap_token)
+        .collect()
 }
 
 pub(super) fn hybrid_excerpt_has_build_flow_anchor(excerpt: &str, query_terms: &[String]) -> bool {
@@ -351,7 +319,6 @@ fn push_hybrid_query_overlap_terms(
 }
 
 pub(super) fn hybrid_path_overlap_tokens(path: &str) -> Vec<String> {
-    let mut seen = BTreeSet::new();
     let mut tokens = Vec::new();
 
     for raw_component in path.split('/') {
@@ -361,15 +328,12 @@ pub(super) fn hybrid_path_overlap_tokens(path: &str) -> Vec<String> {
             .unwrap_or(raw_component);
         if let Some(token) = normalize_hybrid_overlap_token(normalized_component)
             && !is_low_signal_path_overlap_token(&token)
-            && seen.insert(token.clone())
+            && !tokens.contains(&token)
         {
             tokens.push(token);
         }
         for token in hybrid_identifier_tokens(normalized_component) {
-            if is_low_signal_path_overlap_token(&token) {
-                continue;
-            }
-            if seen.insert(token.clone()) {
+            if !is_low_signal_path_overlap_token(&token) && !tokens.contains(&token) {
                 tokens.push(token);
             }
         }
@@ -396,20 +360,13 @@ fn is_low_signal_path_overlap_token(token: &str) -> bool {
     )
 }
 
-fn push_hybrid_identifier_token(tokens: &mut Vec<String>, current: &mut String) {
-    if let Some(token) = normalize_hybrid_overlap_token(current) {
-        tokens.push(token);
-    }
-    current.clear();
-}
-
 fn normalize_hybrid_overlap_token(token: &str) -> Option<String> {
-    let normalized = token.trim().to_ascii_lowercase();
-    if matches!(normalized.as_str(), "cmd" | "pkg") {
-        return Some(normalized);
+    let token = token.trim();
+    if token.eq_ignore_ascii_case("cmd") || token.eq_ignore_ascii_case("pkg") {
+        return Some(token.to_ascii_lowercase());
     }
 
-    normalize_hybrid_recall_token(&normalized)
+    normalize_hybrid_recall_token(token)
 }
 
 fn push_known_compound_query_terms(

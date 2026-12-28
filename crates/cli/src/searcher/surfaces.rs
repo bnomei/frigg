@@ -19,6 +19,7 @@ pub(in crate::searcher) type HybridSourceClass = SourceClass;
 pub(in crate::searcher) use artifacts::*;
 pub(in crate::searcher) use runtime::*;
 pub(in crate::searcher) use support::*;
+pub(in crate::searcher) use tokens::identifier_words;
 
 #[cfg(test)]
 mod tests {

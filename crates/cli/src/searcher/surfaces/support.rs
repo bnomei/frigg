@@ -9,7 +9,7 @@ use crate::domain::{PathClass, SourceClass};
 use crate::languages::{
     LanguageCapability, is_blood_test_path, is_goose_test_path, supported_language_for_path,
 };
-use crate::path_class::classify_repository_path;
+use crate::path_class::{classify_repository_path, lower_path};
 
 use super::artifacts::{
     is_build_config_surface_path, is_package_surface_path, is_python_named_test_module_path,
@@ -66,9 +66,9 @@ pub(in crate::searcher) fn is_bench_support_path(path: &str) -> bool {
 }
 
 pub(in crate::searcher) fn is_test_harness_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
+    let normalized = &*lower_path(path);
     matches!(
-        Path::new(&normalized)
+        Path::new(normalized)
             .file_name()
             .and_then(|name| name.to_str()),
         Some(
@@ -122,9 +122,9 @@ pub(in crate::searcher) fn coverage_subtree_root(path: &str) -> Option<String> {
 }
 
 fn is_named_test_script_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
+    let normalized = &*lower_path(path);
     let is_script = matches!(
-        Path::new(&normalized)
+        Path::new(normalized)
             .extension()
             .and_then(|extension| extension.to_str()),
         Some("sh" | "bash" | "zsh" | "fish" | "bats" | "ps1" | "cmd" | "bat" | "nu")
@@ -137,7 +137,7 @@ fn is_named_test_script_path(path: &str) -> bool {
         return true;
     }
 
-    Path::new(&normalized)
+    Path::new(normalized)
         .file_stem()
         .and_then(|stem| stem.to_str())
         .map(hybrid_identifier_tokens)
@@ -162,11 +162,11 @@ fn is_named_test_script_path(path: &str) -> bool {
 }
 
 pub(in crate::searcher) fn is_test_support_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
-    if is_runtime_config_artifact_path(&normalized) {
+    let normalized = &*lower_path(path);
+    if is_runtime_config_artifact_path(normalized) {
         return false;
     }
-    if is_fixture_support_path(&normalized) {
+    if is_fixture_support_path(normalized) {
         return false;
     }
 
@@ -175,47 +175,47 @@ pub(in crate::searcher) fn is_test_support_path(path: &str) -> bool {
         || normalized.starts_with("test/")
         || normalized.contains("/test/");
     let is_supported_test_source =
-        supported_language_for_path(Path::new(&normalized), LanguageCapability::SourceFilter)
+        supported_language_for_path(Path::new(normalized), LanguageCapability::SourceFilter)
             .is_some();
 
     (under_test_tree
         && (is_supported_test_source
-            || is_named_test_script_path(&normalized)
-            || is_test_harness_path(&normalized)))
+            || is_named_test_script_path(normalized)
+            || is_test_harness_path(normalized)))
         || normalized.ends_with("_test.go")
         || normalized.ends_with("_test.rs")
         || normalized.ends_with("_tests.rs")
-        || is_python_named_test_module_path(&normalized)
-        || is_blood_test_path(Path::new(&normalized))
-        || is_goose_test_path(Path::new(&normalized))
+        || is_python_named_test_module_path(normalized)
+        || is_blood_test_path(Path::new(normalized))
+        || is_goose_test_path(Path::new(normalized))
 }
 
 pub(in crate::searcher) fn is_fixture_support_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
+    let normalized = &*lower_path(path);
     normalized.starts_with("fixtures/") || normalized.contains("/fixtures/")
 }
 
 pub(in crate::searcher) fn is_runtime_companion_surface_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
-    if is_entrypoint_runtime_path(&normalized)
-        || is_runtime_config_artifact_path(&normalized)
-        || is_package_surface_path(&normalized)
-        || is_build_config_surface_path(&normalized)
-        || is_workspace_config_surface_path(&normalized)
-        || is_test_support_path(&normalized)
-        || is_test_harness_path(&normalized)
-        || is_fixture_support_path(&normalized)
-        || is_example_support_path(&normalized)
-        || is_bench_support_path(&normalized)
-        || is_generic_runtime_witness_doc_path(&normalized)
-        || super::runtime::is_ci_workflow_path(&normalized)
-        || super::runtime::is_scripts_ops_path(&normalized)
-        || super::artifacts::is_frontend_runtime_noise_path(&normalized)
+    let normalized = &*lower_path(path);
+    if is_entrypoint_runtime_path(normalized)
+        || is_runtime_config_artifact_path(normalized)
+        || is_package_surface_path(normalized)
+        || is_build_config_surface_path(normalized)
+        || is_workspace_config_surface_path(normalized)
+        || is_test_support_path(normalized)
+        || is_test_harness_path(normalized)
+        || is_fixture_support_path(normalized)
+        || is_example_support_path(normalized)
+        || is_bench_support_path(normalized)
+        || is_generic_runtime_witness_doc_path(normalized)
+        || super::runtime::is_ci_workflow_path(normalized)
+        || super::runtime::is_scripts_ops_path(normalized)
+        || super::artifacts::is_frontend_runtime_noise_path(normalized)
     {
         return false;
     }
 
-    matches!(hybrid_source_class(&normalized), SourceClass::Runtime)
+    matches!(hybrid_source_class(normalized), SourceClass::Runtime)
 }
 
 pub(in crate::searcher) fn is_runtime_anchor_test_support_path(path: &str) -> bool {
@@ -223,8 +223,8 @@ pub(in crate::searcher) fn is_runtime_anchor_test_support_path(path: &str) -> bo
         return false;
     }
 
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
-    let Some(stem) = Path::new(&normalized)
+    let normalized = &*lower_path(path);
+    let Some(stem) = Path::new(normalized)
         .file_stem()
         .and_then(|stem| stem.to_str())
         .map(normalize_runtime_anchor_test_stem)
@@ -248,8 +248,8 @@ pub(in crate::searcher) fn is_runtime_anchor_test_support_path(path: &str) -> bo
 }
 
 pub(in crate::searcher) fn is_cli_test_support_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
-    is_test_support_path(&normalized)
+    let normalized = &*lower_path(path);
+    is_test_support_path(normalized)
         && (normalized.starts_with("tests/cli/")
             || normalized.contains("/tests/cli/")
             || normalized.starts_with("test/cli/")
@@ -259,12 +259,12 @@ pub(in crate::searcher) fn is_cli_test_support_path(path: &str) -> bool {
 }
 
 pub(in crate::searcher) fn is_cli_command_entrypoint_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
-    if !is_entrypoint_runtime_path(&normalized) {
+    let normalized = &*lower_path(path);
+    if !is_entrypoint_runtime_path(normalized) {
         return false;
     }
 
-    let stem_is_cli = Path::new(&normalized)
+    let stem_is_cli = Path::new(normalized)
         .file_stem()
         .and_then(|stem| stem.to_str())
         .is_some_and(|stem| stem.eq_ignore_ascii_case("cli"));
@@ -291,12 +291,12 @@ pub(in crate::searcher) fn has_generic_runtime_anchor_stem(path: &str) -> bool {
 }
 
 pub(in crate::searcher) fn is_error_contract_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
+    let normalized = &*lower_path(path);
     if !(normalized.starts_with("contracts/") || normalized.contains("/contracts/")) {
         return false;
     }
 
-    let Some(stem) = Path::new(&normalized)
+    let Some(stem) = Path::new(normalized)
         .file_stem()
         .and_then(|stem| stem.to_str())
     else {
@@ -309,7 +309,7 @@ pub(in crate::searcher) fn is_error_contract_path(path: &str) -> bool {
 }
 
 pub(in crate::searcher) fn is_tool_contract_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
+    let normalized = &*lower_path(path);
     normalized.starts_with("contracts/tools/") || normalized.contains("/contracts/tools/")
 }
 
@@ -331,9 +331,9 @@ pub(in crate::searcher) fn is_generic_runtime_witness_doc_path(path: &str) -> bo
         return true;
     }
 
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
-    let candidate = Path::new(&normalized);
-    let Some(file_name) = Path::new(&normalized)
+    let normalized = &*lower_path(path);
+    let candidate = Path::new(normalized);
+    let Some(file_name) = Path::new(normalized)
         .file_name()
         .and_then(|name| name.to_str())
     else {
@@ -365,7 +365,7 @@ pub(in crate::searcher) fn is_generic_runtime_witness_doc_path(path: &str) -> bo
         candidate.extension().and_then(|ext| ext.to_str()),
         Some("adoc" | "markdown" | "md" | "mdx" | "rst" | "txt")
     );
-    is_markdownish && has_docs_like_segment(&normalized)
+    is_markdownish && has_docs_like_segment(normalized)
 }
 
 pub(in crate::searcher) fn is_repo_metadata_path(path: &str) -> bool {
@@ -409,13 +409,13 @@ pub(in crate::searcher) fn is_repo_metadata_path(path: &str) -> bool {
 }
 
 pub(in crate::searcher) fn is_non_code_test_doc_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
-    if !is_test_support_path(&normalized) {
+    let normalized = &*lower_path(path);
+    if !is_test_support_path(normalized) {
         return false;
     }
 
     matches!(
-        Path::new(&normalized)
+        Path::new(normalized)
             .extension()
             .and_then(|ext| ext.to_str()),
         Some("md" | "markdown" | "rst" | "txt" | "adoc")

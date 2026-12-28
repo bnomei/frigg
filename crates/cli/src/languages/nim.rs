@@ -14,7 +14,9 @@ use super::registry::node_field_text;
 pub(crate) fn is_nim_path(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| matches!(extension.to_ascii_lowercase().as_str(), "nim" | "nims"))
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("nim") || extension.eq_ignore_ascii_case("nims")
+        })
 }
 
 pub(super) fn symbol_from_node(source: &str, node: Node<'_>) -> Option<(SymbolKind, String)> {

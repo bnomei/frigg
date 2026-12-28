@@ -5,6 +5,8 @@
 
 use std::path::Path;
 
+use crate::path_class::lower_path;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum LaravelUiSurfaceClass {
     BladeView,
@@ -46,9 +48,9 @@ pub(super) fn is_laravel_provider_path(path: &str) -> bool {
 }
 
 pub(super) fn is_laravel_core_provider_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
+    let normalized = &*lower_path(path);
     matches!(
-        Path::new(&normalized)
+        Path::new(normalized)
             .file_name()
             .and_then(|name| name.to_str()),
         Some(
@@ -77,12 +79,12 @@ pub(super) fn is_laravel_blade_view_path(path: &str) -> bool {
 }
 
 pub(super) fn is_laravel_layout_blade_view_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
+    let normalized = &*lower_path(path);
     normalized.starts_with("resources/views/")
         && normalized.ends_with(".blade.php")
         && (normalized.starts_with("resources/views/layouts/")
             || matches!(
-                Path::new(&normalized)
+                Path::new(normalized)
                     .file_name()
                     .and_then(|name| name.to_str()),
                 Some("layout.blade.php")
@@ -119,7 +121,7 @@ pub(super) fn is_laravel_nested_blade_component_path(path: &str) -> bool {
 }
 
 pub(super) fn is_laravel_form_action_blade_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
+    let normalized = &*lower_path(path);
     normalized.starts_with("resources/views/")
         && normalized.ends_with(".blade.php")
         && (normalized.contains("/forms/")

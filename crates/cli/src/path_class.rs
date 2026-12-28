@@ -3,6 +3,7 @@
 //! Maps normalized repository-relative paths into `PathClass` tiers shared by hybrid ranking,
 //! path-witness recall, and diversification guardrails across language ecosystems.
 
+use std::borrow::Cow;
 use std::path::Path;
 
 use crate::domain::PathClass;
@@ -10,6 +11,17 @@ use crate::languages::{
     LanguageCapability, is_blood_manifest_path, is_blood_path, is_blood_test_path, is_goose_path,
     is_goose_test_path, supported_language_for_path,
 };
+
+/// The path without a leading `./` and in lower case. Borrows a path that is so already, because
+/// the path predicates call each other and each one starts with this.
+pub(crate) fn lower_path(path: &str) -> Cow<'_, str> {
+    let path = path.trim_start_matches("./");
+    if path.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        Cow::Owned(path.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(path)
+    }
+}
 
 /// Classify a repository-relative path into runtime / project / support for ranking and witnesses.
 ///

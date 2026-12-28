@@ -21,7 +21,9 @@ enum VariableDeclarationKind {
 pub(crate) fn is_typescript_path(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| matches!(extension.to_ascii_lowercase().as_str(), "ts" | "tsx"))
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("ts") || extension.eq_ignore_ascii_case("tsx")
+        })
 }
 
 pub(crate) fn is_tsx_path(path: &Path) -> bool {

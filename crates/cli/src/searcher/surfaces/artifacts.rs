@@ -5,6 +5,8 @@
 
 use std::path::Path;
 
+use crate::path_class::lower_path;
+
 pub(in crate::searcher) const NESTED_ROOT_SCOPED_RUNTIME_CONFIG_PATHS: &[&str] = &[
     ".cargo/config.toml",
     "gradle/init.gradle",
@@ -17,9 +19,9 @@ fn path_has_segment(path: &str, segments: &[&str]) -> bool {
 }
 
 pub(in crate::searcher) fn is_python_runtime_config_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
+    let normalized = &*lower_path(path);
     matches!(
-        Path::new(&normalized)
+        Path::new(normalized)
             .file_name()
             .and_then(|name| name.to_str()),
         Some("pyproject.toml" | "setup.py")
@@ -27,8 +29,8 @@ pub(in crate::searcher) fn is_python_runtime_config_path(path: &str) -> bool {
 }
 
 pub(in crate::searcher) fn is_python_named_test_module_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
-    let Some(file_name) = Path::new(&normalized)
+    let normalized = &*lower_path(path);
+    let Some(file_name) = Path::new(normalized)
         .file_name()
         .and_then(|name| name.to_str())
     else {
@@ -40,13 +42,13 @@ pub(in crate::searcher) fn is_python_named_test_module_path(path: &str) -> bool 
 }
 
 pub(in crate::searcher) fn is_rust_workspace_config_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
+    let normalized = &*lower_path(path);
     if normalized == ".cargo/config.toml" || normalized.ends_with("/.cargo/config.toml") {
         return true;
     }
 
     matches!(
-        Path::new(&normalized)
+        Path::new(normalized)
             .file_name()
             .and_then(|name| name.to_str()),
         Some("cargo.toml" | "cargo.lock" | "rust-toolchain.toml" | "rustfmt.toml" | "clippy.toml")
@@ -58,8 +60,8 @@ pub(in crate::searcher) fn is_runtime_config_artifact_path(path: &str) -> bool {
         return true;
     }
 
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
-    let file_name = Path::new(&normalized)
+    let normalized = &*lower_path(path);
+    let file_name = Path::new(normalized)
         .file_name()
         .and_then(|name| name.to_str());
     if file_name.is_some_and(|name| {
@@ -112,8 +114,8 @@ pub(in crate::searcher) fn is_runtime_config_artifact_path(path: &str) -> bool {
 }
 
 pub(in crate::searcher) fn is_package_surface_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
-    let file_name = Path::new(&normalized)
+    let normalized = &*lower_path(path);
+    let file_name = Path::new(normalized)
         .file_name()
         .and_then(|name| name.to_str());
 
@@ -136,8 +138,8 @@ pub(in crate::searcher) fn is_package_surface_path(path: &str) -> bool {
 }
 
 pub(in crate::searcher) fn is_workspace_config_surface_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
-    let file_name = Path::new(&normalized)
+    let normalized = &*lower_path(path);
+    let file_name = Path::new(normalized)
         .file_name()
         .and_then(|name| name.to_str());
 
@@ -156,13 +158,13 @@ pub(in crate::searcher) fn is_workspace_config_surface_path(path: &str) -> bool 
 }
 
 pub(in crate::searcher) fn is_build_config_surface_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
-    let file_name = Path::new(&normalized)
+    let normalized = &*lower_path(path);
+    let file_name = Path::new(normalized)
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or_default();
 
-    if matches!(normalized.as_str(), "justfile" | "makefile") {
+    if matches!(normalized, "justfile" | "makefile") {
         return true;
     }
 
@@ -187,14 +189,14 @@ pub(in crate::searcher) fn is_build_config_surface_path(path: &str) -> bool {
 }
 
 pub(in crate::searcher) fn is_root_scoped_runtime_config_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
-    if !is_runtime_config_artifact_path(&normalized) {
+    let normalized = &*lower_path(path);
+    if !is_runtime_config_artifact_path(normalized) {
         return false;
     }
 
     !normalized.contains('/')
         || matches!(
-            normalized.as_str(),
+            normalized,
             ".cargo/config.toml"
                 | "gradle/init.gradle"
                 | "gradle/init.gradle.kts"
@@ -203,8 +205,8 @@ pub(in crate::searcher) fn is_root_scoped_runtime_config_path(path: &str) -> boo
 }
 
 pub(in crate::searcher) fn is_python_test_witness_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
-    let Some(file_name) = Path::new(&normalized)
+    let normalized = &*lower_path(path);
+    let Some(file_name) = Path::new(normalized)
         .file_name()
         .and_then(|name| name.to_str())
     else {
@@ -219,7 +221,7 @@ pub(in crate::searcher) fn is_python_test_witness_path(path: &str) -> bool {
 }
 
 pub(in crate::searcher) fn is_runtime_adjacent_python_test_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
+    let normalized = &*lower_path(path);
     is_python_test_witness_path(path)
         && !normalized.starts_with("tests/")
         && !normalized.contains("/tests/")
@@ -228,15 +230,15 @@ pub(in crate::searcher) fn is_runtime_adjacent_python_test_path(path: &str) -> b
 }
 
 pub(in crate::searcher) fn is_loose_python_test_module_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
+    let normalized = &*lower_path(path);
     normalized.ends_with(".py")
         && !is_python_test_witness_path(path)
         && (normalized.starts_with("test/") || normalized.contains("/test/"))
 }
 
 pub(in crate::searcher) fn is_non_prefix_python_test_module_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
-    let file_name = Path::new(&normalized)
+    let normalized = &*lower_path(path);
+    let file_name = Path::new(normalized)
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or_default();
@@ -245,20 +247,20 @@ pub(in crate::searcher) fn is_non_prefix_python_test_module_path(path: &str) -> 
 }
 
 pub(in crate::searcher) fn is_frontend_runtime_noise_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
+    let normalized = &*lower_path(path);
     if normalized.contains("/frontend/") {
         return true;
     }
 
-    let candidate = Path::new(&normalized);
+    let candidate = Path::new(normalized);
     let extension = candidate.extension().and_then(|ext| ext.to_str());
     let file_name = candidate.file_name().and_then(|name| name.to_str());
     let docs_like_segment = path_has_segment(
-        &normalized,
+        normalized,
         &["doc", "docs", "documentation", "site", "website"],
     );
     let registry_or_template_segment =
-        path_has_segment(&normalized, &["registry", "template", "templates"]);
+        path_has_segment(normalized, &["registry", "template", "templates"]);
 
     if normalized.starts_with("web/") || normalized.contains("/web/") {
         if matches!(extension, Some("css" | "scss" | "svg")) {

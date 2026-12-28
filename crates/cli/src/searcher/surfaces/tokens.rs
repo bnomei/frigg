@@ -4,30 +4,29 @@
 //! path-witness scoring, and semantic retention.
 
 pub(super) fn hybrid_identifier_tokens(raw: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut previous_was_lowercase = false;
+    identifier_words(raw)
+        .filter(|word| word.len() >= 2)
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
 
-    for ch in raw.chars() {
-        if ch == '_' || ch == '-' || ch == ' ' {
-            push_hybrid_identifier_token(&mut tokens, &mut current);
-            previous_was_lowercase = false;
-            continue;
-        }
-        if !ch.is_ascii_alphanumeric() {
-            push_hybrid_identifier_token(&mut tokens, &mut current);
-            previous_was_lowercase = false;
-            continue;
-        }
-        if ch.is_ascii_uppercase() && previous_was_lowercase {
-            push_hybrid_identifier_token(&mut tokens, &mut current);
-        }
-        current.push(ch.to_ascii_lowercase());
-        previous_was_lowercase = ch.is_ascii_lowercase();
-    }
-
-    push_hybrid_identifier_token(&mut tokens, &mut current);
-    tokens
+/// The parts of `raw` between other characters than ASCII letters and digits, and between a small
+/// and a capital letter. Some are empty.
+pub(in crate::searcher) fn identifier_words(raw: &str) -> impl Iterator<Item = &str> {
+    raw.split(|ch: char| !ch.is_ascii_alphanumeric())
+        .flat_map(|word| {
+            let mut rest = Some(word);
+            std::iter::from_fn(move || {
+                let word = rest?;
+                let bytes = word.as_bytes();
+                let end = (1..bytes.len()).find(|&index| {
+                    bytes[index].is_ascii_uppercase() && bytes[index - 1].is_ascii_lowercase()
+                });
+                let (first, after) = word.split_at(end.unwrap_or(word.len()));
+                rest = end.map(|_| after);
+                Some(first)
+            })
+        })
 }
 
 pub(super) fn normalize_runtime_anchor_test_stem(stem: &str) -> String {
@@ -39,14 +38,4 @@ pub(super) fn normalize_runtime_anchor_test_stem(stem: &str) -> String {
         .or_else(|| normalized.strip_suffix("_tests"))
         .unwrap_or(normalized.as_str())
         .to_owned()
-}
-
-fn push_hybrid_identifier_token(tokens: &mut Vec<String>, current: &mut String) {
-    let normalized = current
-        .trim_matches(|ch: char| !ch.is_ascii_alphanumeric())
-        .to_ascii_lowercase();
-    if normalized.len() >= 2 {
-        tokens.push(normalized);
-    }
-    current.clear();
 }

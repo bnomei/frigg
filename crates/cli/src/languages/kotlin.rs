@@ -21,7 +21,9 @@ enum KotlinScope {
 pub(crate) fn is_kotlin_path(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| matches!(extension.to_ascii_lowercase().as_str(), "kt" | "kts"))
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("kt") || extension.eq_ignore_ascii_case("kts")
+        })
 }
 
 pub(super) fn symbol_from_node(source: &str, node: Node<'_>) -> Option<(SymbolKind, String)> {

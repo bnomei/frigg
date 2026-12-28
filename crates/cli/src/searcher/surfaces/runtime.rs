@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use crate::domain::PathClass;
-use crate::path_class::classify_repository_path;
+use crate::path_class::{classify_repository_path, lower_path};
 
 use super::HybridSourceClass;
 use super::support::{
@@ -15,9 +15,9 @@ use super::support::{
 use super::tokens::hybrid_identifier_tokens;
 
 pub(in crate::searcher) fn is_python_entrypoint_runtime_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
+    let normalized = &*lower_path(path);
     matches!(
-        normalized.as_str(),
+        normalized,
         "__main__.py" | "main.py" | "app.py" | "manage.py" | "cli.py" | "run.py"
     ) || [
         "/__main__.py",
@@ -32,12 +32,12 @@ pub(in crate::searcher) fn is_python_entrypoint_runtime_path(path: &str) -> bool
 }
 
 pub(in crate::searcher) fn is_lua_entrypoint_runtime_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
-    if !normalized.ends_with(".lua") || is_test_support_path(&normalized) {
+    let normalized = &*lower_path(path);
+    if !normalized.ends_with(".lua") || is_test_support_path(normalized) {
         return false;
     }
 
-    let candidate = Path::new(&normalized);
+    let candidate = Path::new(normalized);
     let Some(stem) = candidate
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -83,8 +83,8 @@ pub(in crate::searcher) fn is_lua_entrypoint_runtime_path(path: &str) -> bool {
 }
 
 pub(in crate::searcher) fn is_kotlin_android_entrypoint_runtime_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
-    if is_test_support_path(&normalized) {
+    let normalized = &*lower_path(path);
+    if is_test_support_path(normalized) {
         return false;
     }
 
@@ -117,8 +117,8 @@ pub(in crate::searcher) fn is_kotlin_android_entrypoint_runtime_path(path: &str)
 }
 
 pub(in crate::searcher) fn is_kotlin_android_ui_runtime_surface_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
-    if is_test_support_path(&normalized) {
+    let normalized = &*lower_path(path);
+    if is_test_support_path(normalized) {
         return false;
     }
 
@@ -151,12 +151,12 @@ pub(in crate::searcher) fn is_kotlin_android_ui_runtime_surface_path(path: &str)
 }
 
 pub(in crate::searcher) fn is_typescript_entrypoint_runtime_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
-    if is_test_support_path(&normalized) {
+    let normalized = &*lower_path(path);
+    if is_test_support_path(normalized) {
         return false;
     }
 
-    let candidate = Path::new(&normalized);
+    let candidate = Path::new(normalized);
     let Some(extension) = candidate.extension().and_then(|ext| ext.to_str()) else {
         return false;
     };
@@ -179,7 +179,7 @@ pub(in crate::searcher) fn is_typescript_entrypoint_runtime_path(path: &str) -> 
     }
 
     let looks_like_runtime_tree =
-        matches!(classify_repository_path(&normalized), PathClass::Runtime)
+        matches!(classify_repository_path(normalized), PathClass::Runtime)
             || normalized.starts_with("app/")
             || normalized.contains("/app/")
             || normalized.contains("/lib/");
@@ -201,7 +201,7 @@ pub(in crate::searcher) fn is_typescript_entrypoint_runtime_path(path: &str) -> 
         return false;
     }
 
-    hybrid_identifier_tokens(&normalized)
+    hybrid_identifier_tokens(normalized)
         .into_iter()
         .any(|token| {
             matches!(
@@ -212,15 +212,15 @@ pub(in crate::searcher) fn is_typescript_entrypoint_runtime_path(path: &str) -> 
 }
 
 pub(in crate::searcher) fn is_typescript_runtime_module_index_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
-    if is_test_support_path(&normalized)
-        || is_example_support_path(&normalized)
-        || is_bench_support_path(&normalized)
+    let normalized = &*lower_path(path);
+    if is_test_support_path(normalized)
+        || is_example_support_path(normalized)
+        || is_bench_support_path(normalized)
     {
         return false;
     }
 
-    let candidate = Path::new(&normalized);
+    let candidate = Path::new(normalized);
     let Some(extension) = candidate.extension().and_then(|ext| ext.to_str()) else {
         return false;
     };
@@ -232,7 +232,7 @@ pub(in crate::searcher) fn is_typescript_runtime_module_index_path(path: &str) -
     }
 
     let looks_like_runtime_tree =
-        matches!(classify_repository_path(&normalized), PathClass::Runtime)
+        matches!(classify_repository_path(normalized), PathClass::Runtime)
             || normalized.starts_with("app/")
             || normalized.contains("/app/")
             || normalized.contains("/lib/");
@@ -247,7 +247,7 @@ pub(in crate::searcher) fn is_typescript_runtime_module_index_path(path: &str) -
         return false;
     }
 
-    let path_tokens = hybrid_identifier_tokens(&normalized);
+    let path_tokens = hybrid_identifier_tokens(normalized);
     !path_tokens.iter().any(|token| {
         matches!(
             token.as_str(),
@@ -270,11 +270,11 @@ pub(in crate::searcher) fn is_typescript_runtime_module_index_path(path: &str) -
 }
 
 pub(in crate::searcher) fn is_go_entrypoint_runtime_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
+    let normalized = &*lower_path(path);
     if !normalized.ends_with(".go") || normalized.ends_with("_test.go") {
         return false;
     }
-    if is_test_support_path(&normalized) {
+    if is_test_support_path(normalized) {
         return false;
     }
 
@@ -283,15 +283,15 @@ pub(in crate::searcher) fn is_go_entrypoint_runtime_path(path: &str) -> bool {
     }
 
     (normalized.starts_with("cmd/") || normalized.contains("/cmd/"))
-        && Path::new(&normalized)
+        && Path::new(normalized)
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.eq_ignore_ascii_case("root.go"))
 }
 
 pub(in crate::searcher) fn is_roc_entrypoint_runtime_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
-    if !normalized.ends_with(".roc") || is_test_support_path(&normalized) {
+    let normalized = &*lower_path(path);
+    if !normalized.ends_with(".roc") || is_test_support_path(normalized) {
         return false;
     }
 
@@ -301,12 +301,12 @@ pub(in crate::searcher) fn is_roc_entrypoint_runtime_path(path: &str) -> bool {
 }
 
 pub(in crate::searcher) fn is_blood_or_goose_entrypoint_runtime_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
+    let normalized = &*lower_path(path);
     let file_name = normalized.rsplit('/').next().unwrap_or_default();
     matches!(file_name, "main.blood" | "main.goose")
-        && !is_test_support_path(&normalized)
-        && !is_example_support_path(&normalized)
-        && !is_bench_support_path(&normalized)
+        && !is_test_support_path(normalized)
+        && !is_example_support_path(normalized)
+        && !is_bench_support_path(normalized)
 }
 
 pub(in crate::searcher) fn is_navigation_runtime_path(path: &str) -> bool {
@@ -401,7 +401,7 @@ pub(in crate::searcher) fn is_entrypoint_build_workflow_path(path: &str) -> bool
 }
 
 pub(in crate::searcher) fn is_scripts_ops_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
+    let normalized = &*lower_path(path);
     normalized == "justfile"
         || normalized == "makefile"
         || normalized.starts_with("scripts/")

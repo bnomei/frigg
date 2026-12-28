@@ -26,6 +26,7 @@ use super::PolicyQueryContext;
 use super::SharedPathFacts;
 use super::dsl::{Predicate, predicate_matches};
 use super::trace::PolicyStage;
+use crate::path_class::lower_path;
 pub(crate) use context::PostSelectionContext;
 use context::PostSelectionRepairAction;
 use context::PostSelectionRuleMeta;
@@ -330,8 +331,8 @@ fn is_layout_companion_blade_surface_path(path: &str) -> bool {
 }
 
 fn is_benchmark_test_support_path(path: &str) -> bool {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
-    is_plain_test_support_path(&normalized)
+    let normalized = &*lower_path(path);
+    is_plain_test_support_path(normalized)
         && (normalized.starts_with("benchmark/") || normalized.contains("/benchmark/"))
 }
 
@@ -421,8 +422,8 @@ fn runtime_config_surface_guardrail_priority_for_path(path: &str) -> usize {
 }
 
 fn ci_workflow_guardrail_priority_for_path(path: &str) -> usize {
-    let normalized = path.trim_start_matches("./").to_ascii_lowercase();
-    if !surfaces::is_entrypoint_build_workflow_path(&normalized) {
+    let normalized = &*lower_path(path);
+    if !surfaces::is_entrypoint_build_workflow_path(normalized) {
         return 1;
     }
 
