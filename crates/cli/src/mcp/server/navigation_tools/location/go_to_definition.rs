@@ -573,6 +573,15 @@ impl FriggMcpServer {
                                     cached_precise_graph.ingest_stats.artifacts_ingested;
                                 precise_artifacts_failed =
                                     cached_precise_graph.ingest_stats.artifacts_failed;
+                                let is_guess = Self::is_guess_beside_own_index(
+                                    graph.as_ref(),
+                                    target_corpus.as_ref(),
+                                    &target.symbol,
+                                    Some(path),
+                                    Some(line),
+                                    params_for_blocking.column,
+                                    resolution_source.as_deref(),
+                                );
                                 let precise_target =
                                     Self::select_precise_symbol_for_resolved_target(
                                         graph.as_ref(),
@@ -580,7 +589,8 @@ impl FriggMcpServer {
                                         &target.root,
                                         &symbol_query,
                                         &target.symbol,
-                                    );
+                                    )
+                                    .filter(|_| !is_guess);
                                 if let Some(precise_target) = &precise_target {
                                     selected_precise_symbol = Some(precise_target.symbol.clone());
                                 }
@@ -868,13 +878,23 @@ impl FriggMcpServer {
                                 cached_precise_graph.ingest_stats.artifacts_ingested;
                             precise_artifacts_failed =
                                 cached_precise_graph.ingest_stats.artifacts_failed;
+                            let is_guess = Self::is_guess_beside_own_index(
+                                graph.as_ref(),
+                                target_corpus.as_ref(),
+                                &target.symbol,
+                                params_for_blocking.path.as_deref(),
+                                params_for_blocking.line,
+                                params_for_blocking.column,
+                                resolution_source.as_deref(),
+                            );
                             let precise_target = Self::select_precise_symbol_for_resolved_target(
                                 graph.as_ref(),
                                 &target_corpus.repository_id,
                                 &target.root,
                                 &symbol_query,
                                 &target.symbol,
-                            );
+                            )
+                                .filter(|_| !is_guess);
                             if let Some(precise_target) = &precise_target {
                                 selected_precise_symbol = Some(precise_target.symbol.clone());
                             }
@@ -1751,13 +1771,23 @@ impl FriggMcpServer {
                     precise_artifacts_ingested =
                         cached_precise_graph.ingest_stats.artifacts_ingested;
                     precise_artifacts_failed = cached_precise_graph.ingest_stats.artifacts_failed;
+                    let is_guess = Self::is_guess_beside_own_index(
+                        graph.as_ref(),
+                        target_corpus.as_ref(),
+                        &target.symbol,
+                        params_for_blocking.path.as_deref(),
+                        params_for_blocking.line,
+                        params_for_blocking.column,
+                        resolution_source.as_deref(),
+                    );
                     let precise_target = Self::select_precise_symbol_for_resolved_target(
                         graph.as_ref(),
                         &target_corpus.repository_id,
                         &target.root,
                         &symbol_query,
                         &target.symbol,
-                    );
+                    )
+                    .filter(|_| !is_guess);
                     if let Some(precise_target) = &precise_target {
                         selected_precise_symbol = Some(precise_target.symbol.clone());
                     }

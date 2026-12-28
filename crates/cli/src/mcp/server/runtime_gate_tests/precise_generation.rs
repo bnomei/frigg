@@ -2380,3 +2380,334 @@ fn precise_config_is_read_only_from_a_regular_file_of_limited_size() {
 
     let _ = fs::remove_dir_all(workspace_root);
 }
+
+#[test]
+fn an_edit_loads_only_the_scip_data_that_it_makes_outdated() {
+    let workspace_root = temp_workspace_root("scip-data-parts");
+    let bin_dir = temp_workspace_root("scip-data-parts-bin");
+    let write = |path: &str, contents: &str| {
+        let path = workspace_root.join(path);
+        fs::create_dir_all(path.parent().expect("the file has a parent"))
+            .expect("failed to create fixture directory");
+        fs::write(path, contents).expect("failed to write fixture");
+    };
+    let scip_file = |path: &str, line: usize| {
+        let place = serde_json::json!({"symbol": "other . . . app/", "range": [line, 0, 3]});
+        let document = serde_json::json!({"relative_path": path, "occurrences": [place]});
+        serde_json::json!({ "documents": [document] }).to_string()
+    };
+    write("Cargo.toml", "[package]\nname = \"demo\"\n");
+    write("src/lib.rs", "pub fn run() {}\n");
+    write("app.ts", "export function app() {}\n");
+    write(".frigg/scip/app.json", &scip_file("app.ts", 0));
+
+    with_fake_precise_generator_path(&bin_dir, || {
+        let server = FriggMcpServer::new(
+            FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
+                .expect("workspace root must produce valid config"),
+        );
+        let workspace = server.known_workspaces().remove(0);
+        server
+            .adopt_workspace(&workspace, true)
+            .expect("server should adopt known workspace");
+        let repository_id = &workspace.repository_id;
+        let corpus = || {
+            let corpora = server.collect_repository_symbol_corpora(Some(repository_id));
+            corpora.expect("symbol corpus should build").remove(0)
+        };
+        let load = |corpus: &crate::mcp::server_state::RepositorySymbolCorpus| {
+            server
+                .precise_graph_for_corpus(corpus, server.find_references_resource_budgets())
+                .expect("SCIP data should load")
+        };
+        let sources = workspace_root.join(".frigg/rust/index.sources");
+        let made_from = || fs::read_to_string(&sources).unwrap_or_default();
+        let wait_for_another = |old: &str| {
+            for _ in 0..400 {
+                if !made_from().is_empty() && made_from() != old {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            panic!("the index should have been written");
+        };
+        server
+            .run_precise_generation_for_repository(repository_id, &[], &[])
+            .expect("the index of Rust code should be written");
+
+        let last_corpus = corpus();
+        let start = std::sync::Barrier::new(8);
+        let all = std::thread::scope(|scope| {
+            let requests = std::array::from_fn::<_, 8, _>(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    load(&last_corpus)
+                })
+            });
+            requests.map(|request| request.join().expect("a request should not panic"))
+        });
+        let [first, others @ ..] = all;
+        let is_same = |other: &crate::mcp::server_state::CachedPreciseGraph| {
+            Arc::ptr_eq(&other.graph, &first.graph)
+        };
+        assert!(others.iter().all(is_same), "requests should share one load");
+        let [app, rust] = first.parts.as_slice() else {
+            panic!("the index of Rust code should be a part of its own");
+        };
+        assert!(first.graph.precise_counts().occurrences > 1);
+        let cache = server.cache_state.precise_graph_cache.read();
+        let cached_bytes = cache.expect("the cache should work").total_bytes();
+        assert_eq!(cached_bytes, first.graph.estimated_heap_bytes());
+        assert!(cached_bytes > app.graph.estimated_heap_bytes());
+
+        // Other files do not make the index outdated.
+        write("app.ts", "\nexport function app() {}\n");
+        let last_corpus = corpus();
+        assert!(is_same(&load(&last_corpus)));
+
+        // The files are looked at when the symbol corpus changed, and only then.
+        let before = made_from();
+        write("src/lib.rs", "\npub fn run() {}\n");
+        assert!(is_same(&load(&last_corpus)));
+        assert_eq!(made_from(), before);
+        let edited = load(&corpus());
+        assert_eq!(edited.parts.len(), 1, "an outdated index is not used");
+        assert!(Arc::ptr_eq(&edited.parts[0], app));
+        wait_for_another(&before);
+        let renewed = load(&corpus());
+        assert!(Arc::ptr_eq(&renewed.parts[0], app));
+        assert!(!Arc::ptr_eq(&renewed.parts[1], rust));
+
+        // A file that cannot be read gets another try after an edit, and only that file.
+        let rust = &renewed.parts[1];
+        write(".frigg/scip/app.json", "broken");
+        let broken = load(&corpus());
+        assert_eq!(broken.ingest_stats.artifacts_failed, 1);
+        assert_eq!(broken.ingest_stats.artifacts_ingested, 1);
+        write("app.ts", "export function app() {}\n");
+        let retried = load(&corpus());
+        assert!(!Arc::ptr_eq(&retried.parts[0], &broken.parts[0]));
+        for later in [&broken, &retried] {
+            assert!(Arc::ptr_eq(&later.parts[1], rust));
+        }
+
+        // Another index of Rust code wins at once.
+        write(".frigg/scip/app.json", &scip_file("src/lib.rs", 1));
+        let other = load(&corpus());
+        assert_eq!(other.parts.len(), 1);
+        assert_eq!(other.graph.precise_counts().occurrences, 1);
+    });
+
+    let _ = fs::remove_dir_all(workspace_root);
+    let _ = fs::remove_dir_all(bin_dir);
+}
+
+#[test]
+fn rust_navigation_is_precise_without_rust_analyzer() {
+    let workspace_root = temp_workspace_root("own-rust-index");
+    let bin_dir = temp_workspace_root("own-rust-index-bin");
+    fs::create_dir_all(workspace_root.join("src")).expect("failed to create source fixture");
+    for (path, contents) in [
+        ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+        (
+            "src/one.rs",
+            "pub struct One;\nimpl One { pub fn apply(&self) {} }\n",
+        ),
+        (
+            "src/two.rs",
+            "pub struct Two;\nimpl Two { pub fn apply(&self) {} }\n",
+        ),
+        (
+            "src/lib.rs",
+            "mod one;\nmod two;\nuse outside::Thing;\n\
+             pub fn run(one: one::One, two: two::Two, thing: Thing) {\n\
+             one.apply();\ntwo.apply();\nthing.apply();\n}\n\
+             pub struct Shape { size: u8 }\nimpl Shape {\n\
+             fn double(&self) -> u8 { self.size + self.size }\n}\n\
+             pub fn check(size: u8) {\nassert!(size > 0);\nSome(size).take();\n}\n",
+        ),
+    ] {
+        fs::write(workspace_root.join(path), contents).expect("failed to write fixture");
+    }
+
+    with_fake_precise_generator_path(&bin_dir, || {
+        let server = FriggMcpServer::new(
+            FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
+                .expect("workspace root must produce valid config"),
+        );
+        let workspace = server
+            .known_workspaces()
+            .into_iter()
+            .next()
+            .expect("server should register workspace");
+        let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
+        let definition = |line: usize, column: usize| {
+            let params = GoToDefinitionParams {
+                path: Some("src/lib.rs".to_owned()),
+                line: Some(line),
+                column: Some(column),
+                ..Default::default()
+            };
+            let response = runtime
+                .block_on(server.go_to_definition(Parameters(params)))
+                .expect("a definition should be found")
+                .0;
+            let places = response.matches.into_iter();
+            let places = places.map(|found| (found.path, found.line, found.precision));
+            places.collect::<Vec<_>>()
+        };
+        let index = workspace_root.join(".frigg/rust/index.sources");
+        let made_from = || fs::read_to_string(&index).unwrap_or_default();
+        let wait_for_another = |old: &str| {
+            for _ in 0..400 {
+                let new = made_from();
+                if !new.is_empty() && new != old {
+                    return new;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            panic!("the index should have been written");
+        };
+
+        server.maybe_spawn_workspace_precise_generation_for_paths(
+            &workspace,
+            &["Cargo.toml".to_owned()],
+            &[],
+        );
+        let first = wait_for_another("");
+        let precise = Some("precise".to_owned());
+        assert_eq!(
+            definition(5, 6),
+            [("src/one.rs".to_owned(), 2, precise.clone())]
+        );
+        assert_eq!(
+            definition(6, 6),
+            [("src/two.rs".to_owned(), 2, precise.clone())]
+        );
+        // Methods with this name exist, but which one the thing from outside has is not known.
+        let guess = definition(7, 8);
+        assert!(guess.iter().all(|(.., precision)| *precision != precise));
+        let variable = [("src/lib.rs".to_owned(), 4, precise.clone())];
+        assert_eq!(definition(7, 2), variable);
+        // Names from outside of the repository, and an operator. The function around them does not
+        // define them.
+        for (line, column) in [(13, 20), (14, 2), (14, 14), (15, 2), (15, 13)] {
+            let guess = definition(line, column);
+            assert!(guess.iter().all(|(.., precision)| *precision != precise));
+        }
+        // The keywords before a name stand for what it declares.
+        let around = [("src/lib.rs".to_owned(), 13, precise.clone())];
+        assert_eq!(definition(13, 6), around);
+        assert!(
+            !workspace_root
+                .join(".frigg/scip")
+                .join("rust.scip")
+                .exists(),
+            "what is in this directory also counts in ranking"
+        );
+
+        let references = |path: &str, line: usize, column: usize| {
+            let params = FindReferencesParams {
+                path: Some(path.to_owned()),
+                line: Some(line),
+                column: Some(column),
+                include_definition: Some(false),
+                ..Default::default()
+            };
+            let response = runtime
+                .block_on(server.find_references(Parameters(params)))
+                .expect("references should be found")
+                .0;
+            let places = response.matches.into_iter();
+            let places = places.map(|found| (found.path, found.line, found.column));
+            (response.mode, places.collect::<Vec<_>>())
+        };
+        // References of one method do not contain those of the other. What the thing from outside
+        // means is not known, so the answer is partial, but does not list that place.
+        let partial = NavigationMode::PrecisePartial;
+        let one = (partial, vec![("src/lib.rs".to_owned(), 5, 5)]);
+        let two = (partial, vec![("src/lib.rs".to_owned(), 6, 5)]);
+        assert_eq!(references("src/two.rs", 2, 19), two);
+        assert_eq!(references("src/lib.rs", 5, 6), one);
+        // Only the index knows fields and variables. They are not mistaken for what is around them.
+        let field = [31, 43].map(|column| ("src/lib.rs".to_owned(), 11, column));
+        let field = (NavigationMode::Precise, field.to_vec());
+        assert_eq!(references("src/lib.rs", 9, 21), field);
+        let variable = vec![("src/lib.rs".to_owned(), 6, 1)];
+        let variable = (NavigationMode::Precise, variable);
+        assert_eq!(references("src/lib.rs", 4, 28), variable);
+
+        // An edit makes the index outdated. The next request starts another run.
+        fs::write(
+            workspace_root.join("src/two.rs"),
+            "\n\npub struct Two;\nimpl Two { pub fn apply(&self) {} }\n",
+        )
+        .expect("failed to edit fixture");
+        assert!(!definition(6, 6).is_empty());
+        wait_for_another(&first);
+        let own_answer = [("src/two.rs".to_owned(), 4, precise.clone())];
+        assert_eq!(definition(6, 6), own_answer);
+
+        // Another index wins if it is about Rust code. This one disagrees, to tell them apart.
+        let place_index = |name: &str, extension: &str| {
+            let directory = workspace_root.join(".frigg/scip");
+            fs::create_dir_all(&directory).expect("failed to create the directory for indexes");
+            let symbol = format!("other {extension} demo . One#apply().");
+            let index = serde_json::json!({"documents": [
+                {"relative_path": format!("src/lib.{extension}"), "occurrences": [
+                    {"symbol": symbol, "range": [5, 4, 9]},
+                ]},
+                {"relative_path": format!("src/one.{extension}"), "occurrences": [
+                    {"symbol": symbol, "range": [1, 18, 23], "symbol_roles": 1},
+                ], "symbols": [{"symbol": symbol, "display_name": "apply"}]},
+            ]});
+            fs::write(directory.join(name), index.to_string()).expect("failed to write an index");
+        };
+        place_index("first.json", "java");
+        assert_eq!(definition(6, 6), own_answer);
+        place_index("second.json", "rs");
+        let other_answer = [("src/one.rs".to_owned(), 2, precise)];
+        assert_eq!(definition(6, 6), other_answer);
+        fs::remove_file(workspace_root.join(".frigg/scip/second.json"))
+            .expect("failed to remove an index");
+        assert_eq!(definition(6, 6), own_answer);
+        // The same as protobuf, where the Rust code comes after another language.
+        let third = fs::File::create(workspace_root.join(".frigg/scip/third.scip"))
+            .expect("failed to create an index");
+        let metadata = ScipMetadata {
+            tool_name: "other",
+            tool_version: "1",
+            project_root: "file:///demo",
+        };
+        let mut third = ScipWriter::new(third, &metadata).expect("metadata should be written");
+        let symbol = "other rs demo . One#apply().";
+        for (relative_path, range, symbol_roles) in [
+            ("src/One.java", ScipRange::on_line(0, 0, 1), 0),
+            ("src/lib.rs", ScipRange::on_line(5, 4, 9), 0),
+            ("src/one.rs", ScipRange::on_line(1, 18, 23), 1),
+        ] {
+            let document = ScipDocument {
+                language: "",
+                relative_path,
+                occurrences: &[ScipOccurrence {
+                    symbol,
+                    range,
+                    symbol_roles,
+                }],
+                symbols: &[ScipSymbol {
+                    symbol,
+                    display_name: "apply",
+                    kind: ScipSymbolKind::Method,
+                    relationships: &[],
+                }],
+            };
+            let written = third.write_document(&document);
+            written.expect("a document should be written");
+        }
+        third.finish().expect("the index should be complete");
+        assert_eq!(definition(6, 6), other_answer);
+    });
+
+    let _ = fs::remove_dir_all(workspace_root);
+    let _ = fs::remove_dir_all(bin_dir);
+}

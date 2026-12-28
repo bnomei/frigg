@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::domain::ChannelHealthStatus;
-use crate::graph::SymbolGraph;
+use crate::graph::{ScipEncoding, SymbolGraph};
 use crate::indexer::SymbolDefinition;
 use crate::languages::{
     BladeSourceEvidence, GooseImport, GooseImports, PhpSourceEvidence, RustImplementationFact,
@@ -801,6 +801,8 @@ pub(crate) struct CachedPreciseGraph {
 }
 
 /// SCIP files that are loaded together, so that a change of other files leaves their data as it is.
+///
+/// The files in `.frigg/scip` are one such set, and each index that Frigg makes itself is another.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ScipFileSet {
     pub discovery: ScipArtifactDiscovery,
@@ -865,6 +867,13 @@ impl ScipArtifactFormat {
             Some("json") => Some(Self::Json),
             Some("scip") => Some(Self::Protobuf),
             _ => None,
+        }
+    }
+
+    pub(crate) fn encoding(self) -> ScipEncoding {
+        match self {
+            Self::Json => ScipEncoding::Json,
+            Self::Protobuf => ScipEncoding::Protobuf,
         }
     }
 

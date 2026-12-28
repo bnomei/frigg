@@ -94,7 +94,7 @@ impl FriggMcpServer {
         workspace: &AttachedWorkspace,
         storage: &WorkspaceStorageSummary,
     ) -> WorkspaceIndexHealthSummary {
-        let scip_discovery = Self::collect_scip_artifact_digests(&workspace.root);
+        let scip_discovery = self.usable_scip_files(workspace);
         WorkspaceIndexHealthSummary {
             lexical: self.workspace_lexical_index_summary(workspace, storage),
             semantic: self.workspace_semantic_index_summary(workspace, storage),
@@ -815,7 +815,8 @@ impl FriggMcpServer {
     ) {
         let semantic_plan = self.workspace_semantic_refresh_plan(workspace);
         let should_refresh_semantic = semantic_plan.is_some();
-        let should_prewarm_precise = !Self::collect_scip_artifact_digests(&workspace.root)
+        let should_prewarm_precise = !self
+            .usable_scip_files(workspace)
             .artifact_digests
             .is_empty();
         if !should_refresh_semantic && !should_prewarm_precise {

@@ -157,13 +157,23 @@ impl FriggMcpServer {
                 let graph = cached_precise_graph.graph;
                 precise_artifacts_ingested = cached_precise_graph.ingest_stats.artifacts_ingested;
                 precise_artifacts_failed = cached_precise_graph.ingest_stats.artifacts_failed;
-                let precise_targets = Self::matching_precise_symbols_for_resolved_target(
+                let is_guess = Self::is_guess_beside_own_index(
+                    graph.as_ref(),
+                    target_corpus.as_ref(),
+                    &target.symbol,
+                    params_for_blocking.path.as_deref(),
+                    params_for_blocking.line,
+                    params_for_blocking.column,
+                    resolution_source.as_deref(),
+                );
+                let mut precise_targets = Self::matching_precise_symbols_for_resolved_target(
                     graph.as_ref(),
                     &target_corpus.repository_id,
                     &target.root,
                     &symbol_query,
                     &target.symbol,
                 );
+                precise_targets.retain(|_| !is_guess);
 
                 let mut precise_matches = Vec::new();
                 for precise_target in &precise_targets {
@@ -453,13 +463,23 @@ impl FriggMcpServer {
                 precise_artifacts_failed = cached_precise_graph.ingest_stats.artifacts_failed;
 
                 let mut precise_matches = Vec::new();
-                let precise_targets = Self::matching_precise_symbols_for_resolved_target(
+                let is_guess = Self::is_guess_beside_own_index(
+                    graph.as_ref(),
+                    target_corpus.as_ref(),
+                    &target.symbol,
+                    params_for_blocking.path.as_deref(),
+                    params_for_blocking.line,
+                    params_for_blocking.column,
+                    resolution_source.as_deref(),
+                );
+                let mut precise_targets = Self::matching_precise_symbols_for_resolved_target(
                     graph.as_ref(),
                     &target_corpus.repository_id,
                     &target.root,
                     &symbol_query,
                     &target.symbol,
                 );
+                precise_targets.retain(|_| !is_guess);
                 for precise_target in &precise_targets {
                     let matches = Self::precise_incoming_matches_from_relationships(
                         graph.as_ref(),
@@ -561,7 +581,7 @@ impl FriggMcpServer {
                     }));
                 }
 
-                if precise_coverage == PreciseCoverageMode::Full {
+                if precise_coverage == PreciseCoverageMode::Full && !is_guess {
                     let precision = Self::precise_resolution_precision(precise_coverage).to_owned();
                     resolution_precision = Some(precision.clone());
                     let availability = Self::call_hierarchy_availability(
@@ -847,13 +867,23 @@ impl FriggMcpServer {
                     Vec<crate::graph::PreciseOccurrenceRecord>,
                 >::new();
                 let mut precise_sources = OccurrenceSources::default();
-                let precise_targets = Self::matching_precise_symbols_for_resolved_target(
+                let is_guess = Self::is_guess_beside_own_index(
+                    graph.as_ref(),
+                    target_corpus.as_ref(),
+                    &target.symbol,
+                    params_for_blocking.path.as_deref(),
+                    params_for_blocking.line,
+                    params_for_blocking.column,
+                    resolution_source.as_deref(),
+                );
+                let mut precise_targets = Self::matching_precise_symbols_for_resolved_target(
                     graph.as_ref(),
                     &target_corpus.repository_id,
                     &target.root,
                     &symbol_query,
                     &target.symbol,
                 );
+                precise_targets.retain(|_| !is_guess);
                 for precise_target in &precise_targets {
                     let matches = Self::precise_outgoing_matches_from_occurrences(
                         graph.as_ref(),
@@ -943,7 +973,7 @@ impl FriggMcpServer {
                     }));
                 }
 
-                if precise_coverage == PreciseCoverageMode::Full {
+                if precise_coverage == PreciseCoverageMode::Full && !is_guess {
                     let precision = Self::precise_resolution_precision(precise_coverage).to_owned();
                     resolution_precision = Some(precision.clone());
                     let availability = Self::call_hierarchy_availability(

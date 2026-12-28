@@ -51,6 +51,11 @@ impl FriggMcpServer {
                 None => self.resolve_target_ref(corpora, target),
             };
         }
+        if let (None, Some(path), Some(line), Some(column)) = (symbol, path, line, column)
+            && let Some((_, Some(resolved))) = self.own_index_target_at(corpora, path, line, column)
+        {
+            return Ok(resolved);
+        }
         Self::resolve_navigation_target(corpora, symbol, path, line, column, repository_id_hint)
     }
 
@@ -480,7 +485,7 @@ impl FriggMcpServer {
         }
     }
 
-    fn push_symbol_candidate(
+    pub(in crate::mcp::server) fn push_symbol_candidate(
         candidates: &mut Vec<SymbolCandidate>,
         corpus: &RepositorySymbolCorpus,
         symbol_index: usize,

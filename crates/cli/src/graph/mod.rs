@@ -14,8 +14,10 @@ pub mod scip;
 mod scip_support;
 mod string_table;
 use heuristic_graph::HeuristicGraph;
+pub(crate) use precise_graph::is_symbol_of_own_index;
 use precise_store::{PreciseRepository, symbol_tail};
 pub use scip_support::ScipOverlay;
+pub(crate) use scip_support::scip_index_covers;
 
 /// In-memory symbol node keyed by stable symbol id for graph navigation.
 #[derive(Debug, Clone, PartialEq, Eq)]

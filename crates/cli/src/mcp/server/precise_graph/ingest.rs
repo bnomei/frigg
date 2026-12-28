@@ -2,6 +2,9 @@
 //!
 //! SCIP data depends on the SCIP files and the precise config only, so it stays cached while source
 //! files change. Concurrent requests share one load, and the cache has a byte budget.
+//!
+//! An index that Frigg makes itself counts only as long as it fits the sources, and is written again
+//! after most edits. So it is a part of its own, and the other SCIP files stay loaded meanwhile.
 
 use super::symbol_index::lock;
 use super::*;
@@ -101,7 +104,7 @@ impl FriggMcpServer {
         }
     }
 
-    fn scip_artifact_path_within_root(canonical_root: &Path, path: &Path) -> bool {
+    pub(super) fn scip_artifact_path_within_root(canonical_root: &Path, path: &Path) -> bool {
         path.canonicalize()
             .map(|canonical_path| canonical_path.starts_with(canonical_root))
             .unwrap_or(false)
@@ -265,8 +268,15 @@ impl FriggMcpServer {
             }
             processed_bytes = projected_processed_bytes;
 
-            let opened = fs::File::open(&artifact_digest.path)
-                .and_then(|file| file.metadata().map(|metadata| (file, metadata.len())));
+            let opened = fs::File::open(&artifact_digest.path).and_then(|mut file| {
+                if artifact_digest.path == Self::own_rust_index_path(workspace_root)
+                    && !Self::own_rust_index_is_intact(workspace_root, &mut file)
+                {
+                    Self::discard_damaged_own_rust_index(workspace_root)?;
+                    return Err(std::io::Error::other("the index is damaged"));
+                }
+                file.metadata().map(|metadata| (file, metadata.len()))
+            });
             let (payload, payload_bytes) = match opened {
                 Ok(opened) => opened,
                 Err(err) => {
@@ -313,13 +323,9 @@ impl FriggMcpServer {
             }
 
             let artifact_label = artifact_digest.path.to_string_lossy().into_owned();
-            let encoding = match artifact_digest.format {
-                ScipArtifactFormat::Json => ScipEncoding::Json,
-                ScipArtifactFormat::Protobuf => ScipEncoding::Protobuf,
-            };
             let ingest_result = overlay.add(
                 &artifact_label,
-                encoding,
+                artifact_digest.format.encoding(),
                 payload,
                 ScipResourceBudgets {
                     max_payload_bytes: budgets.scip_max_artifact_bytes,
@@ -399,11 +405,35 @@ impl FriggMcpServer {
     }
 
     /// The SCIP files that a request can use now, in the sets that are loaded together.
-    fn scip_file_sets(root: &Path) -> Vec<ScipFileSet> {
-        vec![ScipFileSet {
+    ///
+    /// `corpus_signature` tells the state of the source files. Without it, the files are looked at.
+    fn scip_file_sets(
+        &self,
+        repository_id: &str,
+        root: &Path,
+        corpus_signature: Option<&str>,
+    ) -> Vec<ScipFileSet> {
+        let config_digest = Self::precise_config_digest(root);
+        let found = ScipFileSet {
             discovery: Self::collect_scip_artifact_digests(root),
-            config_digest: Self::precise_config_digest(root),
-        }]
+            config_digest,
+        };
+        let own = self
+            .usable_own_rust_index(repository_id, root, corpus_signature, &found)
+            .map(|discovery| ScipFileSet {
+                discovery,
+                config_digest,
+            });
+        std::iter::once(found).chain(own).collect()
+    }
+
+    /// Every SCIP file that a request can use now.
+    pub(in crate::mcp::server) fn usable_scip_files(
+        &self,
+        workspace: &AttachedWorkspace,
+    ) -> ScipArtifactDiscovery {
+        let sets = self.scip_file_sets(&workspace.repository_id, &workspace.root, None);
+        Self::join_scip_discoveries(sets.iter())
     }
 
     fn join_scip_discoveries<'a>(
@@ -425,7 +455,10 @@ impl FriggMcpServer {
         repository_id: &str,
         root: &Path,
     ) -> Option<Arc<CachedPreciseGraph>> {
-        self.cached_scip_data(repository_id, &Self::scip_file_sets(root))
+        self.cached_scip_data(
+            repository_id,
+            &self.scip_file_sets(repository_id, root, None),
+        )
     }
 
     fn cached_scip_data(
@@ -446,26 +479,37 @@ impl FriggMcpServer {
         corpus: &RepositorySymbolCorpus,
         budgets: FindReferencesResourceBudgets,
     ) -> Result<CachedPreciseGraph, ErrorData> {
-        self.precise_graph_for_repository_root(&corpus.repository_id, &corpus.root, budgets)
+        let signature = Some(corpus.root_signature.as_str());
+        self.load_precise_graph(&corpus.repository_id, &corpus.root, signature, budgets)
     }
 
-    /// Returns the SCIP data of a repository, loading it at most once for all waiting requests, and
-    /// only the sets of files that changed.
-    ///
-    /// Decoding a large SCIP file takes about a second and several times the memory of the result.
     pub(in crate::mcp::server) fn precise_graph_for_repository_root(
         &self,
         repository_id: &str,
         root: &Path,
         budgets: FindReferencesResourceBudgets,
     ) -> Result<CachedPreciseGraph, ErrorData> {
-        let sets = Self::scip_file_sets(root);
+        self.load_precise_graph(repository_id, root, None, budgets)
+    }
+
+    /// Returns the SCIP data of a repository, loading it at most once for all waiting requests, and
+    /// only the sets of files that changed.
+    ///
+    /// Decoding a large SCIP file takes about a second and several times the memory of the result.
+    fn load_precise_graph(
+        &self,
+        repository_id: &str,
+        root: &Path,
+        corpus_signature: Option<&str>,
+        budgets: FindReferencesResourceBudgets,
+    ) -> Result<CachedPreciseGraph, ErrorData> {
+        let sets = self.scip_file_sets(repository_id, root, corpus_signature);
         if let Some(cached) = self.cached_scip_data(repository_id, &sets) {
             return Ok((*cached).clone());
         }
         let builds = self.symbol_corpus_builds(repository_id);
         let _one_load = lock(&builds.precise_graph_load);
-        let sets = Self::scip_file_sets(root);
+        let sets = self.scip_file_sets(repository_id, root, corpus_signature);
         if let Some(cached) = self.cached_scip_data(repository_id, &sets) {
             return Ok((*cached).clone());
         }

@@ -539,18 +539,42 @@ impl FriggMcpServer {
                 let resolve_by_location = params_for_blocking.path.is_some()
                     || params_for_blocking.line.is_some()
                     || params_for_blocking.column.is_some();
+                let symbol_query = params_for_blocking
+                    .symbol
+                    .as_deref()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
+                // A target without a symbol in the corpus is answered from the precise index alone.
                 let resolved_target = if let Some(resolved_target) = resolved_target_for_blocking.clone() {
-                    resolved_target
+                    Ok(resolved_target)
                 } else if resolve_by_location {
-                    server.resolve_navigation_request(
-                        &corpora,
-                        params_for_blocking.target.as_ref(),
-                        None,
+                    let place = (
                         params_for_blocking.path.as_deref(),
                         params_for_blocking.line,
                         params_for_blocking.column,
-                        params_for_blocking.repository_id.as_deref(),
-                    )?
+                    );
+                    let own = match place {
+                        (Some(path), Some(line), Some(column)) if params_for_blocking.target.is_none() => {
+                            server.own_index_target_at(&corpora, path, line, column)
+                        }
+                        _ => None,
+                    };
+                    match own {
+                        Some((_, Some(resolved_target))) => Ok(resolved_target),
+                        Some((direct_precise_target, None)) => {
+                            Err((direct_precise_target, "location_precise"))
+                        }
+                        None => Ok(server.resolve_navigation_request(
+                            &corpora,
+                            params_for_blocking.target.as_ref(),
+                            None,
+                            params_for_blocking.path.as_deref(),
+                            params_for_blocking.line,
+                            params_for_blocking.column,
+                            params_for_blocking.repository_id.as_deref(),
+                        )?),
+                    }
                 } else {
                     match server.resolve_navigation_request(
                         &corpora,
@@ -561,197 +585,207 @@ impl FriggMcpServer {
                         None,
                         params_for_blocking.repository_id.as_deref(),
                     ) {
-                        Ok(resolved_target) => resolved_target,
+                        Ok(resolved_target) => Ok(resolved_target),
                         Err(error) if error_code_tag(&error) == Some("resource_not_found") => {
-                            let symbol_query = params_for_blocking
-                                .symbol
-                                .as_deref()
-                                .unwrap_or_default()
-                                .trim()
-                                .to_owned();
-                            if let Some(direct_precise_target) = server
+                            let direct_precise_target = server
                                 .select_direct_precise_navigation_target(
                                     &corpora,
                                     &symbol_query,
                                     resource_budgets,
-                                )?
-                            {
-                                resolution_source = Some("symbol_precise_direct".to_owned());
-                                selected_precise_symbol =
-                                    Some(direct_precise_target.precise_target.symbol.clone());
-                                precise_artifacts_discovered =
-                                    direct_precise_target.ingest_stats.artifacts_discovered;
-                                precise_artifacts_discovered_bytes =
-                                    direct_precise_target.ingest_stats.artifacts_discovered_bytes;
-                                precise_artifacts_ingested =
-                                    direct_precise_target.ingest_stats.artifacts_ingested;
-                                precise_artifacts_ingested_bytes =
-                                    direct_precise_target.ingest_stats.artifacts_ingested_bytes;
-                                precise_artifacts_failed =
-                                    direct_precise_target.ingest_stats.artifacts_failed;
-                                precise_artifacts_failed_bytes =
-                                    direct_precise_target.ingest_stats.artifacts_failed_bytes;
-                                source_files_discovered =
-                                    direct_precise_target.source_files_discovered;
-
-                                let mut precise_references = Self::symbols_of_direct_precise_target(
-                                    &direct_precise_target,
-                                    &symbol_query,
-                                )
-                                .iter()
-                                .flat_map(|symbol| {
-                                    let graph = &direct_precise_target.graph;
-                                    let repository_id = &direct_precise_target.repository_id;
-                                    if include_definition {
-                                        graph.precise_occurrences_for_symbol(
-                                            repository_id,
-                                            &symbol.symbol,
-                                        )
-                                    } else {
-                                        graph.precise_references_for_symbol(
-                                            repository_id,
-                                            &symbol.symbol,
-                                        )
-                                    }
-                                })
-                                .collect::<Vec<_>>();
-                                precise_references.sort_by(|left, right| {
-                                    (&left.path, &left.range).cmp(&(&right.path, &right.range))
-                                });
-                                precise_reference_count = precise_references.len();
-                                total_matches = precise_reference_count;
-
-                                let display_symbol = if direct_precise_target
-                                    .precise_target
-                                    .display_name
-                                    .is_empty()
-                                {
-                                    symbol_query.clone()
-                                } else {
-                                    direct_precise_target.precise_target.display_name.clone()
-                                };
-                                let mut matches = precise_references
-                                    .into_iter()
-                                    .take(limit)
-                                    .map(|reference| ReferenceMatch {
-                                        match_id: None,
-                                        target_ref: None,
-                                        stable_symbol_id: None,
-                                        repository_id: direct_precise_target.repository_id.clone(),
-                                        symbol: display_symbol.clone(),
-                                        path: Self::canonicalize_navigation_path(
-                                            &direct_precise_target.root,
-                                            &reference.path,
-                                        ),
-                                        line: reference.range.start_line,
-                                        column: reference.range.start_column,
-                                        match_kind: if reference.is_definition() {
-                                            ReferenceMatchKind::Definition
-                                        } else {
-                                            ReferenceMatchKind::Reference
-                                        },
-                                        precision: Some(
-                                            Self::precise_match_precision(
-                                                direct_precise_target.coverage_mode,
-                                            )
-                                            .to_owned(),
-                                        ),
-                                        fallback_reason: None,
-                                        container: None,
-                                        signature: None,
-                                        follow_up_structural: Vec::new(),
-                                    })
-                                    .collect::<Vec<_>>();
-                                if params_for_blocking.include_follow_up_structural == Some(true) {
-                                    Self::populate_reference_match_follow_up_structural(
-                                        &direct_precise_target.root,
-                                        &mut matches,
-                                    );
-                                }
-
-                                let precision = Self::precise_resolution_precision(
-                                    direct_precise_target.coverage_mode,
-                                );
-                                resolution_precision = Some(precision.to_owned());
-                                let target_selection = Some(
-                                    Self::navigation_target_selection_summary_for_direct(
-                                        &symbol_query,
-                                        Some(
-                                            direct_precise_target
-                                                .precise_target
-                                                .symbol
-                                                .clone(),
-                                        ),
-                                        "symbol_precise_direct",
-                                    ),
-                                );
-                                let metadata = json!({
-                                    "precision": precision,
-                                    "heuristic": false,
-                                    "target_precise_symbol": direct_precise_target.precise_target.symbol,
-                                    "resolution_source": resolution_source.clone(),
-                                    "diagnostics_count": diagnostics_count,
-                                    "diagnostics": {
-                                        "manifest_walk": manifest_walk_diagnostics_count,
-                                        "manifest_read": manifest_read_diagnostics_count,
-                                        "symbol_extraction": symbol_extraction_diagnostics_count,
-                                        "source_read": source_read_diagnostics_count,
-                                        "total": diagnostics_count,
-                                    },
-                                    "precise": Self::precise_note_with_count(
-                                        direct_precise_target.coverage_mode,
-                                        &direct_precise_target.ingest_stats,
-                                        "reference_count",
-                                        precise_reference_count,
-                                    ),
-                                    "resource_budgets": resource_budget_metadata_for_blocking.clone(),
-                                    "resource_usage": {
-                                        "scip": {
-                                            "artifacts_discovered": direct_precise_target.ingest_stats.artifacts_discovered,
-                                            "artifacts_discovered_bytes": direct_precise_target.ingest_stats.artifacts_discovered_bytes,
-                                            "artifacts_ingested": direct_precise_target.ingest_stats.artifacts_ingested,
-                                            "artifacts_ingested_bytes": direct_precise_target.ingest_stats.artifacts_ingested_bytes,
-                                            "artifacts_failed": direct_precise_target.ingest_stats.artifacts_failed,
-                                            "artifacts_failed_bytes": direct_precise_target.ingest_stats.artifacts_failed_bytes,
-                                        },
-                                        "source": {
-                                            "files_discovered": source_files_discovered,
-                                            "files_loaded": source_files_loaded,
-                                            "bytes_loaded": source_bytes_loaded,
-                                        },
-                                    },
-                                });
-                                let (metadata, note) =
-                                    Self::metadata_note_pair(attach_freshness(metadata));
-
-                                return Ok(Json(FindReferencesResponse {
-                                    total_matches,
-                                    completeness: FriggMcpServer::navigation_completeness(
-                                        ResultUnit::Reference,
-                                        matches.len(),
-                                        Some(total_matches),
-                                        FriggMcpServer::navigation_mode_from_precision_label(
-                                            Some(precision),
-                                        ),
-                                        matches.len() < total_matches,
-                                        None,
-                                    ),
-                                    matches,
-                                    result_handle: None,
-                    handle_scope: None,
-                    handle_expires: None,
-                                    mode: FriggMcpServer::navigation_mode_from_precision_label(
-                                        Some(precision),
-                                    ),
-                                    target_selection,
-                                    metadata,
-                                    note,
-                    recovery: RecoveryFields::default(),
-                }));
-                            }
-                            return Err(error);
+                                )?;
+                            Err((direct_precise_target.ok_or(error)?, "symbol_precise_direct"))
                         }
                         Err(error) => return Err(error),
+                    }
+                };
+                let resolved_target = match resolved_target {
+                    Ok(resolved_target) => resolved_target,
+                    Err((direct_precise_target, source)) => {
+                    resolution_source = Some(source.to_owned());
+                    selected_precise_symbol =
+                        Some(direct_precise_target.precise_target.symbol.clone());
+                    precise_artifacts_discovered =
+                        direct_precise_target.ingest_stats.artifacts_discovered;
+                    precise_artifacts_discovered_bytes =
+                        direct_precise_target.ingest_stats.artifacts_discovered_bytes;
+                    precise_artifacts_ingested =
+                        direct_precise_target.ingest_stats.artifacts_ingested;
+                    precise_artifacts_ingested_bytes =
+                        direct_precise_target.ingest_stats.artifacts_ingested_bytes;
+                    precise_artifacts_failed =
+                        direct_precise_target.ingest_stats.artifacts_failed;
+                    precise_artifacts_failed_bytes =
+                        direct_precise_target.ingest_stats.artifacts_failed_bytes;
+                    source_files_discovered =
+                        direct_precise_target.source_files_discovered;
+
+                    // A place means one variable, but a name can mean the variables of many files.
+                    let symbols = if resolve_by_location {
+                        vec![direct_precise_target.precise_target.clone()]
+                    } else {
+                        Self::symbols_of_direct_precise_target(
+                            &direct_precise_target,
+                            &symbol_query,
+                        )
+                    };
+                    let mut precise_references = symbols
+                        .iter()
+                        .flat_map(|symbol| {
+                            let graph = &direct_precise_target.graph;
+                            let repository_id = &direct_precise_target.repository_id;
+                            if include_definition {
+                                graph.precise_occurrences_for_symbol(repository_id, &symbol.symbol)
+                            } else {
+                                graph.precise_references_for_symbol(repository_id, &symbol.symbol)
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    precise_references.sort_by(|left, right| {
+                        (&left.path, &left.range).cmp(&(&right.path, &right.range))
+                    });
+                    precise_reference_count = precise_references.len();
+                    total_matches = precise_reference_count;
+                    let open_places = direct_precise_target.graph.open_places_with_name_of(
+                        &direct_precise_target.repository_id,
+                        &direct_precise_target.precise_target,
+                    );
+
+                    let display_symbol = if direct_precise_target
+                        .precise_target
+                        .display_name
+                        .is_empty()
+                    {
+                        symbol_query.clone()
+                    } else {
+                        direct_precise_target.precise_target.display_name.clone()
+                    };
+                    let mut matches = precise_references
+                        .into_iter()
+                        .take(limit)
+                        .map(|reference| ReferenceMatch {
+                            match_id: None,
+                            target_ref: None,
+                            stable_symbol_id: None,
+                            repository_id: direct_precise_target.repository_id.clone(),
+                            symbol: display_symbol.clone(),
+                            path: Self::canonicalize_navigation_path(
+                                &direct_precise_target.root,
+                                &reference.path,
+                            ),
+                            line: reference.range.start_line,
+                            column: reference.range.start_column,
+                            match_kind: if reference.is_definition() {
+                                ReferenceMatchKind::Definition
+                            } else {
+                                ReferenceMatchKind::Reference
+                            },
+                            precision: Some(
+                                Self::precise_match_precision(
+                                    direct_precise_target.coverage_mode,
+                                )
+                                .to_owned(),
+                            ),
+                            fallback_reason: None,
+                            container: None,
+                            signature: None,
+                            follow_up_structural: Vec::new(),
+                        })
+                        .collect::<Vec<_>>();
+                    if params_for_blocking.include_follow_up_structural == Some(true) {
+                        Self::populate_reference_match_follow_up_structural(
+                            &direct_precise_target.root,
+                            &mut matches,
+                        );
+                    }
+
+                    let precision = if open_places.unwrap_or_default() > 0 {
+                        "precise_partial"
+                    } else {
+                        Self::precise_resolution_precision(direct_precise_target.coverage_mode)
+                    };
+                    resolution_precision = Some(precision.to_owned());
+                    let target_selection = Some(
+                        Self::navigation_target_selection_summary_for_direct(
+                            if symbol_query.is_empty() {
+                                &display_symbol
+                            } else {
+                                &symbol_query
+                            },
+                            Some(
+                                direct_precise_target
+                                    .precise_target
+                                    .symbol
+                                    .clone(),
+                            ),
+                            source,
+                        ),
+                    );
+                    let mut metadata = json!({
+                        "precision": precision,
+                        "heuristic": false,
+                        "target_precise_symbol": direct_precise_target.precise_target.symbol,
+                        "resolution_source": resolution_source.clone(),
+                        "diagnostics_count": diagnostics_count,
+                        "diagnostics": {
+                            "manifest_walk": manifest_walk_diagnostics_count,
+                            "manifest_read": manifest_read_diagnostics_count,
+                            "symbol_extraction": symbol_extraction_diagnostics_count,
+                            "source_read": source_read_diagnostics_count,
+                            "total": diagnostics_count,
+                        },
+                        "precise": Self::precise_note_with_count(
+                            direct_precise_target.coverage_mode,
+                            &direct_precise_target.ingest_stats,
+                            "reference_count",
+                            precise_reference_count,
+                        ),
+                        "resource_budgets": resource_budget_metadata_for_blocking.clone(),
+                        "resource_usage": {
+                            "scip": {
+                                "artifacts_discovered": direct_precise_target.ingest_stats.artifacts_discovered,
+                                "artifacts_discovered_bytes": direct_precise_target.ingest_stats.artifacts_discovered_bytes,
+                                "artifacts_ingested": direct_precise_target.ingest_stats.artifacts_ingested,
+                                "artifacts_ingested_bytes": direct_precise_target.ingest_stats.artifacts_ingested_bytes,
+                                "artifacts_failed": direct_precise_target.ingest_stats.artifacts_failed,
+                                "artifacts_failed_bytes": direct_precise_target.ingest_stats.artifacts_failed_bytes,
+                            },
+                            "source": {
+                                "files_discovered": source_files_discovered,
+                                "files_loaded": source_files_loaded,
+                                "bytes_loaded": source_bytes_loaded,
+                            },
+                        },
+                    });
+                    if let Some(count) = open_places {
+                        metadata["open_places_with_this_name"] = json!(count);
+                    }
+                    let (metadata, note) =
+                        Self::metadata_note_pair(attach_freshness(metadata));
+
+                    return Ok(Json(FindReferencesResponse {
+                        total_matches,
+                        completeness: FriggMcpServer::navigation_completeness(
+                            ResultUnit::Reference,
+                            matches.len(),
+                            Some(total_matches),
+                            FriggMcpServer::navigation_mode_from_precision_label(
+                                Some(precision),
+                            ),
+                            matches.len() < total_matches,
+                            None,
+                        ),
+                        matches,
+                        result_handle: None,
+        handle_scope: None,
+        handle_expires: None,
+                        mode: FriggMcpServer::navigation_mode_from_precision_label(
+                            Some(precision),
+                        ),
+                        target_selection,
+                        metadata,
+                        note,
+        recovery: RecoveryFields::default(),
+    }));
                     }
                 };
                 resolution_source = Some(resolved_target.resolution_source.to_owned());
@@ -831,13 +865,23 @@ impl FriggMcpServer {
                 precise_artifacts_failed = target_precise_stats.artifacts_failed;
                 precise_artifacts_failed_bytes = target_precise_stats.artifacts_failed_bytes;
 
+                let is_guess = Self::is_guess_beside_own_index(
+                    graph.as_ref(),
+                    target_corpus.as_ref(),
+                    &target.symbol,
+                    params_for_blocking.path.as_deref(),
+                    params_for_blocking.line,
+                    params_for_blocking.column,
+                    resolution_source.as_deref(),
+                );
                 let precise_target = Self::select_precise_symbol_for_resolved_target(
                     graph.as_ref(),
                     &target_corpus.repository_id,
                     &target.root,
                     &symbol_query,
                     &target.symbol,
-                );
+                )
+                .filter(|_| !is_guess);
                 if let Some(precise_target) = &precise_target {
                     selected_precise_symbol = Some(precise_target.symbol.clone());
                 }
@@ -860,7 +904,14 @@ impl FriggMcpServer {
                     .unwrap_or_default();
                 precise_reference_count = precise_references.len();
 
-                if !precise_references.is_empty() {
+                // Frigg's own index marks the places that it leaves open. Its answer is complete
+                // everywhere else, also when there are no references. Open places are only counted:
+                // on real repositories few of them refer to the symbol whose name they share.
+                let open_places = precise_target.as_ref().and_then(|target| {
+                    graph.open_places_with_name_of(&target_corpus.repository_id, target)
+                });
+
+                if !precise_references.is_empty() || open_places.is_some() {
                     let mut matches = precise_references
                         .into_iter()
                         .take(limit)
@@ -1008,13 +1059,15 @@ impl FriggMcpServer {
                     }
                     total_matches = precise_reference_count + heuristic_supplement_match_count;
 
-                    let precision = if heuristic_supplement_match_count > 0 {
+                    let precision = if heuristic_supplement_match_count > 0
+                        || open_places.unwrap_or_default() > 0
+                    {
                         "precise_partial"
                     } else {
                         Self::precise_resolution_precision(precise_coverage)
                     };
                     resolution_precision = Some(precision.to_owned());
-                    let metadata = json!({
+                    let mut metadata = json!({
                         "precision": precision,
                         "heuristic": false,
                         "target_symbol_id": target.symbol.stable_id,
@@ -1069,6 +1122,9 @@ impl FriggMcpServer {
                             None
                         },
                     });
+                    if let Some(count) = open_places {
+                        metadata["open_places_with_this_name"] = json!(count);
+                    }
                     let (metadata, note) = Self::metadata_note_pair(attach_freshness(metadata));
 
                     return Ok(Json(FindReferencesResponse {

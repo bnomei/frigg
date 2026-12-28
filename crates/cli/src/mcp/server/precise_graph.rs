@@ -23,6 +23,9 @@ use crate::mcp::types::{
 mod config;
 mod generation;
 mod ingest;
+mod rust_index;
+
+pub(in crate::mcp::server) use rust_index::OwnIndexChecks;
 
 const PRECISE_WORKSPACE_CONFIG_FILE: &str = ".frigg/precise.json";
 

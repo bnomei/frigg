@@ -9,6 +9,7 @@ pub(super) mod reader;
 pub(super) mod wire;
 mod writer;
 
+pub(crate) use writer::put_document;
 pub use writer::{
     ScipDocument, ScipMetadata, ScipOccurrence, ScipRange, ScipRelationship, ScipSymbol, ScipWriter,
 };

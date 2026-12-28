@@ -80,6 +80,8 @@ async fn server_for_fixture() -> FriggMcpServer {
     server
 }
 
+/// Most tests here are about the answers that Frigg finds without a precise index, or with the
+/// one that a test writes. Frigg's own index of Rust code would replace them as soon as it is ready.
 async fn attach_session_repositories(server: &FriggMcpServer) {
     let Ok(listed) = server
         .list_repositories(Parameters(ListRepositoriesParams {}))
@@ -88,6 +90,13 @@ async fn attach_session_repositories(server: &FriggMcpServer) {
         return;
     };
     for repository in listed.0.repositories {
+        let config = Path::new(&repository.root_path).join(".frigg/precise.json");
+        if !config.exists() {
+            fs::create_dir_all(config.parent().expect("the file has a parent"))
+                .expect("failed to create the directory for the precise configuration");
+            fs::write(config, r#"{"precise": {"disabled_generators": ["rust"]}}"#)
+                .expect("failed to write the precise configuration");
+        }
         let _ = server
             .workspace_attach(Parameters(WorkspaceAttachParams {
                 path: None,

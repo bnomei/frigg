@@ -44,7 +44,7 @@ use std::io;
 
 use super::ScipSymbolKind;
 use super::field;
-use super::wire::{put_length_prefix, put_message, put_number, put_text, put_varint};
+use super::wire::{put_message, put_number, put_text, put_varint};
 
 /// `TextEncoding.UTF8` in the SCIP schema.
 const TEXT_ENCODING_UTF8: u64 = 1;
@@ -137,12 +137,9 @@ pub struct ScipWriter<W> {
 
 impl<W: io::Write> ScipWriter<W> {
     /// Starts an index by writing its metadata.
-    pub fn new(out: W, metadata: &ScipMetadata<'_>) -> io::Result<Self> {
-        let mut writer = Self {
-            out,
-            buffer: Vec::new(),
-        };
-        writer.write_message(field::index::METADATA, |out| {
+    pub fn new(mut out: W, metadata: &ScipMetadata<'_>) -> io::Result<Self> {
+        let mut buffer = Vec::new();
+        put_message(&mut buffer, field::index::METADATA, |out| {
             put_message(out, field::metadata::TOOL_INFO, |out| {
                 put_text(out, field::tool_info::NAME, metadata.tool_name);
                 put_text(out, field::tool_info::VERSION, metadata.tool_version);
@@ -153,29 +150,16 @@ impl<W: io::Write> ScipWriter<W> {
                 field::metadata::TEXT_DOCUMENT_ENCODING,
                 TEXT_ENCODING_UTF8,
             );
-        })?;
-        Ok(writer)
+        });
+        out.write_all(&buffer)?;
+        Ok(Self { out, buffer })
     }
 
     /// Appends one document. Write each source file once.
     pub fn write_document(&mut self, document: &ScipDocument<'_>) -> io::Result<()> {
-        self.write_message(field::index::DOCUMENTS, |out| {
-            put_text(out, field::document::RELATIVE_PATH, document.relative_path);
-            for occurrence in document.occurrences {
-                put_message(out, field::document::OCCURRENCES, |out| {
-                    put_occurrence(out, occurrence);
-                });
-            }
-            for symbol in document.symbols {
-                put_message(out, field::document::SYMBOLS, |out| put_symbol(out, symbol));
-            }
-            put_text(out, field::document::LANGUAGE, document.language);
-            put_number(
-                out,
-                field::document::POSITION_ENCODING,
-                POSITION_ENCODING_UTF8,
-            );
-        })
+        self.buffer.clear();
+        put_document(&mut self.buffer, document);
+        self.out.write_all(&self.buffer)
     }
 
     /// Flushes the index and returns the underlying writer.
@@ -183,15 +167,28 @@ impl<W: io::Write> ScipWriter<W> {
         self.out.flush()?;
         Ok(self.out)
     }
+}
 
-    fn write_message(&mut self, field: u32, encode: impl FnOnce(&mut Vec<u8>)) -> io::Result<()> {
-        self.buffer.clear();
-        encode(&mut self.buffer);
-        let mut prefix = Vec::new();
-        put_length_prefix(&mut prefix, field, self.buffer.len());
-        self.out.write_all(&prefix)?;
-        self.out.write_all(&self.buffer)
-    }
+/// Appends a document as an index holds it. Documents need nothing around them, so an index can be
+/// put together from parts that were encoded elsewhere.
+pub(crate) fn put_document(out: &mut Vec<u8>, document: &ScipDocument<'_>) {
+    put_message(out, field::index::DOCUMENTS, |out| {
+        put_text(out, field::document::RELATIVE_PATH, document.relative_path);
+        for occurrence in document.occurrences {
+            put_message(out, field::document::OCCURRENCES, |out| {
+                put_occurrence(out, occurrence);
+            });
+        }
+        for symbol in document.symbols {
+            put_message(out, field::document::SYMBOLS, |out| put_symbol(out, symbol));
+        }
+        put_text(out, field::document::LANGUAGE, document.language);
+        put_number(
+            out,
+            field::document::POSITION_ENCODING,
+            POSITION_ENCODING_UTF8,
+        );
+    });
 }
 
 /// Uses the `range` list because every SCIP consumer reads it; the newer typed ranges are larger

@@ -36,6 +36,7 @@ frigg-grammar-python.workspace = true
 frigg-grammar-roc.workspace = true
 frigg-grammar-rust.workspace = true
 frigg-grammar-typescript.workspace = true
+frigg-scip-rust.workspace = true
 frigg-syntax.workspace = true
 icu_normalizer = { workspace = true, optional = true }
 ignore.workspace = true

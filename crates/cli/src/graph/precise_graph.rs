@@ -144,6 +144,7 @@ impl SymbolGraph {
     ///
     /// Prefers occurrences that fully contain `(line, column)`, then smallest line/column distance
     /// among starts at or before the caret. Returns `None` when the file has no usable occurrences.
+    /// Frigg's own index has every name that the project declares, so there the caret must be on one.
     pub fn select_precise_symbol_for_location(
         &self,
         repository_id: &str,
@@ -152,6 +153,7 @@ impl SymbolGraph {
         column: Option<usize>,
     ) -> Option<PreciseSymbolRecord> {
         let precise = self.part_with_file(repository_id, path)?;
+        let must_contain = self.is_file_of_own_index(repository_id, path);
         precise
             .occurrences_in(path)
             .iter()
@@ -171,6 +173,9 @@ impl SymbolGraph {
                 let is_past_end = line > end_line
                     || (line == end_line
                         && column.is_some_and(|value| value > one_based(occurrence.end_column)));
+                if is_past_end && must_contain {
+                    return None;
+                }
                 let line_distance = line - start_line;
                 let column_distance = match column {
                     Some(value) if line_distance == 0 => value - start_column,
@@ -187,6 +192,29 @@ impl SymbolGraph {
             })
             .min()
             .and_then(|(.., symbol)| precise.symbol_record(repository_id, symbol))
+    }
+
+    /// Whether a file is in an index that Frigg made itself.
+    pub(crate) fn is_file_of_own_index(&self, repository_id: &str, path: &str) -> bool {
+        // The first occurrence in the documents of that index is the file itself.
+        let precise = self.part_with_file(repository_id, path);
+        precise.is_some_and(|precise| {
+            let first = precise.occurrences_in(path).first();
+            first.is_some_and(|first| is_symbol_of_own_index(precise.symbols.get(first.symbol)))
+        })
+    }
+
+    /// Number of places with the name of a symbol that Frigg's own index leaves open. References to
+    /// the symbol can be among them. Other indexes do not tell what they leave out.
+    pub(crate) fn open_places_with_name_of(
+        &self,
+        repository_id: &str,
+        target: &PreciseSymbolRecord,
+    ) -> Option<usize> {
+        is_symbol_of_own_index(&target.symbol).then(|| {
+            let open = frigg_scip_rust::open_symbol(&target.display_name);
+            self.occurrences_of(repository_id, &open, |_| true).count()
+        })
     }
 
     /// Outgoing precise relationships from a SCIP symbol (definition/reference/implementation/…).
@@ -268,6 +296,11 @@ impl SymbolGraph {
                 .map(move |(rank, symbol)| (rank, precise.symbols.get(symbol), precise))
         })
     }
+}
+
+/// Whether an index that Frigg made itself declares a symbol.
+pub(crate) fn is_symbol_of_own_index(symbol: &str) -> bool {
+    symbol.starts_with(frigg_scip_rust::SYMBOL_PREFIX)
 }
 
 fn is_definition(roles: u32) -> bool {

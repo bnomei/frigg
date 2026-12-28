@@ -691,6 +691,8 @@ Frigg works without SCIP data by using Tree-sitter, lexical search, structural s
 
 Frigg can ingest `.scip` protobuf and `.json` SCIP artifacts. CLI `init` and `index`, plus MCP workspace flows, can also run supported precise generators when the necessary tools are available. Generator assistance currently covers Rust, Go, TypeScript / JavaScript, PHP, Python, and Kotlin. Java source is supported by Tree-sitter; JVM layouts that need SCIP precision can provide manual artifacts.
 
+Rust needs no extra tool. When rust-analyzer is not installed, Frigg finds out by itself what the names in your Rust files refer to. It reads only the sources and the `Cargo.toml` files of the repository: it builds nothing, runs no build script or macro, and needs no dependencies on disk. Names that this does not settle stay heuristic. The result is in `.frigg/rust/`, follows your edits, and counts in navigation but not in `search_hybrid`. An index of Rust code in `.frigg/scip/` always wins over it. To switch it off, add `"rust"` to `disabled_generators`.
+
 Optional repository-local precise configuration lives at `.frigg/precise.json`:
 
 ```json
@@ -711,7 +713,7 @@ Use `workspace` to adopt a repository and inspect runtime task state. CLI `frigg
 Useful SCIP starting points:
 
 - [Sourcegraph indexers](https://sourcegraph.com/docs/code-search/code-navigation/references/indexers)
-- Rust: [rust-analyzer](https://github.com/rust-lang/rust-analyzer)
+- Rust: built in, or [rust-analyzer](https://github.com/rust-lang/rust-analyzer)
 - PHP: [scip-php](https://github.com/davidrjenni/scip-php)
 - Laravel: [scip-laravel](https://github.com/bnomei/scip-laravel)
 - TypeScript / JavaScript: [scip-typescript](https://github.com/sourcegraph/scip-typescript)
@@ -816,7 +818,7 @@ Treat `.frigg/` as cacheable runtime state, not as source and not as a secret st
 - `workspace` may refresh lexical and semantic state under `.frigg/` and waits up to the attach timeout when adopting a target.
 - Explicit maintenance remains available through CLI commands such as `frigg init` and `frigg index`.
 - OpenAI and Google semantic providers call their external embedding APIs. Optional OpenAI-compatible providers call their configured external embedding APIs as well. The local provider does not require an API key.
-- Optional precise generators may execute repo-local or PATH-discovered tools and write `.frigg/scip/` artifacts. Inspect `workspace` runtime status or CLI output for generator progress and failures.
+- Optional precise generators may execute repo-local or PATH-discovered tools and write `.frigg/scip/` artifacts. The built-in one for Rust only reads files. Inspect `workspace` runtime status or CLI output for generator progress and failures.
 - Non-loopback HTTP serving requires `--allow-remote-http` and `--mcp-http-auth-token`.
 
 Frigg's product boundary is intentionally narrow: local code evidence over MCP. It is not a full IDE, hosted code intelligence platform, or framework runtime.

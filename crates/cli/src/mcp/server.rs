@@ -20,8 +20,7 @@ use crate::domain::{
 };
 use crate::graph::scip::ScipSymbolKind;
 use crate::graph::{
-    PreciseRelationshipKind, RelationKind, ScipEncoding, ScipIngestError, ScipResourceBudgets,
-    SymbolGraph,
+    PreciseRelationshipKind, RelationKind, ScipIngestError, ScipResourceBudgets, SymbolGraph,
 };
 use crate::indexer::{
     FileMetadataDigest, HeuristicReference, HeuristicReferenceConfidence,
@@ -440,6 +439,7 @@ struct SymbolCorpusBuilds {
     signature: Mutex<(std::sync::Weak<Vec<FileMetadataDigest>>, String)>,
     /// Held while the repository's SCIP files are loaded.
     precise_graph_load: Mutex<()>,
+    own_rust_index: Mutex<precise_graph::OwnIndexChecks>,
 }
 
 /// Files that may have changed since the cached corpus read them.

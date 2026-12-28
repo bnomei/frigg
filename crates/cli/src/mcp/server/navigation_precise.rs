@@ -4,6 +4,7 @@
 //! corpora when precise partial coverage applies.
 
 use super::*;
+use crate::graph::is_symbol_of_own_index;
 use crate::mcp::types::ResultUnit;
 
 pub(in crate::mcp::server) struct DirectPreciseNavigationTarget {
@@ -308,6 +309,107 @@ impl FriggMcpServer {
         Ok(None)
     }
 
+    /// Whether a target only shares its name with the place in the request, or is around it,
+    /// although Frigg's own index covers that file. The name there is open then, or comes from
+    /// outside of the repository, so nothing that is known precisely about the target answers the
+    /// request. Without a column, and at the keywords before its name, the target itself is meant.
+    pub(in crate::mcp::server) fn is_guess_beside_own_index(
+        graph: &SymbolGraph,
+        corpus: &RepositorySymbolCorpus,
+        target: &SymbolDefinition,
+        path: Option<&str>,
+        line: Option<usize>,
+        column: Option<usize>,
+        resolution_source: Option<&str>,
+    ) -> bool {
+        let (Some(path), Some(line), Some(column)) = (path, line, column) else {
+            return false;
+        };
+        let repository_id = &corpus.repository_id;
+        let path = Self::canonicalize_navigation_path(&corpus.root, path);
+        if !graph.is_file_of_own_index(repository_id, &path) {
+            return false;
+        }
+        match resolution_source {
+            Some("location_enclosing_symbol") => {
+                let occurrences = graph.precise_occurrences_for_file(repository_id, &path);
+                !occurrences.iter().any(|occurrence| {
+                    occurrence.is_definition()
+                        && occurrence.range.start_line == line
+                        && occurrence.range.start_column >= column
+                        && graph
+                            .precise_symbol(repository_id, &occurrence.symbol)
+                            .is_some_and(|symbol| symbol.display_name == target.name)
+                })
+            }
+            source => source.is_some_and(|source| source.starts_with("location_token")),
+        }
+    }
+
+    /// What Frigg's own index says about the name at a place, unless it leaves the name open.
+    ///
+    /// The second part is the same target for tools that need a symbol of the corpus, which has no
+    /// fields, variants, macros or variables of Rust code.
+    pub(in crate::mcp::server) fn own_index_target_at(
+        &self,
+        corpora: &[Arc<RepositorySymbolCorpus>],
+        raw_path: &str,
+        line: usize,
+        column: usize,
+    ) -> Option<(
+        DirectPreciseNavigationTarget,
+        Option<ResolvedNavigationTarget>,
+    )> {
+        let [corpus] = corpora else {
+            return None;
+        };
+        let cached_precise_graph = self
+            .precise_graph_for_corpus(corpus, self.find_references_resource_budgets())
+            .ok()?;
+        let graph = cached_precise_graph.graph;
+        let repository_id = &corpus.repository_id;
+        let path = Self::canonicalize_navigation_path(&corpus.root, raw_path);
+        if !graph.is_file_of_own_index(repository_id, &path) {
+            return None;
+        }
+        let precise_target =
+            graph.select_precise_symbol_for_location(repository_id, &path, line, Some(column))?;
+        let definitions =
+            graph.precise_definitions_for_symbol(repository_id, &precise_target.symbol);
+        let definition = definitions.first()?;
+
+        let mut candidates = Vec::new();
+        let symbols = corpus.symbols_by_relative_path.get(&definition.path);
+        for index in symbols.into_iter().flatten() {
+            let symbol = &corpus.symbols[*index];
+            if symbol.line == definition.range.start_line
+                && symbol.name == precise_target.display_name
+            {
+                Self::push_symbol_candidate(&mut candidates, corpus, *index, 0);
+            }
+        }
+        let resolved = candidates.pop().map(|candidate| ResolvedNavigationTarget {
+            symbol_query: precise_target.display_name.clone(),
+            selection: NavigationTargetSelection::Resolved(ResolvedSymbolTarget {
+                candidate,
+                corpus: Arc::clone(corpus),
+                candidate_count: 1,
+                selected_rank_candidate_count: 1,
+            }),
+            resolution_source: "location_precise",
+        });
+        let direct = DirectPreciseNavigationTarget {
+            repository_id: repository_id.clone(),
+            root: corpus.root.clone(),
+            precise_target,
+            coverage_mode: cached_precise_graph.coverage_mode,
+            ingest_stats: cached_precise_graph.ingest_stats,
+            graph,
+            source_files_discovered: corpus.source_paths.len(),
+        };
+        Some((direct, resolved))
+    }
+
     pub(in crate::mcp::server) fn canonicalize_navigation_path(
         root: &Path,
         raw_path: &str,
@@ -395,8 +497,11 @@ impl FriggMcpServer {
                 (rank, candidate)
             })
             // A local symbol that is not defined at the target is a variable with the same name.
+            // Frigg's own index has every declaration, so there it is another one in any case.
             .filter(|((rank, ..), candidate)| {
-                *rank <= 1 || !crate::graph::is_local_symbol(&candidate.symbol)
+                *rank <= 1
+                    || !(crate::graph::is_local_symbol(&candidate.symbol)
+                        || is_symbol_of_own_index(&candidate.symbol))
             })
             .collect::<Vec<_>>();
         candidates.sort_by(|(left_rank, left), (right_rank, right)| {

@@ -6,6 +6,7 @@
 
 use std::borrow::Cow;
 use std::io::{self, Read, Seek, SeekFrom};
+use std::path::Path;
 use std::time::Instant;
 
 use rayon::prelude::*;
@@ -37,6 +38,38 @@ struct ScipDocumentJson<'a> {
     occurrences: Vec<ScipOccurrenceRecord<'a>>,
     #[serde(default, borrow)]
     symbols: Vec<ScipSymbolRecord<'a>>,
+}
+
+/// Whether an index has documents for files with an extension. Of a protobuf index, only one
+/// document at a time is in memory, up to the first that answers the question.
+pub(crate) fn scip_index_covers(
+    encoding: ScipEncoding,
+    mut payload: impl Read + Seek,
+    extension: &str,
+) -> Result<bool, ScipReadError> {
+    let is_meant = |path: &str| {
+        Path::new(path)
+            .extension()
+            .is_some_and(|own| own == extension)
+    };
+    let mut bytes = Vec::new();
+    if encoding == ScipEncoding::Json {
+        payload.read_to_end(&mut bytes)?;
+        let index = serde_json::from_slice::<ScipIndexJson<'_>>(&bytes).map_err(io::Error::from)?;
+        let mut paths = index.documents.iter().map(|item| &item.relative_path);
+        return Ok(paths.any(|path| is_meant(path)));
+    }
+    let size = payload.seek(SeekFrom::End(0))?;
+    let mut index = ScipIndexReader::new(payload, usize::try_from(size).unwrap_or(usize::MAX));
+    let (_, documents) = index.find_documents(usize::MAX)?;
+    for document in documents {
+        let start = document.start;
+        index.read(document, &mut bytes)?;
+        if is_meant(ScipDocumentReader::new(&bytes, start).relative_path()?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Adds SCIP artifacts to a repository of a [`SymbolGraph`].

@@ -227,8 +227,11 @@ impl FriggMcpServer {
         &self,
         workspace: &AttachedWorkspace,
     ) -> Result<(), String> {
-        let discovery = Self::collect_scip_artifact_digests(&workspace.root);
-        if discovery.artifact_digests.is_empty() {
+        if self
+            .usable_scip_files(workspace)
+            .artifact_digests
+            .is_empty()
+        {
             return Ok(());
         }
         let corpus = self
