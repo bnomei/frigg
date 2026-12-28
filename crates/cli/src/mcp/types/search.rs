@@ -647,7 +647,7 @@ pub struct SearchSymbolParams {
     pub query: String,
     /// Optional repository scope.
     pub repository_id: Option<String>,
-    /// Optional path class filter.
+    /// Optional path class filter. Omit to search runtime code, and everything if it has no match.
     pub path_class: Option<SearchSymbolPathClass>,
     /// Repository-relative path regex filter.
     pub path_regex: Option<String>,

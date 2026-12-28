@@ -1618,22 +1618,21 @@ impl FriggMcpServer {
             if response.recovery.is_empty() {
                 let query = params.map(|params| params.query.as_str());
                 let mut scope = ZeroHitScope::default();
-                let effective_path_class = params
-                    .and_then(|params| params.path_class)
-                    .unwrap_or(SearchSymbolPathClass::Runtime);
+                let path_class = params.and_then(|params| params.path_class);
                 if let Some(params) = params {
                     if let Some(path_regex) = params.path_regex.as_ref() {
                         scope = scope.with_path_regex(path_regex.clone());
                     }
-                    scope = scope.with_path_class(effective_path_class.as_str());
+                    // Without a class, all of them were searched.
+                    if let Some(path_class) = path_class {
+                        scope = scope.with_path_class(path_class.as_str());
+                    }
                     if let Some(repository_id) = params.repository_id.as_ref() {
                         scope = scope.with_repository_id(repository_id.clone());
                     }
-                } else {
-                    scope = scope.with_path_class(effective_path_class.as_str());
                 }
                 let scope = Some(scope).filter(|scope| !scope.is_empty());
-                response.recovery = if effective_path_class == SearchSymbolPathClass::Runtime {
+                response.recovery = if path_class == Some(SearchSymbolPathClass::Runtime) {
                     if let Some(name) = query {
                         RecoveryFields::runtime_zero_name_known(name)
                             .with_diagnostics(ZeroHitDiagnostics { scope, index })

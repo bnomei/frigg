@@ -698,17 +698,10 @@ impl RecoveryFields {
                         .with_query(query)
                         .with_reason("textual fallback after symbol zero"),
                 );
-                suggested_next.push(
-                    legacy_suggestion("search_symbol")
-                        .with_symbol(query)
-                        .with_path_class("project")
-                        .with_reason("broaden path_class after runtime-first zero"),
-                );
             } else if tool == "search_hybrid" {
                 suggested_next.push(
                     legacy_suggestion("search_symbol")
                         .with_query(query)
-                        .with_path_class("runtime")
                         .with_reason("exact symbol pivot after hybrid zero"),
                 );
                 suggested_next.push(
@@ -723,7 +716,6 @@ impl RecoveryFields {
                 suggested_next.push(
                     legacy_suggestion("search_symbol")
                         .with_symbol(query)
-                        .with_path_class("runtime")
                         .with_reason("resolve symbol before navigation retry"),
                 );
                 suggested_next.push(
@@ -741,7 +733,6 @@ impl RecoveryFields {
                 suggested_next.push(
                     legacy_suggestion("search_symbol")
                         .with_query(query)
-                        .with_path_class("runtime")
                         .with_reason("try symbol search if the query is a known name"),
                 );
             }
@@ -820,7 +811,6 @@ impl RecoveryFields {
         if let Some(query) = query {
             suggested_next[0] = legacy_suggestion("search_symbol")
                 .with_symbol(query)
-                .with_path_class("runtime")
                 .with_reason("heuristic symbol search when precise graph is absent");
             suggested_next[1] = legacy_suggestion("search_text")
                 .with_query(query)
@@ -1225,7 +1215,6 @@ impl RecoveryFields {
             suggested_next.push(
                 legacy_suggestion("search_symbol")
                     .with_query((*primary).clone())
-                    .with_path_class("runtime")
                     .with_reason("exact symbol pivot after hybrid discovery"),
             );
             let text_query = tokens.get(1).cloned().unwrap_or_else(|| (*primary).clone());
@@ -1433,7 +1422,6 @@ impl RecoveryFields {
             legacy_suggestion("go_to_definition")
                 .with_reason("retry with path+line (and column) from target_selection.candidates"),
             legacy_suggestion("search_symbol")
-                .with_path_class("runtime")
                 .with_reason("list candidate symbols before re-calling go_to_definition"),
             legacy_suggestion("workspace")
                 .with_reason("if candidates span repos, adopt path or pass repository_id"),

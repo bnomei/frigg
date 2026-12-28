@@ -71,6 +71,10 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - `search_hybrid` looks up a name from the question only in the files it found. It used to read all
   symbols of the repository first, so a question right after a branch switch waited for them. The
   first `search_symbol`, `go_to_definition` or other navigation call now does that reading.
+- `search_symbol` without a `path_class` searches all files when runtime code has no match, and
+  `search_batch` does the same for its symbol searches. Only folders such as `src` count as runtime
+  code, so in many Go and Python repositories most definitions were not found. With a class it
+  still searches only there. Suggested next calls leave the class out.
 - `search_hybrid` in PHP repositories answers much faster while files differ from the last index
   run, and so do `find_implementations` and the first `find_references`. They parsed every PHP file
   again; now they read the stored parse results.

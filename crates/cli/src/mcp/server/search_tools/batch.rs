@@ -14,8 +14,8 @@ use crate::mcp::types::{
     ResultIncompleteReason, ResultTruncationReason, ResultUnit, SearchBatchEvidence,
     SearchBatchMatch, SearchBatchMatchStrength, SearchBatchMergeStrategy, SearchBatchParams,
     SearchBatchProbe, SearchBatchProbeKind, SearchBatchProbeSummary, SearchBatchProbeTrust,
-    SearchBatchResponse, SearchHybridParams, SearchSymbolParams, SearchSymbolPathClass,
-    SearchTextParams, ZeroHitReason, ZeroHitScope, canonical_next_action,
+    SearchBatchResponse, SearchHybridParams, SearchSymbolParams, SearchTextParams, ZeroHitReason,
+    ZeroHitScope, canonical_next_action,
 };
 use crate::path_class::repository_path_class;
 use std::collections::hash_map::DefaultHasher;
@@ -508,7 +508,7 @@ impl FriggMcpServer {
                 let symbol_params = SearchSymbolParams {
                     query: probe.query.clone(),
                     repository_id,
-                    path_class: Some(probe.path_class.unwrap_or(SearchSymbolPathClass::Runtime)),
+                    path_class: probe.path_class,
                     path_regex: probe.path_regex.clone(),
                     limit: per_limit,
                     continuation: None,
@@ -626,7 +626,7 @@ impl FriggMcpServer {
                             NextActionTarget::SearchSymbol(SearchSymbolParams {
                                 query: probe.query.clone(),
                                 repository_id: repository_id.clone(),
-                                path_class: Some(SearchSymbolPathClass::Runtime),
+                                path_class: None,
                                 path_regex: probe.path_regex.clone(),
                                 limit: None,
                                 continuation: None,
@@ -813,8 +813,9 @@ fn probe_scope(probe: &SearchBatchProbe) -> Option<ZeroHitScope> {
             if let Some(path_regex) = probe.path_regex.as_ref() {
                 scope = scope.with_path_regex(path_regex.clone());
             }
-            let path_class = probe.path_class.unwrap_or(SearchSymbolPathClass::Runtime);
-            scope = scope.with_path_class(path_class.as_str());
+            if let Some(path_class) = probe.path_class {
+                scope = scope.with_path_class(path_class.as_str());
+            }
         }
         SearchBatchProbeKind::Hybrid => {}
     }
@@ -827,6 +828,7 @@ fn probe_scope(probe: &SearchBatchProbe) -> Option<ZeroHitScope> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp::types::SearchSymbolPathClass;
 
     #[test]
     fn probe_count_bounds_are_documented() {
@@ -1131,6 +1133,6 @@ mod tests {
         let symbol_scope = probe_scope(&symbol).expect("symbol filters");
         assert_eq!(symbol_scope.path_regex.as_deref(), Some("^src/"));
         assert!(symbol_scope.glob.is_none());
-        assert_eq!(symbol_scope.path_class.as_deref(), Some("runtime"));
+        assert!(symbol_scope.path_class.is_none());
     }
 }

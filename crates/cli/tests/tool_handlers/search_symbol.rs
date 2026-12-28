@@ -781,6 +781,91 @@ async fn search_symbol_defaults_to_runtime_path_class() {
 }
 
 #[tokio::test]
+async fn search_symbol_looks_everywhere_when_runtime_code_has_no_match() {
+    let workspace_root = temp_workspace_root("search-symbol-everywhere");
+    for (path, source) in [
+        ("src/lib.rs", "pub fn run() {}\n"),
+        ("pkg/store.go", "package pkg\n\nfunc OpenStore() {}\n"),
+        ("tests/store.rs", "fn open_store() {}\nfn openstore() {}\n"),
+    ] {
+        let path = workspace_root.join(path);
+        fs::create_dir_all(path.parent().expect("fixture should have a parent"))
+            .expect("failed to create temporary fixture");
+        fs::write(path, source).expect("failed to seed temporary fixture source");
+    }
+    let server = server_for_workspace_root(&workspace_root).await;
+    let search = async |params: SearchSymbolParams| {
+        let params = SearchSymbolParams {
+            response_mode: Some(ResponseMode::Full),
+            ..params
+        };
+        let response = server.search_symbol(Parameters(params)).await;
+        response.expect("search_symbol should succeed").0
+    };
+    let paths = |response: &SearchSymbolResponse| {
+        let matches = response.matches.iter();
+        matches
+            .map(|matched| matched.path.clone())
+            .collect::<Vec<_>>()
+    };
+    let open_store = || SearchSymbolParams {
+        query: "OpenStore".to_owned(),
+        ..Default::default()
+    };
+
+    let found = search(open_store()).await;
+    assert_eq!(paths(&found), ["pkg/store.go", "tests/store.rs"]);
+    let metadata = serde_json::to_value(found.metadata).expect("metadata is JSON");
+    assert_eq!(metadata["path_class"], "any");
+
+    // The next page continues in the same rows.
+    let first = search(SearchSymbolParams {
+        limit: Some(1),
+        ..open_store()
+    });
+    let first = first.await;
+    assert_eq!(paths(&first), ["pkg/store.go"]);
+    let second = search(SearchSymbolParams {
+        limit: Some(1),
+        continuation: first.completeness.continuation,
+        ..open_store()
+    });
+    assert_eq!(paths(&second.await), ["tests/store.rs"]);
+
+    let in_tests = search(SearchSymbolParams {
+        path_regex: Some("^tests/".to_owned()),
+        ..open_store()
+    });
+    assert_eq!(paths(&in_tests.await), ["tests/store.rs"]);
+
+    // Who asks for runtime code gets nothing else.
+    let runtime = search(SearchSymbolParams {
+        path_class: Some(SearchSymbolPathClass::Runtime),
+        ..open_store()
+    });
+    let runtime = runtime.await;
+    assert!(runtime.matches.is_empty());
+    let scope = runtime.recovery.scope.expect("the answer names its scope");
+    assert_eq!(scope.path_class.as_deref(), Some("runtime"));
+
+    // After a miss there is no other class to try.
+    let missing = search(SearchSymbolParams {
+        query: "CloseStore".to_owned(),
+        ..Default::default()
+    });
+    let recovery = serde_json::to_value(missing.await.recovery).expect("recovery is JSON");
+    let next_actions = recovery["next_actions"].as_array();
+    let next_actions = next_actions
+        .expect("a miss suggests what to do next")
+        .iter();
+    let tools = next_actions.map(|action| action["tool"].as_str());
+    let tools = tools.collect::<Vec<_>>();
+    assert_eq!(tools, [Some("workspace"), Some("search_text")]);
+
+    cleanup_workspace_root(&workspace_root);
+}
+
+#[tokio::test]
 async fn search_symbol_runtime_queries_filter_inline_rust_test_symbols() {
     let workspace_root = temp_workspace_root("search-symbol-inline-rust-tests");
     fs::create_dir_all(workspace_root.join("src")).expect("failed to create src fixture");
