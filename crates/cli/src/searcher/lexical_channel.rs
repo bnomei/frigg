@@ -6,7 +6,7 @@
 use crate::domain::model::TextMatch;
 use crate::domain::{EvidenceAnchor, EvidenceAnchorKind, EvidenceChannel, EvidenceHit};
 use memchr::memchr_iter;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -124,27 +124,37 @@ fn build_hybrid_hits_from_matches_with_intent(
     channel: EvidenceChannel,
     anchor_kind: EvidenceAnchorKind,
 ) -> Vec<EvidenceHit> {
-    let mut frequency_by_document: BTreeMap<(String, String), f32> = BTreeMap::new();
+    let mut frequency_by_document = BTreeMap::<(&str, &str), f32>::new();
     for found in matches {
-        let key = (found.repository_id.clone(), found.path.clone());
-        *frequency_by_document.entry(key).or_insert(0.0) += 1.0;
+        *frequency_by_document
+            .entry((&found.repository_id, &found.path))
+            .or_insert(0.0) += 1.0;
     }
+    // A file can have hundreds of matches, and the rating of its path is the same for all of them.
+    let mut path_quality = HashMap::<&str, f32>::new();
 
     matches
         .iter()
         .map(|found| {
-            let key = (found.repository_id.clone(), found.path.clone());
-            let frequency = *frequency_by_document.get(&key).unwrap_or(&1.0);
-            let computed_raw_score = frequency.sqrt()
-                * hybrid_path_quality_multiplier_with_intent(&found.path, intent)
-                * hybrid_excerpt_alignment_multiplier(&found.excerpt, intent, query_features);
-            let raw_score = if matches!(channel, EvidenceChannel::PathSurfaceWitness) {
-                found
-                    .witness_score_hint_millis
-                    .map(|millis| millis as f32 / 1000.0)
-                    .unwrap_or(computed_raw_score)
-            } else {
-                computed_raw_score
+            let score_hint = found
+                .witness_score_hint_millis
+                .filter(|_| matches!(channel, EvidenceChannel::PathSurfaceWitness));
+            let raw_score = match score_hint {
+                Some(millis) => millis as f32 / 1000.0,
+                None => {
+                    let frequency =
+                        frequency_by_document[&(found.repository_id.as_str(), found.path.as_str())];
+                    let quality = *path_quality.entry(&found.path).or_insert_with(|| {
+                        hybrid_path_quality_multiplier_with_intent(&found.path, intent)
+                    });
+                    frequency.sqrt()
+                        * quality
+                        * hybrid_excerpt_alignment_multiplier(
+                            &found.excerpt,
+                            intent,
+                            query_features,
+                        )
+                }
             };
             let anchor = EvidenceAnchor::new(
                 anchor_kind,
