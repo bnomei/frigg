@@ -10,9 +10,10 @@ use crate::body::Body;
 use crate::call::{Argument, Callee, add_own};
 use crate::facts::{Declares, Space};
 use crate::flow::{ANY_PROPERTY, Flow};
-use crate::infer::{Others, Passed, Solution, Targets, has_object};
+use crate::infer::{Others, Passed, Solution, Targets, Wanted, has_object};
 use crate::lower::{literal, literal_place, variable};
 use crate::names::{last_part, name_text};
+use crate::project::Origin;
 use crate::syntax::{Kind, NodeExt, Span};
 use crate::types::{Scope, Ty, class_name};
 use crate::view::Choice;
@@ -1197,8 +1198,8 @@ impl<'v> Body<'v, '_, '_> {
     }
 
     pub(crate) fn members(&self, ty: &Ty, space: Space, name: &str) -> Targets<'v> {
-        self.infer
-            .members(ty, space, space.name(name), self.from(), &self.frame.bounds)
+        let wanted = Wanted::new(space, name, self.from());
+        self.infer.members(ty, wanted, &self.frame.bounds)
     }
 
     /// The members that a name behind `::` can mean. `self` in a trait is the class that uses it,
@@ -1238,8 +1239,8 @@ impl<'v> Body<'v, '_, '_> {
         }
         // An object can have a member that its class does not have.
         let is_open = match targets.others {
-            Others::None => targets.found.is_empty(),
-            Others::Outside => false,
+            Others::None => targets.is_empty(),
+            Others::Laravel | Others::Outside => false,
             Others::Unknown => true,
         };
         if is_open && self.view.is_declared(space, space.name(name)) {
@@ -1251,7 +1252,7 @@ impl<'v> Body<'v, '_, '_> {
 
     /// The type that all of the members have together.
     fn member_types(&self, targets: &Targets<'v>) -> Ty {
-        if !targets.is_complete() || targets.found.is_empty() {
+        if !targets.is_complete() || targets.is_empty() {
             return Ty::Unknown;
         }
         let types = targets.found.iter().map(|(found, receiver)| {
@@ -1262,7 +1263,7 @@ impl<'v> Body<'v, '_, '_> {
             self.infer
                 .settle(&ty, receiver, &solution, &no_bounds, &|_| Passed::Unknown)
         });
-        Ty::union(types)
+        Ty::union(types.chain(targets.known.iter().cloned()))
     }
 
     /// The type parameters around the code stand for themselves.
@@ -1363,8 +1364,11 @@ impl<'v> Body<'v, '_, '_> {
         let callees = callees.collect::<Vec<_>>();
         let is_placeholder = is_placeholder(arguments);
         let arguments = self.arguments(arguments, &callees);
-        if !targets.is_complete() || callees.is_empty() {
+        if !targets.is_complete() || targets.is_empty() {
             return Ty::Unknown;
+        }
+        if callees.is_empty() {
+            return Ty::union(targets.known.iter().cloned());
         }
         self.called(&callees, &arguments, is_placeholder)
     }
@@ -1420,7 +1424,11 @@ impl<'v> Body<'v, '_, '_> {
         let targets = self.members(&object, Space::Method, text);
         self.link_members(name.place(), &targets, Space::Method, text);
         let mut found = targets.found.iter();
-        self.view_method(node, text, found.any(|(found, _)| !found.is_php));
+        self.view_method(
+            node,
+            text,
+            found.any(|(found, _)| found.origin == Origin::Project),
+        );
         let ty = self.call_members(&targets, arguments);
         self.assert_class(text, arguments);
         ty
@@ -1643,6 +1651,7 @@ impl<'v> Body<'v, '_, '_> {
             self.arguments(arguments, &[]);
             return Ty::Unknown;
         };
+        let is_php = function.origin == Origin::Php;
         let signature = &function.facts.signature;
         let templates = signature.templates.iter();
         let declared = self
@@ -1659,22 +1668,22 @@ impl<'v> Body<'v, '_, '_> {
             bounds: templates
                 .map(|template| ((Scope::Function, template.name), template.bound.clone()))
                 .collect(),
-            is_php: function.is_php,
+            origin: function.origin,
             is_never: !function.is_repeated
                 && [&signature.native, &signature.doc]
                     .iter()
                     .any(|ty| **ty == Some(Ty::Never)),
-            keeps_elements: function.is_php && KEEPS_ELEMENTS.contains(&&*short),
+            keeps_elements: is_php && KEEPS_ELEMENTS.contains(&&*short),
         };
         let callees = std::slice::from_ref(&callee);
         let values = self.arguments(arguments, callees);
         match &*short {
             "extract" => self.forget_variables(),
-            "array_push" | "array_unshift" if function.is_php => {
+            "array_push" | "array_unshift" if is_php => {
                 let added = values.iter().skip(1).map(|value| value.ty.clone());
                 self.add_elements(arguments, Ty::union(added));
             }
-            "array_splice" if function.is_php => {
+            "array_splice" if is_php => {
                 let is_plain = |value: &Argument| value.name.is_none() && !value.is_unpacked;
                 let added = match &values[..] {
                     values if !values.iter().all(is_plain) => Ty::Unknown,
@@ -1826,7 +1835,8 @@ impl<'v> Body<'v, '_, '_> {
         };
         let mut callees = callees.iter();
         let is_plain = callees.len() > 0
-            && callees.all(|callee| callee.is_php && !callee.types.iter().any(runs_code));
+            && callees
+                .all(|callee| callee.origin == Origin::Php && !callee.types.iter().any(runs_code));
         if !is_plain && !is_placeholder(node) {
             self.run_elsewhere();
         }

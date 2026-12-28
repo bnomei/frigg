@@ -2,9 +2,10 @@
 
 use frigg_scip::{Budget, Name};
 
-use crate::facts::Parameter;
-use crate::infer::{Bounds, Infer, Passed, Solution};
-use crate::inherit::Found;
+use crate::facts::{Parameter, Space};
+use crate::infer::{Bounds, Infer, Passed, Solution, Wanted};
+use crate::inherit::{Found, Way};
+use crate::project::Origin;
 use crate::types::{Scope, Ty};
 
 /// What a call goes to.
@@ -15,8 +16,7 @@ pub(crate) struct Callee<'v> {
     /// What `static` means in the result.
     pub receiver: Ty,
     pub bounds: Bounds,
-    /// Whether PHP itself declares it.
-    pub is_php: bool,
+    pub origin: Origin,
     /// Whether it ends the program or throws something, whatever extends its class.
     pub is_never: bool,
     /// Whether an array that it gets as a reference has nothing new inside afterwards.
@@ -70,15 +70,18 @@ impl<'v> Infer<'v, '_> {
             let bound = bound.map(|bound| self.view.fill(bound, &found.of));
             ((Scope::Function, template.name), bound)
         });
+        // Laravel gives the query to a scope, and the call only what comes after it.
+        let first = usize::from(found.way == Way::Scope).min(signature.parameters.len());
+        let types = self.method_parameters(found);
         Callee {
-            parameters: &signature.parameters,
-            types: self.method_parameters(found),
+            parameters: &signature.parameters[first..],
+            types: types.into_iter().skip(first).collect(),
             result: self
                 .type_through(found, receiver, is_exact)
                 .unwrap_or(Ty::Unknown),
             receiver: receiver.clone(),
             bounds: bounds.collect(),
-            is_php: found.is_php,
+            origin: found.origin,
             // Of comments, a class that extends this one can say something else.
             is_never: signature.native == Some(Ty::Never)
                 || signature.doc == Some(Ty::Never) && found.member.facts.is_private(),
@@ -130,11 +133,45 @@ impl<'v> Infer<'v, '_> {
         found.map(|(_, argument)| argument)
     }
 
+    /// The type of what `$object->method()` gives, with these arguments, in the code of the class
+    /// `from`.
+    pub(crate) fn call(
+        &self,
+        object: &Ty,
+        method: &str,
+        arguments: &[(Option<Name>, Ty)],
+        from: Name,
+    ) -> Ty {
+        let wanted = Wanted::new(Space::Method, method, Some(from));
+        let targets = self.members(object, wanted, &Vec::new());
+        let work = arguments.iter().map(|(_, ty)| 1 + ty.work());
+        if !targets.is_complete() || !self.view.budget.spend(work.sum()) {
+            return Ty::Unknown;
+        }
+        let arguments = arguments.iter().map(|(name, ty)| Argument {
+            name: *name,
+            ty: ty.clone(),
+            is_unpacked: false,
+        });
+        let arguments = arguments.collect::<Vec<_>>();
+        let found = targets.found.iter().map(|(found, receiver)| {
+            let callee = self.method_callee(found, receiver, targets.is_exact);
+            self.result(&callee, &arguments, &Vec::new())
+        });
+        match Ty::union(found.chain(targets.known.iter().cloned())) {
+            Ty::Never => Ty::Unknown,
+            ty => ty,
+        }
+    }
+
     /// The type of what a call gives. `own` says what type parameters around the call stand for.
     pub(crate) fn result(&self, callee: &Callee<'v>, arguments: &[Argument], own: &Solution) -> Ty {
-        let is_plain = !callee
-            .result
-            .has(&mut |ty| matches!(ty, Ty::Parameter(..) | Ty::Static(_) | Ty::Conditional(_)));
+        let is_plain = !callee.result.has(&mut |ty| {
+            matches!(
+                ty,
+                Ty::Parameter(..) | Ty::Static(_) | Ty::Conditional(_) | Ty::Related(_)
+            )
+        });
         if is_plain {
             return callee.result.clone();
         }

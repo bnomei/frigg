@@ -2,7 +2,8 @@
 //!
 //! [`Php`] is a [`Language`] for [`frigg_scip::update`]. It reads the files and every
 //! `composer.json` of a repository, and nothing else. What PHP itself declares comes with the
-//! crate, in `std/php.php`.
+//! crate, in `std/php.php`. `std/laravel.php` has the part of Laravel that says which class of a
+//! project a value has. It counts for repositories that ask for Laravel and do not contain it.
 //!
 //! Types come from declarations, from comments in the notation of PHPDoc, PHPStan and Psalm, and
 //! from the code in between: assignments, conditions, calls and what they return. A name whose
@@ -25,6 +26,7 @@ mod facts;
 mod flow;
 mod infer;
 mod inherit;
+mod laravel;
 mod lower;
 mod names;
 mod out;
@@ -61,7 +63,7 @@ fn is_manifest(path: &str) -> bool {
 
 impl Language for Php {
     const NAME: &'static str = "php";
-    const VERSION: u64 = 2;
+    const VERSION: u64 = 3;
 
     type Facts = Facts;
     type Project = Project;
@@ -76,7 +78,10 @@ impl Language for Php {
     }
 
     fn library(&self) -> &[(&str, &str)] {
-        &[("php.php", include_str!("../std/php.php"))]
+        &[
+            ("php.php", include_str!("../std/php.php")),
+            ("laravel.php", include_str!("../std/laravel.php")),
+        ]
     }
 
     /// PHP ignores the case of classes, functions and methods, and nothing tells here whether the

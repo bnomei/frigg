@@ -14,7 +14,7 @@ use crate::facts::{
 use crate::inherit::{Bindings, Found, Inherited, MadeFrom};
 use crate::is_manifest;
 use crate::templates::{SetupKind, Templates};
-use crate::types::{Ty, class_name};
+use crate::types::{Scope, Ty, class_name};
 
 stored! {
     /// What a file can want to know about the project.
@@ -49,6 +49,8 @@ stored! {
         /// The classes that use the trait with a key. Traits are among them if they use it
         /// themselves.
         Users(Key),
+        /// The factory that a model has by its name, or the model of a factory.
+        Counterpart(Key),
         /// The template that a name means in the file at a path.
         Template { name: Name, from: Name },
         /// What code says about a name for components, for the file at a path. Asked for the classes
@@ -71,7 +73,8 @@ written! {
         Inherited(Rc<Inherited<'p>>),
         Replaced(Rc<Vec<Found<'p>>>),
         Classes(Rc<Vec<Key>>),
-        Types(Rc<Vec<Ty>>),
+        /// Each with the name of the class that has the comment. Those further down come first.
+        Mixins(Rc<Vec<(Name, Ty)>>),
         Bindings(Rc<Bindings>),
         /// The class is another name for this one.
         Alias(Name),
@@ -83,6 +86,15 @@ written! {
         Unclear,
         Yes,
         No,
+    }
+
+    /// Who declares something.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Origin {
+        Project,
+        Php,
+        /// It is written in `std/laravel.php`, where only a part of it is.
+        Laravel,
     }
 
     /// The keys of what a file declares, in the order of the text.
@@ -97,8 +109,7 @@ written! {
     #[derive(Debug)]
     pub struct ClassEntry {
         pub key: Key,
-        /// Whether PHP itself declares it.
-        pub is_php: bool,
+        pub origin: Origin,
         /// Other declarations with the same name in the same file.
         pub others: Vec<Key>,
         pub header: Header,
@@ -116,7 +127,7 @@ written! {
     #[derive(Debug)]
     pub struct FunctionEntry {
         pub key: Key,
-        pub is_php: bool,
+        pub origin: Origin,
         /// Whether the file declares it several times, under different conditions.
         pub is_repeated: bool,
         pub facts: Function,
@@ -125,7 +136,7 @@ written! {
     #[derive(Debug)]
     pub struct ConstantEntry {
         pub key: Key,
-        pub is_php: bool,
+        pub origin: Origin,
         /// Whether the file declares it several times.
         pub is_repeated: bool,
         pub facts: Constant,
@@ -139,7 +150,7 @@ pub(crate) struct Declared {
     /// The full name.
     text: Box<str>,
     /// Sorted by what a question about them says.
-    members: Vec<MemberEntry>,
+    pub(crate) members: Vec<MemberEntry>,
     /// Whether it answers to every method, and to every property.
     magic: [bool; 2],
     pub made_from: OnceLock<MadeFrom>,
@@ -196,8 +207,31 @@ pub struct Project {
     unknown: FxHashSet<Name>,
 }
 
-/// The number of the file with what PHP itself declares.
+/// The numbers of the files with what PHP itself and what Laravel declares. Those of the project
+/// come after them.
 const PHP: u32 = 0;
+const LARAVEL: u32 = 1;
+
+/// The class of Laravel that all models extend.
+pub(crate) const MODEL: &str = "Illuminate\\Database\\Eloquent\\Model";
+
+/// Whether the project uses Laravel without containing it.
+fn uses_laravel(sources: &[Source<Facts>]) -> bool {
+    let model = class_name(MODEL);
+    let mut has_laravel = false;
+    for source in sources.iter().skip(LARAVEL as usize + 1) {
+        match &source.facts {
+            Some(Facts::Manifest(manifest)) => has_laravel |= manifest.has_laravel,
+            Some(Facts::Code(code))
+                if code.classes.iter().any(|class| class.header.name == model) =>
+            {
+                return false;
+            }
+            _ => {}
+        }
+    }
+    has_laravel
+}
 
 fn member_order(member: &MemberEntry) -> (Space, Name, bool) {
     (member.facts.space, member.name, member.facts.is_doc)
@@ -219,10 +253,12 @@ impl Project {
         // PHP does not take names away from the classes of the project that stand in for its own.
         let packages = [symbols.package("php"), symbols.package("")];
         let mut namespaces = FxHashMap::default();
+        let uses_laravel = uses_laravel(&sources);
         for source in sources {
             let file = project.paths.len() as u32;
             let Source { path, facts } = source;
             let code = match facts {
+                Some(Facts::Code(_)) if file == LARAVEL && !uses_laravel => None,
                 Some(Facts::Code(code)) => Some(code),
                 Some(Facts::Manifest(manifest)) => {
                     manifests.push((path, Some(manifest)));
@@ -242,7 +278,7 @@ impl Project {
             if let Some(mut code) = code {
                 let own = std::mem::take(&mut code.setups).into_iter();
                 setups.extend(own.map(|setup| (file, setup)));
-                let package = packages[usize::from(file != PHP)];
+                let package = packages[usize::from(file > LARAVEL)];
                 let mut namespace = |symbols: &mut Symbols, name: &str| {
                     let Some(end) = name.rfind('\\') else {
                         return package;
@@ -265,6 +301,9 @@ impl Project {
             if budget.is_spent() {
                 break;
             }
+        }
+        if uses_laravel {
+            project.name_type_parameters(budget);
         }
         project.autoload = Autoload::new(manifests.into_iter());
         project.templates =
@@ -310,7 +349,11 @@ impl Project {
         budget: &Budget,
     ) -> Keys {
         code.limit_types();
-        let is_php = file == PHP;
+        let origin = match file {
+            PHP => Origin::Php,
+            LARAVEL => Origin::Laravel,
+            _ => Origin::Project,
+        };
         let candidate = |number: usize, declares| {
             let candidate = Candidate {
                 file,
@@ -346,7 +389,7 @@ impl Project {
             };
             let entry = |member: Member| {
                 let name = member.space.name(&member.text);
-                if !is_php {
+                if origin == Origin::Project {
                     self.declared.insert((member.space, name));
                 }
                 let text = &*member.text;
@@ -405,7 +448,7 @@ impl Project {
                 made_from: OnceLock::new(),
                 entry: ClassEntry {
                     key,
-                    is_php,
+                    origin,
                     others: Vec::new(),
                     header,
                 },
@@ -428,7 +471,7 @@ impl Project {
             }
             self.functions.push(FunctionEntry {
                 key,
-                is_php,
+                origin,
                 is_repeated: false,
                 facts: function,
             });
@@ -448,7 +491,7 @@ impl Project {
             }
             self.constants.push(ConstantEntry {
                 key,
-                is_php,
+                origin,
                 is_repeated: false,
                 facts: constant,
             });
@@ -468,6 +511,75 @@ impl Project {
             }
         }
         keys
+    }
+
+    /// A class that extends a collection, a builder or a factory of Laravel without saying for which
+    /// model can be for any. It gets the type parameters of its parent, so that a type can say it.
+    fn name_type_parameters(&mut self, budget: &Budget) {
+        let named = [
+            "Database\\Eloquent\\Builder",
+            "Database\\Eloquent\\Collection",
+            "Database\\Eloquent\\Factories\\Factory",
+            "Support\\Collection",
+        ];
+        let named = named.map(|name| class_name(&format!("Illuminate\\{name}")));
+        let mut waiting = named.to_vec();
+        while let Some(parent) = waiting.pop() {
+            let above = self.globals.get(&(Global::Class, parent));
+            let above = above.and_then(|above| above.first());
+            let Some(above) = above.map(|above| above.number as usize) else {
+                continue;
+            };
+            let templates = self.classes[above].entry.header.templates.clone();
+            for number in self.below.get(&parent).into_iter().flatten() {
+                if !budget.spend(8) {
+                    return;
+                }
+                let header = &mut self.classes[*number as usize].entry.header;
+                let is_wanted = |parents: &[Ty]| parents == [Ty::class(parent)];
+                if header.templates.is_empty() && is_wanted(&header.parents) {
+                    let names = templates
+                        .iter()
+                        .map(|template| (Scope::Class, template.name));
+                    header.parents = vec![Ty::Class((parent, names.map(Ty::Parameter).collect()))];
+                    header.templates.clone_from(&templates);
+                    waiting.push(header.name);
+                }
+            }
+        }
+    }
+
+    /// Whether only the project declares a class with this name.
+    pub(crate) fn is_of_project(&self, class: Name) -> bool {
+        let declared = self.globals.get(&(Global::Class, class));
+        declared.is_some_and(|declared| declared.iter().all(|one| one.file > LARAVEL))
+    }
+
+    /// The factory that Laravel looks for if a model names none, or the model of such a factory.
+    fn counterpart(&self, class: Key, budget: &Budget) -> Option<Answer<'_>> {
+        const FACTORIES: &str = "database\\factories\\";
+        let class = self.class(self.number(class)?);
+        let path = self.paths.get(class.file as usize)?;
+        let text = class.text.to_ascii_lowercase();
+        let Ok(namespace) = self.autoload.own_namespace(path, budget) else {
+            return Some(Answer::Unclear);
+        };
+        let namespace = namespace.unwrap_or("app\\");
+        let models = format!("{namespace}models\\");
+        let Some(name) = text.strip_suffix("factory") else {
+            let name = text.strip_prefix(&models);
+            let name = name.or_else(|| text.strip_prefix(namespace));
+            let name = format!("{FACTORIES}{}factory", name.unwrap_or(&text));
+            return Some(Answer::Alias(class_name(&name)));
+        };
+        let name = name.strip_prefix(FACTORIES).unwrap_or(name);
+        let model = class_name(&(models + name));
+        Some(Answer::Alias(
+            match self.globals.contains_key(&(Global::Class, model)) {
+                true => model,
+                false => class_name(&(namespace.to_owned() + short(name))),
+            },
+        ))
     }
 
     fn entry(&self, of: Global, candidate: Candidate) -> Option<Answer<'_>> {
@@ -528,7 +640,8 @@ impl Project {
         if let Some(own) = own.filter(|own| !own.is_conditional) {
             return self.entry(of, *own);
         }
-        let others = candidates.iter().filter(|candidate| candidate.file != PHP);
+        // What a project declares itself is there in place of what a package has.
+        let others = candidates.iter().filter(|other| other.file > LARAVEL);
         if let Some(of_php) = candidates.iter().find(|candidate| candidate.file == PHP) {
             // What PHP has is there first. A class of a file is loaded only if it is missing, and
             // functions check for it, unless they come from a time before PHP had them.
@@ -634,7 +747,7 @@ impl Project {
                 let found = self.implements(of, budget)?;
                 Some(Answer::Classes(Rc::new(found)))
             }
-            Question::Mixins(of) => Some(Answer::Types(Rc::new(self.mixins(of, budget)?))),
+            Question::Mixins(of) => Some(Answer::Mixins(Rc::new(self.mixins(of, budget)?))),
             Question::IsA { of, class } => match self.is_a(of, class, budget)? {
                 true => Some(Answer::Yes),
                 false => Some(Answer::No),
@@ -654,6 +767,7 @@ impl Project {
                     false => Some(Answer::No),
                 }
             }
+            Question::Counterpart(of) => self.counterpart(of, budget),
             Question::Template { name, from } => {
                 let (number, _) = self.files.get(&from)?;
                 let path = self.paths.get(*number as usize)?;

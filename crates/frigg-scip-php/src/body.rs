@@ -7,17 +7,17 @@ use frigg_scip::{Budget, Definition, Key, Name, SymbolKind, Target};
 use frigg_syntax::{Node, Tree};
 use rustc_hash::FxHashMap;
 
-use crate::doc::Doc;
+use crate::doc::{Doc, is_doc_comment};
 use crate::facts::{Header, Space};
 use crate::flow::{Flow, VARIABLE, is_path};
-use crate::infer::{Bounds, Infer};
+use crate::infer::{Bounds, Infer, Wanted, has_object};
 use crate::inherit::{Found, Meaning};
 use crate::lower::{ClassInfo, Lowered, is_by_reference, parameter_name, variable};
 use crate::names::{
     Context, ImportKind, Imports, builtin_type, is_relative_class, last_part, name_text,
 };
 use crate::out::Out;
-use crate::project::{ClassEntry, Keys};
+use crate::project::{ClassEntry, Keys, Origin};
 use crate::shared::Shared;
 use crate::syntax::{Kind, NodeExt, Span, is_declaration};
 use crate::types::{Scope, Ty, class_name};
@@ -401,11 +401,11 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         }
     }
 
-    /// Links a name to the declaration that it means, given with whether it is one of PHP.
-    pub(crate) fn link_choice(&mut self, place: Span, choice: Choice<(Key, bool)>) {
+    /// Links a name to the declaration that it means, given with who declares it.
+    pub(crate) fn link_choice(&mut self, place: Span, choice: Choice<(Key, Origin)>) {
         match choice {
-            Choice::One((key, false)) => self.link(place, key),
-            Choice::One((_, true)) | Choice::Nothing => self.link_outside(place),
+            Choice::One((key, Origin::Project)) => self.link(place, key),
+            Choice::One(_) | Choice::Nothing => self.link_outside(place),
             Choice::Unclear => self.link_open(place),
         }
     }
@@ -414,7 +414,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         if !self.is_dry() {
             let choice = match self.view.class(name) {
                 Choice::One(class) if !class.others.is_empty() => Choice::Unclear,
-                choice => choice.map(|class| (class.key, class.is_php)),
+                choice => choice.map(|class| (class.key, class.origin)),
             };
             self.link_choice(place, choice);
         }
@@ -423,7 +423,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
     pub(crate) fn link_function(&mut self, place: Span, name: Name) {
         let choice = match self.view.function(name) {
             Choice::One(function) if function.is_repeated => Choice::Unclear,
-            choice => choice.map(|function| (function.key, function.is_php)),
+            choice => choice.map(|function| (function.key, function.origin)),
         };
         self.link_choice(place, choice);
     }
@@ -431,15 +431,15 @@ impl<'v, 'c> Body<'v, 'c, '_> {
     pub(crate) fn link_constant(&mut self, place: Span, name: Name) {
         let choice = match self.view.constant(name) {
             Choice::One(constant) if constant.is_repeated => Choice::Unclear,
-            choice => choice.map(|constant| (constant.key, constant.is_php)),
+            choice => choice.map(|constant| (constant.key, constant.origin)),
         };
         self.link_choice(place, choice);
     }
 
     pub(crate) fn link_member(&mut self, place: Span, found: &Found<'v>) {
-        match found.is_php {
-            true => self.link_outside(place),
-            false => self.link(place, found.member.key),
+        match found.origin {
+            Origin::Project => self.link(place, found.member.key),
+            _ => self.link_outside(place),
         }
     }
 
@@ -626,7 +626,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         let mut comment = None;
         for child in node.children() {
             if child.k() == Kind::Comment {
-                if child.text(self.source).starts_with("/**") {
+                if is_doc_comment(child.text(self.source)) {
                     comment = Some(child.byte_range());
                 }
                 continue;
@@ -1471,7 +1471,15 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         let own = Self::own_instance(inside);
         let name = class_name(name.text(self.source));
         let member = self.view.own_member(&own, Space::Method, name);
-        let types = member.map(|found| self.infer.method_parameters(&found));
+        let types = member.map(|found| {
+            let mut types = self.infer.method_parameters(&found);
+            if let Some(first) = types.first_mut()
+                && let Some(query) = self.infer.scoped_query(&found, first)
+            {
+                *first = query;
+            }
+            types
+        });
         if node.part(Kind::StaticModifier).is_some() {
             // `static` still stands for the class.
             self.flow.set("this", Ty::Unknown, self.view.budget);
@@ -1533,11 +1541,8 @@ impl<'v, 'c> Body<'v, 'c, '_> {
                         // The second name of a method declares nothing that has a place.
                         _ => continue,
                     };
-                    let name = class_name(method.text(source));
-                    let ty = Ty::union(of);
-                    let targets = self
-                        .infer
-                        .members(&ty, Space::Method, name, None, &Vec::new());
+                    let wanted = Wanted::new(Space::Method, method.text(source), None);
+                    let targets = self.infer.members(&Ty::union(of), wanted, &Vec::new());
                     let same = |(found, _): &(Found<'v>, Ty)| {
                         found.member.key == targets.found[0].0.member.key
                     };
@@ -1677,9 +1682,16 @@ impl<'v, 'c> Body<'v, 'c, '_> {
             let native = native.map(|ty| context.native_type(ty, self.source));
             let native = native.map(|ty| self.with_own_types(&ty));
             let expected = expected.get(number).filter(|ty| !ty.is_unknown());
-            self.infer
-                .declared(native.as_ref(), expected)
-                .unwrap_or(Ty::Unknown)
+            match (&native, expected) {
+                // The type parameter of a class around says less than the code.
+                (Some(native), Some(expected @ Ty::Parameter(_))) if has_object(native) => {
+                    Ty::intersection([native.clone(), expected.clone()])
+                }
+                (native, expected) => {
+                    let declared = self.infer.declared(native.as_ref(), expected);
+                    declared.unwrap_or(Ty::Unknown)
+                }
+            }
         });
         types.collect()
     }

@@ -63,6 +63,8 @@ stored! {
         pub interfaces: Vec<Ty>,
         pub traits: Vec<Ty>,
         pub rules: Vec<TraitRule>,
+        /// Attributes that say a class, as in `#[UseFactory(PostFactory::class)]`, with that class.
+        pub attributes: Vec<(Name, Name)>,
         pub mixins: Vec<Ty>,
         /// Whether the comment of the class declares members.
         pub has_doc_members: bool,
@@ -107,6 +109,8 @@ stored! {
         pub is_doc: bool,
         /// Whether it is a case of an enum.
         pub is_case: bool,
+        /// Whether it has the attribute `Scope` of Laravel.
+        pub is_scope: bool,
         pub signature: Signature,
     }
 
@@ -117,12 +121,32 @@ stored! {
         pub doc: Option<Ty>,
         /// What the code of a function returns if nothing declares it.
         pub inferred: Option<Ty>,
+        /// The calls whose results the code of a method returns, if it returns nothing else. Only
+        /// where the declaration leaves something open.
+        pub chains: Vec<Chain>,
+        /// The class that a property names if nothing assigns it, or what `$casts` of a model says.
+        pub default: Option<Ty>,
         /// Whether the code of a method can return `$this`.
         pub gives_this: bool,
         /// The methods of `$this` whose results `__call` returns.
         pub passes_on: Vec<Name>,
         pub templates: Vec<Template>,
         pub parameters: Vec<Parameter>,
+    }
+
+    /// Calls one after the other, as in `$this->hasMany(Post::class)->latest()`. Without a call, it
+    /// is a value that the code spells out.
+    #[derive(Debug)]
+    pub struct Chain {
+        /// What the first call belongs to. For `Name::call()` it is an object of the class.
+        pub start: Ty,
+        pub calls: Vec<Call>,
+    }
+
+    #[derive(Debug)]
+    pub struct Call {
+        pub method: Box<str>,
+        pub arguments: Vec<(Option<Name>, Ty)>,
     }
 
     #[derive(Debug)]
@@ -193,7 +217,16 @@ impl Signature {
     fn types(&mut self) -> impl Iterator<Item = &mut Ty> {
         self.templates.truncate(MAX_TEMPLATES);
         let templates = self.templates.iter_mut();
-        let own = [&mut self.native, &mut self.doc, &mut self.inferred];
+        let own = [
+            &mut self.native,
+            &mut self.doc,
+            &mut self.inferred,
+            &mut self.default,
+        ];
+        let chains = self.chains.iter_mut().flat_map(|chain| {
+            let arguments = chain.calls.iter_mut().flat_map(|call| &mut call.arguments);
+            std::iter::once(&mut chain.start).chain(arguments.map(|(_, ty)| ty))
+        });
         let parameters = self.parameters.iter_mut().flat_map(|parameter| {
             let Parameter {
                 native,
@@ -205,7 +238,8 @@ impl Signature {
             [native, doc, default, closure_this]
         });
         let bounds = templates.map(|template| &mut template.bound);
-        own.into_iter().chain(parameters).chain(bounds).flatten()
+        let own = own.into_iter().chain(parameters).chain(bounds);
+        own.flatten().chain(chains)
     }
 }
 

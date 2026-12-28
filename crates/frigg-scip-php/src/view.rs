@@ -7,10 +7,12 @@ use rustc_hash::FxHashSet;
 
 use crate::Php;
 use crate::facts::{ClassKind, Space, Visibility};
-use crate::inherit::{Bindings, FOUND, Fitting, Found, Inherited, MAX_USERS, Meaning, bind, work};
+use crate::inherit::{
+    Bindings, FOUND, Fitting, Found, Inherited, MAX_USERS, Meaning, Way, bind, work,
+};
 use crate::project::{
     Answer, ClassEntry, ConstantEntry, FunctionEntry, Global, Keys, MAX_ALIASES, MemberEntry,
-    Question,
+    Origin, Question,
 };
 use crate::types::{Ty, class_name};
 
@@ -46,6 +48,12 @@ pub(crate) struct Instance<'v> {
 }
 
 impl<'v> Instance<'v> {
+    /// The type of an object of the class.
+    pub(crate) fn object(&self) -> Ty {
+        let arguments = self.meaning.bindings.iter().map(|(_, ty)| ty.clone());
+        Ty::Class((self.meaning.own, arguments.collect()))
+    }
+
     /// The class without anything about its type parameters.
     pub(crate) fn itself(class: &'v ClassEntry) -> Self {
         Self {
@@ -184,7 +192,8 @@ impl<'v, 'c> ProjectView<'v, 'c> {
             class: entry.key,
             class_name: entry.header.name,
             kind: entry.header.kind,
-            is_php: entry.is_php,
+            origin: entry.origin,
+            way: Way::Itself,
             of: instance.meaning.clone(),
             member,
             visibility: member.facts.visibility,
@@ -203,7 +212,9 @@ impl<'v, 'c> ProjectView<'v, 'c> {
             return None;
         };
         match self.class(only) {
-            Choice::One(class) if !class.is_php && class.others.is_empty() => Some(class.key),
+            Choice::One(class) if class.origin == Origin::Project && class.others.is_empty() => {
+                Some(class.key)
+            }
             _ => None,
         }
     }
@@ -241,6 +252,18 @@ impl<'v, 'c> ProjectView<'v, 'c> {
             Answer::Inherited(inherited) => Some(inherited),
             _ => None,
         }
+    }
+
+    /// A member that code or a comment of a class declares, whoever can use it.
+    pub(crate) fn found(
+        &self,
+        instance: &Instance<'v>,
+        space: Space,
+        name: Name,
+    ) -> Option<Found<'v>> {
+        let inherited = self.inherited(instance, space, name)?;
+        let found = inherited.found.clone()?;
+        Some(self.seen_from(found, instance))
     }
 
     /// The same member of the classes that its class is made from.
@@ -392,14 +415,19 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         name: Name,
         from: Option<Name>,
     ) -> Option<Lookup<'v>> {
-        let Some(Answer::Types(mixins)) = self.ask(Question::Mixins(instance.class.key)) else {
+        let Some(Answer::Mixins(mixins)) = self.ask(Question::Mixins(instance.class.key)) else {
             return None;
         };
         let mut fitting = Fitting::default();
         let mut is_open = false;
-        for mixin in &*mixins {
+        let mut last = None;
+        for (by, mixin) in &*mixins {
+            // What a class says is more exact than what its parents say.
+            if last.replace(by) != Some(by) && fitting.0.is_some() {
+                break;
+            }
             // A mixin of a mixin does not count, so that this ends.
-            let mixin = self.fill(mixin, &instance.meaning);
+            let mixin = self.behind(mixin, instance);
             let Ty::Class((class, arguments)) = &mixin else {
                 continue;
             };

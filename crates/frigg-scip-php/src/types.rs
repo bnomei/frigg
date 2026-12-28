@@ -53,6 +53,31 @@ stored! {
         Union(Vec<Ty>),
         Intersection(Vec<Ty>),
         Conditional(Box<Conditional>),
+        /// What Laravel finds for a class. Only `std/laravel.php` has it.
+        Related((Related, Box<Ty>)),
+    }
+
+    /// What Laravel finds for a model or a factory, see `laravel.rs`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Related {
+        /// The factory of a model. It makes one object.
+        Factory,
+        /// What the queries for a model are made with.
+        Builder,
+        /// What holds several objects of a model.
+        Collection,
+        /// The model of a factory.
+        Model,
+        /// The same factory, but it makes one object.
+        One,
+        /// The same factory, but it makes several objects.
+        Many,
+        /// What a factory makes.
+        Made,
+        /// The model for who is logged in. It belongs to no class.
+        User,
+        /// Not `null`, an array or a function. This is only the test of a condition.
+        Number,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,7 +172,7 @@ impl Ty {
                 parts.1.add_size(size);
             }
             Self::Shape(parts) => parts.iter().for_each(|(_, part)| part.add_size(size)),
-            Self::ClassName(part) => part.add_size(size),
+            Self::ClassName(part) | Self::Related((_, part)) => part.add_size(size),
             Self::Callable((parts, result)) => {
                 parts.iter().for_each(|part| part.add_size(size));
                 result.add_size(size);
@@ -166,15 +191,18 @@ impl Ty {
     /// What it takes to copy the type, in steps of the budget. Most parts take memory of their own.
     /// Of a type that is too large, only the first ones count.
     pub(crate) fn work(&self) -> usize {
+        self.size() * 4
+    }
+
+    /// The number of parts, up to a little more than [`MAX_SIZE`].
+    pub(crate) fn size(&self) -> usize {
         let mut size = 0;
         self.add_size(&mut size);
-        size * 4
+        size
     }
 
     pub(crate) fn is_small(&self) -> bool {
-        let mut size = 0;
-        self.add_size(&mut size);
-        size <= MAX_SIZE
+        self.size() <= MAX_SIZE
     }
 
     /// The type itself. If it is too large, what is inside of it is unknown.
@@ -360,6 +388,7 @@ impl Ty {
                 Self::Shape(parts.collect())
             }
             Self::ClassName(part) => Self::ClassName(Box::new(part.map(replace))),
+            Self::Related((kind, part)) => Self::Related((*kind, Box::new(part.map(replace)))),
             Self::Callable((parts, result)) => Self::Callable((
                 parts.iter().map(|part| part.map(replace)).collect(),
                 Box::new(result.map(replace)),

@@ -15,6 +15,8 @@ stored! {
         old_prefixes: Vec<(Box<str>, Box<str>)>,
         /// Files that are always loaded.
         files: Vec<Box<str>>,
+        /// Whether it asks for Laravel, or for a part of it.
+        pub has_laravel: bool,
     }
 }
 
@@ -91,6 +93,13 @@ impl Manifest {
                 .files
                 .extend(files.filter_map(|path| join(directory, path)));
         }
+        let packages = ["require", "require-dev"]
+            .iter()
+            .filter_map(|name| value.get(name)?.as_object())
+            .flat_map(|packages| packages.keys());
+        manifest.has_laravel = packages
+            .take_while(|_| budget.spend(1))
+            .any(|name| name == "laravel/framework" || name.starts_with("illuminate/"));
         manifest
     }
 

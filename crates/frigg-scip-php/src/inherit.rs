@@ -5,14 +5,16 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::sync::LazyLock;
 
 use frigg_scip::{Budget, Key, Name, written};
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
 use crate::facts::{ClassKind, Header, Space, TraitRule, Visibility};
-use crate::project::{MemberEntry, Project};
-use crate::types::{Scope, Ty};
+use crate::laravel::is_relation;
+use crate::project::{MODEL, MemberEntry, Origin, Project};
+use crate::types::{Scope, Ty, class_name};
 
 /// How many classes can be between a class and the end of its parents. Real ones have about ten.
 const MAX_ANCESTORS: usize = 500;
@@ -32,6 +34,15 @@ const CLASS: usize = 4;
 /// What it takes to copy a member that was found.
 pub(crate) const FOUND: usize = 16;
 
+/// Traits that only models of Laravel use.
+static FOR_MODELS: LazyLock<[Name; 2]> = LazyLock::new(|| {
+    [
+        "Illuminate\\Database\\Eloquent\\Factories\\HasFactory",
+        "Illuminate\\Database\\Eloquent\\SoftDeletes",
+    ]
+    .map(class_name)
+});
+
 /// What the type parameters of a class stand for.
 pub(crate) type Bindings = Vec<(Name, Ty)>;
 
@@ -44,6 +55,22 @@ written! {
         pub bindings: Bindings,
     }
 
+    /// How a name leads to a member.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Way {
+        /// It is the name of the member.
+        Itself,
+        /// Laravel calls the method for a property of a model: one that gives the value, one that
+        /// gives an `Attribute` with it, or one that gives a relation.
+        Value,
+        Attribute,
+        Relation,
+        /// Laravel calls it for a method of a query, which the call does not give to it.
+        Scope,
+        /// An object hands the name on to another one, and gives back something else.
+        Passed,
+    }
+
     /// A member that was found through a class.
     #[derive(Debug, Clone)]
     pub struct Found<'p> {
@@ -51,8 +78,9 @@ written! {
         pub class: Key,
         pub class_name: Name,
         pub kind: ClassKind,
-        /// Whether PHP itself declares it.
-        pub is_php: bool,
+        pub origin: Origin,
+        /// How the name in the code leads to it.
+        pub way: Way,
         /// What the names in the declaration mean, in the words of the class that was searched.
         pub of: Meaning,
         pub member: &'p MemberEntry,
@@ -115,9 +143,13 @@ impl Meaning {
 /// What the type parameters of a class stand for in a type that names it. `fill` says what an
 /// argument means where the type is.
 pub(crate) fn bind(class: &Header, arguments: &[Ty], fill: impl Fn(&Ty) -> Ty) -> Bindings {
+    // `Collection<Item>` only says what the values are.
+    let is_keyed = matches!(&class.templates[..], [key, _] if key.name == Name::of("TKey"));
+    let left_out = usize::from(is_keyed && arguments.len() == 1);
     let templates = class.templates.iter().enumerate();
     let bindings = templates.map(|(number, template)| {
-        let ty = match arguments.get(number) {
+        let argument = number.checked_sub(left_out);
+        let ty = match argument.and_then(|number| arguments.get(number)) {
             Some(ty) => fill(ty),
             None => match &template.bound {
                 Some(bound) if !bound.has(&mut |ty| matches!(ty, Ty::Parameter(_))) => {
@@ -273,9 +305,17 @@ impl Project {
             }
             links
         };
-        let parents = find(|class| &class.parents);
+        let mut parents = find(|class| &class.parents);
         let interfaces = find(|class| &class.interfaces);
         let traits = find(|class| &class.traits);
+        if parents.known.is_empty()
+            && !parents.is_complete
+            && self.looks_like_model(number, &spend)
+            && let Some(class) = self.find_class(class_name(MODEL), class.file, &spend)
+        {
+            let at = usize::MAX;
+            parents.known.push(Link { class, at });
+        }
         if budget.is_spent() {
             return None;
         }
@@ -285,6 +325,21 @@ impl Project {
             interfaces,
             traits,
         }))
+    }
+
+    /// Whether a class whose parent is not in the project can only be a model of Laravel: it uses a
+    /// trait for models, or has a relation.
+    fn looks_like_model(&self, class: u32, spend: &dyn Fn(usize) -> bool) -> bool {
+        let traits = &self.header(class).traits;
+        let is_for_models =
+            |ty: &Ty| matches!(ty, Ty::Class((name, _)) if FOR_MODELS.contains(name));
+        let members = &self.class(class).members;
+        spend(traits.len() + members.len())
+            && (traits.iter().any(is_for_models)
+                || members.iter().any(|member| {
+                    let native = member.facts.signature.native.as_ref();
+                    member.facts.space == Space::Method && native.is_some_and(is_relation)
+                }))
     }
 
     /// The class where a way begins. Its type parameters stand for themselves.
@@ -342,6 +397,11 @@ impl Project {
         variants.any(|class| self.header(class).is_broken)
     }
 
+    /// Whether `std/laravel.php` has only some of its members.
+    fn is_partial(&self, class: u32) -> bool {
+        self.class(class).entry.origin == Origin::Laravel
+    }
+
     /// What a class itself says about a member.
     fn own_member(&self, step: &Step, wanted: Wanted, budget: &Budget) -> Option<Found<'_>> {
         let mut found = None::<Found<'_>>;
@@ -361,7 +421,8 @@ impl Project {
                         class: entry.key,
                         class_name: entry.header.name,
                         kind: entry.header.kind,
-                        is_php: entry.is_php,
+                        origin: entry.origin,
+                        way: Way::Itself,
                         of: step.meaning.clone(),
                         member,
                         visibility: member.facts.visibility,
@@ -462,6 +523,9 @@ impl Project {
                             result.is_open = true;
                             return None;
                         }
+                        None if self.is_partial(used.class) => {
+                            result.has_unknown_trait |= !wanted.is_doc;
+                        }
                         None => {
                             if visited.insert((used.class, name)) {
                                 waiting.push((Cow::Owned(used.clone()), name, visibility));
@@ -488,6 +552,7 @@ impl Project {
             ..real
         };
         let (mut found, mut described) = (Vec::new(), Vec::new());
+        let mut is_open = false;
         while let Some((step, links)) = waiting.pop() {
             result.is_open |= !links.is_complete;
             for interface in self.follow(&step, links, None, budget).rev() {
@@ -502,6 +567,7 @@ impl Project {
                     result.is_open = true;
                     return;
                 }
+                is_open |= self.is_partial(interface.class);
                 described.extend(self.own_member(&interface, doc, budget));
                 result.has_magic |= self.class(interface.class).answers_to(real.space);
                 if let Some(made_from) = self.made_from(interface.class, budget) {
@@ -510,6 +576,7 @@ impl Project {
             }
         }
         result.is_open |= visited.is_cut || found.len() > MAX_INTERFACES;
+        result.is_open |= is_open && found.is_empty();
         result.found = self.most_exact(found, budget);
         if result.described.is_none() {
             result.described = self.most_exact(described, budget);
@@ -558,6 +625,7 @@ impl Project {
         let mut waiting = Vec::new();
         let mut next = Some(self.start(self.number(class)?));
         let mut passed = 0;
+        let mut has_partial = false;
         // The parents are walked in a loop, because a chain of them can be long.
         while let Some(step) = next.take() {
             // Damaged code can have a class above itself.
@@ -573,6 +641,7 @@ impl Project {
                 let own = self.own_member(&step, real, budget);
                 has_own = own.is_some();
                 result.is_open |= !has_own && self.is_broken(step.class);
+                has_partial |= self.is_partial(step.class);
                 result.found = own.filter(is_visible);
             }
             // What a class has itself hides what its traits have, even if it is private.
@@ -629,6 +698,9 @@ impl Project {
         if result.found.is_none() && !result.is_open {
             self.search_interfaces(waiting, real, &mut result, budget);
         }
+        // Classes that are only written down in part say all that is known about their parents.
+        let is_public = |found: &Found<'_>| found.visibility == Visibility::Public;
+        result.is_open |= has_partial && !result.found.as_ref().is_some_and(is_public);
         (!budget.is_spent()).then_some(result)
     }
 
@@ -734,7 +806,7 @@ impl Project {
         let mut all = Vec::new();
         self.ancestors(own, budget, &mut |step| {
             let entry = &self.class(step.class).entry;
-            let is_certain = !entry.is_php && entry.others.is_empty();
+            let is_certain = entry.origin == Origin::Project && entry.others.is_empty();
             if step.class != own && is_certain && entry.header.kind != ClassKind::Trait {
                 all.push(entry.key);
             }
@@ -762,15 +834,16 @@ impl Project {
         Some(all)
     }
 
-    /// What the comments of a class and of what it is made from name with `@mixin`.
-    pub(crate) fn mixins(&self, class: Key, budget: &Budget) -> Option<Vec<Ty>> {
+    /// What the comments of a class and of what it is made from name with `@mixin`, each with the
+    /// name of the class that says it.
+    pub(crate) fn mixins(&self, class: Key, budget: &Budget) -> Option<Vec<(Name, Ty)>> {
         let mut all = Vec::new();
         self.ancestors(self.number(class)?, budget, &mut |step| {
-            let mixins = &self.header(step.class).mixins;
+            let Header { name, mixins, .. } = self.header(step.class);
             let mut others = self.variants(step.class);
             if !mixins.is_empty() && others.all(|class| self.header(class).mixins == *mixins) {
                 let mixins = mixins.iter().take_while(|ty| budget.spend(ty.work()));
-                all.extend(mixins.map(|ty| step.meaning.fill(ty, &|| None)));
+                all.extend(mixins.map(|ty| (*name, step.meaning.fill(ty, &|| None))));
             }
         });
         (!all.is_empty()).then_some(all)
@@ -780,6 +853,7 @@ impl Project {
     pub(crate) fn is_a(&self, class: Key, other: Name, budget: &Budget) -> Option<bool> {
         let mut visited = Visited::new(budget);
         let mut is_complete = true;
+        let is_of_project = self.is_of_project(other);
         let mut waiting = vec![self.number(class)?];
         while let Some(class) = waiting.pop() {
             if !visited.enter(class) {
@@ -794,8 +868,10 @@ impl Project {
             }
             is_complete &= !self.is_broken(class);
             let made_from = self.made_from(class, budget)?;
+            // What Laravel's own classes extend is not in the project.
+            let is_settled = is_of_project && self.is_partial(class);
             for links in [&made_from.parents, &made_from.interfaces] {
-                is_complete &= links.is_complete;
+                is_complete &= links.is_complete || is_settled;
                 waiting.extend(links.known.iter().map(|link| link.class));
             }
         }

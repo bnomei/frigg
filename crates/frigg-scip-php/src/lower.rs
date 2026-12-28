@@ -7,19 +7,37 @@ use frigg_scip::{Budget, Name};
 use frigg_syntax::{Node, Tree};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::doc::Doc;
+use crate::doc::{Doc, is_doc_comment};
 use crate::facts::{
-    Class, ClassKind, Code, Constant, Declares, Function, Header, Member, Parameter, Signature,
-    Space, TraitRule, Visibility,
+    Call, Chain, Class, ClassKind, Code, Constant, Declares, Function, Header, Member, Parameter,
+    Signature, Space, TraitRule, Visibility,
 };
+use crate::laravel::is_vague;
 use crate::names::{ClassAround, Context, Imports, is_relative_class};
 use crate::project::Global;
 use crate::syntax::{Kind, NodeExt, Span, is_declaration};
-use crate::templates::{ALIASES, SetupReader, VIEW_PATHS, is_file};
-use crate::types::{Scope, Ty, class_name};
+use crate::templates::{ALIASES, SetupReader, USERS, VIEW_PATHS, is_file};
+use crate::types::{MAX_SIZE, Scope, Ty, class_name};
 
 /// The longest text whose content is kept.
 const MAX_TEXT: usize = 200;
+
+/// How many `return` statements of a method are looked at for calls, and how many calls one after
+/// the other.
+const MAX_RETURNS: usize = 4;
+const MAX_CALLS: usize = 16;
+
+/// Methods whose code says which class Laravel uses, whatever they declare.
+const SAYING: [&str; 5] = [
+    "casts",
+    "getFacadeAccessor",
+    "newCollection",
+    "newEloquentBuilder",
+    "newFactory",
+];
+
+/// The attribute that makes a method of a model one of its queries.
+const SCOPE: &str = "Illuminate\\Database\\Eloquent\\Attributes\\Scope";
 
 /// What a class knows besides its facts, for the names inside of it.
 #[derive(Debug, Clone)]
@@ -140,8 +158,8 @@ pub(crate) fn variable<'s>(node: Node<'_>, source: &'s str) -> Option<&'s str> {
     (!name.is_empty()).then_some(name)
 }
 
-/// The comment in front of a declaration.
-type Comment = Option<Range<usize>>;
+/// The comment in front of a declaration, and where the plain comments behind it end.
+type Comment = Option<(Range<usize>, usize)>;
 
 struct Lowering<'c> {
     path: &'c str,
@@ -195,6 +213,7 @@ impl<'c> Lowering<'c> {
         let mut names_end = 0;
         let has_aliases = is_file(self.path, ALIASES);
         let has_views = is_file(self.path, VIEW_PATHS);
+        let has_users = is_file(self.path, USERS);
         let mut aliases_end = 0;
         for node in tree.root_node().descendants() {
             if node.start_byte() < names_end {
@@ -226,9 +245,7 @@ impl<'c> Lowering<'c> {
                     continue;
                 }
                 Kind::Comment => {
-                    if node.text(self.source).starts_with("/**") {
-                        comment = Some(node.byte_range());
-                    }
+                    self.note_comment(node, &mut comment);
                     continue;
                 }
                 Kind::ClassDeclaration
@@ -241,7 +258,7 @@ impl<'c> Lowering<'c> {
                 | Kind::FunctionCall
                 | Kind::MemberCall
                 | Kind::ScopedCall => {}
-                Kind::ArrayElement if has_aliases || has_views => {}
+                Kind::ArrayElement if has_aliases || has_views || has_users => {}
                 Kind::Error => self.broken(node, &imports),
                 _ if has_changed => {}
                 _ => continue,
@@ -267,7 +284,7 @@ impl<'c> Lowering<'c> {
                 Kind::MemberCall | Kind::ScopedCall => {
                     self.out.code.setups.extend(reader.read(node));
                 }
-                Kind::ArrayElement if has_aliases || has_views => {
+                Kind::ArrayElement if has_aliases || has_views || has_users => {
                     let parts = node.parts();
                     let [key, value] = parts[..] else { continue };
                     let Some(key) = literal(key, self.source) else {
@@ -275,6 +292,8 @@ impl<'c> Lowering<'c> {
                     };
                     if key == "paths" && has_views {
                         self.out.code.setups.extend(reader.views("", Some(value)));
+                    } else if key == "model" && has_users {
+                        self.out.code.setups.push(reader.user(value));
                     } else if key == "aliases" && has_aliases {
                         aliases_end = node.end_byte();
                     } else if node.start_byte() < aliases_end
@@ -295,7 +314,7 @@ impl<'c> Lowering<'c> {
                     }
                 }
                 Kind::FunctionDefinition => {
-                    self.keep_comment(node, &comment);
+                    self.keep_comment(node, comment.take());
                     self.function(node, context);
                 }
                 Kind::ClassDeclaration
@@ -303,7 +322,7 @@ impl<'c> Lowering<'c> {
                 | Kind::TraitDeclaration
                 | Kind::EnumDeclaration
                 | Kind::AnonymousClass => {
-                    self.keep_comment(node, &comment);
+                    self.keep_comment(node, comment.take());
                     self.class(node, context);
                 }
                 _ => {}
@@ -367,21 +386,37 @@ impl<'c> Lowering<'c> {
         })
     }
 
-    /// Remembers the comment for a declaration if nothing is between them.
-    fn keep_comment(&mut self, node: Node<'_>, comment: &Comment) {
+    /// Whether nothing but space is between two places.
+    fn is_blank(&self, place: Range<usize>) -> bool {
+        let between = self.source.get(place);
+        between.is_some_and(|between| between.trim_ascii().is_empty())
+    }
+
+    /// Notes a comment. A plain one does not part a declaration from the comment before it.
+    fn note_comment(&self, node: Node<'_>, comment: &mut Comment) {
+        let place = node.byte_range();
+        if is_doc_comment(node.text(self.source)) {
+            *comment = Some((place.clone(), place.end));
+        } else {
+            let known = comment.take();
+            let known = known.filter(|(_, end)| self.is_blank(*end..place.start));
+            *comment = known.map(|(known, _)| (known, place.end));
+        }
+    }
+
+    /// Remembers the comment for a declaration if nothing else is between them.
+    fn keep_comment(&mut self, node: Node<'_>, comment: Comment) {
         let name = node
             .field("name")
             .map_or(node.start_byte(), |name| name.start_byte());
         let inside = node
             .children()
             .take_while(|child| child.start_byte() < name);
-        let inside = inside.filter(|child| {
-            child.k() == Kind::Comment && child.text(self.source).starts_with("/**")
-        });
+        let inside = inside
+            .filter(|child| child.k() == Kind::Comment && is_doc_comment(child.text(self.source)));
         let before = || {
-            let comment = comment.clone()?;
-            let between = self.source.get(comment.end..node.start_byte())?;
-            between.trim().is_empty().then_some(comment)
+            let (comment, end) = comment?;
+            self.is_blank(end..node.start_byte()).then_some(comment)
         };
         if let Some(comment) = inside.last().map(|node| node.byte_range()).or_else(before) {
             self.out.docs.insert(node.id(), comment);
@@ -569,6 +604,12 @@ impl<'c> Lowering<'c> {
         let native = native.map(|ty| context.native_type(ty, self.source));
         let result = doc.result.take();
         let returned = self.returned(node);
+        let chains = self.chains(
+            node,
+            result.as_ref().or(native.as_ref()),
+            &returned,
+            context,
+        );
         let inferred = match native.is_none() && result.is_none() {
             true => self.returned_type(&returned, context),
             false => None,
@@ -593,7 +634,181 @@ impl<'c> Lowering<'c> {
             doc: result,
             parameters: self.parameters(node, doc.parameters, doc.closure_this, context),
             templates: doc.templates,
+            chains,
+            default: None,
         }
+    }
+
+    /// The calls whose results a method returns, if its declaration leaves something open.
+    fn chains(
+        &self,
+        method: Node<'_>,
+        declared: Option<&Ty>,
+        returned: &[Option<Node<'_>>],
+        context: &Context<'_>,
+    ) -> Vec<Chain> {
+        let (Some(around), Some(name)) = (context.class, method.field("name")) else {
+            return Vec::new();
+        };
+        let name = name.text(self.source);
+        let is_saying = SAYING.iter().any(|own| name.eq_ignore_ascii_case(own));
+        let is_open = declared.is_none_or(|declared| {
+            *declared == Ty::Unknown || *declared == Ty::class(around.name) || is_vague(declared)
+        });
+        if !is_open && !is_saying || returned.len() > MAX_RETURNS {
+            return Vec::new();
+        }
+        let chains = returned.iter().map(|value| match value {
+            Some(value) => self.chain(*value, context),
+            None => Some(Chain {
+                start: Ty::Scalar,
+                calls: Vec::new(),
+            }),
+        });
+        let chains = chains.collect::<Option<Vec<_>>>().unwrap_or_default();
+        let has_calls = chains.iter().any(|chain| !chain.calls.is_empty());
+        match has_calls || is_saying {
+            true => chains,
+            false => Vec::new(),
+        }
+    }
+
+    /// Reads `$this->one()->other()`, `Name::one()->other()` or a value without a call.
+    fn chain(&self, mut node: Node<'_>, context: &Context<'_>) -> Option<Chain> {
+        let mut calls = Vec::new();
+        let start = loop {
+            if calls.len() > MAX_CALLS || !self.budget.spend(4) {
+                return None;
+            }
+            let object = match node.k() {
+                Kind::MemberCall => node.field("object")?,
+                Kind::ScopedCall => node.field("scope")?,
+                Kind::Parenthesized => {
+                    node = node.parts().into_iter().last()?;
+                    continue;
+                }
+                Kind::ArrayCreation => break self.casts(node, context),
+                _ if node.text(self.source) == "$this" => break Ty::Static(Vec::new()),
+                _ => break self.value_type(node, context)?,
+            };
+            calls.push(self.chained_call(node, context)?);
+            if node.k() == Kind::ScopedCall {
+                break match object.text(self.source) {
+                    "static" | "self" => Ty::Static(Vec::new()),
+                    "parent" => return None,
+                    _ if object.k() == Kind::VariableName => return None,
+                    _ => context.native_type(object, self.source),
+                };
+            }
+            node = object;
+        };
+        calls.reverse();
+        Some(Chain { start, calls })
+    }
+
+    fn chained_call(&self, node: Node<'_>, context: &Context<'_>) -> Option<Call> {
+        let name = node.field("name").filter(|name| name.k() == Kind::Name)?;
+        let mut arguments = Vec::new();
+        for argument in node.field("arguments")?.parts() {
+            if !self.budget.spend(4) || argument.k() != Kind::Argument {
+                return None;
+            }
+            let name = argument.field("name");
+            let value = argument
+                .parts()
+                .into_iter()
+                .find(|part| Some(*part) != name)?;
+            let ty = match value.k() {
+                Kind::VariadicUnpacking => return None,
+                Kind::AnonymousFunction | Kind::ArrowFunction => self.function_type(value, context),
+                _ => self.value_type(value, context).unwrap_or(Ty::Unknown),
+            };
+            let name = name.map(|name| Name::of(name.text(self.source)));
+            arguments.push((name, ty));
+        }
+        Some(Call {
+            method: name.text(self.source).into(),
+            arguments,
+        })
+    }
+
+    /// The type of a function without a name, with what it returns if that is written out.
+    fn function_type(&self, node: Node<'_>, context: &Context<'_>) -> Ty {
+        let result = match (node.field("return_type"), node.field("body")) {
+            (Some(ty), _) => Some(context.native_type(ty, self.source)),
+            (None, Some(body)) if node.k() == Kind::ArrowFunction => self.value_type(body, context),
+            _ => None,
+        };
+        Ty::Callable((Vec::new(), Box::new(result.unwrap_or(Ty::Unknown))))
+    }
+
+    /// What `['column' => Name::class]` says about the columns of a model: the class that its value
+    /// goes through, or the type that Laravel gives it.
+    fn casts(&self, list: Node<'_>, context: &Context<'_>) -> Ty {
+        let mut casts = Vec::new();
+        for element in list.parts() {
+            let parts = element.parts();
+            let [key, value] = parts[..] else { continue };
+            if !self.budget.spend(4) {
+                break;
+            }
+            let Some(key) = literal(key, self.source) else {
+                continue;
+            };
+            let value = match value.k() {
+                // `Name::class.':argument'`
+                Kind::Binary => value.field("left").unwrap_or(value),
+                _ => value,
+            };
+            let ty = match literal(value, self.source) {
+                Some(text) => match text.split(':').next().unwrap_or_default() {
+                    "date" | "datetime" | "custom_datetime" => {
+                        Ty::class(class_name("Illuminate\\Support\\Carbon"))
+                    }
+                    "immutable_date" | "immutable_datetime" | "immutable_custom_datetime" => {
+                        Ty::class(class_name("Carbon\\CarbonImmutable"))
+                    }
+                    "collection" => Ty::class(class_name("Illuminate\\Support\\Collection")),
+                    class if class.contains('\\') => Ty::text(class),
+                    "object" | "encrypted" => Ty::Unknown,
+                    "array" | "json" => Ty::any_array(),
+                    _ => Ty::Scalar,
+                },
+                None => self.value_type(value, context).unwrap_or(Ty::Unknown),
+            };
+            casts.push((Name::of(&key), ty));
+        }
+        // Those that say a class come first if there are too many.
+        casts.sort_by_key(|(_, ty)| ty.is_plain());
+        let mut size = 1;
+        casts.retain(|(_, ty)| {
+            size += ty.size();
+            size <= MAX_SIZE
+        });
+        Ty::Shape(casts)
+    }
+
+    /// The classes that attributes say, by the names of the attributes.
+    fn attributes(&self, node: Node<'_>, context: &Context<'_>) -> Vec<(Name, Name)> {
+        let lists = node.children();
+        let lists = lists.filter(|child| child.k() == Kind::AttributeList);
+        let groups = lists.flat_map(|list| list.children());
+        let attributes = groups.flat_map(|group| group.children());
+        let attributes = attributes.filter(|part| part.k() == Kind::Attribute);
+        let attributes = attributes.take_while(|_| self.budget.spend(4));
+        let attributes = attributes.filter_map(|attribute| {
+            let name = attribute.parts().into_iter().next()?;
+            let Ty::Class((name, _)) = context.native_type(name, self.source) else {
+                return None;
+            };
+            let arguments = attribute.field("parameters").into_iter();
+            let first = arguments.flat_map(NodeExt::parts).next();
+            let class = first
+                .and_then(|first| self.class_value(first.parts().into_iter().last()?, context));
+            // Without a class, only the name counts.
+            Some((name, class.unwrap_or(name)))
+        });
+        attributes.collect()
     }
 
     fn parameters(
@@ -775,6 +990,7 @@ impl<'c> Lowering<'c> {
                 interfaces,
                 traits: Vec::new(),
                 rules: Vec::new(),
+                attributes: self.attributes(node, &context),
                 mixins: doc.mixins,
                 has_doc_members: !doc.members.is_empty(),
                 is_broken: node.has_error(),
@@ -799,6 +1015,7 @@ impl<'c> Lowering<'c> {
                 is_abstract: false,
                 is_doc: true,
                 is_case: false,
+                is_scope: false,
                 signature: Signature {
                     doc: member.ty,
                     ..Signature::default()
@@ -846,9 +1063,7 @@ impl<'c> Lowering<'c> {
             .or_else(|| node.part(Kind::DeclarationList));
         for node in body.into_iter().flat_map(|body| body.children()) {
             if node.k() == Kind::Comment {
-                if node.text(self.source).starts_with("/**") {
-                    comment = Some(node.byte_range());
-                }
+                self.note_comment(node, &mut comment);
                 continue;
             }
             if !matches!(
@@ -861,7 +1076,7 @@ impl<'c> Lowering<'c> {
             ) {
                 continue;
             }
-            self.keep_comment(node, &comment.take());
+            self.keep_comment(node, comment.take());
             match node.k() {
                 Kind::MethodDeclaration => {
                     let name = node.field("name").filter(|_| header.is_broken);
@@ -968,6 +1183,7 @@ impl<'c> Lowering<'c> {
             is_abstract: false,
             is_doc: false,
             is_case: false,
+            is_scope: false,
             signature,
         };
         Some((name.place(), member))
@@ -1005,12 +1221,17 @@ impl<'c> Lowering<'c> {
             }
         }
         let is_abstract = kind != ClassKind::Interface && node.field("body").is_none();
+        let attributes = self.attributes(node, &context);
+        let is_scope = attributes
+            .iter()
+            .any(|(name, _)| *name == class_name(SCOPE));
         let member = self.member(self.modifiers(node), Space::Method, name, signature);
         out(member.map(|(place, member)| {
             (
                 place,
                 Member {
                     is_abstract,
+                    is_scope,
                     ..member
                 },
             )
@@ -1039,9 +1260,17 @@ impl<'c> Lowering<'c> {
             };
             let mut types = doc.variables.iter();
             let doc = types.find(|(known, _)| known.is_empty() || *known == name);
+            let default = element.field("default_value");
+            let default = default.and_then(|value| match value.k() {
+                Kind::ArrayCreation if name == "casts" => Some(self.casts(value, context)),
+                Kind::ClassConstant | Kind::String => self.value_type(value, context),
+                _ => None,
+            });
             let signature = Signature {
                 native: native.clone(),
                 doc: doc.map(|(_, ty)| ty.clone()),
+                // Other texts say nothing.
+                default: default.filter(|ty| !matches!(ty, Ty::Text(text) if !text.is_qualified)),
                 ..Signature::default()
             };
             out(name_node.and_then(|name| self.member(modifiers, Space::Property, name, signature)));

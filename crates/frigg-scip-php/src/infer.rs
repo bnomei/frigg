@@ -1,12 +1,13 @@
 //! Types of members and results: what a signature means for one object and one call.
 
-use std::cell::RefCell;
+use std::cell::{Cell, OnceCell, RefCell};
 
 use frigg_scip::Name;
 use rustc_hash::FxHashMap;
 
 use crate::facts::{ClassKind, Member, Parameter, Signature, Space};
-use crate::inherit::{Bindings, Found, Meaning};
+use crate::inherit::{Bindings, Found, Meaning, Way};
+use crate::project::Origin;
 use crate::types::{Conditional, Scope, Subject, Ty, class_name};
 use crate::view::{Choice, Lookup, ProjectView};
 
@@ -19,11 +20,35 @@ const MAX_DEPTH: usize = 6;
 /// What the type parameters of a call stand for.
 pub(crate) type Solution = Vec<((Scope, Name), Ty)>;
 
+/// A name behind `->` or `::`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Wanted<'n> {
+    pub space: Space,
+    pub name: Name,
+    pub text: &'n str,
+    /// The class of the code around.
+    pub from: Option<Name>,
+}
+
+impl<'n> Wanted<'n> {
+    pub(crate) fn new(space: Space, text: &'n str, from: Option<Name>) -> Self {
+        Self {
+            space,
+            name: space.name(text),
+            text,
+            from,
+        }
+    }
+}
+
 /// What a name can lead to beside the members that were found.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Others {
     #[default]
     None,
+    /// Members of a class of Laravel that is only written down in part. If the name leads to
+    /// something else as well, it hardly means one of these.
+    Laravel,
     /// Members of classes that the project does not have.
     Outside,
     Unknown,
@@ -34,6 +59,8 @@ pub(crate) enum Others {
 pub(crate) struct Targets<'v> {
     /// Each with the type of the object that it was found through.
     pub found: Vec<(Found<'v>, Ty)>,
+    /// Types of values that nothing in the code declares.
+    pub known: Vec<Ty>,
     pub others: Others,
     /// Whether the code names the class, so that it cannot be one below it.
     pub is_exact: bool,
@@ -49,12 +76,21 @@ impl Targets<'_> {
         }
     }
 
-    /// Whether these are all that the name can lead to.
-    pub(crate) fn is_complete(&self) -> bool {
-        self.others == Others::None
+    /// Whether the name leads to nothing that is known.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.found.is_empty() && self.known.is_empty()
     }
 
-    fn add(&mut self, others: Others) {
+    /// Whether these are all that the name can lead to.
+    pub(crate) fn is_complete(&self) -> bool {
+        match self.others {
+            Others::None => true,
+            Others::Laravel => !self.is_empty(),
+            Others::Outside | Others::Unknown => false,
+        }
+    }
+
+    pub(crate) fn add(&mut self, others: Others) {
         self.others = self.others.max(others);
     }
 }
@@ -76,6 +112,9 @@ pub(crate) type Bounds = Vec<((Scope, Name), Option<Ty>)>;
 pub(crate) struct Infer<'v, 'c> {
     pub view: ProjectView<'v, 'c>,
     parents: RefCell<FxHashMap<(Name, Name), Option<bool>>>,
+    pub has_laravel: OnceCell<bool>,
+    /// How many methods are being asked for what the code of others returns.
+    pub chained: Cell<usize>,
 }
 
 /// Whether a type has an alternative with members.
@@ -90,6 +129,8 @@ impl<'v, 'c> Infer<'v, 'c> {
         Self {
             view,
             parents: RefCell::default(),
+            has_laravel: OnceCell::new(),
+            chained: Cell::new(0),
         }
     }
 
@@ -106,30 +147,21 @@ impl<'v, 'c> Infer<'v, 'c> {
     }
 
     /// Finds what `->name` or `::name` means for a value of a type.
-    pub(crate) fn members(
-        &self,
-        ty: &Ty,
-        space: Space,
-        name: Name,
-        from: Option<Name>,
-        bounds: &Bounds,
-    ) -> Targets<'v> {
+    pub(crate) fn members(&self, ty: &Ty, wanted: Wanted<'_>, bounds: &Bounds) -> Targets<'v> {
         let mut targets = Targets::default();
-        self.add_members(ty, space, name, from, bounds, &mut targets, 0);
+        self.add_members(ty, wanted, bounds, &mut targets, 0);
         if targets.found.len() > MAX_TARGETS || targets.is_cut || self.view.budget.is_spent() {
             targets.found.clear();
+            targets.known.clear();
             targets.others = Others::Unknown;
         }
         targets
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn add_members(
         &self,
         ty: &Ty,
-        space: Space,
-        name: Name,
-        from: Option<Name>,
+        wanted: Wanted<'_>,
         bounds: &Bounds,
         targets: &mut Targets<'v>,
         depth: usize,
@@ -140,7 +172,7 @@ impl<'v, 'c> Infer<'v, 'c> {
             return;
         }
         let inner = |ty: &Ty, targets: &mut Targets<'v>| {
-            self.add_members(ty, space, name, from, bounds, targets, depth + 1);
+            self.add_members(ty, wanted, bounds, targets, depth + 1);
         };
         match ty {
             Ty::Class((class, arguments)) => {
@@ -149,6 +181,9 @@ impl<'v, 'c> Infer<'v, 'c> {
                     Choice::Nothing if *ty != Ty::unclear() => return targets.add(Others::Outside),
                     Choice::Unclear | Choice::Nothing => return targets.add(Others::Unknown),
                 };
+                let Wanted {
+                    space, name, from, ..
+                } = wanted;
                 match self.view.member(&instance, space, name, from) {
                     Lookup::Found(mut found) => {
                         let mut known = targets.found.iter();
@@ -158,8 +193,18 @@ impl<'v, 'c> Infer<'v, 'c> {
                             targets.found.push((found, object));
                         }
                     }
-                    Lookup::Open => targets.add(Others::Unknown),
                     Lookup::Missing => {}
+                    Lookup::Open => {
+                        let add = |ty: &Ty, wanted: Wanted<'_>, targets: &mut Targets<'v>| {
+                            self.add_members(ty, wanted, bounds, targets, depth + 1);
+                        };
+                        if !self.add_magic(ty, &instance, wanted, targets, &add) {
+                            targets.add(match instance.class.origin {
+                                Origin::Laravel => Others::Laravel,
+                                _ => Others::Unknown,
+                            });
+                        }
+                    }
                 }
             }
             Ty::Callable(..) => inner(&Ty::of_php("closure"), targets),
@@ -193,11 +238,12 @@ impl<'v, 'c> Infer<'v, 'c> {
                 let mut own = Targets::default();
                 parts.iter().for_each(|part| inner(part, &mut own));
                 self.keep(&mut own.found, |one, other| self.is_a(other, one));
-                if own.found.is_empty() {
+                if own.is_empty() {
                     targets.add(own.others);
                 }
                 targets.is_cut |= own.is_cut;
                 targets.found.append(&mut own.found);
+                targets.known.append(&mut own.known);
             }
             Ty::Parameter((scope, name)) => {
                 let mut bounds = bounds.iter().rev();
@@ -210,6 +256,7 @@ impl<'v, 'c> Infer<'v, 'c> {
                 inner(&conditional.yes, targets);
                 inner(&conditional.no, targets);
             }
+            Ty::Related((kind, of)) => inner(&self.view.related(*kind, of), targets),
             Ty::Unknown | Ty::Static(_) | Ty::Own | Ty::Parent => targets.add(Others::Unknown),
             Ty::Never
             | Ty::Scalar
@@ -364,15 +411,29 @@ impl<'v, 'c> Infer<'v, 'c> {
         object: &Ty,
         is_exact: bool,
     ) -> Option<Ty> {
+        // The call or the property gives the object itself.
+        if matches!(found.way, Way::Scope | Way::Passed) {
+            return Some(Ty::Static(Vec::new()));
+        }
         let of = match object {
             Ty::Class((name, _)) => *name,
             _ => found.class_name,
         };
-        self.declared_type(found).or_else(|| {
-            found.member.facts.signature.inferred.as_ref()?;
-            let is_replaced = !is_exact && self.view.is_replaced_below(of, found.member);
-            self.member_type(found).filter(|_| !is_replaced)
-        })
+        let declared = self.declared_type(found);
+        let declared = declared.map(|ty| self.described(found, object, ty));
+        let is_replaced = || !is_exact && self.view.is_replaced_below(of, found.member);
+        let chained = self.chained(found, object, declared.as_ref());
+        let ty = match chained.filter(|_| !is_replaced()) {
+            Some(ty) => ty,
+            None => declared.or_else(|| {
+                found.member.facts.signature.inferred.as_ref()?;
+                self.member_type(found).filter(|_| !is_replaced())
+            })?,
+        };
+        match found.way {
+            Way::Attribute | Way::Relation => self.part_of(&ty, object, found.way),
+            _ => Some(ty),
+        }
     }
 
     fn declared_type(&self, found: &Found<'v>) -> Option<Ty> {
@@ -543,7 +604,7 @@ impl<'v, 'c> Infer<'v, 'c> {
     }
 
     /// The type parameters of `parent` in a value of a type.
-    fn bindings_as(&self, ty: &Ty, parent: Name) -> Option<Bindings> {
+    pub(crate) fn bindings_as(&self, ty: &Ty, parent: Name) -> Option<Bindings> {
         let Ty::Class((name, arguments)) = ty else {
             return None;
         };
@@ -600,6 +661,10 @@ impl<'v, 'c> Infer<'v, 'c> {
                 };
                 Some(known.or_else(bound).unwrap_or(Ty::Unknown))
             }
+            Ty::Related((kind, of)) => {
+                let of = self.settle(of, receiver, solution, bounds, argument);
+                Some(self.view.related(*kind, &of))
+            }
             Ty::Conditional(conditional) => {
                 let Conditional {
                     subject,
@@ -614,7 +679,9 @@ impl<'v, 'c> Infer<'v, 'c> {
                     Subject::Argument(name) => match argument(*name) {
                         Passed::Value(ty) => self.holds(&ty, test, &mut solution),
                         Passed::Null if *is_null => Some(true),
-                        Passed::Null if matches!(test, Ty::Class(_) | Ty::ClassName(_)) => {
+                        Passed::Null
+                            if matches!(test, Ty::Class(_) | Ty::ClassName(_) | Ty::Related(_)) =>
+                        {
                             Some(false)
                         }
                         Passed::Default(ty) if *is_null && !ty.is_unknown() => Some(false),
@@ -658,6 +725,19 @@ impl<'v, 'c> Infer<'v, 'c> {
     /// Whether a type passes the test of a condition, if that is certain.
     fn holds(&self, ty: &Ty, test: &Ty, solution: &mut Solution) -> Option<bool> {
         match (ty, test) {
+            (Ty::Scalar | Ty::AnyText | Ty::Text(_), Ty::Related(_)) => Some(true),
+            (Ty::Array(_) | Ty::Shape(_) | Ty::Callable(_), Ty::Related(_)) => Some(false),
+            (_, Ty::Union(tests)) => {
+                let tests = tests.iter().map(|test| self.holds(ty, test, solution));
+                let tests = tests.collect::<Vec<_>>();
+                match tests.contains(&Some(true)) {
+                    true => Some(true),
+                    false => tests
+                        .iter()
+                        .all(|holds| *holds == Some(false))
+                        .then_some(false),
+                }
+            }
             (Ty::Unknown | Ty::Parameter(..) | Ty::Union(_) | Ty::Intersection(_), _) => None,
             (Ty::ClassName(class), Ty::ClassName(wanted)) if matches!(**wanted, Ty::Class(_)) => {
                 match (&**class, &**wanted) {
@@ -690,6 +770,7 @@ impl<'v, 'c> Infer<'v, 'c> {
             (Ty::Class(..), Ty::ClassName(_)) => Some(false),
             (Ty::Array(_) | Ty::Shape(_), Ty::Array(_)) => Some(true),
             (Ty::Class(..), Ty::Array(_)) => Some(false),
+            (Ty::Scalar | Ty::AnyText | Ty::Text(_), Ty::Array(_) | Ty::Class(_)) => Some(false),
             _ => None,
         }
     }

@@ -41,6 +41,10 @@ stored! {
         Parts,
         /// The class or the template for a component. It is empty if nobody knows it.
         Component,
+        /// The model for who is logged in. It is empty if nobody knows it.
+        User,
+        /// Code finds the names of factories and their models in a way that nobody knows.
+        FactoryNames,
     }
 }
 
@@ -49,6 +53,9 @@ pub(crate) const ALIASES: &str = "config/app.php";
 
 /// The file that says in which directories Laravel looks for templates.
 pub(crate) const VIEW_PATHS: &str = "config/view.php";
+
+/// The file that says which model is for who is logged in.
+pub(crate) const USERS: &str = "config/auth.php";
 
 /// Whether a path is this file of some application.
 pub(crate) fn is_file(path: &str, name: &str) -> bool {
@@ -417,10 +424,26 @@ impl SetupReader<'_> {
                 setup.map(|setup| vec![setup])
             }
             "components" => Some(self.components(value(0), value(1))),
+            "guessfactorynamesusing" | "guessmodelnamesusing" | "usenamespace" => {
+                let (name, to) = ("".into(), "".into());
+                let kind = SetupKind::FactoryNames;
+                Some(vec![Setup { kind, name, to }])
+            }
             "loadviewcomponentsas" => Some(self.components(value(1), value(0))),
             _ => None,
         };
         found.unwrap_or_default()
+    }
+
+    /// `Name::class`, or `env('AUTH_MODEL', Name::class)`.
+    pub(crate) fn user(&self, value: Node<'_>) -> Setup {
+        let otherwise = values(value.field("arguments")).nth(1);
+        let class = self.class(otherwise.unwrap_or(value)).unwrap_or_default();
+        Setup {
+            kind: SetupKind::User,
+            name: "".into(),
+            to: class.trim_start_matches('\\').into(),
+        }
     }
 
     /// The directories in a value, with one namespace for all of them.

@@ -8,7 +8,7 @@ use rustc_hash::FxHashMap;
 use crate::facts::Template;
 use crate::names::{Context, builtin_type, is_relative_class};
 use crate::syntax::Span;
-use crate::types::{Conditional, MAX_TEMPLATES, Scope, Subject, Ty, class_name};
+use crate::types::{Conditional, MAX_TEMPLATES, Related, Scope, Subject, Ty, class_name};
 
 /// How many types with a name of their own a comment can declare.
 const MAX_ALIASES: usize = 200;
@@ -61,6 +61,12 @@ pub(crate) struct Doc<'t> {
     pub mixins: Vec<Ty>,
     pub members: Vec<DocMember<'t>>,
     pub mentions: Vec<Mention>,
+}
+
+/// Whether PHP keeps a comment for the declaration behind it.
+pub(crate) fn is_doc_comment(comment: &str) -> bool {
+    let rest = comment.strip_prefix("/**");
+    rest.is_some_and(|rest| rest.starts_with(|first: char| first.is_ascii_whitespace()))
 }
 
 struct Tag<'t> {
@@ -122,7 +128,7 @@ fn is_template_tag(name: &str) -> bool {
 impl<'t> Doc<'t> {
     /// Whether the text is a comment that can have tags.
     pub(crate) fn is_doc(comment: &str) -> bool {
-        comment.starts_with("/**") && comment.contains('@')
+        is_doc_comment(comment) && comment.contains('@')
     }
 
     /// Adds the type parameters that a comment declares to the context.
@@ -321,6 +327,22 @@ fn is_known_type(name: &str) -> bool {
 const OTHER_SCALARS: [&str; 7] = [
     "integer", "boolean", "double", "scalar", "numeric", "number", "resource",
 ];
+
+/// The names behind `laravel-` in `std/laravel.php`.
+fn related(name: &str) -> Option<Related> {
+    Some(match name {
+        "factory" => Related::Factory,
+        "builder" => Related::Builder,
+        "collection" => Related::Collection,
+        "model" => Related::Model,
+        "one" => Related::One,
+        "many" => Related::Many,
+        "made" => Related::Made,
+        "user" => Related::User,
+        "number" => Related::Number,
+        _ => return None,
+    })
+}
 
 struct TypeParser<'t, 'c> {
     /// The comment up to the end of the tag.
@@ -862,7 +884,10 @@ impl<'t> TypeParser<'t, '_> {
             "scalar" if is_lower => Ty::AnyText.or(Ty::Scalar),
             name if is_lower && OTHER_SCALARS.contains(&name) => Ty::Scalar,
             _ if name.contains('-') => {
-                self.arguments()?;
+                let of = self.arguments()?.into_iter().next();
+                if let Some(kind) = lower.strip_prefix("laravel-").and_then(related) {
+                    return Some(Ty::Related((kind, Box::new(of.unwrap_or(Ty::Never)))));
+                }
                 let ends = |ends: &[&str]| ends.iter().any(|end| lower.ends_with(end));
                 match () {
                     () if ends(&["-string", "-key"]) => Ty::AnyText,

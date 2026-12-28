@@ -462,6 +462,163 @@ const TEMPLATES: Parts<'_> = &[
     ),
 ];
 
+const LARAVEL: Parts<'_> = &[
+    (
+        "composer.json",
+        &[&[
+            "{\"require\": {\"laravel/framework\": \"^12\"}, \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}",
+            "{\"require-dev\": {\"illuminate/database\": \"^12\"}, \"autoload\": {\"psr-4\": {\"Shop\\\\\": \"app/\"}}}",
+            "{\"require\": {}}",
+            "{",
+        ]],
+    ),
+    (
+        "app/Models/Post.php",
+        &[
+            &[
+                "<?php\nnamespace App\\Models;\nuse Illuminate\\Database\\Eloquent\\{Builder, Model};\nuse Illuminate\\Database\\Eloquent\\Factories\\HasFactory;\n",
+                "<?php\nnamespace Shop;\nuse Illuminate\\Database\\Eloquent\\{Builder, Model};\n",
+            ],
+            &[
+                "#[\\Illuminate\\Database\\Eloquent\\Attributes\\UseFactory(\\Database\\Factories\\OtherFactory::class)]\n",
+                "#[\\Illuminate\\Database\\Eloquent\\Attributes\\CollectedBy(Posts::class)]\n",
+                "/** @method static Builder|Post drafts()\n * @mixin Helper */\n",
+            ],
+            &[
+                "class Post extends Model {\n",
+                "class Post extends Base {\n",
+                "class Post extends \\Vendor\\Post {\n",
+                "abstract class Post {\n",
+            ],
+            &[
+                "use HasFactory;\n",
+                "/** @use HasFactory<\\Database\\Factories\\OtherFactory> */ use HasFactory;\n",
+                "use HasFactory { factory as private; }\n",
+            ],
+            &[
+                "protected $casts = ['state' => State::class, 'tag' => TagCast::class];\n",
+                "protected function casts() { return ['state' => TagCast::class, 'tag' => 'int']; }\n",
+                "protected $casts = [];\n",
+            ],
+            &[
+                "public function author() { return $this->belongsTo(User::class); }\n",
+                "public function author(): \\Illuminate\\Database\\Eloquent\\Relations\\BelongsTo { return $this->owner(); }\n",
+                "public function getAuthorAttribute(): User {}\n",
+                "protected function author(): \\Illuminate\\Database\\Eloquent\\Casts\\Attribute { return \\Illuminate\\Database\\Eloquent\\Casts\\Attribute::get(fn () => new User); }\n",
+            ],
+            &[
+                "public function scopePublished(Builder $query) { return $query->recent(); }\n",
+                "#[\\Illuminate\\Database\\Eloquent\\Attributes\\Scope] protected function published($query) { $query->first()->run(); }\n",
+            ],
+            &[
+                "public function run(): static { return $this; }\n",
+                "protected function run() { return $this->hasMany(self::class); }\n",
+            ],
+            &[
+                "public function newEloquentBuilder($query): Posts { return new Posts($query); }\n",
+                "protected static string $builder = Posts::class;\n",
+                "protected static function newFactory() { return \\Database\\Factories\\OtherFactory::new(); }\n",
+            ],
+            &["}\n"],
+        ],
+    ),
+    (
+        "app/Models/rest.php",
+        &[
+            &[
+                "<?php\nnamespace App\\Models;\nuse Illuminate\\Database\\Eloquent\\{Builder, Collection, Model};\n",
+                "<?php\nnamespace Shop;\n",
+            ],
+            &[
+                "class User extends \\Illuminate\\Foundation\\Auth\\User { public function posts() { return $this->hasMany(Post::class); } public function run() {} }\n",
+                "class User extends Base { public function posts(): Builder {} }\n",
+            ],
+            &[
+                "abstract class Base extends Model { protected $casts = ['tag' => State::class]; public function scopeRecent($query) {} public function owner() { return $this->belongsTo(User::class); } }\n",
+                "abstract class Base extends \\Vendor\\Base { public function scopePublished(Builder $query) {} }\n",
+            ],
+            &[
+                "/** @template T of Model\n * @extends Builder<T> */ class Posts extends Builder { public function recent(): static { return $this->where(fn ($query) => $query->recent()); } }\n",
+                "class Posts extends Collection { public function recent() { return $this->first(); } }\n",
+            ],
+            &[
+                "enum State: string { case One = 'a'; public function run() {} }\nclass TagCast { public function get(): User {} }\n",
+                "class State { public function get(): static {} }\nclass TagCast extends State {}\n",
+            ],
+            &["/** @property User $author */ class Helper { public function recent(): User {} }\n"],
+        ],
+    ),
+    (
+        "database/factories.php",
+        &[
+            &[
+                "<?php\nnamespace Database\\Factories;\nuse Illuminate\\Database\\Eloquent\\Factories\\Factory;\n",
+            ],
+            &[
+                "class PostFactory extends Factory { public function run(): static { return $this->state([]); } }\n",
+                "class PostFactory extends Factory { protected $model = \\App\\Models\\User::class; public function run() { return $this->count(2); } }\n",
+                "class PostFactory {}\n",
+            ],
+            &[
+                "/** @extends Factory<\\App\\Models\\User> */ class OtherFactory extends Factory { public function run() { return $this; } }\n",
+                "class OtherFactory extends PostFactory {}\n",
+            ],
+            &["class UserFactory extends Factory { public function run() {} }\n"],
+        ],
+    ),
+    (
+        "config/auth.php",
+        &[&[
+            "<?php return ['providers' => ['users' => ['model' => env('X', App\\Models\\Post::class)]]];\n",
+            "<?php return ['providers' => ['users' => ['model' => $model]]];\n",
+            "<?php return ['providers' => ['users' => ['model' => Shop\\User::class], 'x' => ['model' => App\\Models\\User::class]]];\n",
+        ]],
+    ),
+    (
+        "app/Provider.php",
+        &[
+            &["<?php\n"],
+            &[
+                "\\Illuminate\\Database\\Eloquent\\Factories\\Factory::guessFactoryNamesUsing(fn ($name) => $name);\n",
+                "\\Illuminate\\Database\\Eloquent\\Factories\\Factory::useNamespace('Other\\\\');\n",
+            ],
+            &[
+                "class Clock extends \\Illuminate\\Support\\Facades\\Facade { protected static function getFacadeAccessor() { return App\\Models\\Post::class; } }\n",
+            ],
+        ],
+    ),
+    (
+        "laravel/Model.php",
+        &[
+            &["<?php\n"],
+            &[
+                "namespace Illuminate\\Database\\Eloquent; abstract class Model { static function find(): static {} }\n",
+            ],
+        ],
+    ),
+    (
+        "app/use.php",
+        &[
+            &[
+                "<?php\nuse App\\Models\\{Post, User};\n",
+                "<?php\nuse Shop\\{Post, User};\n",
+            ],
+            &[
+                "Post::factory()->run()->create()->run()->author->run(); Post::factory(2)->run()->make()->recent();\n",
+            ],
+            &[
+                "Post::where('x', 1)->published()->recent()->first()->run(); Post::drafts()->get()->recent()->author; Post::all()->each->run();\n",
+            ],
+            &[
+                "function f(Post $post, User $user) { $post->state->run(); $post->tag->run(); $post->author->posts->first()->run(); $user->posts()->published()->recent(); }\n",
+            ],
+            &[
+                "auth()->user()->run(); Clock::run()->author; app(User::class)->run(); Post::find(1)->run();\n",
+            ],
+        ],
+    ),
+];
+
 /// Code of which nobody knows what it declares, because that takes too long.
 fn endless(name: &str) -> String {
     let (open, close) = (
@@ -487,6 +644,11 @@ fn templates_and_what_names_them_change_what_other_files_mean() {
 }
 
 #[test]
+fn models_change_what_other_files_mean() {
+    check::edits(&Php, LARAVEL, 40);
+}
+
+#[test]
 fn files_that_nobody_can_read_change_what_other_files_mean() {
     let (one, two) = (endless("One"), endless("Other"));
     let known = "<?php\nnamespace App;\nclass One { function run(): One {} }\n";
@@ -506,7 +668,11 @@ fn files_that_nobody_can_read_change_what_other_files_mean() {
 
 /// The first variant of every part.
 fn project() -> Texts {
-    let files = CLASSES.iter().chain(TEMPLATES).chain(FUNCTIONS);
+    let files = CLASSES
+        .iter()
+        .chain(LARAVEL)
+        .chain(TEMPLATES)
+        .chain(FUNCTIONS);
     let texts = files.map(|(path, parts)| {
         let text = parts.iter().map(|variants| variants[0]).collect::<String>();
         ((*path).to_owned(), text)

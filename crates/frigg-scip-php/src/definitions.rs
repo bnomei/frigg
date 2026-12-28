@@ -6,7 +6,7 @@ use crate::facts::{ClassKind, Member, Space};
 use crate::infer::Infer;
 use crate::lower::Lowered;
 use crate::out::Out;
-use crate::project::Keys;
+use crate::project::{Keys, Origin};
 use crate::types::class_name;
 use crate::view::{Instance, ProjectView};
 
@@ -80,8 +80,8 @@ pub(crate) fn define(
             let mut implements = Vec::new();
             if let Some(own) = own.as_ref().filter(|_| is_replacing) {
                 let replaced = view.replaced(own).into_iter();
-                let replaced =
-                    replaced.filter(|other| !other.is_php && view.budget.spend(RELATION));
+                let replaced = replaced
+                    .filter(|other| other.origin == Origin::Project && view.budget.spend(RELATION));
                 implements.extend(replaced.map(|other| other.member.key));
             }
             let ty = own.and_then(|found| infer.member_type(&found));

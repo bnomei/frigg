@@ -7,7 +7,7 @@ use crate::Php;
 use crate::blade::{DIRECTIVE, Template};
 use crate::body::Body;
 use crate::lower::{literal, literal_place};
-use crate::project::{Answer, Question};
+use crate::project::{Answer, Origin, Question};
 use crate::syntax::{Kind, NodeExt, Span};
 use crate::templates::{SetupKind, values};
 use crate::types::{Ty, class_name};
@@ -33,7 +33,8 @@ impl<'v> ProjectView<'v, '_> {
         }
     }
 
-    fn setup(&self, kind: SetupKind, name: &str) -> Choice<&'v str> {
+    /// What some code says about a name.
+    pub(crate) fn setup(&self, kind: SetupKind, name: &str) -> Choice<&'v str> {
         let question = Question::Setup {
             kind,
             name: Name::of(name),
@@ -49,7 +50,7 @@ impl<'v> ProjectView<'v, '_> {
     /// Finds the class or the template for `<x-name>`, in the order in which Laravel does.
     fn component(&self, tag: &str) -> Choice<Key> {
         let class = |name: &str| match self.class(class_name(name)) {
-            Choice::One(class) if class.is_php => Choice::Nothing,
+            Choice::One(class) if class.origin != Origin::Project => Choice::Nothing,
             Choice::One(class) if !class.others.is_empty() => Choice::Unclear,
             choice => choice.map(|class| class.key),
         };
