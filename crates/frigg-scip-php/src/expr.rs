@@ -385,6 +385,7 @@ impl<'v> Body<'v, '_, '_> {
                 self.each(node);
                 Ty::Unknown
             }
+            Kind::Error => Ty::Unknown,
             _ => {
                 self.each(node);
                 Ty::Unknown

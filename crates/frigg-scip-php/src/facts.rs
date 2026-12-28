@@ -3,6 +3,7 @@
 use frigg_scip::{Name, stored};
 
 use crate::composer::Manifest;
+use crate::project::Global;
 use crate::templates::Setup;
 use crate::types::{MAX_TEMPLATES, Ty, class_name};
 
@@ -21,6 +22,8 @@ stored! {
         pub constants: Vec<Constant>,
         /// Second names of classes, from `class_alias`.
         pub aliases: Vec<(Name, Name)>,
+        /// Classes and functions of which only the beginning could be read.
+        pub broken: Vec<(Global, Name)>,
         /// What it says about the names of templates.
         pub setups: Vec<Setup>,
     }
@@ -62,6 +65,8 @@ stored! {
         pub mixins: Vec<Ty>,
         /// Whether the comment of the class declares members.
         pub has_doc_members: bool,
+        /// Whether some of its text could not be read, so that it can have more members.
+        pub is_broken: bool,
     }
 
     #[derive(Debug, Clone, PartialEq, Eq)]

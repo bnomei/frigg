@@ -13,7 +13,8 @@ use crate::facts::{
     Space, TraitRule, Visibility,
 };
 use crate::names::{ClassAround, Context, Imports, is_relative_class};
-use crate::syntax::{Kind, NodeExt, Span};
+use crate::project::Global;
+use crate::syntax::{Kind, NodeExt, Span, is_declaration};
 use crate::templates::{ALIASES, SetupReader, VIEW_PATHS, is_file};
 use crate::types::{Scope, Ty, class_name};
 
@@ -131,6 +132,8 @@ struct Lowering<'c> {
     path: &'c str,
     source: &'c str,
     budget: &'c Budget,
+    /// Whether some of the file could not be read.
+    has_error: bool,
     out: Lowered,
 }
 
@@ -140,6 +143,7 @@ pub(crate) fn lower(path: &str, tree: &Tree, source: &str, budget: &Budget) -> L
         path,
         source,
         budget,
+        has_error: tree.root_node().has_error(),
         out: Lowered::default(),
     };
     lowering.file(tree);
@@ -217,6 +221,7 @@ impl<'c> Lowering<'c> {
                 | Kind::MemberCall
                 | Kind::ScopedCall => {}
                 Kind::ArrayElement if has_aliases || has_views => {}
+                Kind::Error => self.broken(node, &imports),
                 _ if has_changed => {}
                 _ => continue,
             }
@@ -283,6 +288,62 @@ impl<'c> Lowering<'c> {
                 _ => {}
             }
         }
+    }
+
+    /// Finds what is declared in code that could not be read, such as a class while somebody types
+    /// in it.
+    fn broken(&mut self, node: Node<'_>, imports: &Imports) {
+        if node.parent().is_some_and(|around| around.is_error()) {
+            return;
+        }
+        // What is complete inside of it is declared as usual.
+        let mut start = node.start_byte();
+        let complete = node.children().filter(|child| is_declaration(child.k()));
+        let mut parts = Vec::new();
+        for child in complete {
+            parts.push(start..child.start_byte());
+            start = child.end_byte();
+        }
+        parts.push(start..node.end_byte());
+        for part in parts {
+            let text = self.source.get(part).unwrap_or_default();
+            if !self.budget.spend(1 + text.len() / 4) {
+                return;
+            }
+            let mut before = "";
+            for word in text.split(|letter: char| letter.is_whitespace() || letter == '&') {
+                let of = match before {
+                    "class" | "interface" | "trait" | "enum" => Some(Global::Class),
+                    "function" => Some(Global::Function),
+                    _ => None,
+                };
+                let is_part = |letter: char| letter.is_alphanumeric() || letter == '_';
+                let name = word.split(|letter| !is_part(letter)).next();
+                let name = name.filter(|name| !name.is_empty());
+                if let (Some(of), Some(name)) = (of, name.and_then(|name| imports.declared(name))) {
+                    self.out.code.broken.push((of, class_name(&name)));
+                }
+                if !word.is_empty() {
+                    before = word;
+                }
+            }
+        }
+    }
+
+    /// Whether something is in a class that could not be read completely.
+    fn is_in_broken_class(&self, node: Node<'_>) -> bool {
+        let mut around = std::iter::successors(node.parent(), |node| node.parent());
+        around.any(|node| {
+            let is_class = matches!(
+                node.k(),
+                Kind::ClassDeclaration
+                    | Kind::InterfaceDeclaration
+                    | Kind::TraitDeclaration
+                    | Kind::EnumDeclaration
+                    | Kind::AnonymousClass
+            );
+            !self.budget.spend(1) || is_class && node.has_error()
+        })
     }
 
     /// Remembers the comment for a declaration if nothing is between them.
@@ -450,6 +511,11 @@ impl<'c> Lowering<'c> {
         let Some(text) = context.imports.declared(name.text(self.source)) else {
             return;
         };
+        // It is a method if only a bracket is missing in front of it.
+        if self.has_error && self.is_in_broken_class(node) {
+            let broken = (Global::Function, class_name(&text));
+            return self.out.code.broken.push(broken);
+        }
         let (comment, start) = self.comment(node);
         Doc::declare_templates(comment, Scope::Function, &mut context);
         let doc = Doc::parse(comment, start, &context);
@@ -679,6 +745,7 @@ impl<'c> Lowering<'c> {
                 rules: Vec::new(),
                 mixins: doc.mixins,
                 has_doc_members: !doc.members.is_empty(),
+                is_broken: node.has_error(),
             },
             members: Vec::new(),
         };
@@ -765,6 +832,15 @@ impl<'c> Lowering<'c> {
             self.keep_comment(node, &comment.take());
             match node.k() {
                 Kind::MethodDeclaration => {
+                    let name = node.field("name").filter(|_| header.is_broken);
+                    if let Some(name) = name
+                        && node.part(Kind::VisibilityModifier).is_none()
+                        && let Some(name) = context.imports.declared(name.text(self.source))
+                    {
+                        // It is a function if only the end of the class is missing.
+                        let broken = (Global::Function, class_name(&name));
+                        self.out.code.broken.push(broken);
+                    }
                     self.method(node, header.kind, context.clone(), &mut out);
                 }
                 Kind::PropertyDeclaration => self.properties(node, context, &mut out),

@@ -18,7 +18,7 @@ use crate::names::{
 };
 use crate::out::Out;
 use crate::project::{ClassEntry, Keys};
-use crate::syntax::{Kind, NodeExt, Span};
+use crate::syntax::{Kind, NodeExt, Span, is_declaration};
 use crate::types::{Scope, Ty, class_name};
 use crate::view::{Choice, Instance, ProjectView};
 
@@ -140,6 +140,7 @@ pub(crate) fn resolve_file<'v>(
     body.frame.variables.push(Variables::default());
     body.statements(tree.root_node());
     body.link_variables(0);
+    body.open_broken(tree.root_node());
 }
 
 /// Words of the language that are names in code that could not be read.
@@ -296,15 +297,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         if self.is_dry() {
             return;
         }
-        for part in node
-            .descendants()
-            .filter(|part| part.k() == Kind::VariableName)
-        {
-            if let Some(name) = variable(part, self.source).filter(|name| *name != "this") {
-                let number = self.number(name);
-                self.locals[number as usize].is_unclear = true;
-            }
-        }
+        self.lose_variables(node);
         open_names(
             node,
             self.source,
@@ -312,6 +305,61 @@ impl<'v, 'c> Body<'v, 'c, '_> {
             self.view.budget,
             &mut self.out,
         );
+    }
+
+    /// Code that is not known uses the variables in it.
+    fn lose_variables(&mut self, node: Node<'_>) {
+        let parts = node.descendants();
+        for part in parts.filter(|part| part.k() == Kind::VariableName) {
+            if let Some(name) = variable(part, self.source).filter(|name| *name != "this") {
+                let number = self.number(name);
+                self.locals[number as usize].is_unclear = true;
+            }
+        }
+    }
+
+    /// Marks the names as open that are in code which could not be read. Only what the file itself
+    /// is made of was looked at, if all of it is such code.
+    fn open_broken(&mut self, root: Node<'_>) {
+        if !root.has_error() {
+            return;
+        }
+        let mut end = 0;
+        for node in root.descendants().skip(1) {
+            if node.start_byte() < end || node.k() != Kind::Error {
+                continue;
+            }
+            end = node.end_byte();
+            let budget = self.view.budget;
+            open_names(node, self.source, self.lowered, budget, &mut self.out);
+        }
+    }
+
+    /// Forgets what a statement says if some of it could not be read. Blocks inside of it have
+    /// statements of their own.
+    fn leave_broken(&mut self, statement: Node<'_>) {
+        let mut is_broken = false;
+        let mut waiting = vec![statement];
+        while let Some(node) = waiting.pop().filter(|_| self.view.budget.spend(1)) {
+            if node.is_error() && !self.is_dry() {
+                self.lose_variables(node);
+            }
+            is_broken |= node.is_error() || node.is_missing();
+            let is_block = matches!(
+                node.k(),
+                Kind::Compound | Kind::ColonBlock | Kind::Statements | Kind::DeclarationList
+            );
+            if !node.is_error() && !is_block {
+                waiting.extend(node.children().filter(|child| child.has_error()));
+            }
+        }
+        if is_broken {
+            self.forget_variables();
+            self.flow.is_dead = false;
+            if let Some(tried) = self.frame.tries.last_mut() {
+                tried.has_unknown = true;
+            }
+        }
     }
 
     /// Forgets everything but what `$this` is.
@@ -564,6 +612,10 @@ impl<'v, 'c> Body<'v, 'c, '_> {
                 continue;
             }
             self.enter_imports(child);
+            if node.k() == Kind::Error && !is_statement(child.k()) {
+                self.skip(child);
+                continue;
+            }
             if let Some(comment) = comment.take()
                 && !is_declaration(child.k())
             {
@@ -621,6 +673,8 @@ impl<'v, 'c> Body<'v, 'c, '_> {
             .is_none()
         {
             self.skip(node);
+        } else if node.has_error() {
+            self.leave_broken(node);
         }
     }
 
@@ -750,7 +804,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
                 }
             }
             Kind::NamedLabel => self.forget_variables(),
-            Kind::Goto | Kind::Comment => {}
+            Kind::Goto | Kind::Comment | Kind::Error => {}
             _ => {
                 self.expr(node);
             }
@@ -1570,13 +1624,32 @@ impl<'v, 'c> Body<'v, 'c, '_> {
     }
 }
 
-fn is_declaration(kind: Kind) -> bool {
-    matches!(
-        kind,
-        Kind::ClassDeclaration
-            | Kind::InterfaceDeclaration
-            | Kind::TraitDeclaration
-            | Kind::EnumDeclaration
-            | Kind::FunctionDefinition
-    )
+/// Whether something stands for itself. In code that could not be read, other parts are left over
+/// from something larger.
+fn is_statement(kind: Kind) -> bool {
+    is_declaration(kind)
+        || matches!(
+            kind,
+            Kind::Break
+                | Kind::Compound
+                | Kind::ConstDeclaration
+                | Kind::Continue
+                | Kind::Do
+                | Kind::Exit
+                | Kind::ExpressionStatement
+                | Kind::For
+                | Kind::Foreach
+                | Kind::FunctionStatic
+                | Kind::Global
+                | Kind::Goto
+                | Kind::If
+                | Kind::NamedLabel
+                | Kind::NamespaceDefinition
+                | Kind::NamespaceUse
+                | Kind::Return
+                | Kind::Switch
+                | Kind::Try
+                | Kind::Unset
+                | Kind::While
+        )
 }

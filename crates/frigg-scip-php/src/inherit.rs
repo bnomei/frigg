@@ -328,6 +328,12 @@ impl Project {
         std::iter::once(class).chain(others)
     }
 
+    /// Whether a class can have more members than those that are known.
+    fn is_broken(&self, class: u32) -> bool {
+        let mut variants = self.variants(class);
+        variants.any(|class| self.header(class).is_broken)
+    }
+
     /// What a class itself says about a member.
     fn own_member(&self, step: &Step, wanted: Wanted, budget: &Budget) -> Option<Found<'_>> {
         let mut found = None::<Found<'_>>;
@@ -432,6 +438,10 @@ impl Project {
                     }
                     match self.own_member(&used, Wanted { name, ..wanted }, budget) {
                         Some(found) if !found.member.facts.is_abstract => real.add(found),
+                        None if !wanted.is_doc && self.is_broken(used.class) => {
+                            result.is_open = true;
+                            return None;
+                        }
                         found => {
                             found.into_iter().for_each(|found| asked_for.add(found));
                             if visited.insert((used.class, name)) {
@@ -468,6 +478,10 @@ impl Project {
                 if let Some(own) = self.own_member(&interface, real, budget) {
                     found.push(own);
                     continue;
+                }
+                if self.is_broken(interface.class) {
+                    result.is_open = true;
+                    return;
                 }
                 described.extend(self.own_member(&interface, doc, budget));
                 result.has_magic |= self.class(interface.class).answers_to(real.space);
@@ -536,9 +550,12 @@ impl Project {
             let is_visible =
                 |found: &Found<'_>| passed == 0 || found.visibility != Visibility::Private;
             if result.found.is_none() {
-                result.found = self.own_member(&step, real, budget).filter(is_visible);
+                let own = self.own_member(&step, real, budget);
+                result.is_open |= own.is_none() && self.is_broken(step.class);
+                result.found = own.filter(is_visible);
             }
             if result.found.is_none()
+                && !result.is_open
                 && let Some(found) = self.search_traits(&step, real, &mut result, budget)
                 && is_visible(&found)
             {
@@ -708,6 +725,7 @@ impl Project {
             if header.name == other || named.any(is_other) {
                 return Some(true);
             }
+            is_complete &= !self.is_broken(class);
             let made_from = self.made_from(class, budget)?;
             for links in [&made_from.parents, &made_from.interfaces] {
                 is_complete &= links.is_complete;

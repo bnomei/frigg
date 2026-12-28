@@ -391,6 +391,54 @@ function g(L|R2 $any, Child $x) {            //= L# R2# Child#
     ]);
 }
 
+/// Somebody types in these files. What cannot be read could be anything.
+#[test]
+fn names_are_open_when_code_is_only_half_typed() {
+    expect(&[
+        (
+            "base.php",
+            "interface Runs { function stop(); } class Base { function run() {} function stay() {} } function late() {}",
+        ),
+        (
+            "class.php",
+            r"class Half extends Base implements Runs {
+    use
+    public function run() {}
+    function stop() {}
+}
+function helper() {}",
+        ),
+        (
+            "trait.php",
+            r"trait Part { function a() {} public function b( }
+class User extends Base { use Part; }        //= Base# Part#",
+        ),
+        (
+            "function.php",
+            "class Lost extends Base { public function a(array $b = [
+ function late() {}",
+        ),
+        (
+            "use.php",
+            r"$half = new Half; $half->stop();             //= Half# Half#stop().
+$half->run(); $half->stay();                 //= run? stay?
+$user = new User; $user->a(); $user->stay(); //= User# Part#a(). stay?
+new Lost; (new Lost)->run(); late(); helper(); //= Lost# Lost# run? late? helper().
+",
+        ),
+        (
+            "body.php",
+            r"function f(Base $base, User $user) {          //= Base# User#
+    $base->run();                            //= Base#run().
+    if ($user) { $base->run(; $base = $user; }
+    $base->stay();                           //= stay?
+}
+function g(Base $base) { $base->run(); }     //= Base# Base#run().
+",
+        ),
+    ]);
+}
+
 /// Code that must not use a member gets `__call` instead.
 #[test]
 fn visibility_decides_whether_a_class_answers_itself() {

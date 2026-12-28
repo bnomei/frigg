@@ -178,6 +178,8 @@ pub struct Project {
     /// What only code declares that never runs. Something else has to have it, because the code is
     /// there for tools that do not find it.
     never: FxHashSet<(Global, Name)>,
+    /// What a file declares that nobody can read completely.
+    broken: FxHashSet<(Global, Name)>,
     by_key: FxHashMap<Key, u32>,
     /// Second names of classes.
     aliases: FxHashMap<Name, SmallVec<[Name; 1]>>,
@@ -441,6 +443,7 @@ impl Project {
                 facts: constant,
             });
         }
+        self.broken.extend(code.broken);
         for (alias, class) in code.aliases {
             if !budget.spend(1) {
                 break;
@@ -465,6 +468,9 @@ impl Project {
     fn global(&self, of: Global, name: Name) -> Option<Answer<'_>> {
         let candidates = self.globals.get(&(of, name)).map_or(&[][..], |all| all);
         let aliases = self.aliases.get(&name).filter(|_| of == Global::Class);
+        if self.broken.contains(&(of, name)) {
+            return Some(Answer::Unclear);
+        }
         match *candidates {
             // What PHP has is there before any `class_alias`.
             [first, ..] if aliases.is_some() && first.file != PHP => Some(Answer::Unclear),

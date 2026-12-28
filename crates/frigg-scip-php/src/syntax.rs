@@ -178,6 +178,18 @@ fn kinds() -> &'static [Kind] {
     })
 }
 
+/// Whether something declares a class or a function with a name.
+pub(crate) fn is_declaration(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::ClassDeclaration
+            | Kind::InterfaceDeclaration
+            | Kind::TraitDeclaration
+            | Kind::EnumDeclaration
+            | Kind::FunctionDefinition
+    )
+}
+
 /// Shorter ways to look at a node.
 pub(crate) trait NodeExt<'t>: Sized {
     fn k(self) -> Kind;
