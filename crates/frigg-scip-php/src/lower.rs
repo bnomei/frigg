@@ -105,6 +105,13 @@ pub(crate) fn literal_place(node: Node<'_>) -> Span {
     }
 }
 
+/// Whether a parameter is a reference to what the caller has.
+pub(crate) fn is_by_reference(parameter: Node<'_>) -> bool {
+    let name = parameter.field("name");
+    parameter.field("reference_modifier").is_some()
+        || name.is_some_and(|name| name.k() == Kind::ByRef)
+}
+
 /// What a parameter declares: its name, and the node of the name with `$`.
 pub(crate) fn parameter_name(node: Node<'_>) -> Option<Node<'_>> {
     let name = node.field("name")?;
@@ -601,10 +608,7 @@ impl<'c> Lowering<'c> {
                         closure_this: closures.remove(name),
                         name: Name::of(name),
                         is_variadic: kind == Kind::VariadicParameter,
-                        is_reference: node.field("reference_modifier").is_some()
-                            || node
-                                .field("name")
-                                .is_some_and(|name| name.k() == Kind::ByRef),
+                        is_reference: is_by_reference(node),
                     });
                 }
                 _ => {}

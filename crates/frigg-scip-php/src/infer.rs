@@ -41,12 +41,9 @@ pub(crate) struct Infer<'v, 'c> {
 
 /// Whether a type has an alternative with members.
 pub(crate) fn has_object(ty: &Ty) -> bool {
-    ty.alternatives().iter().any(|part| {
-        !matches!(
-            part,
-            Ty::Scalar | Ty::Never | Ty::Text(_) | Ty::Array(_) | Ty::Shape(_) | Ty::Unknown
-        )
-    })
+    ty.alternatives()
+        .iter()
+        .any(|part| !part.is_plain() && !matches!(part, Ty::Array(_) | Ty::Shape(_) | Ty::Unknown))
 }
 
 impl<'v, 'c> Infer<'v, 'c> {
@@ -156,6 +153,7 @@ impl<'v, 'c> Infer<'v, 'c> {
             Ty::Unknown | Ty::Static(_) | Ty::Own | Ty::Parent => targets.is_open = true,
             Ty::Never
             | Ty::Scalar
+            | Ty::AnyText
             | Ty::Text(_)
             | Ty::Array(_)
             | Ty::Shape(_)
@@ -201,8 +199,8 @@ impl<'v, 'c> Infer<'v, 'c> {
                     Ty::Class((native, _)) => fits_class(name, *native),
                     _ => true,
                 }),
-                Ty::Scalar | Ty::Never | Ty::Text(_) | Ty::ClassName(_) => false,
-                _ => true,
+                Ty::ClassName(_) => false,
+                native => !native.is_plain(),
             })
         };
         doc.alternatives().iter().all(|doc| match doc {
@@ -285,7 +283,7 @@ impl<'v, 'c> Infer<'v, 'c> {
             inferred,
             ..
         } = &found.member.facts.signature;
-        let is_settled = matches!(native, Some(Ty::Scalar | Ty::Never));
+        let is_settled = native.as_ref().is_some_and(Ty::is_plain);
         let doc = match doc {
             Some(doc) => Some(self.view.fill(doc, &found.of)),
             None if is_settled || found.member.facts.space == Space::Constant => None,
@@ -313,7 +311,7 @@ impl<'v, 'c> Infer<'v, 'c> {
             let doc = match (&parameter.doc, native) {
                 (Some(doc), _) => Some(self.view.fill(doc, &found.of)),
                 // Only some types gain from what a comment further up says.
-                (None, Some(Ty::Scalar)) => None,
+                (None, Some(native)) if native.is_plain() => None,
                 (None, _) => self.inherited(found, |member, of| {
                     let parameter = member.signature.parameters.get(number)?;
                     Some(self.view.fill(parameter.doc.as_ref()?, of))
@@ -464,7 +462,7 @@ impl<'v, 'c> Infer<'v, 'c> {
         match (parameter, argument) {
             (Ty::ClassName(_), Ty::ClassName(_)) => true,
             (Ty::ClassName(_), Ty::Text(text)) => text.is_qualified,
-            (Ty::Scalar | Ty::Text(_), Ty::Scalar | Ty::Text(_)) => true,
+            (parameter, argument) if parameter.is_plain() && argument.is_plain() => true,
             (Ty::Array(_) | Ty::Shape(_), Ty::Array(_) | Ty::Shape(_)) => true,
             (Ty::Callable(..), Ty::Callable(..)) => true,
             (Ty::Class((name, _)), Ty::Class((argument, _))) => {
@@ -575,9 +573,8 @@ impl<'v, 'c> Infer<'v, 'c> {
                 Some(is_class)
             }
             (Ty::Class((name, _)), Ty::Class((other, _))) => self.is_a(*name, *other),
-            (Ty::Class(..) | Ty::ClassName(_) | Ty::Array(_) | Ty::Shape(_), Ty::Scalar) => {
-                Some(false)
-            }
+            (Ty::ClassName(_), Ty::Scalar) => Some(false),
+            (Ty::Class(..) | Ty::Array(_) | Ty::Shape(_), Ty::Scalar | Ty::AnyText) => Some(false),
             (Ty::Class(..), Ty::ClassName(_)) => Some(false),
             (Ty::Array(_) | Ty::Shape(_), Ty::Array(_)) => Some(true),
             (Ty::Class(..), Ty::Array(_)) => Some(false),
@@ -599,7 +596,7 @@ impl<'v, 'c> Infer<'v, 'c> {
                 let mut keys = Vec::new();
                 let mut values = Vec::new();
                 for part in parts {
-                    if matches!(part, Ty::Scalar | Ty::Text(_) | Ty::ClassName(_)) {
+                    if part.is_plain() || matches!(part, Ty::ClassName(_)) {
                         continue;
                     }
                     let (key, value) = self.iterated(part);
@@ -677,7 +674,8 @@ impl<'v, 'c> Infer<'v, 'c> {
                 None => ty.clone().items().1,
             },
             Ty::Union(parts) => {
-                let parts = parts.iter().filter(|part| !matches!(part, Ty::Scalar));
+                let is_text = |part: &Ty| matches!(part, Ty::Scalar | Ty::AnyText);
+                let parts = parts.iter().filter(|part| !is_text(part));
                 let parts = parts.map(|part| self.element(part, key));
                 match Ty::union(parts) {
                     Ty::Never => Ty::Unknown,
@@ -705,7 +703,7 @@ impl<'v, 'c> Infer<'v, 'c> {
                     _ => Ty::Unknown,
                 }
             }
-            Ty::Text(_) => Ty::Scalar,
+            Ty::Text(_) => Ty::AnyText,
             _ => Ty::Unknown,
         }
     }

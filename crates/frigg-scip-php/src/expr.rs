@@ -8,7 +8,7 @@ use smallvec::SmallVec;
 
 use crate::body::Body;
 use crate::facts::{Parameter, Space};
-use crate::flow::{Flow, VARIABLE};
+use crate::flow::{ANY_PROPERTY, Flow};
 use crate::infer::{Bounds, Solution, Targets, has_object};
 use crate::inherit::Found;
 use crate::lower::{literal, literal_place, variable};
@@ -63,6 +63,10 @@ pub(crate) struct Callee<'v> {
     bounds: Bounds,
     /// Whether PHP itself declares it.
     is_php: bool,
+    /// Whether it ends the program or throws something, whatever extends its class.
+    is_never: bool,
+    /// Whether an array that it gets as a reference has nothing new inside afterwards.
+    keeps_elements: bool,
 }
 
 pub(crate) struct Argument {
@@ -92,8 +96,54 @@ impl<'v> Callee<'v> {
     }
 }
 
+/// Functions of PHP that sort an array, take something out of it or go through it. What the others
+/// add is an argument too.
+const KEEPS_ELEMENTS: [&str; 25] = [
+    "array_multisort",
+    "array_pop",
+    "array_push",
+    "array_shift",
+    "array_splice",
+    "array_unshift",
+    "arsort",
+    "asort",
+    "current",
+    "each",
+    "end",
+    "key",
+    "krsort",
+    "ksort",
+    "natcasesort",
+    "natsort",
+    "next",
+    "prev",
+    "reset",
+    "rsort",
+    "shuffle",
+    "sort",
+    "uasort",
+    "uksort",
+    "usort",
+];
+
+/// `call(...)` calls nothing. It makes a closure that does.
+fn is_placeholder(arguments: Option<Node<'_>>) -> bool {
+    arguments.is_some_and(|all| all.part(Kind::VariadicPlaceholder).is_some())
+}
+
 fn is_name(kind: Kind) -> bool {
     matches!(kind, Kind::Name | Kind::QualifiedName | Kind::RelativeName)
+}
+
+fn is_static(property: Node<'_>) -> bool {
+    property.k() == Kind::ScopedProperty
+}
+
+fn is_property(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::MemberAccess | Kind::NullsafeMemberAccess | Kind::ScopedProperty
+    )
 }
 
 /// What is in front of `->`.
@@ -112,12 +162,14 @@ impl<'v> Body<'v, '_, '_> {
     /// The text of the way to a value, if it stays the same until something is assigned.
     fn path(&self, node: Node<'_>) -> Result<Path, NoPath> {
         let mut steps = Vec::new();
+        let mut length = 0;
         let mut next = Some(node);
         while let Some(node) = next {
-            if steps.len() == MAX_STEPS {
+            if steps.len() == MAX_STEPS || length > MAX_PATH {
                 return Err(NoPath::TooLong);
             }
             let (object, step) = self.path_step(node).ok_or(NoPath::Changes)?;
+            length += step.len();
             steps.push(step);
             next = object;
         }
@@ -191,12 +243,19 @@ impl<'v> Body<'v, '_, '_> {
     }
 
     fn key_text(&self, node: Node<'_>) -> Option<String> {
-        match node.k() {
-            Kind::Integer => Some(node.text(self.source).to_owned()),
+        let text = match node.k() {
+            Kind::Integer => {
+                let text = node.text(self.source);
+                let is_plain = text == "0"
+                    || !text.starts_with('0') && text.bytes().all(|byte| byte.is_ascii_digit());
+                is_plain.then(|| text.to_owned())
+            }
             // `"$array[key]"` has no quotes around the key.
             Kind::Name => Some(node.text(self.source).to_owned()),
             _ => literal(node, self.source),
-        }
+        };
+        // Every element around this one reads the key again.
+        text.filter(|text| self.view.budget.spend(text.len() / 16))
     }
 
     fn each(&mut self, node: Node<'_>) {
@@ -244,7 +303,16 @@ impl<'v> Body<'v, '_, '_> {
             }
             None => self.expr(first),
         };
+        // After `$object?->`, nothing runs if there is no object.
+        let mut left_out = None;
         for node in links.into_iter().rev() {
+            if matches!(
+                node.k(),
+                Kind::NullsafeMemberAccess | Kind::NullsafeMemberCall
+            ) && left_out.is_none()
+            {
+                left_out = Some(self.flow.clone());
+            }
             path = match self.path_step(node) {
                 Some((_, step)) => path.and_then(|mut path| path.add(&step).map(|()| path)),
                 None => Err(NoPath::Changes),
@@ -261,6 +329,9 @@ impl<'v> Body<'v, '_, '_> {
                 _ => self.member_call(node, ty),
             };
             ty = self.known_or(&path, declared);
+        }
+        if let Some(flow) = left_out {
+            self.join(flow);
         }
         ty
     }
@@ -295,10 +366,15 @@ impl<'v> Body<'v, '_, '_> {
             Kind::Name | Kind::QualifiedName | Kind::RelativeName => self.constant_use(node),
             Kind::Assignment => {
                 let hints = std::mem::take(&mut self.frame.hints);
-                let right = node.field("right").map(|right| self.expr(right));
-                let ty = right.unwrap_or(Ty::Unknown);
+                let right = node.field("right");
+                let ty = right.map_or(Ty::Unknown, |right| self.expr(right));
                 self.frame.hints = hints;
                 if let Some(left) = node.field("left") {
+                    if let Some(right) = right
+                        && matches!(left.k(), Kind::ListLiteral | Kind::ArrayCreation)
+                    {
+                        self.refer_parts(left, right);
+                    }
                     self.assign(left, ty.clone());
                 }
                 self.frame.hints.clear();
@@ -307,14 +383,9 @@ impl<'v> Body<'v, '_, '_> {
             Kind::ReferenceAssignment => {
                 let right = node.field("right");
                 let ty = right.map_or(Ty::Unknown, |right| self.expr(right));
-                let sides = [node.field("left"), right];
-                for name in sides.into_iter().flatten() {
-                    if let Some(name) = variable(name, self.source) {
-                        self.frame.shared.insert(name.into());
-                    }
-                }
-                if let Some(left) = node.field("left") {
-                    self.assign(left, ty.clone());
+                if let (Some(left), Some(right)) = (node.field("left"), right) {
+                    self.refer([(left, false), (right, false)]);
+                    self.assign_place(left, ty.clone(), true);
                 }
                 ty
             }
@@ -343,6 +414,7 @@ impl<'v> Body<'v, '_, '_> {
                 match to.to_ascii_lowercase().trim() {
                     "array" => Ty::any_array(),
                     "object" => Ty::Unknown,
+                    "string" | "binary" => Ty::AnyText,
                     _ => Ty::Scalar,
                 }
             }
@@ -358,15 +430,26 @@ impl<'v> Body<'v, '_, '_> {
             Kind::Yield => {
                 self.each(node);
                 self.frame.is_generator = true;
+                self.run_elsewhere();
                 Ty::Unknown
             }
             Kind::String | Kind::Nowdoc => match literal(node, self.source) {
                 Some(text) => Ty::text(&text),
-                None => Ty::Scalar,
+                None => Ty::AnyText,
             },
-            Kind::Encapsed | Kind::Heredoc | Kind::Update => {
+            Kind::Encapsed | Kind::Heredoc => {
+                self.each(node);
+                Ty::AnyText
+            }
+            Kind::Update => {
                 self.each(node);
                 Ty::Scalar
+            }
+            Kind::Include | Kind::IncludeOnce | Kind::Require | Kind::RequireOnce => {
+                self.each(node);
+                // The other file has the same variables.
+                self.forget_variables();
+                Ty::Unknown
             }
             Kind::Integer | Kind::Float | Kind::Boolean | Kind::Null => Ty::Scalar,
             Kind::DynamicVariable => {
@@ -413,33 +496,26 @@ impl<'v> Body<'v, '_, '_> {
 
     /// Puts a value into a variable, a property, an array element or a list of them.
     pub(crate) fn assign(&mut self, node: Node<'_>, ty: Ty) {
+        self.assign_place(node, ty, false);
+    }
+
+    /// Puts a value into something. If that makes it a reference to something else, what it was a
+    /// reference to until now does not change.
+    fn assign_place(&mut self, node: Node<'_>, ty: Ty, is_reference: bool) {
         match node.k() {
             Kind::VariableName => {
-                let Some(name) = variable(node, self.source) else {
-                    return;
-                };
-                let mut hints = self.frame.hints.iter();
-                let hint = hints.find(|(known, _)| known.is_empty() || **known == *name);
-                let mut ty = match hint {
-                    Some((_, hint)) => hint.clone(),
-                    None => ty,
-                };
-                if self.frame.shared.contains(name) {
-                    self.assign_shared(&ty);
-                    ty = self.flow.get(name).cloned().unwrap_or(ty);
+                if let Some(name) = variable(node, self.source) {
+                    let ty = self.write(node, name, ty);
+                    if !is_reference {
+                        self.change_others(name, &ty);
+                    }
                 }
-                self.define_variable(node.place(), name, &ty);
-                self.note_assignment(name, &ty);
-                self.flow.set(name, ty, self.view.budget);
             }
             Kind::ByRef | Kind::Parenthesized => {
                 if let Some(inner) = node.parts().into_iter().next() {
-                    if node.k() == Kind::ByRef
-                        && let Some(name) = variable(inner, self.source)
-                    {
-                        self.frame.shared.insert(name.into());
-                    }
-                    let assigned = self.view.budget.deeper(|| self.assign(inner, ty));
+                    let is_reference = is_reference || node.k() == Kind::ByRef;
+                    let budget = self.view.budget;
+                    let assigned = budget.deeper(|| self.assign_place(inner, ty, is_reference));
                     if assigned.is_none() {
                         self.skip(inner);
                     }
@@ -451,7 +527,7 @@ impl<'v> Body<'v, '_, '_> {
             }
             Kind::Subscript => {
                 self.frame.hints.clear();
-                self.assign_element(node, ty);
+                self.assign_element(node, ty, is_reference);
             }
             Kind::MemberAccess | Kind::NullsafeMemberAccess | Kind::ScopedProperty => {
                 self.frame.hints.clear();
@@ -461,14 +537,15 @@ impl<'v> Body<'v, '_, '_> {
                     self.flow.forget(&path.text, self.view.budget);
                 }
                 let declared = self.expr(node);
-                if let Ok(path) = path {
-                    let ty = match self.infer.says_more(&declared, &ty) {
-                        true => declared,
-                        false => ty,
-                    };
-                    self.note_assignment(&path.text, &ty);
-                    self.flow.set(&path.text, ty, self.view.budget);
-                }
+                let ty = match self.infer.says_more(&declared, &ty) {
+                    true => declared,
+                    false => ty,
+                };
+                self.put(&self.property(node, path), ty);
+            }
+            Kind::DynamicVariable => {
+                self.expr(node);
+                self.forget_variables();
             }
             _ => {
                 self.expr(node);
@@ -476,16 +553,32 @@ impl<'v> Body<'v, '_, '_> {
         }
     }
 
-    /// Puts a value into a variable to which there is a reference. Any other one can be the same.
-    fn assign_shared(&mut self, ty: &Ty) {
-        if !self.view.budget.spend(self.frame.shared.len() * VARIABLE) {
-            return;
+    /// Puts a value into a variable. Returns what the variable is then, which a comment can say
+    /// better.
+    pub(crate) fn write(&mut self, node: Node<'_>, name: &str, mut ty: Ty) -> Ty {
+        if name == "this" {
+            return Ty::Unknown;
         }
-        for name in &self.frame.shared {
-            if let Some(known) = self.flow.get(name) {
-                let ty = known.clone().or(ty.clone());
-                self.flow.set(name, ty, self.view.budget);
-            }
+        let mut hints = self.frame.hints.iter();
+        if let Some((_, hint)) = hints.find(|(known, _)| known.is_empty() || **known == *name) {
+            ty = hint.clone();
+        }
+        self.define_variable(node.place(), name, &ty);
+        self.put(name, ty.clone());
+        ty
+    }
+
+    /// The name under which the type of a property is remembered. If the way to it can lead to
+    /// another object each time, this is only good for forgetting.
+    fn property(&self, node: Node<'_>, path: Result<Path, NoPath>) -> String {
+        let name = node.field("name").filter(|name| {
+            name.k() == Kind::Name || variable(*name, self.source).is_some() && is_static(node)
+        });
+        match (path, name) {
+            (Ok(path), _) => path.text,
+            (Err(_), Some(name)) if is_static(node) => format!("?::{}", name.text(self.source)),
+            (Err(_), Some(name)) => format!("?->{}", name.text(self.source)),
+            (Err(_), None) => ANY_PROPERTY.to_owned(),
         }
     }
 
@@ -535,17 +628,24 @@ impl<'v> Body<'v, '_, '_> {
         }
     }
 
-    fn assign_element(&mut self, node: Node<'_>, ty: Ty) {
+    fn assign_element(&mut self, node: Node<'_>, ty: Ty, is_reference: bool) {
         let parts = node.parts();
         let Some((base, key)) = parts.split_first() else {
             return;
         };
         let old = self.expr(*base);
-        self.put_element(*base, key, old, ty);
+        self.put_element(*base, key, old, ty, is_reference);
     }
 
     /// Puts a value into the array `base`, whose type was `old`.
-    fn put_element(&mut self, base: Node<'_>, key: &[Node<'_>], old: Ty, ty: Ty) {
+    fn put_element(
+        &mut self,
+        base: Node<'_>,
+        key: &[Node<'_>],
+        old: Ty,
+        ty: Ty,
+        is_reference: bool,
+    ) {
         for key in key {
             self.expr(*key);
         }
@@ -572,7 +672,7 @@ impl<'v> Body<'v, '_, '_> {
                     }
                     None => {
                         let (_, value) = Ty::Shape(known).items();
-                        Ty::array(Ty::Scalar, value.or(ty.clone()))
+                        Ty::array(Ty::AnyText, value.or(ty.clone()))
                     }
                 },
                 Ty::Array(parts) => match (&parts.1, &key) {
@@ -588,21 +688,30 @@ impl<'v> Body<'v, '_, '_> {
             old => changed(old),
         };
         if matches!(base.k(), Kind::Subscript) {
-            if matches!(new, Ty::Array(_) | Ty::Shape(_)) {
-                self.dry += 1;
-                let assigned = self.view.budget.deeper(|| self.assign_element(base, new));
-                self.dry -= 1;
-                if assigned.is_none() {
-                    self.forget_variables();
-                }
+            self.dry += 1;
+            let budget = self.view.budget;
+            let assigned = budget.deeper(|| self.assign_element(base, new, is_reference));
+            self.dry -= 1;
+            if assigned.is_none() {
+                self.forget_variables();
             }
             return;
         }
-        if let Ok(path) = self.path(base)
-            && matches!(new, Ty::Array(_) | Ty::Shape(_) | Ty::Union(_))
-        {
-            self.note_assignment(&path.text, &new);
-            self.flow.set(&path.text, new, self.view.budget);
+        match variable(base, self.source) {
+            Some("this") => {}
+            Some("GLOBALS") if self.is_outside() => self.forget_variables(),
+            Some("GLOBALS") => self.run_elsewhere(),
+            Some(name) => {
+                self.put(name, new.clone());
+                if !is_reference {
+                    self.change_others(name, &new);
+                }
+            }
+            None if is_property(base.k()) => {
+                let path = self.path(base);
+                self.put(&self.property(base, path), new);
+            }
+            None => {}
         }
     }
 
@@ -622,18 +731,20 @@ impl<'v> Body<'v, '_, '_> {
         let is_default = node.has_token("??=");
         let left = node.field("left");
         let old = left.map_or(Ty::Unknown, |left| self.expr(left));
+        let before = self.flow.clone();
         let right = node
             .field("right")
             .map_or(Ty::Unknown, |right| self.expr(right));
         let ty = match () {
-            () if is_default => match has_object(&old) {
+            () if is_default => {
+                self.join(before);
                 // `null` is what the assignment is there for.
-                false if old == Ty::Scalar => right,
-                _ => old.or(right),
-            },
+                old.without_null().or(right)
+            }
             () if node.has_token("+=") && matches!(old, Ty::Array(_) | Ty::Shape(_)) => {
                 old.or(right)
             }
+            () if node.has_token(".=") => Ty::AnyText,
             () => Ty::Scalar,
         };
         if let Some(left) = left {
@@ -674,14 +785,12 @@ impl<'v> Body<'v, '_, '_> {
             ty = match (operator, ty, other) {
                 ("??", ty, other) => {
                     self.join(before);
-                    match ty {
-                        Ty::Scalar => other,
-                        ty => ty.or(other),
-                    }
+                    ty.without_null().or(other)
                 }
                 ("|>", _, Ty::Callable((_, result))) => *result,
                 ("|>", ..) => Ty::Unknown,
                 ("+", ty @ (Ty::Array(_) | Ty::Shape(_)), other) => ty.or(other),
+                (".", ..) => Ty::AnyText,
                 _ => Ty::Scalar,
             };
         }
@@ -852,6 +961,7 @@ impl<'v> Body<'v, '_, '_> {
             Ty::ClassName(class) => Some((**class).clone()),
             Ty::Text(text) => Some(Ty::class(text.class)),
             Ty::Class(..) | Ty::Intersection(_) | Ty::Parameter(_) => Some(part.clone()),
+            // `null` in the place of a name is an error.
             Ty::Scalar if matches!(ty, Ty::Union(_)) => None,
             _ => Some(Ty::Unknown),
         });
@@ -880,9 +990,9 @@ impl<'v> Body<'v, '_, '_> {
         let other = node.field("alternative");
         let other = other.map_or(Ty::Unknown, |other| self.expr(other));
         self.join(done);
-        match first {
-            Ty::Scalar if body.is_none() => other,
-            first => first.or(other),
+        match body {
+            Some(_) => first.or(other),
+            None => first.without_null().or(other),
         }
     }
 
@@ -956,7 +1066,7 @@ impl<'v> Body<'v, '_, '_> {
             let name = match key {
                 Some(key) => {
                     self.expr(key);
-                    keys.push(Ty::Scalar);
+                    keys.push(Ty::AnyText);
                     self.key(key)
                 }
                 None => {
@@ -965,10 +1075,7 @@ impl<'v> Body<'v, '_, '_> {
                 }
             };
             let ty = match value.k() {
-                Kind::ByRef => {
-                    self.assign(value, Ty::Unknown);
-                    Ty::Unknown
-                }
+                Kind::ByRef => self.lost_reference(value),
                 _ => self.expr(value),
             };
             match (&mut shape, name) {
@@ -987,6 +1094,19 @@ impl<'v> Body<'v, '_, '_> {
             Some(_) => Ty::array(Ty::Never, Ty::Never),
             None => Ty::array(Ty::union(keys), Ty::union(values)),
         }
+    }
+
+    /// `[&$value]` can take the reference anywhere.
+    fn lost_reference(&mut self, node: Node<'_>) -> Ty {
+        let Some(place) = node.parts().into_iter().next() else {
+            return Ty::Unknown;
+        };
+        if variable(place, self.source) == Some("this") {
+            return self.expr(place);
+        }
+        self.lose(place);
+        self.assign_place(place, Ty::Unknown, true);
+        Ty::Unknown
     }
 
     /// `[Some::class, 'method']` and `[$object, 'method']` name a method.
@@ -1224,6 +1344,10 @@ impl<'v> Body<'v, '_, '_> {
             receiver: receiver.clone(),
             bounds: bounds.collect(),
             is_php: found.is_php,
+            // Of comments, a class that extends this one can say something else.
+            is_never: signature.native == Some(Ty::Never)
+                || signature.doc == Some(Ty::Never) && found.member.facts.is_private(),
+            keeps_elements: false,
         }
     }
 
@@ -1232,16 +1356,35 @@ impl<'v> Body<'v, '_, '_> {
         let callees = targets.found.iter();
         let callees = callees.map(|(found, receiver)| self.method_callee(found, receiver));
         let callees = callees.collect::<Vec<_>>();
+        let is_placeholder = is_placeholder(arguments);
         let arguments = self.arguments(arguments, &callees);
         if targets.is_open || callees.is_empty() {
             return Ty::Unknown;
         }
-        let types = callees.iter().map(|callee| self.result(callee, &arguments));
+        self.called(&callees, &arguments, is_placeholder)
+    }
+
+    /// What a call gives that can go to several functions.
+    fn called(
+        &mut self,
+        callees: &[Callee<'v>],
+        arguments: &[Argument],
+        is_placeholder: bool,
+    ) -> Ty {
+        let types = callees.iter().map(|callee| self.result(callee, arguments));
         let ty = Ty::union(types);
-        if ty == Ty::Never {
-            self.flow.is_dead = true;
+        if is_placeholder {
+            return Ty::Callable((Vec::new(), Box::new(ty))).limited();
         }
-        ty
+        if callees.iter().all(|callee| callee.is_never) {
+            self.flow.is_dead = true;
+            return Ty::Never;
+        }
+        // It is nothing that an empty array has, for example.
+        match ty {
+            Ty::Never => Ty::Unknown,
+            ty => ty,
+        }
     }
 
     fn member_call(&mut self, node: Node<'_>, object: Ty) -> Ty {
@@ -1448,6 +1591,7 @@ impl<'v> Body<'v, '_, '_> {
         self.view_function(&short, arguments);
         match &*short {
             "compact" => self.compact(arguments),
+            "eval" => self.forget_variables(),
             "assert" => {
                 let argument = arguments.and_then(|all| all.parts().into_iter().next());
                 if let Some(condition) = argument.and_then(|a| a.parts().into_iter().last()) {
@@ -1492,16 +1636,49 @@ impl<'v> Body<'v, '_, '_> {
                 .map(|template| ((Scope::Function, template.name), template.bound.clone()))
                 .collect(),
             is_php: function.is_php,
+            is_never: !function.is_repeated
+                && [&signature.native, &signature.doc]
+                    .iter()
+                    .any(|ty| **ty == Some(Ty::Never)),
+            keeps_elements: function.is_php && KEEPS_ELEMENTS.contains(&&*short),
         };
-        let arguments = self.arguments(arguments, std::slice::from_ref(&callee));
-        if &*short == "extract" {
-            self.forget_variables();
+        let callees = std::slice::from_ref(&callee);
+        let values = self.arguments(arguments, callees);
+        match &*short {
+            "extract" => self.forget_variables(),
+            "array_push" | "array_unshift" if function.is_php => {
+                let added = values.iter().skip(1).map(|value| value.ty.clone());
+                self.add_elements(arguments, Ty::union(added));
+            }
+            "array_splice" if function.is_php => {
+                let is_plain = |value: &Argument| value.name.is_none() && !value.is_unpacked;
+                let added = match &values[..] {
+                    values if !values.iter().all(is_plain) => Ty::Unknown,
+                    // What is no array counts as its only element.
+                    [_, _, _, added, ..] => {
+                        Ty::union(added.ty.alternatives().iter().map(|part| match part {
+                            Ty::Array(_) | Ty::Shape(_) => part.clone().items().1,
+                            part => part.clone(),
+                        }))
+                    }
+                    _ => Ty::Never,
+                };
+                self.add_elements(arguments, added);
+            }
+            _ => {}
         }
-        let ty = self.result(&callee, &arguments);
-        if ty == Ty::Never {
-            self.flow.is_dead = true;
-        }
-        ty
+        self.called(callees, &values, is_placeholder(arguments))
+    }
+
+    /// Puts something into the first argument, which is an array.
+    fn add_elements(&mut self, arguments: Option<Node<'_>>, ty: Ty) {
+        let first = arguments.and_then(|all| all.parts().into_iter().next());
+        let array = first.and_then(|first| first.parts().into_iter().last());
+        let Some(array) = array else { return };
+        self.dry += 1;
+        let old = self.expr(array);
+        self.put_element(array, &[], old, ty, false);
+        self.dry -= 1;
     }
 
     /// `compact('one', ['two'])` reads `$one` and `$two`.
@@ -1558,14 +1735,15 @@ impl<'v> Body<'v, '_, '_> {
             let value = node.parts().into_iter().find(|part| Some(*part) != name);
             let Some(value) = value else { continue };
             let name = name.map(|name| Name::of(name.text(self.source)));
-            let mut ty = Ty::Unknown;
-            match value.k() {
+            let ty = match value.k() {
                 Kind::AnonymousFunction | Kind::ArrowFunction => {
                     closures.push((all.len(), value, position));
-                    ty = Ty::Callable((Vec::new(), Box::new(Ty::Unknown)));
+                    Ty::Callable((Vec::new(), Box::new(Ty::Unknown)))
                 }
                 Kind::VariadicUnpacking => {
-                    self.each(value);
+                    let all = value.parts().into_iter().next();
+                    let all = all.map_or(Ty::Unknown, |all| self.expr(all));
+                    self.settled(&self.infer.iterated(&all).1)
                 }
                 _ => {
                     let parameters = callees.iter().filter_map(|callee| {
@@ -1573,7 +1751,7 @@ impl<'v> Body<'v, '_, '_> {
                         Some((callee, &callee.parameters[at], callee.types.get(at)))
                     });
                     let parameters = parameters.collect::<SmallVec<[_; 1]>>();
-                    ty = match parameters
+                    let ty = match parameters
                         .iter()
                         .any(|(_, parameter, _)| parameter.is_reference)
                     {
@@ -1582,27 +1760,51 @@ impl<'v> Body<'v, '_, '_> {
                                 ([_], [(_, _, Some(ty))]) => (*ty).clone(),
                                 _ => Ty::Unknown,
                             };
-                            let is_php = parameters.iter().all(|(callee, ..)| callee.is_php);
-                            self.reference_argument(value, declared, is_php)
+                            let mut callees = parameters.iter().map(|(callee, ..)| callee);
+                            let keeps_elements = callees.all(|callee| callee.keeps_elements);
+                            self.reference_argument(value, declared, keeps_elements)
                         }
                         false => self.expr(value),
                     };
                     if let ([_], [(_, _, declared)]) = (callees, &parameters[..]) {
                         self.link_function_text(value, *declared);
                     }
+                    ty
                 }
-            }
+            };
             all.push(Argument {
                 name,
                 ty,
                 is_unpacked: value.k() == Kind::VariadicUnpacking,
             });
         }
-        if closures.is_empty() {
-            return all;
+        if !closures.is_empty() {
+            self.closure_arguments(closures, &mut all, callees);
         }
+        // Functions of PHP run other code only if they get some.
+        let runs_code = |ty: &Ty| {
+            let mut parts = ty.alternatives().iter();
+            parts.any(|part| matches!(part, Ty::Callable(..)))
+        };
+        let mut callees = callees.iter();
+        let is_plain = callees.len() > 0
+            && callees.all(|callee| callee.is_php && !callee.types.iter().any(runs_code));
+        if !is_plain && !is_placeholder(node) {
+            self.run_elsewhere();
+        }
+        all
+    }
+
+    /// Walks through the closures in some arguments. What they get can depend on the other
+    /// arguments.
+    fn closure_arguments(
+        &mut self,
+        closures: Vec<(usize, Node<'_>, usize)>,
+        all: &mut [Argument],
+        callees: &[Callee<'v>],
+    ) {
         let solutions = callees.iter().map(|callee| {
-            let mut solution = self.solution(callee, &all);
+            let mut solution = self.solution(callee, all);
             self.add_own(&mut solution);
             solution
         });
@@ -1630,10 +1832,8 @@ impl<'v> Body<'v, '_, '_> {
                 };
                 (types.collect(), this)
             });
-            let ty = self.closure(node, &expected, this);
-            all[number].ty = ty;
+            all[number].ty = self.closure(node, &expected, this);
         }
-        all
     }
 
     /// What a function gives to a closure that it gets for a parameter: the types of the parameters
@@ -1665,7 +1865,7 @@ impl<'v> Body<'v, '_, '_> {
     }
 
     /// A variable that the called function can write to.
-    fn reference_argument(&mut self, value: Node<'_>, declared: Ty, is_php: bool) -> Ty {
+    fn reference_argument(&mut self, value: Node<'_>, declared: Ty, keeps_elements: bool) -> Ty {
         let is_place = matches!(
             value.k(),
             Kind::VariableName | Kind::MemberAccess | Kind::Subscript | Kind::ScopedProperty
@@ -1676,14 +1876,13 @@ impl<'v> Body<'v, '_, '_> {
         self.dry += 1;
         let old = self.expr(value);
         self.dry -= 1;
-        // Functions of PHP sort arrays or take parts out, and objects stay what they are.
-        let keeps = match &declared {
-            Ty::Class(..) => true,
-            _ => is_php && matches!(old, Ty::Array(_) | Ty::Shape(_)),
-        };
-        let new = match (keeps, declared) {
-            (true, _) => old.clone(),
-            (false, declared @ (Ty::Class(..) | Ty::Array(_))) => self.settled(&declared),
+        let new = match (&old, declared) {
+            (Ty::Array(_) | Ty::Shape(_), _) if keeps_elements => {
+                // Another element can be behind each key.
+                let (key, value) = old.clone().items();
+                Ty::array(key, value)
+            }
+            (_, declared @ (Ty::Class(..) | Ty::Array(_))) => self.settled(&declared),
             _ => Ty::Unknown,
         };
         let hints = std::mem::take(&mut self.frame.hints);

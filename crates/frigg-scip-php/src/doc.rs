@@ -620,7 +620,7 @@ impl<'t> TypeParser<'t, '_> {
         while let Some(rest) = self.rest().strip_prefix('[') {
             if rest.starts_with(']') {
                 self.at += 2;
-                ty = Ty::array(Ty::Scalar, ty);
+                ty = Ty::array(Ty::AnyText, ty);
             } else {
                 // `T[K]` is what is stored under a key.
                 self.at += 1;
@@ -813,9 +813,13 @@ impl<'t> TypeParser<'t, '_> {
         // Names of types that only tools know are written in lower case.
         let is_lower = lower == name;
         let ty = match &*lower {
-            "int" | "string" | "bool" | "false" | "true" | "float" | "null" | "void" => {
+            "int" | "bool" | "false" | "true" | "float" | "null" | "void" => {
                 self.arguments()?;
                 Ty::Scalar
+            }
+            "string" => {
+                self.arguments()?;
+                Ty::AnyText
             }
             "mixed" => Ty::Unknown,
             "self" | "static" | "parent" if self.constant() => Ty::Unknown,
@@ -843,7 +847,7 @@ impl<'t> TypeParser<'t, '_> {
                 let (first, second) = (arguments.next(), arguments.next());
                 match (first, second) {
                     (Some(key), Some(value)) => Ty::array(key, value),
-                    (Some(value), None) => Ty::array(Ty::Scalar, value),
+                    (Some(value), None) => Ty::array(Ty::AnyText, value),
                     _ => Ty::any_array(),
                 }
             }
@@ -855,13 +859,15 @@ impl<'t> TypeParser<'t, '_> {
                 }))
             }
             "callable" | "pure-callable" => self.callable()?,
+            "scalar" if is_lower => Ty::AnyText.or(Ty::Scalar),
             name if is_lower && OTHER_SCALARS.contains(&name) => Ty::Scalar,
             _ if name.contains('-') => {
                 self.arguments()?;
-                let is_scalar = ["-string", "-int", "-key", "-resource", "-mask"];
-                match is_scalar.iter().any(|end| lower.ends_with(end)) {
-                    true => Ty::Scalar,
-                    false => Ty::Unknown,
+                let ends = |ends: &[&str]| ends.iter().any(|end| lower.ends_with(end));
+                match () {
+                    () if ends(&["-string", "-key"]) => Ty::AnyText,
+                    () if ends(&["-int", "-resource", "-mask"]) => Ty::Scalar,
+                    () => Ty::Unknown,
                 }
             }
             _ => return self.class(name, place),

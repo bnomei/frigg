@@ -175,6 +175,133 @@ function h(Child $a, Child $b) {
     ]);
 }
 
+/// Code can change a variable without its name.
+#[test]
+fn references_can_change_a_variable() {
+    expect(&[
+        ("classes.php", CLASSES),
+        (
+            "local.php",
+            r"function a(Child $one) {                     //= Child#
+    $list = [$one, 'k' => $one];
+    foreach ($list as &$item) { $item->run(); $item = new Other; } //= Child#run(). Other#
+    $list[0]->run();                         //= run?
+    $list = ['k' => $one]; $part = &$list['k']; $list['k']->run(); //= Child#run().
+    $part = new Other; $list['k']->run();    //= Other# run?
+    $pair = [$one, $one]; [, &$second] = $pair; $second = new Other; $pair[1]->run(); //= Other# run?
+    $kept = [&$one]; $one = new Child; $one->run(); //= Child# run?
+}
+function b(array $all) {
+    $two = new Child; $same = &$two;         //= Child#
+    while ($all) { $same->run(); $two = new Other; } //= Base#run().|Child#run(). Other#
+    $f = function () use (&$three) { $three = new Other; }; //= Other#
+    $three = new Child; $three->run();       //= Child# Child#run().
+    $f(); $three->run();                     //= Base#run().|Child#run().
+    $list = [new Child]; array_push($list, new Other); array_shift($list)->run(); //= Child# Other# Base#run().|Child#run().
+    array_walk($list, function (&$one) { $one = 1; }); $list[0]->run(); //= run?
+}
+class Has {
+    public $own;
+    function f(Has $other) {                 //= Has#
+        $this->own = new Child; $this->own->run(); //= Has#$own. Child# Has#$own. Child#run().
+        $other->own = new Other; $this->own->run(); //= Has#$own. Other# Has#$own. run?
+        $this->own = new Child; $r = &$this->own; $r = 1; $this->own->run(); //= Has#$own. Child# Has#$own. Has#$own. run?
+    }
+}
+",
+        ),
+        (
+            "elsewhere.php",
+            r"function change() { global $one; $one = new Other; } //= Other#
+function c($name) {
+    global $one; $one = new Child; end($name); $one->run(); $one->look(); //= Child# Child#run(). look?
+    $one = new Child; change(); $one->run(); //= Child# change(). run?
+    static $two; $two = new Child; $two->run(); $two->look(); //= Child# Child#run(). look?
+    /** @var Child $three */ global $three;  //= Child#
+    change(); $three->look();                //= change(). Sees#look().
+    $four = new Child; change(); $four->look(); //= Child# change(). Sees#look().
+    include 'other.php'; $four->look();      //= look?
+    $four = new Child; $$name = 1; $four->look(); //= Child# look?
+    $GLOBALS['one'] = $four = $one = new Child; $four->look(); //= Child# Sees#look().
+    $GLOBALS['one'] = 1; $one->look();       //= look?
+    $four = new Child; try { extract($name); f(); } catch (Error $e) { $four->look(); } //= Child# look?
+}
+function d(Child &$one) { change(); $one->look(); $one = new Other; change(); $one->run(); } //= Child# change(). Sees#look(). Other# change(). Base#run().|Child#run().
+",
+        ),
+    ]);
+}
+
+/// A text can name any class, but `null` names none.
+#[test]
+fn texts_can_name_any_class() {
+    expect(&[
+        ("classes.php", CLASSES),
+        (
+            "use.php",
+            r"function f(?string $name, ?Child $child, $any) { //= Child#
+    $class = $name ?? Child::class; (new $class)->run(); //= Child# run?
+    $class = $name ?: Child::class; (new $class)->run(); //= Child# run?
+    $name ??= Child::class; $name::make();   //= Child# make?
+    $class = null; $class ??= Child::class; (new $class)->run(); //= Child# Child#run().
+    $class = $any ? Child::class : 'Some' . $any; (new $class)->run(); //= Child# run?
+    ($child ?? new Other)->run(); ($child ?: new Child)->look(); //= Other# Base#run().|Child#run(). Child# Sees#look().
+}
+",
+        ),
+    ]);
+}
+
+/// What comes after some code can happen without it.
+#[test]
+fn code_that_may_not_run_changes_nothing_for_certain() {
+    expect(&[
+        ("classes.php", CLASSES),
+        (
+            "use.php",
+            r"/** @template T
+ * @param T[] $all
+ * @return T */ function first(array $all) { return $all[0]; }
+function fail(): never { exit; }
+class Ends { /** @return never */ function stop() { exit; } final function end(): never { exit; } }
+function f(?Child $child, Ends $ends, $any) { //= Child# Ends#
+    $one = new Child;                        //= Child#
+    $child?->next->look($one = new Other);   //= Base#$next. look? Other#
+    $one->run();                             //= Base#run().|Child#run().
+    $one = new Child; $any ??= ($one = new Other); $one->run(); //= Child# Other# Base#run().|Child#run().
+    $one = new Child; if ($any) { $one = new Other; $any ??= throw new Exception; } $one->run(); //= Child# Other# Base#run().|Child#run().
+    $one = new Child; if ($any) { $one = new Other; first([]); } $one->run(); //= Child# Other# first(). Base#run().|Child#run().
+    $one = new Child; if ($any) { $one = new Other; $f = fail(...); } $one->run(); //= Child# Other# fail(). Base#run().|Child#run().
+    $one = new Child; if ($any) { $one = new Other; $ends->stop(); } $one->run(); //= Child# Other# Ends#stop(). Base#run().|Child#run().
+    $one = new Child; if ($any) { $one = new Other; $ends->end(); } $one->run(); //= Child# Other# Ends#end(). Child#run().
+    $one = new Child; if ($any) { $one = new Other; fail(); } $one->run(); //= Child# Other# fail(). Child#run().
+    while (1) { try { if ($any) break; } finally { $one = new Other; } $one = new Child; } //= Other# Child#
+    $one->run();                             //= Base#run().|Child#run().
+}
+",
+        ),
+    ]);
+}
+
+/// An arrow function reads the variables around it, but what it writes to is its own.
+#[test]
+fn arrow_functions_have_variables_of_their_own() {
+    let text = "<?php function f($a, $b) { fn($a) => $a + $b + ($b = 1) + $b; echo $a, $b; }";
+    let texts = check::Texts::from([("a.php".to_owned(), text.to_owned())]);
+    let run = check::run(&Php, &texts, None);
+    let mut symbols = Vec::new();
+    let found = run.documents["a.php"].occurrences.iter().map(|one| {
+        let symbols = &mut symbols;
+        let known = symbols.iter().position(|known| *known == one.symbol);
+        known.unwrap_or_else(|| {
+            symbols.push(one.symbol);
+            symbols.len() - 1
+        })
+    });
+    // The file, `f`, `$a` and `$b`, then `$a` twice, `$b` and `$b` twice inside, and both again.
+    assert_eq!(found.collect::<Vec<_>>(), [0, 1, 2, 3, 4, 4, 3, 5, 5, 2, 3]);
+}
+
 const GENERIC: &str = r"
 /** @template TKey @template T
  * @template TValue

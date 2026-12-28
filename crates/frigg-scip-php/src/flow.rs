@@ -27,10 +27,30 @@ pub(crate) struct Flow {
     pub is_dead: bool,
 }
 
+/// Stands for any property when its type is set.
+pub(crate) const ANY_PROPERTY: &str = "?->";
+
+fn is_next_step(rest: &str) -> bool {
+    rest.starts_with(['-', '[', ':'])
+}
+
 /// Whether a path leads through a variable or another path.
 fn is_below(path: &str, root: &str) -> bool {
-    path.strip_prefix(root)
-        .is_some_and(|rest| rest.starts_with(['-', '[', ':']))
+    path.strip_prefix(root).is_some_and(is_next_step)
+}
+
+/// The property at the end of a path, such as `->name`.
+fn property(path: &str) -> Option<&str> {
+    let at = path.rfind("->").max(path.rfind("::"))?;
+    Some(&path[at..])
+}
+
+/// Whether a path leads to or through a property, whatever the object is.
+fn has_property(path: &str, property: &str) -> bool {
+    path.match_indices(property).any(|(at, _)| {
+        let rest = &path[at + property.len()..];
+        rest.is_empty() || is_next_step(rest)
+    })
 }
 
 pub(crate) fn is_path(name: &str) -> bool {
@@ -64,8 +84,16 @@ impl Flow {
         }
     }
 
+    /// Puts something into a variable or property. The same property of another variable can belong
+    /// to the same object.
     pub(crate) fn set(&mut self, name: &str, ty: Ty, budget: &Budget) {
-        self.forget_below(name, budget);
+        if name == ANY_PROPERTY {
+            return self.forget_paths();
+        }
+        match property(name) {
+            Some(property) => self.forget_property(property, budget),
+            None => self.forget_below(name, budget),
+        }
         self.narrow(name, ty, budget);
     }
 
@@ -102,6 +130,21 @@ impl Flow {
         if self.paths.keys().any(|path| is_below(path, root)) {
             Rc::make_mut(&mut self.paths).retain(|path, _| !is_below(path, root));
         }
+    }
+
+    /// Forgets a property of any object, and everything that is reached through it.
+    fn forget_property(&mut self, property: &str, budget: &Budget) {
+        if !budget.spend(self.paths.len() * VARIABLE) {
+            return self.forget_all();
+        }
+        if self.paths.keys().any(|path| has_property(path, property)) {
+            Rc::make_mut(&mut self.paths).retain(|path, _| !has_property(path, property));
+        }
+    }
+
+    /// Forgets everything but what is known about variables themselves.
+    pub(crate) fn forget_paths(&mut self) {
+        self.paths = Rc::default();
     }
 
     /// Forgets a path and everything that is reached through it.

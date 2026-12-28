@@ -27,8 +27,10 @@ stored! {
         Unknown,
         /// Nothing ever has this type, such as the value of `exit`.
         Never,
-        /// Numbers, texts, `null` and everything else without members.
+        /// Numbers, `null` and everything else that has no members and names no class.
         Scalar,
+        /// A text that is not known. It can be the name of any class.
+        AnyText,
         /// A text that the code spells out. It can be the name of a class.
         Text(Text),
         /// An object of a class, with what its type parameters stand for.
@@ -129,6 +131,7 @@ impl Ty {
             Self::Unknown
             | Self::Never
             | Self::Scalar
+            | Self::AnyText
             | Self::Text(_)
             | Self::Own
             | Self::Parent
@@ -199,6 +202,22 @@ impl Ty {
         Self::class(Name::of("?"))
     }
 
+    /// Whether it has no members, and is no array and no name that `::class` gives.
+    pub(crate) fn is_plain(&self) -> bool {
+        self.alternatives().iter().all(|part| {
+            matches!(
+                part,
+                Self::Scalar | Self::AnyText | Self::Text(_) | Self::Never
+            )
+        })
+    }
+
+    /// What is left of it if it is not `null`.
+    pub(crate) fn without_null(&self) -> Self {
+        let parts = self.alternatives().iter();
+        Self::union(parts.filter(|part| **part != Self::Scalar).cloned())
+    }
+
     pub(crate) fn is_unknown(&self) -> bool {
         matches!(self, Self::Unknown)
     }
@@ -265,14 +284,12 @@ impl Ty {
                     *known = Self::merge_arrays(one, part);
                     return true;
                 }
-                (Self::Scalar, Self::Text(_)) => return true,
-                (Self::Text(_), Self::Scalar) => {
-                    *known = Self::Scalar;
-                    all.dedup();
-                    return true;
-                }
+                (Self::AnyText, Self::Text(_)) => return true,
                 _ => {}
             }
+        }
+        if part == Self::AnyText {
+            all.retain(|known| !matches!(known, Self::Text(_)));
         }
         if all.len() == MAX_ALTERNATIVES {
             return false;
@@ -309,7 +326,7 @@ impl Ty {
             Self::Array(parts) => *parts,
             Self::Shape(parts) => {
                 let values = parts.into_iter().map(|(_, value)| value);
-                (Self::Scalar, Self::union(values))
+                (Self::AnyText, Self::union(values))
             }
             _ => (Self::Unknown, Self::Unknown),
         }
@@ -324,6 +341,7 @@ impl Ty {
             Self::Unknown
             | Self::Never
             | Self::Scalar
+            | Self::AnyText
             | Self::Text(_)
             | Self::Own
             | Self::Parent

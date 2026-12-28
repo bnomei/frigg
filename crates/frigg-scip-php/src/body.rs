@@ -5,26 +5,27 @@ use std::rc::Rc;
 
 use frigg_scip::{Budget, Definition, Key, Name, SymbolKind, Target};
 use frigg_syntax::{Node, Tree};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use crate::doc::Doc;
 use crate::facts::{Header, Space};
 use crate::flow::{Flow, VARIABLE, is_path};
 use crate::infer::{Bounds, Infer};
 use crate::inherit::{Found, Meaning};
-use crate::lower::{ClassInfo, Lowered, parameter_name, variable};
+use crate::lower::{ClassInfo, Lowered, is_by_reference, parameter_name, variable};
 use crate::names::{
     Context, ImportKind, Imports, builtin_type, is_relative_class, last_part, name_text,
 };
 use crate::out::Out;
 use crate::project::{ClassEntry, Keys};
+use crate::shared::Shared;
 use crate::syntax::{Kind, NodeExt, Span, is_declaration};
 use crate::types::{Scope, Ty, class_name};
 use crate::view::{Choice, Instance, ProjectView};
 
 /// The variables of a function, by their names.
 #[derive(Default)]
-struct Variables {
+pub(crate) struct Variables {
     numbers: FxHashMap<Box<str>, u32>,
     /// Whether the variables around are visible too, as in `fn() => $outer`.
     is_arrow: bool,
@@ -56,14 +57,18 @@ pub(crate) struct Frame {
     templates: Vec<(Scope, Name)>,
     /// Whether the function has more of them.
     has_more: bool,
-    variables: Vec<Variables>,
+    pub variables: Vec<Variables>,
     pub returns: Vec<Ty>,
     pub is_generator: bool,
     loops: Vec<Loop>,
     /// What was assigned since a `try` or a loop began, for each one around.
     tries: Vec<Tried>,
     /// Variables that something else can change, because there is a reference to them.
-    pub shared: FxHashSet<Box<str>>,
+    pub shared: Shared,
+    /// What a closure has put into the variables that it shares with the code around it.
+    pub captured: FxHashMap<Box<str>, Ty>,
+    /// Types of global variables from the comment of the function.
+    globals: Vec<(Box<str>, Ty)>,
     /// Types from a comment in front of the statement.
     pub hints: Vec<(Box<str>, Ty)>,
 }
@@ -101,7 +106,7 @@ pub(crate) struct Body<'v, 'c, 'o> {
     /// Where variables are, until all of a function is known.
     uses: Vec<(Span, u32)>,
     /// How many declarations are around the code.
-    nesting: usize,
+    pub nesting: usize,
     /// Above zero while code is walked through only to learn types.
     pub dry: usize,
     /// How many loops are around, with those around the function.
@@ -291,9 +296,6 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         self.forget_variables();
         self.flow.is_dead = false;
         self.frame.returns.push(Ty::Unknown);
-        if let Some(tried) = self.frame.tries.last_mut() {
-            tried.has_unknown = true;
-        }
         if self.is_dry() {
             return;
         }
@@ -312,7 +314,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         let parts = node.descendants();
         for part in parts.filter(|part| part.k() == Kind::VariableName) {
             if let Some(name) = variable(part, self.source).filter(|name| *name != "this") {
-                let number = self.number(name);
+                let number = self.number(name, false);
                 self.locals[number as usize].is_unclear = true;
             }
         }
@@ -356,18 +358,28 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         if is_broken {
             self.forget_variables();
             self.flow.is_dead = false;
-            if let Some(tried) = self.frame.tries.last_mut() {
-                tried.has_unknown = true;
-            }
         }
     }
 
-    /// Forgets everything but what `$this` is.
+    /// Forgets everything but what `$this` is, because something can have changed any variable.
     pub(crate) fn forget_variables(&mut self) {
+        if let Some(tried) = self.frame.tries.last_mut() {
+            tried.has_unknown = true;
+        }
+        for ty in self.frame.captured.values_mut() {
+            *ty = Ty::Unknown;
+        }
         let this = self.flow.get("this").cloned();
         self.flow.forget_all();
         if let Some(this) = this {
             self.flow.set("this", this, self.view.budget);
+        }
+        // Comments tell what is in global variables, whoever has put it there.
+        let globals = self.frame.globals.iter();
+        for (name, ty) in globals.take_while(|_| self.view.budget.spend(VARIABLE)) {
+            if self.frame.shared.contains(name) {
+                self.flow.set(name, ty.clone(), self.view.budget);
+            }
         }
     }
 
@@ -466,7 +478,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         if self.is_dry() || name == "this" {
             return;
         }
-        let number = self.number(name);
+        let number = self.number(name, is_written);
         if is_written {
             let first = &mut self.locals[number as usize].first;
             *first = Some(first.map_or(place.start, |first| first.min(place.start)));
@@ -485,13 +497,21 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         None
     }
 
-    fn number(&mut self, name: &str) -> u32 {
-        if let Some(known) = self.known_number(name) {
+    fn number(&mut self, name: &str, is_written: bool) -> u32 {
+        // What an arrow function writes to is a variable of its own.
+        let scope = self.frame.variables.last();
+        let own = scope.filter(|scope| is_written && scope.is_arrow);
+        let known = match own {
+            Some(scope) => scope.numbers.get(name).copied(),
+            None => self.known_number(name),
+        };
+        if let Some(known) = known {
             return known;
         }
         let mut inner = self.frame.variables.iter().skip(1);
         self.locals.push(Local {
             is_global: self.nesting == 0
+                && own.is_none()
                 && !is_of_php(name, self.out.is_template())
                 && inner.all(|scope| scope.is_arrow),
             ..Local::default()
@@ -622,14 +642,14 @@ impl<'v, 'c> Body<'v, 'c, '_> {
                 let doc = self.read_comment(comment, Scope::Function);
                 for (name, ty) in &doc.variables {
                     if !name.is_empty() && *name != "this" {
-                        self.note_assignment(name, ty);
-                        self.flow.set(name, ty.clone(), self.view.budget);
+                        self.frame.shared.declare(name, ty);
+                        self.put(name, ty.clone());
                     } else if *name == "this" {
                         let ty = self.with_own_types(ty);
                         self.flow.set("this", ty, self.view.budget);
                     }
                 }
-                let hints = doc.variables.into_iter();
+                let hints = doc.variables.into_iter().chain(doc.globals);
                 let hints = hints.map(|(name, ty)| (name.into(), self.with_own_types(&ty)));
                 self.frame.hints = hints.collect();
             }
@@ -772,23 +792,25 @@ impl<'v, 'c> Body<'v, 'c, '_> {
                 for part in node.parts() {
                     self.expr(part);
                     if let Some(name) = variable(part, self.source) {
-                        self.note_assignment(name, &Ty::Unknown);
-                        self.flow.set(name, Ty::Unknown, self.view.budget);
+                        self.put(name, Ty::Unknown);
                     }
                 }
             }
             Kind::Global => {
                 for part in node.parts() {
-                    if let Some(name) = variable(part, self.source) {
-                        let hint = self.frame.hints.iter().find(|(known, _)| **known == *name);
-                        let ty = hint.map_or(Ty::Unknown, |(_, ty)| ty.clone());
-                        let ty = match self.flow.get(name) {
-                            Some(known) if ty.is_unknown() => known.clone(),
-                            _ => ty,
-                        };
+                    let work = self.frame.globals.len();
+                    if let Some(name) =
+                        variable(part, self.source).filter(|_| self.view.budget.spend(work))
+                    {
+                        let is_same = |(known, _): &&(Box<str>, Ty)| **known == *name;
+                        if let Some(hint) = self.frame.hints.iter().find(is_same) {
+                            self.frame.globals.insert(0, hint.clone());
+                        }
+                        let declared = self.frame.globals.iter().find(is_same);
+                        let ty = declared.map_or(Ty::Unknown, |(_, ty)| ty.clone());
                         self.define_variable(part.place(), name, &ty);
-                        self.note_assignment(name, &ty);
-                        self.flow.set(name, ty, self.view.budget);
+                        self.share(name, &ty);
+                        self.put(name, ty);
                     }
                 }
             }
@@ -797,9 +819,12 @@ impl<'v, 'c> Body<'v, 'c, '_> {
                     if let Some(value) = part.field("value") {
                         self.expr(value);
                     }
-                    if let Some(name) = part.field("name") {
+                    if let Some(node) = part.field("name")
+                        && let Some(name) = variable(node, self.source)
+                    {
                         // Later calls find what an earlier one has left there.
-                        self.assign(name, Ty::Unknown);
+                        let ty = self.write(node, name, Ty::Unknown);
+                        self.share(name, &ty);
                     }
                 }
             }
@@ -900,9 +925,10 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         let is_deep = self.dry.max(self.loops) >= 3 || head.is_dead;
         let mut is_settled = false;
         for _ in 0..if is_deep { 0 } else { 3 } {
+            let changes = self.frame.shared.changes;
             let end = learn(self, head.clone());
             let joined = head.clone().join(end, self.view.budget);
-            is_settled = !joined.has_changed(&head);
+            is_settled = !joined.has_changed(&head) && changes == self.frame.shared.changes;
             head = joined;
             if is_settled {
                 break;
@@ -959,8 +985,9 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         let (Some(subject), Some(target)) = (parts.next(), parts.next()) else {
             return;
         };
-        let subject = self.expr(subject);
-        let (key, value) = self.infer.iterated(&subject);
+        let ty = self.expr(subject);
+        self.refer_parts(target, subject);
+        let (key, value) = self.infer.iterated(&ty);
         let (key, value) = (self.settled(&key), self.settled(&value));
         let hints = std::mem::take(&mut self.frame.hints);
         self.repeat(&mut |this| {
@@ -1044,6 +1071,9 @@ impl<'v, 'c> Body<'v, 'c, '_> {
 
     fn try_statement(&mut self, node: Node<'_>) {
         let before = self.flow.clone();
+        let loops = self.frame.loops.iter();
+        let left = loops.map(|around| (around.ends.len(), around.repeats.len()));
+        let left = left.collect::<Vec<_>>();
         self.frame.tries.push(Tried::default());
         self.block(node.field("body"));
         let tried = self.leave_tried();
@@ -1077,12 +1107,33 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         if let Some(finally) = node.part(Kind::Finally) {
             let is_dead = self.flow.is_dead;
             self.join(failed);
+            self.frame.tries.push(Tried::default());
             self.block(finally.field("body"));
             self.flow.is_dead |= is_dead;
+            let tried = self.leave_tried();
+            self.finish_leaving(&left, &tried);
         }
     }
 
-    pub(crate) fn note_assignment(&mut self, name: &str, ty: &Ty) {
+    /// `finally` runs before `break` and `continue` leave a `try`. `left` says how many of them there
+    /// were for each loop around before that.
+    fn finish_leaving(&mut self, left: &[(usize, usize)], tried: &Tried) {
+        let budget = self.view.budget;
+        for (around, (ends, repeats)) in self.frame.loops.iter_mut().zip(left) {
+            let ends = around.ends.iter_mut().skip(*ends);
+            for flow in ends.chain(around.repeats.iter_mut().skip(*repeats)) {
+                if tried.has_unknown || !budget.spend(tried.assigned.len() * VARIABLE) {
+                    flow.forget_all();
+                }
+                for (name, ty) in &tried.assigned {
+                    let known = flow.get(name).cloned();
+                    flow.set(name, known.unwrap_or(Ty::Unknown).or(ty.clone()), budget);
+                }
+            }
+        }
+    }
+
+    fn note_assignment(&mut self, name: &str, ty: &Ty) {
         if let Some(tried) = self.frame.tries.last_mut() {
             match tried.assigned.get_mut(name) {
                 Some(known) => *known = std::mem::replace(known, Ty::Never).or(ty.clone()),
@@ -1091,6 +1142,12 @@ impl<'v, 'c> Body<'v, 'c, '_> {
                 }
             }
         }
+    }
+
+    /// Remembers what is in a variable or property because of code elsewhere.
+    pub(crate) fn notice(&mut self, name: &str, ty: Ty) {
+        self.note_assignment(name, &ty);
+        self.flow.set(name, ty, self.view.budget);
     }
 
     /// Links the names in a type, and returns it.
@@ -1212,7 +1269,7 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         self.parameters(node, types);
         for (name, ty) in globals {
             let ty = self.with_own_types(&ty);
-            self.flow.set(name, ty, self.view.budget);
+            self.frame.globals.push((name.into(), ty));
         }
         if let Some(result) = node.field("return_type") {
             self.type_node(result);
@@ -1263,6 +1320,9 @@ impl<'v, 'c> Body<'v, 'c, '_> {
                         }
                     }
                     self.define_variable(name_node.place(), name, &ty);
+                    if is_by_reference(node) {
+                        self.share(name, &ty);
+                    }
                     self.flow.set(name, ty, self.view.budget);
                 }
                 _ => {}
@@ -1495,7 +1555,8 @@ impl<'v, 'c> Body<'v, 'c, '_> {
             is_arrow,
             ..Variables::default()
         };
-        let mut shared = FxHashSet::default();
+        let mut shared = Shared::default();
+        let mut captured = FxHashMap::default();
         if is_arrow {
             inner = outer.clone();
             inner.is_dead = false;
@@ -1515,16 +1576,15 @@ impl<'v, 'c> Body<'v, 'c, '_> {
                     name,
                     is_shared && !self.has_variable(name),
                 );
-                let scope = self.frame.variables.last();
-                if let Some(number) = scope.and_then(|scope| scope.numbers.get(name)) {
-                    variables.numbers.insert(name.into(), *number);
+                if let Some(number) = self.known_number(name) {
+                    variables.numbers.insert(name.into(), number);
                 }
                 let mut ty = outer.get(name).cloned().unwrap_or(Ty::Unknown);
                 if is_shared {
                     // The closure runs at any time later.
                     ty = Ty::Unknown;
-                    self.frame.shared.insert(name.into());
-                    shared.insert(Box::<str>::from(name));
+                    shared.add_outside(name, &ty);
+                    captured.insert(name.into(), Ty::Never);
                 }
                 inner.set(name, ty, self.view.budget);
             }
@@ -1548,8 +1608,9 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         let returns = std::mem::take(&mut self.frame.returns);
         let was_generator = std::mem::take(&mut self.frame.is_generator);
         let loops = std::mem::take(&mut self.frame.loops);
-        let tries = std::mem::replace(&mut self.frame.tries, vec![Tried::default()]);
+        let tries = std::mem::take(&mut self.frame.tries);
         let old_shared = std::mem::replace(&mut self.frame.shared, shared);
+        let old_captured = std::mem::replace(&mut self.frame.captured, captured);
         let hints = std::mem::take(&mut self.frame.hints);
         self.frame.variables.push(variables);
 
@@ -1576,24 +1637,18 @@ impl<'v, 'c> Body<'v, 'c, '_> {
         self.frame.returns = returns;
         self.frame.is_generator = was_generator;
         self.frame.loops = loops;
-        let tried = std::mem::replace(&mut self.frame.tries, tries)
-            .pop()
-            .unwrap_or_default();
-        let shared = std::mem::replace(&mut self.frame.shared, old_shared);
+        self.frame.tries = tries;
+        self.frame.shared = old_shared;
+        let captured = std::mem::replace(&mut self.frame.captured, old_captured);
         self.frame.hints = hints;
         self.frame.this = old_this;
         self.frame.bound_to = old_bound_to;
         self.flow = outer;
         // What the closure puts into variables that it shares can be there from now on.
-        for name in shared {
-            let ty = match tried.has_unknown {
-                true => Ty::Unknown,
-                false => tried.assigned.get(&*name).cloned().unwrap_or(Ty::Never),
-            };
+        for (name, ty) in captured {
+            self.share(&name, &ty);
             let known = self.flow.get(&name).cloned();
-            let ty = known.unwrap_or(Ty::Scalar).or(ty);
-            self.note_assignment(&name, &ty);
-            self.flow.set(&name, ty, self.view.budget);
+            self.put(&name, known.unwrap_or(Ty::Scalar).or(ty));
         }
         // The code can be more exact than the declaration.
         let result = match declared {

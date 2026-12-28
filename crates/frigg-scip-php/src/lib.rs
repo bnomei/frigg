@@ -28,6 +28,7 @@ mod lower;
 mod names;
 mod out;
 mod project;
+mod shared;
 mod syntax;
 mod templates;
 mod types;

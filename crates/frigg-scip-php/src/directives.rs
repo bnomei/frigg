@@ -223,8 +223,7 @@ impl Body<'_, '_, '_> {
             let known = self.flow.get(&text).cloned().unwrap_or(Ty::Unknown);
             let ty = known.or(ty).limited();
             self.define_variable(literal_place(*name), &text, &ty);
-            self.note_assignment(&text, &ty);
-            self.flow.set(&text, ty, self.view.budget);
+            self.put(&text, ty);
         }
     }
 
@@ -245,8 +244,7 @@ impl Body<'_, '_, '_> {
         }
         if let Some(name) = literal(variable, self.source) {
             self.define_variable(literal_place(variable), &name, &ty);
-            self.note_assignment(&name, &ty);
-            self.flow.set(&name, ty, self.view.budget);
+            self.put(&name, ty);
         }
     }
 

@@ -271,7 +271,8 @@ fn strip_namespace(name: &str) -> Option<&str> {
 /// Names of types that are no classes.
 pub(crate) fn builtin_type(lower: &str) -> Option<Ty> {
     Some(match lower {
-        "int" | "float" | "string" | "bool" | "false" | "true" | "null" | "void" => Ty::Scalar,
+        "int" | "float" | "bool" | "false" | "true" | "null" | "void" => Ty::Scalar,
+        "string" => Ty::AnyText,
         "mixed" | "object" => Ty::Unknown,
         "never" => Ty::Never,
         "array" | "iterable" => Ty::any_array(),
