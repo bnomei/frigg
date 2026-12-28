@@ -376,9 +376,10 @@ impl Arena {
         scanner_state: u32,
     ) -> NodeId {
         let node = self.next_id();
-        let words = [head(symbol, flags), start, end, scanner_state];
-        let count = if flags & EXTERNAL == 0 { 3 } else { 4 };
-        self.words.extend_from_slice(&words[..count]);
+        self.words.extend([head(symbol, flags), start, end]);
+        if flags & EXTERNAL != 0 {
+            self.words.push(scanner_state);
+        }
         node
     }
 
@@ -405,18 +406,19 @@ impl Arena {
         if error_cost != 0 || dynamic_precedence != 0 {
             flags |= COST;
         }
-        let words = [
+        self.words.reserve(parent_words(flags) + children.len());
+        self.words.extend([
             head(parent.symbol, flags),
             parent.start,
             parent.end,
             children.len() as u32,
             u32::from(parent.production),
             node_count,
-            error_cost,
-            dynamic_precedence.cast_unsigned(),
-        ];
-        self.words.reserve(words.len() + children.len());
-        self.words.extend_from_slice(&words[..parent_words(flags)]);
+        ]);
+        if flags & COST != 0 {
+            self.words
+                .extend([error_cost, dynamic_precedence.cast_unsigned()]);
+        }
         self.words.extend(children.map(|child| child.0));
         node
     }

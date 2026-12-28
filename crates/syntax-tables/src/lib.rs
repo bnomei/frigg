@@ -288,6 +288,7 @@ impl LanguageTables {
     /// and then `(const TSParseAction *)(entry + 1)`.
     ///
     /// Panics if `index` doesn't point to a header.
+    #[inline]
     #[allow(clippy::panic)]
     pub fn action_list(&self, index: usize) -> (bool, Table<ParseAction>) {
         match self.parse_actions.get(index) {

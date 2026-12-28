@@ -366,6 +366,12 @@ impl Parse<'_> {
     /// Sorts the versions, merges and removes some, and starts the recovery of a version that has no
     /// valid lookahead. Returns the lowest cost of a version that is not in an error.
     fn condense_stack(&mut self) -> u32 {
+        if self.stack.version_count() == 1 && self.stack.is_active(0) && self.finished.is_none() {
+            // Most of a file has one version. There is nothing to compare it with, and nobody asks
+            // for the cost, but the stack notes the lowest node count.
+            self.stack.node_count_since_error(0);
+            return 0;
+        }
         let mut min_error_cost = u32::MAX;
         let mut i = 0;
         while i < self.stack.version_count() {
