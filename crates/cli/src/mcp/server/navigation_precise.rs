@@ -834,6 +834,13 @@ impl FriggMcpServer {
         .filter_map(|relationship| {
             let implementation_symbol =
                 graph.precise_symbol(repository_id, &relationship.from_symbol)?;
+            let kind = Self::display_symbol_kind(&implementation_symbol.kind);
+            // Every variable of a type has this relation to it too, but only an impl adds to the type.
+            if relationship.kind == PreciseRelationshipKind::TypeDefinition
+                && kind.as_deref() != Some(ScipSymbolKind::Instance.name())
+            {
+                return None;
+            }
             let definition = Self::precise_definition_occurrence_for_symbol(
                 graph,
                 repository_id,
@@ -848,7 +855,7 @@ impl FriggMcpServer {
                 } else {
                     implementation_symbol.display_name
                 },
-                kind: Self::display_symbol_kind(&implementation_symbol.kind),
+                kind,
                 repository_id: repository_id.to_owned(),
                 path: Self::canonicalize_navigation_path(root, &definition.path),
                 line: definition.range.start_line,
