@@ -453,7 +453,7 @@ struct ReportedFiles {
 /// Newest corpus that requests waiting for a build may share.
 #[derive(Default)]
 struct LatestSymbolCorpus {
-    /// `symbol_corpus_clock` value taken before the corpus manifest was read.
+    /// `live_files_number` from before the corpus manifest was read.
     ticket: u64,
     corpus: std::sync::Weak<RepositorySymbolCorpus>,
 }
@@ -463,8 +463,6 @@ struct FriggMcpCacheState {
     /// The last corpus of each repository, which may be older than the files on disk.
     symbol_corpus_cache: Arc<RwLock<ByteLruCache<String, Arc<RepositorySymbolCorpus>>>>,
     symbol_corpus_builds: Arc<Mutex<BTreeMap<String, Arc<SymbolCorpusBuilds>>>>,
-    /// Orders corpus requests against the manifest reads of corpus builds.
-    symbol_corpus_clock: Arc<AtomicU64>,
     /// SCIP data of each repository, which source edits leave valid.
     precise_graph_cache: Arc<RwLock<ByteLruCache<String, Arc<CachedPreciseGraph>>>>,
     repository_response_freshness_cache: Arc<
@@ -617,7 +615,6 @@ impl FriggMcpServer {
                     Self::SYMBOL_CORPUS_CACHE_MAX_BYTES,
                 ))),
                 symbol_corpus_builds: Arc::new(Mutex::new(BTreeMap::new())),
-                symbol_corpus_clock: Arc::new(AtomicU64::new(0)),
                 precise_graph_cache: Arc::new(RwLock::new(ByteLruCache::new(
                     Self::PRECISE_GRAPH_CACHE_MAX_BYTES,
                 ))),
@@ -2488,9 +2485,15 @@ impl ServerHandler for FriggMcpServer {
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
         require_session(&context)?;
-        self.tool_router()
-            .call(ToolCallContext::new(self, request, context))
-            .await
+        // The workspace tools can index in the middle, so they look at the files each time.
+        let indexes = request.name.starts_with("workspace");
+        let router = self.tool_router();
+        let call = router.call(ToolCallContext::new(self, request, context));
+        if indexes {
+            call.await
+        } else {
+            crate::manifest_validation::sharing_file_checks(call).await
+        }
     }
 
     async fn on_initialized(&self, _context: rmcp::service::NotificationContext<rmcp::RoleServer>) {

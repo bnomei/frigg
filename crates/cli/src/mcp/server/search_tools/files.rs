@@ -108,8 +108,7 @@ impl FriggMcpServer {
                     let mut snapshot_fingerprints = Vec::with_capacity(scoped_workspaces.len());
                     let mut manifest_outputs = Vec::with_capacity(scoped_workspaces.len());
                     for workspace in &scoped_workspaces {
-                        let output = ManifestBuilder::default()
-                            .build_metadata_with_diagnostics(&workspace.root)
+                        let output = crate::manifest_validation::live_files(&workspace.root)
                             .map_err(Self::map_frigg_error)?;
                         snapshot_fingerprints.push(format!(
                             "{}:live:{}",
@@ -143,7 +142,7 @@ impl FriggMcpServer {
 
                     let mut files = Vec::new();
                     for (workspace, output) in manifest_outputs {
-                        for entry in output.entries {
+                        for entry in output.entries.iter() {
                             let path = Self::relative_display_path(&workspace.root, &entry.path);
                             if !include_hidden && Self::repository_path_is_hidden(&path) {
                                 continue;

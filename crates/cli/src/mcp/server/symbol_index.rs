@@ -15,7 +15,8 @@ use crate::languages::{
     goose_symbol_names,
 };
 use crate::manifest_validation::{
-    ValidatedManifestSnapshot, latest_validated_manifest_snapshot, recheck_latest_manifest_snapshot,
+    ValidatedManifestSnapshot, forget_file_checks, latest_validated_manifest_snapshot, live_files,
+    live_files_number, recheck_latest_manifest_snapshot,
 };
 use crate::mcp::server_state::CorpusSourceFile;
 use crate::storage::StorageSession;
@@ -620,13 +621,6 @@ impl FriggMcpServer {
         Arc::clone(builds.entry(repository_id.to_owned()).or_default())
     }
 
-    fn next_symbol_corpus_ticket(&self) -> u64 {
-        self.cache_state
-            .symbol_corpus_clock
-            .fetch_add(1, Ordering::Relaxed)
-            + 1
-    }
-
     /// What a corpus knows about one file, if the file has the expected content. `stored` is the
     /// database of the repository, if it has one.
     pub(super) fn current_file_facts(
@@ -658,7 +652,7 @@ impl FriggMcpServer {
     ) -> Result<Arc<RepositorySymbolCorpus>, ErrorData> {
         Self::ensure_symbol_corpus_still_wanted()?;
         let builds = self.symbol_corpus_builds(&repository_id);
-        let mut ticket = self.next_symbol_corpus_ticket();
+        let mut ticket = live_files_number(&root);
         let mut manifest =
             self.symbol_corpus_manifest(&repository_id, &runtime_repository_id, &root)?;
         let nothing_reported = lock(&builds.reported).paths.is_empty();
@@ -678,7 +672,8 @@ impl FriggMcpServer {
         if waited {
             // Files may have changed during the wait, and the build that just ended may have
             // cached exactly the corpus this request needs.
-            ticket = self.next_symbol_corpus_ticket();
+            forget_file_checks(&root);
+            ticket = live_files_number(&root);
             manifest =
                 self.symbol_corpus_manifest(&repository_id, &runtime_repository_id, &root)?;
         }
@@ -791,10 +786,8 @@ impl FriggMcpServer {
         let file_digests = match validated_snapshot {
             Some(snapshot) => snapshot.digests,
             None => {
-                let live_output = ManifestBuilder::default()
-                    .build_metadata_with_diagnostics(root)
-                    .map_err(Self::map_frigg_error)?;
-                for manifest_diagnostic in &live_output.diagnostics {
+                let live = live_files(root).map_err(Self::map_frigg_error)?;
+                for manifest_diagnostic in &live.diagnostics {
                     match manifest_diagnostic.kind {
                         ManifestDiagnosticKind::Walk => diagnostics.manifest_walk_count += 1,
                         ManifestDiagnosticKind::Read => diagnostics.manifest_read_count += 1,
@@ -802,7 +795,7 @@ impl FriggMcpServer {
                         ManifestDiagnosticKind::Parse => {}
                     }
                 }
-                Arc::new(live_output.entries)
+                Arc::clone(&live.entries)
             }
         };
         let builds = self.symbol_corpus_builds(repository_id);

@@ -5,7 +5,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rayon::prelude::*;
@@ -13,8 +14,7 @@ use rayon::prelude::*;
 use crate::domain::{FriggError, FriggResult};
 use crate::embeddings::provider_factory::canonical_provider_model;
 use crate::indexer::{
-    FileMetadataDigest, ManifestBuildDiagnostic, ManifestBuilder, ManifestMetadataBuildOutput,
-    stream_file_blake3_digest,
+    FileMetadataDigest, ManifestBuildDiagnostic, ManifestBuilder, stream_file_blake3_digest,
 };
 use crate::languages::semantic_chunk_language_for_path;
 use crate::settings::SemanticRuntimeConfig;
@@ -28,29 +28,133 @@ pub(crate) fn system_time_to_unix_nanos(system_time: SystemTime) -> Option<u64> 
         .and_then(|duration| u64::try_from(duration.as_nanos()).ok())
 }
 
-/// Re-walk live metadata for `root` and return digests only when they still match the snapshot.
+/// The files of a repository as one walk found them.
+#[derive(Debug)]
+pub(crate) struct LiveFiles {
+    pub entries: Arc<Vec<FileMetadataDigest>>,
+    pub diagnostics: Vec<ManifestBuildDiagnostic>,
+    number: u64,
+}
+
+/// What one request has found out about the files of a repository. The rest is by repository id.
+#[derive(Default)]
+struct FileChecks {
+    files: Option<Arc<LiveFiles>>,
+    latest: BTreeMap<String, Arc<RepositoryManifestSnapshot>>,
+    /// Whether the files have the names, sizes and dates of `latest`.
+    matches_latest: BTreeMap<String, bool>,
+    checked: BTreeMap<String, Option<Arc<CheckedManifest>>>,
+}
+
+type RequestChecks = Arc<Mutex<BTreeMap<PathBuf, FileChecks>>>;
+
+tokio::task_local! {
+    static REQUEST_CHECKS: RequestChecks;
+}
+
+/// Runs a request that lists and checks the files of each repository once. The next request does
+/// it again, so it sees every edit made before it. Not for requests that index in the middle.
+pub(crate) async fn sharing_file_checks<F: Future>(request: F) -> F::Output {
+    REQUEST_CHECKS
+        .scope(RequestChecks::default(), request)
+        .await
+}
+
+/// Makes `task` share the checks of the current request on another thread too.
+pub(crate) fn with_file_checks_of_request<T>(task: impl FnOnce() -> T) -> impl FnOnce() -> T {
+    let checks = REQUEST_CHECKS.try_with(Arc::clone);
+    move || match checks {
+        Ok(checks) => REQUEST_CHECKS.sync_scope(checks, task),
+        Err(_) => task(),
+    }
+}
+
+/// Returns `None` outside of a request.
+fn in_request<T>(root: &Path, use_checks: impl FnOnce(&mut FileChecks) -> T) -> Option<T> {
+    let use_locked = |checks: &RequestChecks| {
+        let mut checks = checks.lock().unwrap_or_else(PoisonError::into_inner);
+        use_checks(checks.entry(root.to_path_buf()).or_default())
+    };
+    REQUEST_CHECKS.try_with(use_locked).ok()
+}
+
+/// Makes the current request list and check the files of `root` again.
+pub(crate) fn forget_file_checks(root: &Path) {
+    in_request(root, |checks| *checks = FileChecks::default());
+}
+
+/// Lists the files of `root`, unless the current request has done so before.
+pub(crate) fn live_files(root: &Path) -> FriggResult<Arc<LiveFiles>> {
+    in_request(root, |checks| match &checks.files {
+        Some(files) => Ok(Arc::clone(files)),
+        None => Ok(Arc::clone(checks.files.insert(walk_live_files(root)?))),
+    })
+    .unwrap_or_else(|| walk_live_files(root))
+}
+
+fn walk_live_files(root: &Path) -> FriggResult<Arc<LiveFiles>> {
+    let number = next_list_number();
+    let output = ManifestBuilder::default().build_metadata_with_diagnostics(root)?;
+    Ok(Arc::new(LiveFiles {
+        entries: Arc::new(output.entries),
+        diagnostics: output.diagnostics,
+        number,
+    }))
+}
+
+/// Orders the lists of all requests. The list that [`live_files`] returns next has every edit made
+/// before this number was given out for the first time.
+pub(crate) fn live_files_number(root: &Path) -> u64 {
+    in_request(root, |checks| Some(checks.files.as_ref()?.number))
+        .flatten()
+        .unwrap_or_else(next_list_number)
+}
+
+/// Loads the latest snapshot, unless the current request has done so before.
+fn latest_manifest(
+    storage: &Storage,
+    repository_id: &str,
+    root: &Path,
+) -> FriggResult<Option<Arc<RepositoryManifestSnapshot>>> {
+    let loaded = in_request(root, |checks| checks.latest.get(repository_id).cloned());
+    if let Some(Some(snapshot)) = loaded {
+        return Ok(Some(snapshot));
+    }
+    let snapshot = storage.load_latest_manifest_for_repository(repository_id)?;
+    let snapshot = snapshot.map(Arc::new);
+    if let Some(snapshot) = &snapshot {
+        in_request(root, |checks| {
+            let snapshot = Arc::clone(snapshot);
+            checks.latest.insert(repository_id.to_owned(), snapshot)
+        });
+    }
+    Ok(snapshot)
+}
+
+fn next_list_number() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// Compares the live files of `root` and returns digests only when they still match the snapshot.
 pub(crate) fn validate_manifest_digests_for_root(
     root: &Path,
     file_digests: &[FileMetadataDigest],
 ) -> Option<Vec<FileMetadataDigest>> {
-    let live_output = ManifestBuilder::default()
-        .build_metadata_with_diagnostics(root)
-        .ok()?;
-    validate_manifest_digests_against_live_output(root, file_digests, live_output)
+    let live = live_files(root).ok()?;
+    validate_manifest_digests_against_live_files(root, file_digests, &live)
 }
 
-fn validate_manifest_digests_against_live_output(
+fn validate_manifest_digests_against_live_files(
     root: &Path,
     file_digests: &[FileMetadataDigest],
-    live_output: ManifestMetadataBuildOutput,
+    live: &LiveFiles,
 ) -> Option<Vec<FileMetadataDigest>> {
     let snapshot_digests = normalized_manifest_digests_for_root(root, file_digests)?;
-    if manifest_diagnostics_invalidate_snapshot(root, &snapshot_digests, &live_output.diagnostics) {
+    if manifest_diagnostics_invalidate_snapshot(root, &snapshot_digests, &live.diagnostics) {
         return None;
     }
-    let live_digests = normalized_manifest_digests_for_root(root, &live_output.entries)?;
-
-    (snapshot_digests == live_digests).then_some(snapshot_digests)
+    (snapshot_digests == *live.entries).then_some(snapshot_digests)
 }
 
 fn normalized_manifest_digests_for_root(
@@ -108,37 +212,35 @@ fn changed_at(_path: &Path, _now: i64) -> Option<(i64, i64)> {
 /// and dates all match, and only those that did not stay as they were since `checked`.
 fn check_manifest_snapshot(
     root: &Path,
-    snapshot: RepositoryManifestSnapshot,
+    snapshot: &RepositoryManifestSnapshot,
     checked: Option<&CheckedManifest>,
 ) -> Option<CheckedManifest> {
-    let mut live = ManifestBuilder::default()
-        .build_metadata_with_diagnostics(root)
-        .ok()?;
+    let live = live_files(root).ok()?;
     let mut stored = snapshot
         .entries
-        .into_iter()
+        .iter()
         .map(|entry| {
             let digest = FileMetadataDigest {
                 path: normalize_manifest_path_for_root(root, Path::new(&entry.path))?,
                 size_bytes: entry.size_bytes,
                 mtime_ns: entry.mtime_ns,
             };
-            Some((digest, entry.sha256))
+            Some((digest, entry.sha256.clone()))
         })
         .collect::<Option<Vec<_>>>()?;
     stored.sort_by(|left, right| file_metadata_digest_order(&left.0, &right.0));
     let (digests, hashes): (Vec<_>, Vec<_>) = stored.into_iter().unzip();
 
-    if live.entries.len() > digests.len() {
-        // Indexing skips files it cannot read, so they do not make the snapshot stale.
-        live.entries.retain(|entry| {
-            digests
+    // Indexing skips files it cannot read, so they do not make the snapshot stale.
+    let more_files = live.entries.len() > digests.len();
+    let readable = live.entries.iter().filter(|entry| {
+        !more_files
+            || digests
                 .binary_search_by(|digest| digest.path.cmp(&entry.path))
                 .is_ok()
-                || std::fs::File::open(&entry.path).is_ok()
-        });
-    }
-    if digests != live.entries
+            || std::fs::File::open(&entry.path).is_ok()
+    });
+    if !digests.iter().eq(readable)
         || manifest_diagnostics_invalidate_snapshot(root, &digests, &live.diagnostics)
     {
         return None;
@@ -160,7 +262,7 @@ fn check_manifest_snapshot(
         })
         .collect::<Option<Vec<_>>>()?;
     Some(CheckedManifest {
-        snapshot_id: snapshot.snapshot_id,
+        snapshot_id: snapshot.snapshot_id.clone(),
         digests: Arc::new(digests),
         contents,
     })
@@ -439,14 +541,22 @@ fn check_latest_manifest(
     root: &Path,
     cache: &SharedValidatedManifestCandidateCache,
 ) -> FriggResult<Option<Arc<CheckedManifest>>> {
-    let Some(snapshot) = storage.load_latest_manifest_for_repository(repository_id)? else {
+    let checked = in_request(root, |checks| checks.checked.get(repository_id).cloned());
+    if let Some(Some(checked)) = checked {
+        return Ok(checked);
+    }
+    let Some(snapshot) = latest_manifest(storage, repository_id, root)? else {
         return Ok(None);
     };
     let last_checked = cache
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .last_checked(root);
-    let checked = check_manifest_snapshot(root, snapshot, last_checked.as_deref()).map(Arc::new);
+    let checked = check_manifest_snapshot(root, &snapshot, last_checked.as_deref()).map(Arc::new);
+    in_request(root, |checks| {
+        let checked = checked.clone();
+        checks.checked.insert(repository_id.to_owned(), checked)
+    });
     if let Some(checked) = &checked {
         cache
             .write()
@@ -480,15 +590,28 @@ pub(crate) fn changes_since_snapshot(
     snapshot_id: &str,
     root: &Path,
 ) -> FriggResult<Option<ChangesSinceSnapshot>> {
-    let indexed = storage
-        .load_manifest_for_snapshot(snapshot_id)?
-        .into_iter()
+    let known = in_request(root, |checks| {
+        let mut latest = checks.latest.values();
+        let known = latest.find(|latest| latest.snapshot_id == snapshot_id);
+        known.cloned()
+    })
+    .flatten();
+    let loaded;
+    let entries = match &known {
+        Some(latest) => &latest.entries,
+        None => {
+            loaded = storage.load_manifest_for_snapshot(snapshot_id)?;
+            &loaded
+        }
+    };
+    let indexed = entries
+        .iter()
         .filter_map(|entry| {
             let path = normalize_manifest_path_for_root(root, Path::new(&entry.path))?;
             Some((path, entry))
         })
         .collect::<HashMap<_, _>>();
-    let live = ManifestBuilder::default().build_metadata_with_diagnostics(root)?;
+    let live = live_files(root)?;
     if indexed.is_empty() || !live.diagnostics.is_empty() {
         return Ok(None);
     }
@@ -516,7 +639,7 @@ pub(crate) fn changes_since_snapshot(
             .any(|file| !indexed.contains_key(&file.path));
     Ok(Some(ChangesSinceSnapshot {
         other_files,
-        files: live.entries.into_iter().map(|file| file.path).collect(),
+        files: live.entries.iter().map(|file| file.path.clone()).collect(),
         changed,
     }))
 }
@@ -622,8 +745,7 @@ pub(crate) fn repository_freshness_status<F>(
 where
     F: Fn(&Path) -> bool,
 {
-    let latest = storage.load_latest_manifest_for_repository(repository_id)?;
-    let Some(snapshot) = latest else {
+    let Some(snapshot) = latest_manifest(storage, repository_id, root)? else {
         return Ok(RepositoryFreshnessStatus {
             snapshot_id: None,
             manifest_entry_count: None,
@@ -639,7 +761,18 @@ where
 
     let snapshot_id = snapshot.snapshot_id.clone();
     let manifest_entry_count = Some(snapshot.entries.len());
-    if validate_manifest_snapshot_for_root(root, &snapshot).is_none() {
+    let matches = in_request(root, |checks| {
+        checks.matches_latest.get(repository_id).copied()
+    });
+    let matches = matches.flatten().unwrap_or_else(|| {
+        let matches = validate_manifest_snapshot_for_root(root, &snapshot).is_some();
+        in_request(root, |checks| {
+            let matches_latest = &mut checks.matches_latest;
+            matches_latest.insert(repository_id.to_owned(), matches)
+        });
+        matches
+    });
+    if !matches {
         return Ok(RepositoryFreshnessStatus {
             snapshot_id: Some(snapshot_id),
             manifest_entry_count,
@@ -715,7 +848,7 @@ where
     };
 
     Ok(RepositoryFreshnessStatus {
-        snapshot_id: Some(snapshot.snapshot_id),
+        snapshot_id: Some(snapshot_id),
         manifest_entry_count,
         manifest: RepositoryManifestFreshness::Ready,
         semantic,
@@ -788,12 +921,17 @@ mod tests {
             size_bytes: 10,
             mtime_ns: Some(100),
         }];
+        let live_entries = Arc::new(vec![FileMetadataDigest {
+            path: workspace_root.join("src/lib.rs"),
+            ..snapshot_digests[0].clone()
+        }]);
 
-        let validated = validate_manifest_digests_against_live_output(
+        let validated = validate_manifest_digests_against_live_files(
             &workspace_root,
             &snapshot_digests,
-            ManifestMetadataBuildOutput {
-                entries: snapshot_digests.clone(),
+            &LiveFiles {
+                number: 0,
+                entries: Arc::clone(&live_entries),
                 diagnostics: vec![ManifestBuildDiagnostic {
                     path: Some(workspace_root.join("generated/unreadable.rs")),
                     kind: ManifestDiagnosticKind::Read,
@@ -807,11 +945,12 @@ mod tests {
         assert_eq!(validated[0].path, workspace_root.join("src/lib.rs"));
 
         assert!(
-            validate_manifest_digests_against_live_output(
+            validate_manifest_digests_against_live_files(
                 &workspace_root,
                 &snapshot_digests,
-                ManifestMetadataBuildOutput {
-                    entries: snapshot_digests.clone(),
+                &LiveFiles {
+                    number: 0,
+                    entries: Arc::clone(&live_entries),
                     diagnostics: vec![ManifestBuildDiagnostic {
                         path: Some(workspace_root.join("src/lib.rs")),
                         kind: ManifestDiagnosticKind::Read,
@@ -823,11 +962,12 @@ mod tests {
             "diagnostics touching indexed snapshot paths must stay conservative"
         );
         assert!(
-            validate_manifest_digests_against_live_output(
+            validate_manifest_digests_against_live_files(
                 &workspace_root,
                 &snapshot_digests,
-                ManifestMetadataBuildOutput {
-                    entries: snapshot_digests.clone(),
+                &LiveFiles {
+                    number: 0,
+                    entries: Arc::clone(&live_entries),
                     diagnostics: vec![ManifestBuildDiagnostic {
                         path: None,
                         kind: ManifestDiagnosticKind::Walk,
@@ -838,6 +978,43 @@ mod tests {
             .is_none(),
             "unscoped walk diagnostics must stay conservative"
         );
+    }
+
+    #[tokio::test]
+    async fn checks_of_one_request_share_a_file_list_and_the_next_request_reads_its_own() {
+        let root = temp_workspace_root("request-files");
+        fs::create_dir_all(&root).expect("workspace root should be creatable");
+        fs::write(root.join("a.rs"), "fn a() {}\n").expect("source should be writable");
+        let list = || live_files(&root).expect("files should be listed");
+
+        sharing_file_checks(async {
+            let first = list();
+            fs::write(root.join("b.rs"), "fn b() {}\n").expect("source should be writable");
+            // Another request that starts now must not accept what this one builds from its list.
+            let started_later = next_list_number();
+            assert!(Arc::ptr_eq(&first, &list()));
+            assert!(live_files_number(&root) < started_later);
+            let on_a_thread = with_file_checks_of_request(list);
+            std::thread::scope(|scope| {
+                let listed = scope.spawn(on_a_thread).join().expect("thread should end");
+                assert!(Arc::ptr_eq(&first, &listed));
+            });
+
+            forget_file_checks(&root);
+            assert!(live_files_number(&root) > started_later);
+            assert_eq!(list().entries.len(), 2);
+        })
+        .await;
+
+        fs::write(root.join("c.rs"), "fn c() {}\n").expect("source should be writable");
+        sharing_file_checks(async { assert_eq!(list().entries.len(), 3) }).await;
+        fs::write(root.join("d.rs"), "fn d() {}\n").expect("source should be writable");
+        assert_eq!(
+            list().entries.len(),
+            4,
+            "nothing is kept outside of a request"
+        );
+        cleanup_workspace(&root);
     }
 
     #[test]

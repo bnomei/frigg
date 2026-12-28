@@ -8,6 +8,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use crate::indexer::ManifestDiagnosticKind;
+use crate::manifest_validation::live_files;
 use crate::workspace_ignores::hard_excluded_runtime_path;
 use ignore::{WalkBuilder, WalkState};
 
@@ -50,33 +52,52 @@ pub(super) fn walk_candidate_files_for_repository(
     filters: &NormalizedSearchFilters,
     diagnostics: &mut SearchExecutionDiagnostics,
 ) -> Vec<(String, PathBuf)> {
-    let path_regex = query.path_regex.clone();
-    let language = filters.language;
-    let include_hidden = filters.include_hidden;
-    let (file_candidates, mut walk_diagnostics) = collect_candidate_files_parallel(
-        repository_id,
-        root,
-        search_walk_builder(root),
-        None,
-        move |path, rel_path| {
-            if let Some(language) = language
-                && !language.matches_path(path)
-            {
-                return false;
+    let mut report = |path: Option<&Path>, kind, message| {
+        diagnostics.entries.push(SearchDiagnostic {
+            repository_id: repository_id.to_owned(),
+            path: path.map(|path| normalize_repository_relative_path(root, path)),
+            kind,
+            message,
+        });
+    };
+    let live = match live_files(root) {
+        Ok(live) => live,
+        Err(error) => {
+            report(None, SearchDiagnosticKind::Walk, error.to_string());
+            return Vec::new();
+        }
+    };
+    for diagnostic in &live.diagnostics {
+        let kind = match diagnostic.kind {
+            ManifestDiagnosticKind::Walk => SearchDiagnosticKind::Walk,
+            ManifestDiagnosticKind::Read | ManifestDiagnosticKind::Parse => {
+                SearchDiagnosticKind::Read
             }
-            if !include_hidden && repository_path_is_hidden(rel_path) {
-                return false;
-            }
-            if let Some(path_regex) = &path_regex
-                && !path_regex.is_match(rel_path)
-            {
-                return false;
-            }
-            true
-        },
-    );
-    diagnostics.entries.append(&mut walk_diagnostics);
-    file_candidates
+        };
+        report(diagnostic.path.as_deref(), kind, diagnostic.message.clone());
+    }
+    let mut candidates = live
+        .entries
+        .iter()
+        .filter(|file| {
+            filters
+                .language
+                .is_none_or(|language| language.matches_path(&file.path))
+        })
+        .map(|file| {
+            let rel_path = normalize_repository_relative_path(root, &file.path);
+            (rel_path, file.path.clone())
+        })
+        .filter(|(rel_path, _)| {
+            (filters.include_hidden || !repository_path_is_hidden(rel_path))
+                && query
+                    .path_regex
+                    .as_ref()
+                    .is_none_or(|path_regex| path_regex.is_match(rel_path))
+        })
+        .collect::<Vec<_>>();
+    candidates.sort();
+    candidates
 }
 
 pub(super) fn hidden_workflow_candidates_for_repository(
@@ -199,12 +220,6 @@ pub(super) fn repository_path_is_hidden(path: &str) -> bool {
     path.split('/')
         .filter(|component| !component.is_empty())
         .any(|component| component.starts_with('.'))
-}
-
-fn search_walk_builder(root: &Path) -> WalkBuilder {
-    let mut builder = WalkBuilder::new(root);
-    builder.standard_filters(true).require_git(false);
-    builder
 }
 
 fn collect_candidate_files_parallel(

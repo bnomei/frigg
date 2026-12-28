@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::sync::atomic::AtomicBool;
 
 use crate::domain::{NormalizedWorkloadMetadata, WorkloadPrecisionMode};
+use crate::manifest_validation::with_file_checks_of_request;
 
 const SEARCH_WORK_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -215,9 +216,9 @@ impl FriggMcpServer {
             cancellation: Arc::clone(&cancellation),
             armed: true,
         };
-        let handle = task::spawn_blocking(move || {
+        let handle = task::spawn_blocking(with_file_checks_of_request(move || {
             with_search_work_cancellation(Some(worker_cancellation), task_fn)
-        });
+        }));
 
         let result = match tokio::time::timeout(SEARCH_WORK_TIMEOUT, handle).await {
             Ok(joined) => joined.map_err(|err| {
@@ -274,15 +275,17 @@ impl FriggMcpServer {
     {
         match tokio::runtime::Handle::current().runtime_flavor() {
             tokio::runtime::RuntimeFlavor::MultiThread => Ok(tokio::task::block_in_place(task_fn)),
-            _ => task::spawn_blocking(task_fn).await.map_err(|err| {
-                Self::internal(
-                    format!("blocking task join failure in {operation}: {err}"),
-                    Some(json!({
-                        "operation": operation,
-                        "join_error": Self::bounded_text(&err.to_string()),
-                    })),
-                )
-            }),
+            _ => task::spawn_blocking(with_file_checks_of_request(task_fn))
+                .await
+                .map_err(|err| {
+                    Self::internal(
+                        format!("blocking task join failure in {operation}: {err}"),
+                        Some(json!({
+                            "operation": operation,
+                            "join_error": Self::bounded_text(&err.to_string()),
+                        })),
+                    )
+                }),
         }
     }
 

@@ -107,6 +107,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   than 16,384 files at once. Such an edit stayed out of the index until another file changed.
 - With the watcher off, as over stdio by default, `search_text` and `search_hybrid` find files that
   were created after the first search. Before, only `frigg index` or a new server made them appear.
+- With the watcher off, search and navigation tools list and check the files of a repository once per
+  call, where they did so up to seven times. `go_to_definition` takes 11 ms instead of 35 in a
+  repository of 670 files, and 11 instead of 44 when 100 of them have changed since the last index.
 - One server can serve several repositories that were indexed on their own. Edits in the second one
   were never indexed, and its rows and `read_file` could name or open the other repository.
 - A file that is not valid UTF-8 no longer stops semantic indexing of the whole repository.
