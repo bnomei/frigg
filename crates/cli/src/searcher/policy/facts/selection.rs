@@ -93,6 +93,15 @@ impl QueryPathFacts {
         self.stored.get(path)
     }
 
+    pub(crate) fn quality_multiplier(
+        &self,
+        path: &str,
+        intent: &HybridRankingIntent,
+        query_context: &PolicyQueryContext,
+    ) -> f32 {
+        self.get(path, intent, query_context).quality_multiplier
+    }
+
     /// All calls of one query pass the same intent and context.
     pub(crate) fn get(
         &self,

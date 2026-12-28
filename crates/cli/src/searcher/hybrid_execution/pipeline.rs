@@ -391,11 +391,20 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
         .as_micros()
         .try_into()
         .unwrap_or(u64::MAX);
+    let path_facts = Rc::new(policy::QueryPathFacts::new(
+        searcher
+            .projection_store_service
+            .stored_path_facts(&candidate_universe.repositories),
+    ));
+    let policy_context = policy::PolicyQueryContext::new(&ranking_intent, &query_text);
+    let path_quality =
+        |path: &str| path_facts.quality_multiplier(path, &ranking_intent, &policy_context);
     let witness_output = &witness_recall.output;
     let lexical_hits = build_hybrid_lexical_hits_with_features(
         &lexical_output.matches,
         &ranking_intent,
         &lexical_query_features,
+        path_quality,
     );
     let witness_hits = build_hybrid_path_witness_hits_with_intent(
         &witness_output.matches,
@@ -420,6 +429,7 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
             &merged_ranking_matches,
             &ranking_intent,
             &lexical_query_features,
+            path_quality,
         )
     };
     let graph_seed_matches = if prefer_graph_over_path_witness {
@@ -481,11 +491,6 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
     let coverage_hints = searcher
         .projection_store_service
         .coverage_hint_keys_for_repositories(&candidate_universe.repositories, &found_files);
-    let path_facts = Rc::new(policy::QueryPathFacts::new(
-        searcher
-            .projection_store_service
-            .stored_path_facts(&candidate_universe.repositories),
-    ));
     let fusion_result = run_hybrid_fusion(
         &lexical_hits,
         &ranking_lexical_hits,

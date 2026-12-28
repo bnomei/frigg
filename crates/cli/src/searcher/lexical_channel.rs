@@ -70,18 +70,22 @@ pub(super) fn build_hybrid_lexical_hits_with_intent(
     query_text: &str,
 ) -> Vec<HybridChannelHit> {
     let query_features = HybridLexicalQueryFeatures::from_query_text(query_text);
-    build_hybrid_lexical_hits_with_features(matches, intent, &query_features)
+    build_hybrid_lexical_hits_with_features(matches, intent, &query_features, |path| {
+        hybrid_path_quality_multiplier_with_intent(path, intent)
+    })
 }
 
 pub(super) fn build_hybrid_lexical_hits_with_features(
     matches: &[TextMatch],
     intent: &HybridRankingIntent,
     query_features: &HybridLexicalQueryFeatures,
+    path_quality: impl Fn(&str) -> f32,
 ) -> Vec<HybridChannelHit> {
     build_hybrid_hits_from_matches_with_intent(
         matches,
         intent,
         query_features,
+        path_quality,
         EvidenceChannel::LexicalManifest,
         EvidenceAnchorKind::TextSpan,
     )
@@ -97,6 +101,7 @@ pub(super) fn build_hybrid_path_witness_hits_with_intent(
         matches,
         intent,
         &query_features,
+        |path| hybrid_path_quality_multiplier_with_intent(path, intent),
         EvidenceChannel::PathSurfaceWitness,
         EvidenceAnchorKind::PathWitness,
     );
@@ -116,6 +121,7 @@ fn build_hybrid_hits_from_matches_with_intent(
     matches: &[TextMatch],
     intent: &HybridRankingIntent,
     query_features: &HybridLexicalQueryFeatures,
+    path_quality: impl Fn(&str) -> f32,
     channel: EvidenceChannel,
     anchor_kind: EvidenceAnchorKind,
 ) -> Vec<EvidenceHit> {
@@ -125,8 +131,6 @@ fn build_hybrid_hits_from_matches_with_intent(
             .entry((&found.repository_id, &found.path))
             .or_insert(0.0) += 1.0;
     }
-    // A file can have hundreds of matches, and the rating of its path is the same for all of them.
-    let mut path_quality = HashMap::<&str, f32>::new();
     // The rows of one line share its excerpt, and a minified line can be megabytes long with thousands
     // of matches.
     let mut excerpt_alignment = HashMap::<*const str, f32>::new();
@@ -142,9 +146,7 @@ fn build_hybrid_hits_from_matches_with_intent(
                 None => {
                     let frequency =
                         frequency_by_document[&(found.repository_id.as_str(), found.path.as_str())];
-                    let quality = *path_quality.entry(&found.path).or_insert_with(|| {
-                        hybrid_path_quality_multiplier_with_intent(&found.path, intent)
-                    });
+                    let quality = path_quality(&found.path);
                     let alignment = *excerpt_alignment
                         .entry(Arc::as_ptr(&found.excerpt))
                         .or_insert_with(|| {
