@@ -1572,8 +1572,8 @@ printf '%s' "root" > "${{6}}"
 }
 
 #[test]
-fn workspace_index_health_reports_python_precise_generation_missing_tool_for_source_only_workspace()
-{
+fn workspace_index_health_reports_python_precise_generation_without_a_tool_for_source_only_workspace()
+ {
     let workspace_root = temp_workspace_root("python-precise-generator-missing-tool");
     let bin_dir = temp_workspace_root("python-precise-generator-missing-tool-bin");
     fs::create_dir_all(workspace_root.join("src")).expect("failed to create python src fixture");
@@ -1603,8 +1603,9 @@ fn workspace_index_health_reports_python_precise_generation_missing_tool_for_sou
             .expect("python source fallback should report a generator entry");
         assert_eq!(
             python_generator.state,
-            WorkspacePreciseGeneratorState::MissingTool
+            WorkspacePreciseGeneratorState::Available
         );
+        assert_eq!(python_generator.tool.as_deref(), Some("frigg"));
         let expected_output_path = workspace.root.join(".frigg/scip/python.scip");
         let expected_output_path = expected_output_path.display().to_string();
         assert_eq!(
@@ -1653,11 +1654,12 @@ fn workspace_index_health_ignores_python_generator_for_nested_target_output_only
     let storage = FriggMcpServer::workspace_storage_summary(&workspace);
     let health = server.workspace_index_health_summary(&workspace, &storage);
     assert!(
-        !health
+        health
             .precise_generators
             .iter()
-            .any(|generator| generator.language.as_deref() == Some("python")),
-        "nested target output should not make a non-Python workspace report scip-python"
+            .filter(|generator| generator.language.as_deref() == Some("python"))
+            .all(|generator| generator.tool.as_deref() == Some("frigg")),
+        "nested target output should not make a non-Python workspace need scip-python"
     );
 
     let _ = fs::remove_dir_all(workspace_root);
@@ -2891,6 +2893,11 @@ fn lua_and_goose_navigation_is_precise_without_a_tool() {
     ] {
         fs::write(workspace_root.join(path), contents).expect("failed to write fixture");
     }
+    // One byte for the `é`, as in Latin-1.
+    let old = b"-- caf\xe9\nlocal M = {}\nfunction M.play() end\nreturn M\n";
+    fs::write(workspace_root.join("old.lua"), old).expect("failed to write fixture");
+    fs::write(workspace_root.join("play.lua"), "require(\"old\").play()\n")
+        .expect("failed to write fixture");
     let server = FriggMcpServer::new(
         FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
             .expect("workspace root must produce valid config"),
@@ -2905,7 +2912,7 @@ fn lua_and_goose_navigation_is_precise_without_a_tool() {
     assert_eq!(
         details.collect::<Vec<_>>(),
         [
-            ("lua".to_owned(), "files=5 read=6 resolved=5".to_owned()),
+            ("lua".to_owned(), "files=7 read=8 resolved=7".to_owned()),
             ("goose".to_owned(), "files=1 read=1 resolved=1".to_owned()),
         ]
     );
@@ -2935,6 +2942,7 @@ fn lua_and_goose_navigation_is_precise_without_a_tool() {
     assert_eq!(definition("app.lua", 7, 8), ["app.lua:3"]);
     assert_eq!(definition("main.goose", 7, 2), ["main.goose:4"]);
     assert_eq!(definition("main.goose", 6, 17), ["main.goose:2"]);
+    assert_eq!(definition("play.lua", 1, 16), ["old.lua:3"]);
 
     // Lua calls functions without parentheses too. The text in `require "util"` is no call.
     let calls = ask!(outgoing_calls, OutgoingCallsParams, "app.lua", 4, 17).matches;

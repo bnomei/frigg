@@ -22,7 +22,7 @@ QUESTIONS_PER_SESSION = 4
 CHANGES = ((20, 0, 0), (20, 5, 5), (200, 20, 20))
 EDIT_PAUSE_S = 0.05
 # Languages that Frigg resolves itself.
-OWN_GENERATORS = ["rust", "lua", "goose"]
+OWN_GENERATORS = ["rust", "lua", "goose", "php", "python"]
 # An answer says this until Frigg has written its own index again, in fields that differ then.
 BEING_WRITTEN = "Frigg is still writing the precise navigation data"
 NOTICE = {

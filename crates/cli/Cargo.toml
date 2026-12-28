@@ -40,6 +40,8 @@ frigg-grammar-typescript.workspace = true
 frigg-scip.workspace = true
 frigg-scip-goose.workspace = true
 frigg-scip-lua.workspace = true
+frigg-scip-php.workspace = true
+frigg-scip-python.workspace = true
 frigg-scip-rust.workspace = true
 frigg-syntax.workspace = true
 icu_normalizer = { workspace = true, optional = true }

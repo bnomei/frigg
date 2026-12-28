@@ -1413,13 +1413,13 @@ printf '%s' "local-python-scip" > "${{6}}"
 #[test]
 fn workspace_promises_no_precise_data_when_the_tool_is_missing() {
     let workspace_root = temp_workspace_root("attach-missing-precise-tool");
-    let tools = workspace_root.join("node_modules/.bin");
+    let tools = workspace_root.join("tools");
     fs::create_dir_all(&tools).expect("tool directory");
-    fs::write(workspace_root.join("pyproject.toml"), "[project]\n").expect("manifest");
-    fs::write(workspace_root.join("app.py"), "def alpha():\n    pass\n").expect("source");
+    fs::write(workspace_root.join("build.gradle.kts"), "\n").expect("manifest");
+    fs::write(workspace_root.join("App.kt"), "fun alpha() {}\n").expect("source");
     write_fake_precise_generator_script_with_body(
         &tools,
-        "scip-python",
+        "scip-java",
         "#!/bin/sh\nsleep 0.1\nexit 1\n",
     );
     let server = FriggMcpServer::new(
@@ -1427,8 +1427,7 @@ fn workspace_promises_no_precise_data_when_the_tool_is_missing() {
             .expect("workspace root must produce valid config"),
     );
 
-    let nothing_installed = workspace_root.join("node_modules");
-    let answer = with_fake_precise_generator_path(&nothing_installed, || {
+    let answer = with_fake_precise_generator_path(&tools, || {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         runtime.block_on(server.workspace(Parameters(WorkspaceParams {
             path: Some(workspace_root.display().to_string()),

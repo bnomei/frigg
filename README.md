@@ -717,7 +717,7 @@ Frigg works without SCIP data by using Tree-sitter, lexical search, structural s
 
 Frigg can ingest `.scip` protobuf and `.json` SCIP artifacts. CLI `init` and `index`, plus MCP workspace flows, can also run supported precise generators when the necessary tools are available. Generator assistance currently covers Rust, Go, TypeScript / JavaScript, PHP, Python, and Kotlin. Java source is supported by Tree-sitter; JVM layouts that need SCIP precision can provide manual artifacts.
 
-Rust, Lua and Goose need no extra tool. Frigg finds out by itself what the names in these files refer to, in Rust when rust-analyzer is not installed. It reads only the sources and the manifests of the repository, such as `Cargo.toml` and `.luarc.json`: it builds nothing, runs no build script or macro, and needs no dependencies on disk. Names that this does not settle stay heuristic. The result is in `.frigg/rust/`, `.frigg/lua/` and `.frigg/goose/`, follows your edits, and counts in navigation but not in `search_hybrid`. An index of the same language in `.frigg/scip/` always wins over it. To switch it off, add `"rust"`, `"lua"` or `"goose"` to `disabled_generators`.
+Rust, PHP, Python, Lua and Goose need no extra tool. Frigg finds out by itself what the names in these files refer to, in Rust, PHP and Python when the external tool is not installed. That includes the PHP code in Blade templates. It reads only the sources and the manifests of the repository, such as `Cargo.toml`, `composer.json` and `.luarc.json`: it builds nothing, runs no build script, macro or interpreter, and needs no dependencies on disk. Names that this does not settle stay heuristic. The result is in a directory for each language, such as `.frigg/rust/`, follows your edits, and counts in navigation but not in `search_hybrid`. An index of the same language in `.frigg/scip/` always wins over it. To switch it off, add `"rust"`, `"php"`, `"python"`, `"lua"` or `"goose"` to `disabled_generators`.
 
 Optional repository-local precise configuration lives at `.frigg/precise.json`:
 
@@ -741,10 +741,10 @@ Useful SCIP starting points:
 - [Sourcegraph indexers](https://sourcegraph.com/docs/code-search/code-navigation/references/indexers)
 - Rust: built in, or [rust-analyzer](https://github.com/rust-lang/rust-analyzer)
 - Lua and Goose: built in
-- PHP: [scip-php](https://github.com/davidrjenni/scip-php)
+- PHP: built in, or [scip-php](https://github.com/davidrjenni/scip-php)
 - Laravel: [scip-laravel](https://github.com/bnomei/scip-laravel)
 - TypeScript / JavaScript: [scip-typescript](https://github.com/sourcegraph/scip-typescript)
-- Python: [scip-python](https://github.com/sourcegraph/scip-python)
+- Python: built in, or [scip-python](https://github.com/sourcegraph/scip-python)
 - Kotlin / Gradle and Java / JVM: [scip-java](https://sourcegraph.github.io/scip-java/docs/getting-started.html)
 
 ## GitHub Actions

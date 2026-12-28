@@ -559,7 +559,7 @@ impl<'a> OwnIndex<'a> {
         let (state, summary) = self.resolver.update(
             threads,
             &files,
-            &|path| fs::read_to_string(self.root.join(path)).ok(),
+            &|path| read_text(&self.root.join(path)),
             state.as_deref(),
             &mut |path, document| {
                 let (part, document) = match (document, &mut earlier) {
@@ -620,6 +620,21 @@ impl<'a> OwnIndex<'a> {
         }
         Ok(detail)
     }
+}
+
+/// Reads a source file. A file that is not UTF-8 is read as Latin-1 where it has to be, because its
+/// other names are as good as those of any file.
+fn read_text(path: &Path) -> Option<String> {
+    let bytes = match String::from_utf8(fs::read(path).ok()?) {
+        Ok(text) => return Some(text),
+        Err(error) => error.into_bytes(),
+    };
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for chunk in bytes.utf8_chunks() {
+        text.push_str(chunk.valid());
+        text.extend(chunk.invalid().iter().copied().map(char::from));
+    }
+    Some(text)
 }
 
 impl FriggMcpServer {

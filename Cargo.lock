@@ -724,6 +724,8 @@ dependencies = [
  "frigg-scip",
  "frigg-scip-goose",
  "frigg-scip-lua",
+ "frigg-scip-php",
+ "frigg-scip-python",
  "frigg-scip-rust",
  "frigg-syntax",
  "icu_normalizer",

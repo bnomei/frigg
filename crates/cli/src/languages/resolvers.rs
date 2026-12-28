@@ -29,6 +29,8 @@ pub(crate) const RESOLVERS: &[(SymbolLanguage, &dyn Resolver)] = &[
     (SymbolLanguage::Rust, &frigg_scip_rust::Rust),
     (SymbolLanguage::Lua, &frigg_scip_lua::Lua),
     (SymbolLanguage::Goose, &frigg_scip_goose::Goose),
+    (SymbolLanguage::Php, &frigg_scip_php::Php),
+    (SymbolLanguage::Python, &frigg_scip_python::Python),
     // Any language without a resolver and a generator would do.
     #[cfg(test)]
     (SymbolLanguage::Blade, &toy::Toy),
