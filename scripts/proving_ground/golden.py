@@ -497,6 +497,8 @@ def diff(old, new, where: str = "", diagnostic: bool = False) -> list[dict]:
         return {"kind": kind, "where": place, "detail": detail, "diagnostic": diagnostic}
 
     if isinstance(old, dict) and isinstance(new, dict):
+        if old.get("tool") == new.get("tool") == "search_symbol":
+            old = _without_runtime_class(old, new)
         found = []
         for key in sorted({*old, *new}):
             place = f"{where}.{key}" if where else key
@@ -598,6 +600,19 @@ def _is_cut(old, new, column) -> bool:
         return holds_match and whole[start:end] == kept and cut.endswith("…") == (end < len(whole))
 
     return len(before) == len(after) and all(a == b or shows(a, b) for a, b in zip(before, after))
+
+
+def _without_runtime_class(old: dict, new: dict) -> dict:
+    """Drop the path class of an old suggestion if the new one only leaves it out.
+
+    Without a class, a newer `search_symbol` searches runtime code first and then everything.
+    """
+    if old.get("path_class") == "runtime" and "path_class" not in new:
+        old = {key: value for key, value in old.items() if key != "path_class"}
+    before, after = old.get("arguments") or {}, new.get("arguments") or {}
+    if before.get("path_class") == "runtime" and after.get("path_class", "") is None:
+        old = {**old, "arguments": {**before, "path_class": None}}
+    return old
 
 
 def _absent(kind: str, value, where: str, diagnostic: bool) -> list[dict]:

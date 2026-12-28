@@ -66,6 +66,10 @@ Since `94119eb`, search rows show at most 500 bytes of a line. A row that shows 
 line in an older recording counts as equal when the part holds the match. In a row with context
 lines, a line may show its start instead, because the row does not say which line has the match.
 
+Since `ba29fd9`, Frigg suggests `search_symbol` without the path class `runtime`, because a call
+without a class now searches everything when runtime code has no match. A suggestion that only lost
+this class counts as equal.
+
 After the totals, the comparison lists hybrid answers that return fewer files although the old answer
 had filled its limit. It lists them even when the change is in `accepted.json`.
 

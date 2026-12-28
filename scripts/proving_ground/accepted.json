@@ -323,8 +323,8 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "search_batch/python:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "90cf22a6a55659f9"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "042b0ed66e658d0c"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
@@ -659,8 +659,8 @@
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "search_batch/blade:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "3d6407a79416b817"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "4d3c8ecd0c74e17b"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
@@ -749,8 +749,8 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "edited:search_batch/kotlin:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "a6bd18fed2bbe57e"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "72a2423238ba1ea8"
   },
   {
     "corpus": "android/architecture-samples",
@@ -791,8 +791,8 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "native:search_batch/kotlin:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "60029fe48fa5e454"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "9d39026f449ae570"
   },
   {
     "corpus": "android/architecture-samples",
@@ -833,8 +833,8 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "restored:search_batch/kotlin:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "60029fe48fa5e454"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "9d39026f449ae570"
   },
   {
     "corpus": "android/architecture-samples",
@@ -875,8 +875,8 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "search_batch/kotlin:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "60029fe48fa5e454"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "9d39026f449ae570"
   },
   {
     "corpus": "android/architecture-samples",
@@ -1049,8 +1049,8 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "search_batch/nim:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "d73a3d5d403d90e4"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "01ac678534d9d8fd"
   },
   {
     "corpus": "c-blake/cligen",
@@ -1289,8 +1289,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "edited:search_batch/typescript:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "7cb69f0a1774b41d"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "d3a3eb835cd97ced"
   },
   {
     "corpus": "fatedier/frp",
@@ -1325,8 +1325,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "native:search_batch/typescript:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "7cb69f0a1774b41d"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "d3a3eb835cd97ced"
   },
   {
     "corpus": "fatedier/frp",
@@ -1361,8 +1361,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "restored:search_batch/typescript:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "7cb69f0a1774b41d"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "d3a3eb835cd97ced"
   },
   {
     "corpus": "fatedier/frp",
@@ -1397,8 +1397,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "search_batch/typescript:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "7cb69f0a1774b41d"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "d3a3eb835cd97ced"
   },
   {
     "corpus": "fatedier/frp",
@@ -1475,8 +1475,8 @@
   {
     "corpus": "google/gson",
     "answer": "edited:search_batch/java:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "d1557437245773fb"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "5c0360c17946bb83"
   },
   {
     "corpus": "google/gson",
@@ -1493,8 +1493,8 @@
   {
     "corpus": "google/gson",
     "answer": "native:search_batch/java:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "d1557437245773fb"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "5c0360c17946bb83"
   },
   {
     "corpus": "google/gson",
@@ -1511,8 +1511,8 @@
   {
     "corpus": "google/gson",
     "answer": "restored:search_batch/java:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "d1557437245773fb"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "5c0360c17946bb83"
   },
   {
     "corpus": "google/gson",
@@ -1529,8 +1529,8 @@
   {
     "corpus": "google/gson",
     "answer": "search_batch/java:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "d1557437245773fb"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "5c0360c17946bb83"
   },
   {
     "corpus": "google/gson",
@@ -1871,8 +1871,8 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "precise:search_batch/rust:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "c5ce6023d0a2bd11"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "4d53fc2eff1ed239"
   },
   {
     "corpus": "sharkdp/bat",
@@ -1943,8 +1943,8 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "search_batch/rust:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "c5ce6023d0a2bd11"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "4d53fc2eff1ed239"
   },
   {
     "corpus": "sharkdp/bat",
@@ -2225,8 +2225,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "precise:search_batch/typescript:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "7cb69f0a1774b41d"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "d3a3eb835cd97ced"
   },
   {
     "corpus": "fatedier/frp",
@@ -2303,8 +2303,8 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-edited:search_batch/nim:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "77c3b8b2b9fce0cf"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "bfb404b99d25941b"
   },
   {
     "corpus": "c-blake/cligen",
@@ -2393,8 +2393,8 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic-restored:search_batch/nim:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "dba23a7486c2ab45"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "e902678198e436c4"
   },
   {
     "corpus": "c-blake/cligen",
@@ -2483,8 +2483,8 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "semantic:search_batch/nim:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "dba23a7486c2ab45"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "e902678198e436c4"
   },
   {
     "corpus": "c-blake/cligen",
@@ -2573,8 +2573,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-edited:search_batch/typescript:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "ff8f6616db11ab9e"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "8b6b532f56dc1fab"
   },
   {
     "corpus": "fatedier/frp",
@@ -2657,8 +2657,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-restored:search_batch/typescript:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "ff8f6616db11ab9e"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "8b6b532f56dc1fab"
   },
   {
     "corpus": "fatedier/frp",
@@ -2741,8 +2741,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "semantic:search_batch/typescript:mixed",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "ff8f6616db11ab9e"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "8b6b532f56dc1fab"
   },
   {
     "corpus": "fatedier/frp",
@@ -5089,5 +5089,785 @@
     "answer": "semantic:search_hybrid/weights",
     "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
     "differences": "e2050ce3f6f6beb1"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "edited:read_match/python:proof:Hailuo03RegenerationRequest",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "696344c606154ff2"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "edited:search_symbol/added",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "c36b62880204187b"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "edited:search_symbol/python:exact:Hailuo03RegenerationRequest",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "c8ad1d6593d3947c"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "edited:search_symbol/python:exact:forward",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "60df377de140f125"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "edited:search_symbol/python:exact:settings_customise_sources",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "8126b377b7692443"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "edited:search_symbol/python:lower:Hailuo03RegenerationRequest",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "49a994fc3b4371b0"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "edited:search_symbol/python:prefix:Hailuo03RegenerationRequest",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "25a9fd26a93c5f59"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "edited:search_symbol/python:prefix:remove_injections",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "a3f302adc7f3f606"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "find_implementations/python:target:Hailuo03RegenerationRequest",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "66ba6a5d145b07b4"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "find_implementations/python:target:get_mask",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "574985a910037454"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "find_references/python:target:Hailuo03RegenerationRequest",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "0e26e4db8f9c9714"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "find_references/python:target:get_mask",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "18513c2281d94327"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "read_match/python:proof:Hailuo03RegenerationRequest",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "696344c606154ff2"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "read_match/python:proof:get_mask",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "0bd43c905326b427"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "restored:read_match/python:proof:Hailuo03RegenerationRequest",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "696344c606154ff2"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "restored:search_symbol/added",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "0933e9a628bb6dbf"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "restored:search_symbol/python:exact:Hailuo03RegenerationRequest",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "c8ad1d6593d3947c"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "restored:search_symbol/python:exact:forward",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "60df377de140f125"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "restored:search_symbol/python:exact:settings_customise_sources",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "8126b377b7692443"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "restored:search_symbol/python:lower:Hailuo03RegenerationRequest",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "49a994fc3b4371b0"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "restored:search_symbol/python:prefix:Hailuo03RegenerationRequest",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "25a9fd26a93c5f59"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "restored:search_symbol/python:prefix:remove_injections",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "a3f302adc7f3f606"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "search_symbol/python:exact:Hailuo03RegenerationRequest",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "c8ad1d6593d3947c"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "search_symbol/python:exact:ReplaceTextNode",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "cc4ab8f1ccdef242"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "search_symbol/python:exact:forward",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "60df377de140f125"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "search_symbol/python:exact:remove_injections",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "7c7c8a5a5a19b3b5"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "search_symbol/python:exact:settings_customise_sources",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "8126b377b7692443"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "search_symbol/python:lower:Hailuo03RegenerationRequest",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "49a994fc3b4371b0"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "search_symbol/python:lower:remove_injections",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "74cd196899d98971"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "search_symbol/python:prefix:Hailuo03RegenerationRequest",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "25a9fd26a93c5f59"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "search_symbol/python:prefix:remove_injections",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "a3f302adc7f3f606"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "search_symbol/zero",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "4b848055e3d211ee"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "edited:search_batch/php:mixed",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "91ff074412ad778f"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "edited:search_symbol/blade:exact:company.tables.reports.cash-flow-statement-summary",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "00413e625c7ca3bf"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "edited:search_symbol/blade:exact:filament-panels",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "9bb56e5d63862177"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "edited:search_symbol/blade:scoped:filament",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "fe537b1cdf5af846"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "edited:search_symbol/php:exact:extends",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "e83c3e5d5c70341d"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "native:search_batch/php:mixed",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "91ff074412ad778f"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "restored:search_batch/php:mixed",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "91ff074412ad778f"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "restored:search_symbol/added",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "0933e9a628bb6dbf"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "restored:search_symbol/blade:exact:company.tables.reports.cash-flow-statement-summary",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "00413e625c7ca3bf"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "restored:search_symbol/blade:exact:filament-panels",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "9bb56e5d63862177"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "restored:search_symbol/blade:scoped:filament",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "fe537b1cdf5af846"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "restored:search_symbol/php:exact:extends",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "e83c3e5d5c70341d"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "search_batch/php:mixed",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "91ff074412ad778f"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "search_symbol/blade:exact:company.tables.reports.cash-flow-statement-summary",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "00413e625c7ca3bf"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "search_symbol/blade:exact:company.tables.reports.income-statement-summary",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "323062391e4d42ba"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "search_symbol/blade:exact:filament-panels",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "9bb56e5d63862177"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "search_symbol/blade:exact:panel-shift-dropdown.subpanel-header",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "3b0f71f1c4c1c779"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "search_symbol/blade:exact:tooltip",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "26226de2f405d6d6"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "search_symbol/blade:lower:company.tables.reports.cash-flow-statement-summary",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "5f5fdb462e21b8f7"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "search_symbol/blade:lower:panel-shift-dropdown.subpanel-header",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "9a525e246ee8fb1d"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "search_symbol/blade:prefix:company.tables.reports.cash-flow-statement-summary",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "b689864d49e9795c"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "search_symbol/blade:prefix:panel-shift-dropdown.subpanel-header",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "cabf5e091bdaf3d3"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "search_symbol/blade:scoped:filament",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "fe537b1cdf5af846"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "search_symbol/php:exact:extends",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "e83c3e5d5c70341d"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "search_symbol/zero",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "4b848055e3d211ee"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "restored:search_symbol/added",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "0933e9a628bb6dbf"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "search_symbol/zero",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "4b848055e3d211ee"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "edited:search_symbol/added",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "81950766438e896e"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "edited:search_symbol/nim:scoped:argHelp",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "5b1a3d2fe32d102c"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "find_implementations/nim:target:requireSep",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "0ea5e8ffdc052937"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "find_implementations/nim:target:srcPath",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "2397d4c6f57343fa"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "find_references/nim:target:requireSep",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "b01a352d870c4520"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "find_references/nim:target:srcPath",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "9d25ec8d3005e40e"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "read_match/nim:proof:requireSep",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "3d3765d791a6c4f2"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "read_match/nim:proof:srcPath",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "25145f6b3b76b535"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:find_implementations/nim:target:srcPath",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "2397d4c6f57343fa"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:search_symbol/added",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "0933e9a628bb6dbf"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:search_symbol/nim:scoped:argHelp",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "5b1a3d2fe32d102c"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "search_symbol/nim:exact:argHelp",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "f1242de53c27d7a5"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "search_symbol/nim:exact:argParse",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "5e3654c986125eec"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "search_symbol/nim:exact:nearUnity4",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "3c23e235d4435f28"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "search_symbol/nim:exact:newSeqNoInit",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "2ecc23b79c7b83a0"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "search_symbol/nim:exact:requireSep",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "7f3dd43021912f46"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "search_symbol/nim:exact:srcPath",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "164d735f3e6c776f"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "search_symbol/nim:lower:newSeqNoInit",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "bc483006c7cc18d3"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "search_symbol/nim:lower:requireSep",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "fdb06b5344a32405"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "search_symbol/nim:prefix:newSeqNoInit",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "b3bb7866340aa10c"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "search_symbol/nim:prefix:requireSep",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "d0903674e9bab77d"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "search_symbol/nim:scoped:argHelp",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "5b1a3d2fe32d102c"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "search_symbol/zero",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "4b848055e3d211ee"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:find_references/go:target:V2ProxyTransportSpec",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "fa0117e92a6fffe3"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:search_symbol/added",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "04f6d4baef298215"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:search_symbol/go:lower:startCommonTCPListenersHandler",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "0b30245c97282913"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:search_symbol/typescript:exact:GlobalComponents",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "75e20d583a052919"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:search_symbol/typescript:exact:GlobalDirectives",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "92d9c9a1a6e9739f"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_implementations/go:target:V2ProxyTransportSpec",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "01dff78bcce21a7a"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_implementations/go:target:startCommonTCPListenersHandler",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "307c09c6b9bc7b2b"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_references/go:target:V2ProxyTransportSpec",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "fa0117e92a6fffe3"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_references/go:target:startCommonTCPListenersHandler",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "bb4fbb8cdc2cdc1f"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_implementations/go:target:V2ProxyTransportSpec",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "01dff78bcce21a7a"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_implementations/go:target:startCommonTCPListenersHandler",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "307c09c6b9bc7b2b"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_references/go:target:V2ProxyTransportSpec",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "80b55158d3409a3f"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_references/go:target:startCommonTCPListenersHandler",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "834d36c97345e891"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:search_batch/go:mixed",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "70259707190473a1"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "read_match/go:proof:V2ProxyTransportSpec",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "19ecccc3711a3444"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "read_match/go:proof:startCommonTCPListenersHandler",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "e72d7742c31426eb"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:find_references/go:target:V2ProxyTransportSpec",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "fa0117e92a6fffe3"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:search_symbol/added",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "0933e9a628bb6dbf"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:search_symbol/go:lower:startCommonTCPListenersHandler",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "0b30245c97282913"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:search_symbol/typescript:exact:GlobalComponents",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "75e20d583a052919"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:search_symbol/typescript:exact:GlobalDirectives",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "92d9c9a1a6e9739f"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "search_batch/go:mixed",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "70259707190473a1"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "search_symbol/go:exact:Full",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "9baee4950e9cbabe"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "search_symbol/go:exact:V2ProxyTransportSpec",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "8715cb8cf33fd0e4"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "search_symbol/go:exact:startCommonTCPListenersHandler",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "71f8acf068f1ce6c"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "search_symbol/go:exact:visitorStoreEntries",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "9341cd4e9cad0dad"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "search_symbol/go:lower:V2ProxyTransportSpec",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "ed071b7f67340e10"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "search_symbol/go:lower:startCommonTCPListenersHandler",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "0b30245c97282913"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "search_symbol/go:prefix:V2ProxyTransportSpec",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "69e4f2856ec1df96"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "search_symbol/go:prefix:startCommonTCPListenersHandler",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "026291bff12a9ee2"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "search_symbol/go:scoped:Close",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "6983cfc04412975a"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "search_symbol/typescript:exact:GlobalComponents",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "75e20d583a052919"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "search_symbol/typescript:exact:GlobalDirectives",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "92d9c9a1a6e9739f"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "search_symbol/typescript:scoped:GlobalComponents",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "586f7962be858c59"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "search_symbol/zero",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "4b848055e3d211ee"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "restored:search_symbol/added",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "0933e9a628bb6dbf"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "search_symbol/java:exact:Rectangle",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "d682deaae19f119e"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "search_symbol/java:lower:Rectangle",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "411e570d337bb254"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "search_symbol/zero",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "4b848055e3d211ee"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "restored:search_symbol/added",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "0933e9a628bb6dbf"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "search_symbol/rust:exact:diff_is_calculated_against_index",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "cf2d7fe5072b971a"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "search_symbol/zero",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "4b848055e3d211ee"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "semantic-edited:search_batch/go:mixed",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "70259707190473a1"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "semantic-restored:search_batch/go:mixed",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "70259707190473a1"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "semantic:search_batch/go:mixed",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "70259707190473a1"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "semantic-edited:search_batch/java:mixed",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "91ff074412ad778f"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "semantic-restored:search_batch/java:mixed",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "91ff074412ad778f"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "semantic:search_batch/java:mixed",
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
+    "differences": "91ff074412ad778f"
   }
 ]
