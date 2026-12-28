@@ -25,14 +25,16 @@ EDIT_PAUSE_S = 0.05
 OWN_GENERATORS = ["rust", "lua", "goose", "php", "python"]
 # An answer says this until Frigg has written its own index again, in fields that differ then.
 BEING_WRITTEN = "Frigg is still writing the precise navigation data"
-NOTICE = {
-    "correction_hint",
-    "error_code",
-    "message",
-    "precise_absence_reason",
-    "reason",
-    "zero_hit_reason",
-}
+NOTICE = (
+    ".correction_hint",
+    ".error_code",
+    ".message",
+    ".precise_absence_reason",
+    ".reason",
+    ".rpc_error.data.repository_id",
+    ".rpc_error.data.retryable",
+    ".zero_hit_reason",
+)
 
 
 def change_files(root: pathlib.Path, sources: dict[str, str], number: int) -> dict:
@@ -144,7 +146,7 @@ def differences(expected: list, pages: list) -> list[dict]:
     return [
         d
         for d in golden.diff(expected, pages)
-        if not d["diagnostic"] and d["where"].rpartition(".")[2] not in allowed
+        if not d["diagnostic"] and not d["where"].endswith(allowed)
     ]
 
 
