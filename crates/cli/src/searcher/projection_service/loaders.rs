@@ -88,11 +88,11 @@ impl ProjectionStoreService {
             PATH_WITNESS_PROJECTION_HEURISTIC_VERSION,
             repository,
             snapshot_id,
-            |rows| Ok(decode_path_witness_projection_records(&rows)),
+            |rows| Ok(decode_path_witness_projection_records(rows)),
             || {
                 let paths = candidate_paths(repository)?;
                 let rows = build_path_witness_projection_records_from_paths(&paths);
-                Some(decode_path_witness_projection_records(&rows))
+                Some(decode_path_witness_projection_records(rows))
             },
         )
     }
@@ -156,7 +156,6 @@ impl ProjectionStoreService {
                     Sources::All,
                     &path_witness,
                     &test_subject,
-                    &self.entrypoint_surface_rows(repository, snapshot_id),
                 );
                 augment_path_relation_projection_records_with_scip_evidence(
                     &repository.storage_repository_id,

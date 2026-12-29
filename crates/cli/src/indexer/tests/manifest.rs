@@ -722,16 +722,24 @@ fn changed_only_index_stores_the_same_projections_as_a_fresh_full_index() -> Fri
     fs::write(&guide, "# Invoices\n").map_err(FriggError::Io)?;
     assert_same_as_fresh_index("edit a file without symbols")?;
     let conn = rusqlite::Connection::open(&db_path).expect("open index database");
-    let damaged = conn.execute(
-        "UPDATE row_block SET rows = replace(rows, 'Mailer', 'Nailer')
-         WHERE id IN (SELECT value FROM retrieval_projection_head AS head, json_each(head.blocks))",
-        [],
-    );
-    assert!(damaged.is_ok_and(|blocks| blocks > 0));
+    let damage = || {
+        let damaged = conn.execute(
+            "UPDATE row_block SET rows = replace(rows, 'Mailer', 'Nailer')
+             WHERE id IN (SELECT value FROM retrieval_projection_head AS head, json_each(head.blocks))",
+            [],
+        );
+        assert!(damaged.is_ok_and(|blocks| blocks > 0));
+    };
+    damage();
     fs::write(&guide, "# Invoicing\n").map_err(FriggError::Io)?;
     assert_same_as_fresh_index("edit one file after the rows of others were damaged")?;
+    damage();
+    let notes = workspace_root.join("app/Notes.md");
+    fs::write(&notes, "# Notes\n").map_err(FriggError::Io)?;
+    assert_same_as_fresh_index("add a file after the rows of others were damaged")?;
+    fs::remove_file(&notes).map_err(FriggError::Io)?;
     fs::remove_file(&guide).map_err(FriggError::Io)?;
-    assert_same_as_fresh_index("remove a file without symbols")?;
+    assert_same_as_fresh_index("remove files without symbols")?;
     fs::write(&mailer, original_mailer.replace("Mailer", "Queue")).map_err(FriggError::Io)?;
     fs::rename(&mailer, &queue).map_err(FriggError::Io)?;
     assert_same_as_fresh_index("rename a class that an unchanged file refers to")?;
@@ -1065,6 +1073,71 @@ fn new_and_removed_files_change_the_relations_of_other_files() -> FriggResult<()
         relations("removed after a run that stored no rows")?.1,
         ["app/kit/composer.json"]
     );
+
+    remove("app-kits/Kit4.php")?;
+    assert_eq!(
+        relations("room for another relation")?.1,
+        ["app/kit/composer.json"]
+    );
+    write("app/box/composer.json", "{}\n")?;
+    assert_eq!(
+        relations("a new file takes the room")?.1,
+        ["app/box/composer.json", "app/kit/composer.json"]
+    );
+
+    cleanup_workspace(&workspace_root);
+    cleanup_db(&db_path);
+    Ok(())
+}
+
+#[test]
+fn a_new_runtime_file_relates_to_its_entrypoint_and_its_package() -> FriggResult<()> {
+    let db_path = temp_db_path("index-runtime-companion");
+    let workspace_root = temp_workspace_root("index-runtime-companion");
+    // `manage.py` is both an entrypoint and a file that others in its folder are related to.
+    let files = [
+        ("packages/shop/src/main.rs", "fn main() {}\n"),
+        ("packages/shop/src/package.json", "{}\n"),
+        ("packages/shop/tests/helper.py", "class Helper: pass\n"),
+        ("packages/shop/tests/manage.py", "class Manage: pass\n"),
+    ];
+    prepare_workspace(&workspace_root, &files)?;
+    let relations = |step: &str| {
+        let run = assert_changed_run_equals_new_index(&workspace_root, &db_path, step)?;
+        let rows = Storage::new(&db_path)
+            .load_path_relation_projections_for_repository_snapshot("repo-001", &run.snapshot_id)?;
+        let rows = rows.iter().map(|row| {
+            let [src, dst] =
+                [&row.src_path, &row.dst_path].map(|path| path.replace("packages/shop/", ""));
+            format!("{src} {} {dst}", row.relation_kind)
+        });
+        FriggResult::Ok(rows.collect::<Vec<_>>())
+    };
+
+    let without = relations("first index")?;
+    assert_eq!(
+        without,
+        [
+            "src/main.rs companion_surface src/package.json",
+            "src/main.rs entrypoint_config src/package.json",
+            "tests/helper.py test_subject src/package.json",
+            "tests/manage.py test_subject src/package.json",
+            "tests/manage.py companion_surface tests/helper.py",
+        ]
+    );
+    let cart = workspace_root.join("packages/shop/src/cart.rs");
+    fs::write(&cart, "struct Cart;\n").map_err(FriggError::Io)?;
+    let mut new = relations("a new file")?;
+    new.retain(|relation| !without.contains(relation));
+    assert_eq!(
+        new,
+        [
+            "src/cart.rs companion_surface src/package.json",
+            "src/main.rs companion_surface src/cart.rs",
+        ]
+    );
+    fs::remove_file(cart).map_err(FriggError::Io)?;
+    assert_eq!(relations("the file is gone")?, without);
 
     cleanup_workspace(&workspace_root);
     cleanup_db(&db_path);

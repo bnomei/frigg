@@ -6,7 +6,6 @@
 use crate::domain::{FriggError, FriggResult};
 use crate::storage::{
     RetrievalProjectionBundle, RetrievalProjectionHeadRecord, Storage, StorageSession,
-    TestSubjectProjection,
     db_runtime::{i64_to_u64, load_latest_manifest_snapshot_id_for_repository, usize_to_i64},
 };
 use rusqlite::{OptionalExtension, TransactionBehavior};
@@ -294,8 +293,8 @@ impl StorageSession {
     /// storing anything if rows of `base` are damaged, or another process replaced them.
     ///
     /// `bundle` has the heads and rows of the families that were built again, the search terms and
-    /// anchors of `files`, and unless it has a head for them the relations from some sources. A removed
-    /// file has none.
+    /// anchors of `files`, and rows without a head of the files that it names for them. A removed file
+    /// has none.
     pub(crate) fn change_retrieval_projections_of_snapshot(
         &mut self,
         repository_id: &str,
@@ -349,19 +348,19 @@ impl StorageSession {
         Ok(true)
     }
 
-    /// Loads the links from the tests that satisfy `wanted` to the files that they are about. Returns
-    /// `None` if the rows of `base` are damaged, or another process deleted them.
-    pub(crate) fn load_test_subjects(
+    /// Loads the `wanted` rows of a family. Returns `None` if the rows of `base` are damaged, or another
+    /// process deleted them.
+    pub(crate) fn load_rows_of_base<R: ProjectionRow>(
         &self,
         base: &ProjectionBase,
-        wanted: impl Fn(&str) -> bool + Sync,
-    ) -> FriggResult<Option<Vec<TestSubjectProjection>>> {
+        wanted: impl Fn(&R) -> bool + Sync,
+    ) -> FriggResult<Option<Vec<R>>> {
         let rows = load_listed_rows(
             &self.conn,
             &ROWS_OF_HEAD,
             "owner.snapshot_id = ?1 AND owner.family = ?2",
-            (&base.snapshot_id, TestSubjectProjection::FAMILY),
-            |row: &TestSubjectProjection| wanted(&row.test_path),
+            (&base.snapshot_id, R::FAMILY),
+            wanted,
         )?;
         Ok(rows.map(|(_, rows)| rows))
     }

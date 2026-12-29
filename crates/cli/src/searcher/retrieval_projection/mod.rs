@@ -70,7 +70,7 @@ pub(crate) enum Sources<'a> {
 }
 
 impl Sources<'_> {
-    fn contains(self, path: &str) -> bool {
+    pub(crate) fn contains(self, path: &str) -> bool {
         match self {
             Self::All => true,
             Self::Only(paths) => paths.contains(path),
@@ -94,7 +94,9 @@ pub(crate) use builders::{
     build_path_anchor_sketch_projection_records, build_path_relation_projection_records,
     build_path_surface_term_projection_records, build_subtree_coverage_projection_records,
 };
-pub(crate) use bundle::{PathRows, RelationInputs, build_retrieval_projection_bundle, read_files};
+pub(crate) use bundle::{
+    ChangedPathRows, PathRows, RelationInputs, build_retrieval_projection_bundle, read_files,
+};
 pub(crate) use file_rows::{FileRows, file_may_have_terms, read_file_rows, words_in_any_case};
 use normalize::normalize_path_anchor_sketch_projection_records;
 pub(crate) use normalize::normalize_path_relation_projection_records;

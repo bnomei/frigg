@@ -197,8 +197,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   36 MB instead of 408.
 - When an edit changes the names or references of a PHP or Blade file, only the relations of files
   that use these names are built again. A renamed class in Symfony takes 0.3 seconds instead of 1.9.
-  A new or removed file takes 1 second there instead of 1.9. It saves less in repositories without
-  PHP and in those with SCIP files, where the relations between all files are built again.
+- After a file was added or removed, only it and the files that it can be related to get new search
+  rows, in all languages. That takes 0.4 seconds in Symfony instead of 1.9, and 0.6 in Kubernetes.
+  In repositories with SCIP files all relations between files are still built again.
 - `frigg cache make` and `frigg cache load` take about a third of the time, and loading over an
   existing index a fifth: 1.2 seconds instead of 5.2 for Symfony. They slept while they copied the
   database.

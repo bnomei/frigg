@@ -260,7 +260,7 @@ pub(crate) fn build_path_witness_projection_records_from_paths(
 
 /// Decode a stored path-witness row. Legacy `Playbooks` source class maps to `Project`.
 pub(super) fn decode_path_witness_projection(
-    record: &PathWitnessProjection,
+    record: PathWitnessProjection,
 ) -> StoredPathWitnessProjection {
     let path_class = record.path_class;
     let source_class = record.source_class;
@@ -271,7 +271,7 @@ pub(super) fn decode_path_witness_projection(
     let trust_stored = record.heuristic_version == PATH_WITNESS_PROJECTION_HEURISTIC_VERSION
         && !record.file_stem.is_empty();
     let path_terms = if trust_stored {
-        record.path_terms.clone()
+        record.path_terms
     } else {
         hybrid_path_overlap_tokens(&record.path)
     };
@@ -282,29 +282,29 @@ pub(super) fn decode_path_witness_projection(
     };
 
     StoredPathWitnessProjection {
-        path: record.path.clone(),
         path_class,
         source_class,
         file_stem: if trust_stored {
-            record.file_stem.clone()
+            record.file_stem
         } else {
             file_stem_for_path(&record.path)
         },
         path_terms,
         subtree_root: if trust_stored {
-            record.subtree_root.clone()
+            record.subtree_root
         } else {
             coverage_subtree_root(&record.path)
         },
         flags,
+        path: record.path,
         path_facts: OnceLock::new(),
     }
 }
 
 pub(crate) fn decode_path_witness_projection_records(
-    rows: &[PathWitnessProjection],
+    rows: impl IntoParallelIterator<Item = PathWitnessProjection>,
 ) -> Vec<StoredPathWitnessProjection> {
-    rows.par_iter()
+    rows.into_par_iter()
         .map(decode_path_witness_projection)
         .collect()
 }
@@ -381,7 +381,7 @@ mod tests {
             "resources/views/layouts/app.blade.php",
         ] {
             assert_eq!(
-                decode_path_witness_projection(&build_path_witness_projection(path)),
+                decode_path_witness_projection(build_path_witness_projection(path)),
                 StoredPathWitnessProjection::from_path(path)
             );
         }
@@ -411,7 +411,7 @@ mod tests {
             heuristic_version: 0,
         };
 
-        let decoded = decode_path_witness_projection(&record);
+        let decoded = decode_path_witness_projection(record);
 
         assert!(
             decoded.path_terms.iter().any(|term| term == "helpers"),
@@ -439,7 +439,7 @@ mod tests {
             heuristic_version: 0,
         };
 
-        let decoded = decode_path_witness_projection(&record);
+        let decoded = decode_path_witness_projection(record);
 
         assert!(
             decoded.flags.is_runtime_config_artifact,

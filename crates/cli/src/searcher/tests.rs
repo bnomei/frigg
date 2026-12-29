@@ -242,11 +242,13 @@ fn projections_of_all_files(
     root: &Path,
     paths: &[String],
 ) -> FriggResult<crate::storage::RetrievalProjectionBundle> {
-    use crate::searcher::{RelationInputs, build_retrieval_projection_bundle, read_files};
+    use crate::searcher::{
+        PathRows, RelationInputs, build_retrieval_projection_bundle, read_files,
+    };
 
-    let known = Default::default();
-    let (read, path_rows) = read_files(root, paths, &known, Some(paths), |_| ())?;
-    let relations = path_rows.map(|path_rows| RelationInputs {
+    let of_paths = || PathRows::of_all_files(paths);
+    let (read, path_rows) = read_files(root, paths, &Default::default(), |_| (), of_paths);
+    let relations = Some(RelationInputs {
         sources: None,
         path_rows,
         linked: Vec::new(),

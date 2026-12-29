@@ -144,28 +144,9 @@ pub(super) fn encode_family(
     family: &str,
 ) -> FriggResult<Vec<Block>> {
     match family {
-        PathWitnessProjection::FAMILY => {
-            let mut rows = std::mem::take(&mut bundle.path_witness);
-            rows.sort_by(|left, right| left.path.cmp(&right.path));
-            rows.dedup_by(|left, right| left.path == right.path);
-            encode_blocks(&rows)
-        }
-        TestSubjectProjection::FAMILY => {
-            let mut rows = std::mem::take(&mut bundle.test_subject);
-            rows.sort_by(|left, right| {
-                (&left.test_path, &left.subject_path).cmp(&(&right.test_path, &right.subject_path))
-            });
-            rows.dedup_by(|left, right| {
-                left.test_path == right.test_path && left.subject_path == right.subject_path
-            });
-            encode_blocks(&rows)
-        }
-        EntrypointSurfaceProjection::FAMILY => {
-            let mut rows = std::mem::take(&mut bundle.entrypoint_surface);
-            rows.sort_by(|left, right| left.path.cmp(&right.path));
-            rows.dedup_by(|left, right| left.path == right.path);
-            encode_blocks(&rows)
-        }
+        PathWitnessProjection::FAMILY => encode_blocks(&path_witness_in_order(bundle)),
+        TestSubjectProjection::FAMILY => encode_blocks(&test_subjects_in_order(bundle)),
+        EntrypointSurfaceProjection::FAMILY => encode_blocks(&entrypoints_in_order(bundle)),
         // Ranking breaks ties by row order, so relations keep the normalizer's order.
         PathRelationProjection::FAMILY => {
             encode_blocks(&std::mem::take(&mut bundle.path_relations))
@@ -192,6 +173,33 @@ pub(super) fn encode_family(
     }
 }
 
+fn path_witness_in_order(bundle: &mut RetrievalProjectionBundle) -> Vec<PathWitnessProjection> {
+    let mut rows = std::mem::take(&mut bundle.path_witness);
+    rows.sort_by(|left, right| left.path.cmp(&right.path));
+    rows.dedup_by(|left, right| left.path == right.path);
+    rows
+}
+
+fn test_subjects_in_order(bundle: &mut RetrievalProjectionBundle) -> Vec<TestSubjectProjection> {
+    let mut rows = std::mem::take(&mut bundle.test_subject);
+    rows.sort_by(|left, right| {
+        (&left.test_path, &left.subject_path).cmp(&(&right.test_path, &right.subject_path))
+    });
+    rows.dedup_by(|left, right| {
+        left.test_path == right.test_path && left.subject_path == right.subject_path
+    });
+    rows
+}
+
+fn entrypoints_in_order(
+    bundle: &mut RetrievalProjectionBundle,
+) -> Vec<EntrypointSurfaceProjection> {
+    let mut rows = std::mem::take(&mut bundle.entrypoint_surface);
+    rows.sort_by(|left, right| left.path.cmp(&right.path));
+    rows.dedup_by(|left, right| left.path == right.path);
+    rows
+}
+
 fn surface_terms_in_order(
     bundle: &mut RetrievalProjectionBundle,
 ) -> Vec<PathSurfaceTermProjection> {
@@ -210,10 +218,10 @@ fn anchors_in_order(bundle: &mut RetrievalProjectionBundle) -> Vec<PathAnchorSke
     rows
 }
 
-/// Replaces the rows of `files`, or the relations from the sources that `bundle` names, in the stored
-/// blocks of a family by those in `bundle`, and returns the blocks and the number of rows of the new
-/// head. They are those that [`encode_family`] would make of all rows. The other families follow from
-/// the list of files alone and keep their blocks.
+/// Replaces the rows of `files`, or of those that `bundle` names for a family, in the stored blocks of
+/// the family by those in `bundle`, and returns the blocks and the number of rows of the new head. They
+/// are those that [`encode_family`] would make of all rows. Families that follow from paths keep their
+/// blocks if the list of files is the same.
 ///
 /// Returns `None` if a stored text does not fit its hash. Taken over, it would stay damaged until
 /// the files around it change.
@@ -241,6 +249,21 @@ pub(super) fn change_family(
             let rows = std::mem::take(&mut bundle.path_relations);
             let sources = bundle.relation_sources.iter().map(String::as_str);
             change_blocks(conn, blocks, row_count, &sources.collect(), rows)
+        }
+        TestSubjectProjection::FAMILY if !bundle.changed_paths.is_empty() => {
+            let rows = test_subjects_in_order(bundle);
+            let sources = bundle.relation_sources.iter().map(String::as_str);
+            change_blocks(conn, blocks, row_count, &sources.collect(), rows)
+        }
+        PathWitnessProjection::FAMILY if !bundle.changed_paths.is_empty() => {
+            let rows = path_witness_in_order(bundle);
+            let paths = bundle.changed_paths.iter().map(String::as_str);
+            change_blocks(conn, blocks, row_count, &paths.collect(), rows)
+        }
+        EntrypointSurfaceProjection::FAMILY if !bundle.changed_paths.is_empty() => {
+            let rows = entrypoints_in_order(bundle);
+            let paths = bundle.changed_paths.iter().map(String::as_str);
+            change_blocks(conn, blocks, row_count, &paths.collect(), rows)
         }
         _ => {
             let checked = read_texts(conn, blocks, |_| Some(())).map_err(failed)?;

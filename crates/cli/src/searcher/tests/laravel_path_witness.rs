@@ -802,6 +802,7 @@ fn hybrid_path_witness_recall_treats_partial_snapshot_rows_as_read_only_fallback
             scip_key: String::new(),
             outdated_paths: Vec::new(),
             relation_sources: Default::default(),
+            changed_paths: Default::default(),
             heads: vec![crate::storage::RetrievalProjectionHeadRecord {
                 family: "path_witness".to_owned(),
                 heuristic_version: PATH_WITNESS_PROJECTION_HEURISTIC_VERSION,
@@ -874,6 +875,7 @@ fn hybrid_path_witness_recall_uses_authoritative_current_snapshot_projection_row
             scip_key: String::new(),
             outdated_paths: Vec::new(),
             relation_sources: Default::default(),
+            changed_paths: Default::default(),
             heads: vec![crate::storage::RetrievalProjectionHeadRecord {
                 family: "path_witness".to_owned(),
                 heuristic_version: 1,
@@ -953,6 +955,7 @@ fn hybrid_path_witness_recall_prefers_authoritative_anchor_sketch_excerpt() -> F
             scip_key: String::new(),
             outdated_paths: Vec::new(),
             relation_sources: Default::default(),
+            changed_paths: Default::default(),
             heads: vec![
                 crate::storage::RetrievalProjectionHeadRecord {
                     family: "path_witness".to_owned(),

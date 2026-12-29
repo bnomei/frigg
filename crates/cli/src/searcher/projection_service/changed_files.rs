@@ -13,7 +13,6 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use rayon::prelude::*;
 
-use crate::domain::FriggResult;
 use crate::indexer::FileMetadataDigest;
 use crate::storage::{
     PathAnchorSketchProjection, PathRelationProjection, ProjectionRows, SubtreeCoverageProjection,
@@ -21,10 +20,7 @@ use crate::storage::{
 
 use super::super::candidates::ListedFiles;
 use super::super::file_pieces::FilePiecesStore;
-use super::super::overlay_projection::{
-    StoredTestSubjectProjection, build_entrypoint_surface_projection_records_from_paths,
-    decode_entrypoint_surface_projection_records, link_tests_to_subjects,
-};
+use super::super::overlay_projection::{StoredTestSubjectProjection, link_tests_to_subjects};
 use super::super::path_witness_projection::{
     build_path_witness_projection_records_from_paths, decode_path_witness_projection_records,
 };
@@ -63,7 +59,7 @@ pub(crate) struct ChangedFiles {
     /// Rows of each changed file, once a question needed them.
     files: BTreeMap<String, OnceLock<FileRows>>,
     scip_anchors: OnceLock<BTreeMap<String, Vec<PathAnchorSketchProjection>>>,
-    links: OnceLock<Option<FileLinks>>,
+    links: OnceLock<FileLinks>,
 }
 
 /// The rows follow from the changes.
@@ -113,9 +109,9 @@ impl ChangedFiles {
             // Later questions try again when the relations cannot be loaded.
             let relations = relations_from_content()?;
             self.links
-                .get_or_init(|| build_file_links(all_paths, relations).ok());
+                .get_or_init(|| build_file_links(all_paths, relations));
         }
-        self.links.get()?.as_ref()
+        self.links.get()
     }
 
     /// Reads the changed files whose terms can match one of `words`, on all threads, and returns the
@@ -311,31 +307,24 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 fn build_file_links(
     paths: &[String],
     relations_from_content: Vec<PathRelationProjection>,
-) -> FriggResult<FileLinks> {
+) -> FileLinks {
     let path_witness = decode_path_witness_projection_records(
-        &build_path_witness_projection_records_from_paths(paths),
+        build_path_witness_projection_records_from_paths(paths),
     );
     let test_subjects = link_tests_to_subjects(&path_witness);
-    let entrypoints = decode_entrypoint_surface_projection_records(
-        &build_entrypoint_surface_projection_records_from_paths(paths),
-    )?;
-    let mut relations = build_path_relation_projection_records(
-        Sources::All,
-        &path_witness,
-        &test_subjects,
-        &entrypoints,
-    );
+    let mut relations =
+        build_path_relation_projection_records(Sources::All, &path_witness, &test_subjects);
     let existing = paths.iter().map(String::as_str).collect::<HashSet<_>>();
     relations.extend(relations_from_content.into_iter().filter(|relation| {
         existing.contains(relation.src_path.as_str())
             && existing.contains(relation.dst_path.as_str())
     }));
     normalize_path_relation_projection_records(&mut relations);
-    Ok(FileLinks {
+    FileLinks {
         test_subjects: Arc::new(test_subjects.into()),
         coverage: Arc::new(build_subtree_coverage_projection_records(&path_witness).into()),
         relations: Arc::new(relations.into()),
-    })
+    }
 }
 
 /// Anchors by path, those of changed files as they are now.

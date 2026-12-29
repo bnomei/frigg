@@ -337,6 +337,7 @@ fn projected_path_witness_candidates_treat_partial_test_subject_rows_as_read_onl
             scip_key: String::new(),
             outdated_paths: Vec::new(),
             relation_sources: Default::default(),
+            changed_paths: Default::default(),
             heads: vec![crate::storage::RetrievalProjectionHeadRecord {
                 family: "test_subject".to_owned(),
                 heuristic_version: TEST_SUBJECT_PROJECTION_HEURISTIC_VERSION,
@@ -616,6 +617,7 @@ fn projected_path_witness_candidates_apply_relation_overlay_boosts_from_snapshot
             scip_key: String::new(),
             outdated_paths: Vec::new(),
             relation_sources: Default::default(),
+            changed_paths: Default::default(),
             heads: vec![
                 crate::storage::RetrievalProjectionHeadRecord {
                     family: "path_witness".to_owned(),

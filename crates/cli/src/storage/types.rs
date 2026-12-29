@@ -218,6 +218,9 @@ pub struct RetrievalProjectionBundle {
     /// Files whose relations are in `path_relations`, if these have no head because they are not those
     /// of all files.
     pub relation_sources: BTreeSet<String>,
+    /// New and removed files, if `path_witness` and `entrypoint_surface` have no head because they are
+    /// only those of new files. `test_subject` has none then either without one for `path_relations`.
+    pub changed_paths: BTreeSet<String>,
     pub heads: Vec<RetrievalProjectionHeadRecord>,
     pub path_witness: Vec<PathWitnessProjection>,
     pub test_subject: Vec<TestSubjectProjection>,
