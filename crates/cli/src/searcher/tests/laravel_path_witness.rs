@@ -812,9 +812,12 @@ fn hybrid_path_witness_recall_treats_partial_snapshot_rows_as_read_only_fallback
                 path: "tests/CreatesApplication.php".to_owned(),
                 path_class: authoritative_projection.path_class,
                 source_class: authoritative_projection.source_class,
-                file_stem: authoritative_projection.file_stem.clone(),
-                path_terms: authoritative_projection.path_terms.clone(),
-                subtree_root: authoritative_projection.subtree_root.clone(),
+                file_stem: authoritative_projection.file_stem().to_owned(),
+                path_terms: authoritative_projection
+                    .path_terms()
+                    .map(str::to_owned)
+                    .collect(),
+                subtree_root: authoritative_projection.subtree_root().map(str::to_owned),
                 family_bits: family_bits_for_projection(&authoritative_projection),
                 flag_bits: authoritative_projection.flags.to_bits(),
                 heuristic_version: PATH_WITNESS_PROJECTION_HEURISTIC_VERSION,
@@ -885,9 +888,9 @@ fn hybrid_path_witness_recall_uses_authoritative_current_snapshot_projection_row
                 path: "src/main.rs".to_owned(),
                 path_class: authoritative_projection.path_class,
                 source_class: authoritative_projection.source_class,
-                file_stem: authoritative_projection.file_stem.clone(),
+                file_stem: authoritative_projection.file_stem().to_owned(),
                 path_terms: vec!["bespokeprojectionterm".to_owned()],
-                subtree_root: authoritative_projection.subtree_root.clone(),
+                subtree_root: authoritative_projection.subtree_root().map(str::to_owned),
                 family_bits: family_bits_for_projection(&authoritative_projection),
                 flag_bits: authoritative_projection.flags.to_bits(),
                 heuristic_version: 1,
@@ -929,8 +932,8 @@ fn hybrid_path_witness_recall_uses_authoritative_current_snapshot_projection_row
 
     assert!(
         projections.iter().any(|projection| {
-            projection.path == "src/main.rs"
-                && projection.path_terms == vec!["bespokeprojectionterm".to_owned()]
+            projection.path() == "src/main.rs"
+                && projection.path_terms().eq(["bespokeprojectionterm"])
         }),
         "current-head snapshots should trust authoritative stored path witness terms instead of rebuilding live path terms"
     );
@@ -972,13 +975,13 @@ fn hybrid_path_witness_recall_prefers_authoritative_anchor_sketch_excerpt() -> F
                 path: "src/main.rs".to_owned(),
                 path_class: authoritative_projection.path_class,
                 source_class: authoritative_projection.source_class,
-                file_stem: authoritative_projection.file_stem.clone(),
+                file_stem: authoritative_projection.file_stem().to_owned(),
                 path_terms: vec![
                     "server".to_owned(),
                     "bootstrap".to_owned(),
                     "runtime".to_owned(),
                 ],
-                subtree_root: authoritative_projection.subtree_root.clone(),
+                subtree_root: authoritative_projection.subtree_root().map(str::to_owned),
                 family_bits: family_bits_for_projection(&authoritative_projection),
                 flag_bits: authoritative_projection.flags.to_bits(),
                 heuristic_version: 1,

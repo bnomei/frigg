@@ -3,6 +3,7 @@
 //! Classifies repository paths into witness flags and generic surface families that drive
 //! path-quality scoring, candidate supplements, and retrieval projection bundle assembly.
 
+use std::borrow::Cow;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
@@ -12,6 +13,7 @@ use crate::storage::{FileRow, PathWitnessProjection, ProjectionRows};
 use rayon::prelude::*;
 
 use super::policy::SharedPathFacts;
+use super::projection_service::Texts;
 use super::{
     coverage_subtree_root, hybrid_path_overlap_tokens, hybrid_source_class, is_bench_support_path,
     is_build_config_surface_path, is_ci_workflow_path, is_cli_test_support_path,
@@ -111,14 +113,16 @@ path_witness_projection_flags! {
 }
 
 /// In-memory path-witness row: path class, source class, terms, and ecosystem flags for one path.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct StoredPathWitnessProjection {
-    pub(super) path: String,
+    /// All rows of a stored block share this. A row has its path there, then its file stem, its path
+    /// terms, and its subtree root if there is one.
+    texts: Arc<Texts>,
+    first_text: u32,
+    term_count: u32,
+    has_subtree_root: bool,
     pub(super) path_class: PathClass,
     pub(super) source_class: SourceClass,
-    pub(super) file_stem: String,
-    pub(super) path_terms: Vec<String>,
-    pub(super) subtree_root: Option<String>,
     pub(super) flags: PathWitnessProjectionFlags,
     path_facts: OnceLock<SharedPathFacts>,
 }
@@ -129,7 +133,7 @@ pub(crate) struct StoredPathFacts(pub(super) Vec<Arc<ProjectionRows<StoredPathWi
 
 impl FileRow for StoredPathWitnessProjection {
     fn path(&self) -> &str {
-        &self.path
+        self.path()
     }
 }
 
@@ -142,50 +146,68 @@ impl StoredPathFacts {
 }
 
 impl StoredPathWitnessProjection {
+    pub(super) fn path(&self) -> &str {
+        self.texts.get(self.first_text)
+    }
+
+    pub(super) fn file_stem(&self) -> &str {
+        self.texts.get(self.first_text + 1)
+    }
+
+    pub(super) fn path_terms(&self) -> impl ExactSizeIterator<Item = &str> + Clone {
+        // An exact size needs a range of `usize`.
+        let first = self.first_text as usize + 2;
+        let terms = first..first + self.term_count as usize;
+        terms.map(|term| self.texts.get(term as u32))
+    }
+
+    pub(super) fn subtree_root(&self) -> Option<&str> {
+        let root = self.first_text + 2 + self.term_count;
+        self.has_subtree_root.then(|| self.texts.get(root))
+    }
+
     /// Facts that follow from the path alone. Classifying a path costs far more than scoring it, so
     /// a cached projection keeps them for the queries after the first.
     pub(super) fn path_facts(&self) -> &SharedPathFacts {
         self.path_facts
-            .get_or_init(|| SharedPathFacts::from_path(&self.path))
+            .get_or_init(|| SharedPathFacts::from_path(self.path()))
     }
 
     pub(super) fn from_path(path: &str) -> Self {
-        Self {
-            path: path.to_owned(),
-            path_class: classify_repository_path(path),
-            source_class: hybrid_source_class(path),
-            file_stem: file_stem_for_path(path),
-            path_terms: hybrid_path_overlap_tokens(path),
-            subtree_root: coverage_subtree_root(path),
-            flags: build_path_witness_projection_flags(path),
-            path_facts: OnceLock::new(),
-        }
+        let rows = decode_path_witness_projection_records(&[build_path_witness_projection(path)]);
+        rows.into_iter().next().expect("a row for each path")
     }
 }
 
 pub(crate) fn generic_surface_families_for_projection(
     projection: &StoredPathWitnessProjection,
 ) -> Vec<GenericWitnessSurfaceFamily> {
+    generic_surface_families(&projection.flags)
+}
+
+fn generic_surface_families(
+    flags: &PathWitnessProjectionFlags,
+) -> Vec<GenericWitnessSurfaceFamily> {
     let mut families = Vec::new();
-    if projection.flags.is_runtime_companion_surface {
+    if flags.is_runtime_companion_surface {
         families.push(GenericWitnessSurfaceFamily::Runtime);
     }
-    if projection.flags.is_test_support || projection.flags.is_test_harness {
+    if flags.is_test_support || flags.is_test_harness {
         families.push(GenericWitnessSurfaceFamily::Tests);
     }
-    if projection.flags.is_package_surface {
+    if flags.is_package_surface {
         families.push(GenericWitnessSurfaceFamily::PackageSurface);
     }
-    if projection.flags.is_runtime_config_artifact {
+    if flags.is_runtime_config_artifact {
         families.push(GenericWitnessSurfaceFamily::BuildConfig);
     }
-    if projection.flags.is_build_config_surface || projection.flags.is_entrypoint_build_workflow {
+    if flags.is_build_config_surface || flags.is_entrypoint_build_workflow {
         families.push(GenericWitnessSurfaceFamily::BuildConfig);
     }
-    if projection.flags.is_entrypoint_runtime {
+    if flags.is_entrypoint_runtime {
         families.push(GenericWitnessSurfaceFamily::Entrypoint);
     }
-    if projection.flags.is_workspace_config_surface {
+    if flags.is_workspace_config_surface {
         families.push(GenericWitnessSurfaceFamily::WorkspaceConfig);
     }
     families.sort();
@@ -194,7 +216,11 @@ pub(crate) fn generic_surface_families_for_projection(
 }
 
 pub(crate) fn family_bits_for_projection(projection: &StoredPathWitnessProjection) -> u64 {
-    generic_surface_families_for_projection(projection)
+    family_bits(&projection.flags)
+}
+
+fn family_bits(flags: &PathWitnessProjectionFlags) -> u64 {
+    generic_surface_families(flags)
         .into_iter()
         .fold(0u64, |bits, family| bits | family_bit(family))
 }
@@ -229,19 +255,17 @@ pub(crate) fn generic_surface_family_from_name(value: &str) -> Option<GenericWit
     }
 }
 
-pub(super) fn build_path_witness_projection(path: &str) -> PathWitnessProjection {
-    let projection = StoredPathWitnessProjection::from_path(path);
-    let family_bits = family_bits_for_projection(&projection);
-
+fn build_path_witness_projection(path: &str) -> PathWitnessProjection {
+    let flags = build_path_witness_projection_flags(path);
     PathWitnessProjection {
         path: path.to_owned(),
-        path_class: projection.path_class,
-        source_class: projection.source_class,
-        file_stem: projection.file_stem,
-        path_terms: projection.path_terms,
-        subtree_root: projection.subtree_root,
-        family_bits,
-        flag_bits: projection.flags.to_bits(),
+        path_class: classify_repository_path(path),
+        source_class: hybrid_source_class(path),
+        file_stem: file_stem_for_path(path),
+        path_terms: hybrid_path_overlap_tokens(path),
+        subtree_root: coverage_subtree_root(path),
+        family_bits: family_bits(&flags),
+        flag_bits: flags.to_bits(),
         heuristic_version: PATH_WITNESS_PROJECTION_HEURISTIC_VERSION,
     }
 }
@@ -258,55 +282,53 @@ pub(crate) fn build_path_witness_projection_records_from_paths(
     rows
 }
 
-/// Decode a stored path-witness row. Legacy `Playbooks` source class maps to `Project`.
-pub(super) fn decode_path_witness_projection(
-    record: PathWitnessProjection,
-) -> StoredPathWitnessProjection {
-    let path_class = record.path_class;
-    let source_class = record.source_class;
-    let source_class = match source_class {
-        SourceClass::Playbooks => SourceClass::Project,
-        other => other,
-    };
-    let trust_stored = record.heuristic_version == PATH_WITNESS_PROJECTION_HEURISTIC_VERSION
-        && !record.file_stem.is_empty();
-    let path_terms = if trust_stored {
-        record.path_terms
-    } else {
-        hybrid_path_overlap_tokens(&record.path)
-    };
-    let flags = if trust_stored {
-        PathWitnessProjectionFlags::from_bits(record.flag_bits)
-    } else {
-        build_path_witness_projection_flags(&record.path)
-    };
-
-    StoredPathWitnessProjection {
-        path_class,
-        source_class,
-        file_stem: if trust_stored {
-            record.file_stem
-        } else {
-            file_stem_for_path(&record.path)
-        },
-        path_terms,
-        subtree_root: if trust_stored {
-            record.subtree_root
-        } else {
-            coverage_subtree_root(&record.path)
-        },
-        flags,
-        path: record.path,
-        path_facts: OnceLock::new(),
+/// Builds a row of another version again, except for its classes.
+fn current_path_witness_projection(
+    record: &PathWitnessProjection,
+) -> Cow<'_, PathWitnessProjection> {
+    if record.heuristic_version == PATH_WITNESS_PROJECTION_HEURISTIC_VERSION
+        && !record.file_stem.is_empty()
+    {
+        return Cow::Borrowed(record);
     }
+    Cow::Owned(PathWitnessProjection {
+        path_class: record.path_class,
+        source_class: record.source_class,
+        ..build_path_witness_projection(&record.path)
+    })
 }
 
+/// Decodes stored rows, which then share their texts. Legacy `Playbooks` source class maps to
+/// `Project`.
 pub(crate) fn decode_path_witness_projection_records(
-    rows: impl IntoParallelIterator<Item = PathWitnessProjection>,
+    records: &[PathWitnessProjection],
 ) -> Vec<StoredPathWitnessProjection> {
-    rows.into_par_iter()
-        .map(decode_path_witness_projection)
-        .collect()
+    let records = records.par_iter().map(current_path_witness_projection);
+    let records = records.collect::<Vec<_>>();
+    let texts = records.iter().flat_map(|record| {
+        let names = [&record.path, &record.file_stem].into_iter();
+        names.chain(&record.path_terms).chain(&record.subtree_root)
+    });
+    let texts = Arc::new(texts.collect::<Texts>());
+    let mut next_text = 0;
+    let rows = records.iter().map(|record| {
+        let row = StoredPathWitnessProjection {
+            texts: Arc::clone(&texts),
+            first_text: next_text,
+            term_count: record.path_terms.len() as u32,
+            has_subtree_root: record.subtree_root.is_some(),
+            path_class: record.path_class,
+            source_class: match record.source_class {
+                SourceClass::Playbooks => SourceClass::Project,
+                other => other,
+            },
+            flags: PathWitnessProjectionFlags::from_bits(record.flag_bits),
+            path_facts: OnceLock::new(),
+        };
+        next_text += 2 + row.term_count + u32::from(row.has_subtree_root);
+        row
+    });
+    rows.collect()
 }
 
 fn file_stem_for_path(path: &str) -> String {
@@ -374,17 +396,27 @@ mod tests {
 
     #[test]
     fn stored_path_witness_projections_keep_every_part() {
-        for path in [
-            "src/main.rs",
-            "tests/unit/user_service_test.rs",
+        let paths = [
+            "Makefile",
             "app/Providers/AppServiceProvider.php",
+            "packages/editor-ui/src/main.ts",
             "resources/views/layouts/app.blade.php",
-        ] {
-            assert_eq!(
-                decode_path_witness_projection(build_path_witness_projection(path)),
-                StoredPathWitnessProjection::from_path(path)
-            );
+            "tests/unit/größe_test.rs",
+        ];
+        let records = build_path_witness_projection_records_from_paths(&paths.map(str::to_owned));
+        let rows = decode_path_witness_projection_records(&records);
+        assert_eq!(rows.len(), paths.len());
+        for ((row, record), path) in rows.iter().zip(&records).zip(paths) {
+            assert_eq!(row.path(), path);
+            assert_eq!(row.path_class, record.path_class, "{path}");
+            assert_eq!(row.source_class, record.source_class, "{path}");
+            assert_eq!(row.file_stem(), record.file_stem, "{path}");
+            assert!(row.path_terms().eq(&record.path_terms), "{path}");
+            assert_eq!(row.subtree_root(), record.subtree_root.as_deref(), "{path}");
+            assert_eq!(row.flags.to_bits(), record.flag_bits, "{path}");
         }
+        assert_eq!(rows[0].subtree_root(), None);
+        assert_eq!(rows[2].subtree_root(), Some("packages/editor-ui/src"));
     }
 
     #[test]
@@ -403,23 +435,23 @@ mod tests {
             path: path.to_owned(),
             path_class: projection.path_class,
             source_class: projection.source_class,
-            file_stem: projection.file_stem.clone(),
+            file_stem: projection.file_stem().to_owned(),
             path_terms: stale_terms.clone(),
-            subtree_root: projection.subtree_root.clone(),
+            subtree_root: projection.subtree_root().map(str::to_owned),
             family_bits: family_bits_for_projection(&projection),
             flag_bits: projection.flags.to_bits(),
             heuristic_version: 0,
         };
 
-        let decoded = decode_path_witness_projection(record);
+        let decoded = &decode_path_witness_projection_records(&[record])[0];
 
+        let path_terms = decoded.path_terms().collect::<Vec<_>>();
         assert!(
-            decoded.path_terms.iter().any(|term| term == "helpers"),
-            "live decoding should recover split helper token: {:?}",
-            decoded.path_terms
+            path_terms.contains(&"helpers"),
+            "live decoding should recover split helper token: {path_terms:?}"
         );
         assert_ne!(
-            decoded.path_terms, stale_terms,
+            path_terms, stale_terms,
             "decoded path terms should not trust stale stored tokenization"
         );
     }
@@ -439,7 +471,7 @@ mod tests {
             heuristic_version: 0,
         };
 
-        let decoded = decode_path_witness_projection(record);
+        let decoded = &decode_path_witness_projection_records(&[record])[0];
 
         assert!(
             decoded.flags.is_runtime_config_artifact,
@@ -460,22 +492,10 @@ mod tests {
         let workspace_config =
             StoredPathWitnessProjection::from_path("packages/editor-ui/tsconfig.base.json");
 
-        assert_eq!(
-            runtime.subtree_root.as_deref(),
-            Some("packages/editor-ui/src")
-        );
-        assert_eq!(
-            tests.subtree_root.as_deref(),
-            Some("packages/editor-ui/tests")
-        );
-        assert_eq!(
-            package_surface.subtree_root.as_deref(),
-            Some("packages/editor-ui")
-        );
-        assert_eq!(
-            workspace_config.subtree_root.as_deref(),
-            Some("packages/editor-ui")
-        );
+        assert_eq!(runtime.subtree_root(), Some("packages/editor-ui/src"));
+        assert_eq!(tests.subtree_root(), Some("packages/editor-ui/tests"));
+        assert_eq!(package_surface.subtree_root(), Some("packages/editor-ui"));
+        assert_eq!(workspace_config.subtree_root(), Some("packages/editor-ui"));
         assert!(
             runtime.flags.is_runtime_companion_surface,
             "runtime companion surface flag should be set for runtime siblings"
@@ -496,7 +516,7 @@ mod tests {
         let runtime = StoredPathWitnessProjection::from_path("desktop/src/messages/layout.rs");
         let tests = StoredPathWitnessProjection::from_path("desktop/tests/layout.rs");
 
-        assert_eq!(runtime.subtree_root.as_deref(), Some("desktop"));
-        assert_eq!(tests.subtree_root.as_deref(), Some("desktop"));
+        assert_eq!(runtime.subtree_root(), Some("desktop"));
+        assert_eq!(tests.subtree_root(), Some("desktop"));
     }
 }

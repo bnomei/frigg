@@ -33,6 +33,7 @@ pub(super) use relations::{
 };
 pub(super) use surface_terms::{QuestionTerms, SurfaceTerms, TermMatch};
 pub(super) use test_subjects::{TestSubjectBlock, TestSubjectLink, TestSubjects};
+pub(super) use texts::Texts;
 
 const PROJECTION_SERVICE_CACHE_MAX_ENTRIES: usize = 16;
 

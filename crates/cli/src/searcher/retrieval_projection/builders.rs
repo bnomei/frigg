@@ -42,7 +42,7 @@ pub(crate) fn build_path_relation_projection_records(
 ) -> Vec<PathRelationProjection> {
     let witness_by_path = path_witness
         .iter()
-        .map(|projection| (projection.path.as_str(), *projection))
+        .map(|projection| (projection.path(), *projection))
         .collect::<HashMap<_, _>>();
     let mut rows = Vec::new();
 
@@ -67,26 +67,21 @@ pub(crate) fn build_path_relation_projection_records(
 
     let subtrees_of_sources = path_witness
         .iter()
-        .filter(|projection| sources.contains(&projection.path))
-        .filter_map(|projection| projection.subtree_root.as_deref())
+        .filter(|projection| sources.contains(projection.path()))
+        .filter_map(|projection| projection.subtree_root())
         .collect::<HashSet<_>>();
     let files = files_in_subtrees(path_witness, &subtrees_of_sources);
     let pairs = pairs_by_path(&files, &relation_terms(&files), sources, |_| true);
     let row = |(src, dst, relation_kind, score_hint): PathPair| {
         let (src, dst) = (files[src], files[dst]);
         PathRelationProjection {
-            src_path: src.path.clone(),
-            dst_path: dst.path.clone(),
+            src_path: src.path().to_owned(),
+            dst_path: dst.path().to_owned(),
             relation_kind: relation_kind.to_owned(),
             evidence_source: RETRIEVAL_PROJECTION_INPUT_MODE_PATH.to_owned(),
             src_family_bits: family_bits_for_projection(src),
             dst_family_bits: family_bits_for_projection(dst),
-            shared_terms: shared_terms_between(
-                &src.path_terms,
-                &dst.path_terms,
-                &src.file_stem,
-                &dst.file_stem,
-            ),
+            shared_terms: shared_terms_between(src, dst),
             score_hint,
         }
     };
@@ -117,7 +112,7 @@ pub(crate) fn sources_with_other_path_relations(
     let subtrees = removed
         .iter()
         .chain(added)
-        .filter_map(|projection| projection.subtree_root.as_deref())
+        .filter_map(|projection| projection.subtree_root())
         .collect::<HashSet<_>>();
     let mut files = files_in_subtrees(others, &subtrees);
     let first_removed = files.len();
@@ -131,7 +126,7 @@ pub(crate) fn sources_with_other_path_relations(
     let sources = files.iter().enumerate().filter(|(index, file)| {
         changes_companions || *index >= first_removed || file.flags.is_entrypoint_runtime
     });
-    let sources = sources.map(|(_, file)| file.path.clone()).collect();
+    let sources = sources.map(|(_, file)| file.path().to_owned()).collect();
     let sources = Sources::Only(&sources);
 
     let terms = relation_terms(&files);
@@ -149,7 +144,7 @@ pub(crate) fn sources_with_other_path_relations(
         .filter(|pair| before.binary_search(pair).is_err());
     only_before
         .chain(only_after)
-        .map(|(src, ..)| files[*src].path.clone())
+        .map(|(src, ..)| files[*src].path().to_owned())
         .collect()
 }
 
@@ -158,7 +153,7 @@ fn files_in_subtrees<'a>(
     subtrees: &HashSet<&str>,
 ) -> Vec<&'a StoredPathWitnessProjection> {
     let is_in_subtrees = |file: &&&StoredPathWitnessProjection| {
-        let root = file.subtree_root.as_deref();
+        let root = file.subtree_root();
         root.is_some_and(|root| subtrees.contains(root))
     };
     files.iter().filter(is_in_subtrees).copied().collect()
@@ -182,10 +177,10 @@ fn pairs_by_path(
     let mut by_path = (0..files.len())
         .filter(|file| exists(*file))
         .collect::<Vec<_>>();
-    by_path.sort_by(|left, right| files[*left].path.cmp(&files[*right].path));
+    by_path.sort_by(|left, right| files[*left].path().cmp(files[*right].path()));
     for index in by_path {
         let candidate = files[index];
-        let Some(subtree_root) = candidate.subtree_root.as_deref() else {
+        let Some(subtree_root) = candidate.subtree_root() else {
             continue;
         };
         let targets = subtrees.entry(subtree_root).or_default();
@@ -207,11 +202,9 @@ fn pairs_by_path(
             .par_iter()
             .enumerate()
             .filter(move |(src, file)| {
-                is_wanted(file) && exists(*src) && sources.contains(&file.path)
+                is_wanted(file) && exists(*src) && sources.contains(file.path())
             })
-            .filter_map(move |(src, file)| {
-                Some((src, subtrees.get(file.subtree_root.as_deref()?)?))
-            })
+            .filter_map(move |(src, file)| Some((src, subtrees.get(file.subtree_root()?)?)))
     };
 
     let entrypoints = sources_with_targets(|file| file.flags.is_entrypoint_runtime);
@@ -269,7 +262,7 @@ pub(crate) fn build_subtree_coverage_projection_records(
 ) -> Vec<SubtreeCoverageProjection> {
     let mut grouped = BTreeMap::<(String, String), Vec<&StoredPathWitnessProjection>>::new();
     for projection in path_witness {
-        let Some(subtree_root) = projection.subtree_root.clone() else {
+        let Some(subtree_root) = projection.subtree_root().map(str::to_owned) else {
             continue;
         };
         for family in generic_surface_families_for_projection(projection) {
@@ -286,14 +279,14 @@ pub(crate) fn build_subtree_coverage_projection_records(
             projections.sort_by(|left, right| {
                 projection_score_hint(right)
                     .cmp(&projection_score_hint(left))
-                    .then(left.path.cmp(&right.path))
+                    .then(left.path().cmp(right.path()))
             });
             let exemplar = projections[0];
             SubtreeCoverageProjection {
                 subtree_root,
                 family,
                 path_count: projections.len(),
-                exemplar_path: exemplar.path.clone(),
+                exemplar_path: exemplar.path().to_owned(),
                 exemplar_score_hint: projection_score_hint(exemplar),
             }
         })
@@ -317,7 +310,7 @@ pub(crate) fn build_path_surface_term_projection_records(
     let mut rows = path_witness
         .iter()
         .map(|projection| {
-            let entrypoint = entrypoint_by_path.get(projection.path.as_str()).copied();
+            let entrypoint = entrypoint_by_path.get(projection.path()).copied();
             surface_terms_of_path(projection, entrypoint)
         })
         .collect::<Vec<_>>();
@@ -330,11 +323,11 @@ pub(super) fn surface_terms_of_path(
     entrypoint: Option<&StoredEntrypointSurfaceProjection>,
 ) -> PathSurfaceTermProjection {
     let mut term_weights = BTreeMap::<String, u16>::new();
-    for term in &projection.path_terms {
+    for term in projection.path_terms() {
         push_weighted_term(&mut term_weights, term, 3);
     }
-    if !projection.file_stem.is_empty() {
-        push_weighted_term(&mut term_weights, &projection.file_stem, 4);
+    if !projection.file_stem().is_empty() {
+        push_weighted_term(&mut term_weights, projection.file_stem(), 4);
     }
     for alias in family_aliases(projection) {
         push_weighted_term(&mut term_weights, alias, 2);
@@ -357,7 +350,7 @@ pub(super) fn surface_terms_of_path(
     }
 
     PathSurfaceTermProjection {
-        path: projection.path.clone(),
+        path: projection.path().to_owned(),
         exact_terms: term_weights.keys().cloned().collect(),
         term_weights,
     }
@@ -375,8 +368,8 @@ pub(crate) fn build_path_anchor_sketch_projection_records(
     let mut rows = path_witness
         .par_iter()
         .filter_map(|projection| {
-            let surface_terms = surface_terms_by_path.get(projection.path.as_str())?;
-            let source = fs::read_to_string(workspace_root.join(&projection.path)).ok()?;
+            let surface_terms = surface_terms_by_path.get(projection.path())?;
+            let source = fs::read_to_string(workspace_root.join(projection.path())).ok()?;
             Some(line_anchors(projection, surface_terms, &source))
         })
         .flatten()
@@ -396,8 +389,12 @@ pub(super) fn line_anchors(
     surface_terms: &PathSurfaceTermProjection,
     source: &str,
 ) -> Vec<PathAnchorSketchProjection> {
-    let contents = super::super::content_scrub::scrub_search_content(&projection.path, source);
-    let strongest = strongest_lines(&contents, &surface_terms.exact_terms, &projection.file_stem);
+    let contents = super::super::content_scrub::scrub_search_content(projection.path(), source);
+    let strongest = strongest_lines(
+        &contents,
+        &surface_terms.exact_terms,
+        projection.file_stem(),
+    );
 
     strongest
         .into_iter()
@@ -405,7 +402,7 @@ pub(super) fn line_anchors(
         .map(|(anchor_rank, (Reverse(score_hint), start, trimmed))| {
             let lines_before = memchr::memchr_iter(b'\n', &contents.as_bytes()[..start]);
             PathAnchorSketchProjection {
-                path: projection.path.clone(),
+                path: projection.path().to_owned(),
                 anchor_rank,
                 line: lines_before.count() + 1,
                 anchor_kind: "line_excerpt".to_owned(),
@@ -613,37 +610,30 @@ fn relation_terms(path_witness: &[&StoredPathWitnessProjection]) -> Vec<Relation
     path_witness
         .iter()
         .map(|projection| {
-            let mut terms = projection
-                .path_terms
-                .iter()
-                .map(|term| intern(term.as_str()))
-                .collect::<Vec<_>>();
+            let mut terms = projection.path_terms().map(&mut intern).collect::<Vec<_>>();
             terms.sort_unstable();
             terms.dedup();
             RelationTerms {
                 terms,
-                stem: (!projection.file_stem.is_empty())
-                    .then(|| intern(projection.file_stem.as_str())),
+                stem: (!projection.file_stem().is_empty()).then(|| intern(projection.file_stem())),
             }
         })
         .collect()
 }
 
 fn shared_terms_between(
-    left_terms: &[String],
-    right_terms: &[String],
-    left_file_stem: &str,
-    right_file_stem: &str,
+    left: &StoredPathWitnessProjection,
+    right: &StoredPathWitnessProjection,
 ) -> Vec<String> {
-    let mut shared = left_terms
-        .iter()
-        .filter(|term| right_terms.iter().any(|candidate| candidate == *term))
-        .cloned()
+    let mut shared = left
+        .path_terms()
+        .filter(|term| right.path_terms().any(|candidate| candidate == *term))
         .collect::<BTreeSet<_>>();
-    if !left_file_stem.is_empty() && left_file_stem == right_file_stem {
-        shared.insert(left_file_stem.to_owned());
+    if !left.file_stem().is_empty() && left.file_stem() == right.file_stem() {
+        shared.insert(left.file_stem());
     }
-    shared.into_iter().take(MAX_SHARED_TERMS).collect()
+    let shared = shared.into_iter().take(MAX_SHARED_TERMS);
+    shared.map(str::to_owned).collect()
 }
 
 fn push_weighted_term(term_weights: &mut BTreeMap<String, u16>, term: &str, weight: u16) {
@@ -691,7 +681,7 @@ fn family_name(family: GenericWitnessSurfaceFamily) -> &'static str {
 }
 
 fn projection_score_hint(projection: &StoredPathWitnessProjection) -> usize {
-    let mut score = projection.path_terms.len() * 4;
+    let mut score = projection.path_terms().len() * 4;
     if projection.flags.is_entrypoint_runtime {
         score += 24;
     }

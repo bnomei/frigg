@@ -673,7 +673,7 @@ pub(in crate::searcher) fn accumulate_companion_surface_overlay_boosts(
 
     let mut boosts = BTreeMap::<String, PathOverlayBoost>::new();
     for projection in projections.iter() {
-        let Some(subtree_root) = projection.subtree_root.as_deref() else {
+        let Some(subtree_root) = projection.subtree_root() else {
             continue;
         };
         let families = generic_surface_families_for_projection(projection);
@@ -682,10 +682,10 @@ pub(in crate::searcher) fn accumulate_companion_surface_overlay_boosts(
         }
 
         let query_match =
-            query_context.match_projection_path(&projection.path, &projection.path_terms);
+            query_context.match_projection_path(projection.path(), projection.path_terms());
         let mut best_boost = PathOverlayBoost::default();
         for anchor in &anchors {
-            if anchor.path == projection.path {
+            if anchor.path == projection.path() {
                 continue;
             }
             if !subtree_roots_related(subtree_root, &anchor.subtree_root) {
@@ -718,30 +718,35 @@ pub(in crate::searcher) fn accumulate_companion_surface_overlay_boosts(
 
             let mut provenance_ids = BTreeSet::from([format!(
                 "overlay:companion_surface:subtree:{}:{}",
-                anchor.path, projection.path
+                anchor.path,
+                projection.path()
             )]);
             if same_family {
                 provenance_ids.insert(format!(
                     "overlay:companion_surface:family:{}:{}",
-                    anchor.path, projection.path
+                    anchor.path,
+                    projection.path()
                 ));
             } else {
                 provenance_ids.insert(format!(
                     "overlay:companion_surface:companion:{}:{}",
-                    anchor.path, projection.path
+                    anchor.path,
+                    projection.path()
                 ));
             }
             if query_match.specific_witness_path_overlap > 0 || anchor.specific_witness_overlap > 0
             {
                 provenance_ids.insert(format!(
                     "overlay:companion_surface:specific:{}:{}",
-                    anchor.path, projection.path
+                    anchor.path,
+                    projection.path()
                 ));
             }
             if query_match.has_exact_query_term_match || anchor.exact_term_match {
                 provenance_ids.insert(format!(
                     "overlay:companion_surface:exact:{}:{}",
-                    anchor.path, projection.path
+                    anchor.path,
+                    projection.path()
                 ));
             }
 
@@ -756,7 +761,7 @@ pub(in crate::searcher) fn accumulate_companion_surface_overlay_boosts(
         }
 
         if best_boost.bonus_millis > 0 {
-            boosts.insert(projection.path.clone(), best_boost);
+            boosts.insert(projection.path().to_owned(), best_boost);
         }
     }
 
@@ -940,13 +945,14 @@ fn companion_surface_anchor(
     projection: &StoredPathWitnessProjection,
     query_context: &HybridPathWitnessQueryContext,
 ) -> Option<CompanionSurfaceAnchor> {
-    let subtree_root = projection.subtree_root.clone()?;
+    let subtree_root = projection.subtree_root().map(str::to_owned)?;
     let families = generic_surface_families_for_projection(projection);
     if families.is_empty() {
         return None;
     }
 
-    let query_match = query_context.match_projection_path(&projection.path, &projection.path_terms);
+    let query_match =
+        query_context.match_projection_path(projection.path(), projection.path_terms());
     if query_match.path_overlap == 0
         && query_match.specific_witness_path_overlap == 0
         && !query_match.has_exact_query_term_match
@@ -955,7 +961,7 @@ fn companion_surface_anchor(
     }
 
     Some(CompanionSurfaceAnchor {
-        path: projection.path.clone(),
+        path: projection.path().to_owned(),
         subtree_root,
         families,
         path_overlap: query_match.path_overlap,
@@ -1233,13 +1239,10 @@ impl<'a> TestSubjectCandidate<'a> {
 
     fn from_witness(witness: &'a StoredPathWitnessProjection) -> Self {
         Self::new(
-            &witness.path,
+            witness.path(),
             witness.path_class,
             witness.source_class,
-            witness
-                .path_terms
-                .iter()
-                .map(|term| Cow::Borrowed(term.as_str())),
+            witness.path_terms().map(Cow::Borrowed),
             witness.flags.is_test_support || witness.flags.is_test_harness,
         )
     }

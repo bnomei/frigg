@@ -78,7 +78,7 @@ fn prepare_scip_projection_context<'a>(
 
     let witness_by_path = path_witness
         .iter()
-        .map(|projection| (projection.path.clone(), projection))
+        .map(|projection| (projection.path().to_owned(), projection))
         .collect::<BTreeMap<_, _>>();
     let mut graph = SymbolGraph::default();
     let mut ingested = false;

@@ -211,10 +211,7 @@ impl PolicyQueryContext {
             excerpt_overlap: if self.query_has_identifier_anchor
                 && (intent.wants_runtime_witnesses || intent.wants_entrypoint_build_flow)
             {
-                hybrid_overlap_count(
-                    &hybrid_identifier_tokens(excerpt),
-                    &self.query_overlap_terms,
-                )
+                hybrid_overlap_count(hybrid_identifier_tokens(excerpt), &self.query_overlap_terms)
             } else {
                 0
             },
@@ -230,10 +227,10 @@ impl PolicyQueryContext {
     pub(crate) fn match_projection_path(
         &self,
         path: &str,
-        path_terms: &[String],
+        path_terms: impl IntoIterator<Item = impl AsRef<str>> + Clone,
     ) -> SharedPathQueryMatch {
         SharedPathQueryMatch {
-            path_overlap: hybrid_overlap_count(path_terms, &self.query_overlap_terms),
+            path_overlap: hybrid_overlap_count(path_terms.clone(), &self.query_overlap_terms),
             specific_witness_path_overlap: hybrid_overlap_count(
                 path_terms,
                 &self.specific_witness_terms,

@@ -91,13 +91,13 @@ impl ProjectionStoreService {
             repository,
             snapshot_id,
             |block| {
-                let rows = rows_of_block::<PathWitnessProjection>(block)?;
-                Ok((rows.len(), decode_path_witness_projection_records(rows)))
+                let rows = rows_of_block(block)?;
+                Ok((rows.len(), decode_path_witness_projection_records(&rows)))
             },
             || {
                 let paths = candidate_paths(repository)?;
                 let rows = build_path_witness_projection_records_from_paths(&paths);
-                Some(decode_path_witness_projection_records(rows))
+                Some(decode_path_witness_projection_records(&rows))
             },
         )
     }

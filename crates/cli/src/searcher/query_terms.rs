@@ -228,10 +228,13 @@ pub(super) fn hybrid_query_overlap_terms(query_text: &str) -> Vec<String> {
     tokens
 }
 
-pub(super) fn hybrid_overlap_count(candidate_terms: &[String], query_terms: &[String]) -> usize {
+pub(super) fn hybrid_overlap_count(
+    candidate_terms: impl IntoIterator<Item = impl AsRef<str>>,
+    query_terms: &[String],
+) -> usize {
     candidate_terms
-        .iter()
-        .filter(|candidate_term| hybrid_term_overlaps_any(candidate_term, query_terms))
+        .into_iter()
+        .filter(|candidate_term| hybrid_term_overlaps_any(candidate_term.as_ref(), query_terms))
         .count()
 }
 
@@ -249,7 +252,7 @@ pub(super) fn hybrid_lowercase_identifier_tokens(line: &str) -> impl Iterator<It
 
 pub(super) fn hybrid_path_overlap_count(path: &str, query_text: &str) -> usize {
     hybrid_overlap_count(
-        &hybrid_path_overlap_tokens(path),
+        hybrid_path_overlap_tokens(path),
         &hybrid_query_overlap_terms(query_text),
     )
 }
@@ -262,7 +265,7 @@ pub(super) fn hybrid_identifier_tokens(raw: &str) -> Vec<String> {
 
 pub(super) fn hybrid_excerpt_has_build_flow_anchor(excerpt: &str, query_terms: &[String]) -> bool {
     let normalized = excerpt.trim().to_ascii_lowercase();
-    let overlap = hybrid_overlap_count(&hybrid_identifier_tokens(&normalized), query_terms);
+    let overlap = hybrid_overlap_count(hybrid_identifier_tokens(&normalized), query_terms);
     overlap >= 2
         && [
             "build_",

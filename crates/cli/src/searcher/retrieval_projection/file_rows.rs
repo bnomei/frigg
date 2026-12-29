@@ -59,7 +59,7 @@ pub(crate) fn words_in_any_case(words: &[&str]) -> Option<Regex> {
 }
 
 fn terms_of_path(path_witness: &StoredPathWitnessProjection) -> PathSurfaceTermProjection {
-    let entrypoint = StoredEntrypointSurfaceProjection::from_path(&path_witness.path);
+    let entrypoint = StoredEntrypointSurfaceProjection::from_path(path_witness.path());
     surface_terms_of_path(path_witness, entrypoint.as_ref())
 }
 

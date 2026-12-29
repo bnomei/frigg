@@ -330,8 +330,8 @@ fn build_file_links(paths: &[String], stored: &StoredLinks) -> FileLinks {
     let (others, removed) = stored
         .path_witness
         .iter()
-        .partition::<Vec<_>, _>(|file| existing.contains(file.path.as_str()));
-    let known = others.iter().map(|file| file.path.as_str());
+        .partition::<Vec<_>, _>(|file| existing.contains(file.path()));
+    let known = others.iter().map(|file| file.path());
     let known = known.collect::<FxHashSet<_>>();
     let added = paths
         .par_iter()

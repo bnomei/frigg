@@ -266,12 +266,11 @@ fn coverage_keys(
         }
     };
     let mut keys = projection
-        .subtree_root
-        .clone()
+        .subtree_root()
         .map(|subtree_root| {
             generic_surface_families_for_projection(projection)
                 .into_iter()
-                .map(|family| (family, subtree_root.clone()))
+                .map(|family| (family, subtree_root.to_owned()))
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();

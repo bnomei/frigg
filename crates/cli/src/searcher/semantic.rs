@@ -761,10 +761,8 @@ pub(super) fn retain_semantic_hits_for_query(
         );
         let source_class = hybrid_source_class(&hit.document.path);
         let path_overlap = hybrid_path_overlap_count(&hit.document.path, query_text);
-        let excerpt_overlap = hybrid_overlap_count(
-            &hybrid_identifier_tokens(&hit.excerpt),
-            &query_overlap_terms,
-        );
+        let excerpt_overlap =
+            hybrid_overlap_count(hybrid_identifier_tokens(&hit.excerpt), &query_overlap_terms);
         let preserve_runtime_witness_hit = preserve_broad_query_hits
             && ranking_intent.wants_runtime_witnesses
             && matches!(

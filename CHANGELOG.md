@@ -102,6 +102,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - The symbols that `frigg serve` keeps for `search_symbol` and navigation take about half the memory:
   118 instead of 264 MB for Symfony, 69 instead of 125 MB for VS Code. The first such call on a new
   server takes a fifth to a third less time.
+- `frigg serve` keeps a sixth to a third less memory for `search_hybrid`, for example 192 instead of
+  277 MB for n8n. On Linux with glibc the first such call on a new server takes a sixth to a quarter
+  less time.
 - Upgraded `rmcp`, the MCP library, from 2.2.0 to 3.17.0. The old version kept about 4 KB per
   request until the session ended. The upgrade changes no tool name, description, input schema or
   tool answer. Clients can notice this:

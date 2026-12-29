@@ -86,7 +86,7 @@ impl PathWitnessFacts {
     ) -> Self {
         let shared_intent = SharedIntentFacts::from_intent(intent);
         let shared_path = projection.path_facts();
-        let path_match = query_context.match_projection_path(path, &projection.path_terms);
+        let path_match = query_context.match_projection_path(path, projection.path_terms());
 
         Self {
             path_overlap: path_match.path_overlap,

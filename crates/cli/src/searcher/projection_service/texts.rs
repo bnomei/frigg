@@ -10,14 +10,14 @@ use rustc_hash::FxHashMap;
 
 /// Texts by number.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(super) struct Texts {
+pub(in crate::searcher) struct Texts {
     joined: Box<str>,
     /// Where each text ends in `joined`. It starts where the one before it ends.
     ends: Box<[u32]>,
 }
 
 impl Texts {
-    pub(super) fn get(&self, number: u32) -> &str {
+    pub(in crate::searcher) fn get(&self, number: u32) -> &str {
         let number = number as usize;
         let start = number.checked_sub(1).map_or(0, |last| self.ends[last]);
         &self.joined[start as usize..self.ends[number] as usize]

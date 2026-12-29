@@ -62,8 +62,7 @@ impl PathRows {
     /// Builds everything that follows from the list of all files.
     pub(crate) fn of_all_files(paths: &[String]) -> Self {
         let new_path_witness = build_path_witness_projection_records_from_paths(paths);
-        let path_witness =
-            decode_path_witness_projection_records(new_path_witness.par_iter().cloned());
+        let path_witness = decode_path_witness_projection_records(&new_path_witness);
         let changed = ChangedPathRows {
             changed_paths: BTreeSet::new(),
             sources: BTreeSet::new(),
@@ -82,7 +81,7 @@ impl PathRows {
         test_subjects: &[TestSubjectProjection],
         sources: Sources<'_>,
     ) -> FriggResult<Self> {
-        let path_witness = decode_path_witness_projection_records(path_witness);
+        let path_witness = decode_path_witness_projection_records(&path_witness);
         let relations = build_path_relation_projection_records(
             sources,
             &refs(&path_witness),
@@ -124,10 +123,11 @@ impl ChangedPathRows {
             .cloned()
             .collect::<BTreeSet<_>>();
         let new_path_witness = build_path_witness_projection_records_from_paths(added);
-        let new_rows = decode_path_witness_projection_records(new_path_witness.par_iter().cloned());
-        let (removed_rows, mut path_witness) = decode_path_witness_projection_records(path_witness)
-            .into_iter()
-            .partition::<Vec<_>, _>(|row| changed_paths.contains(&row.path));
+        let new_rows = decode_path_witness_projection_records(&new_path_witness);
+        let (removed_rows, mut path_witness) =
+            decode_path_witness_projection_records(&path_witness)
+                .into_iter()
+                .partition::<Vec<_>, _>(|row| changed_paths.contains(row.path()));
 
         let mut sources = sources_with_other_path_relations(
             &refs(&path_witness),

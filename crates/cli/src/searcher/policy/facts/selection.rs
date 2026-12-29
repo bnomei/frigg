@@ -48,7 +48,7 @@ impl SelectionPathFacts {
     pub(crate) fn new(
         path: &str,
         shared_path: SharedPathFacts,
-        path_terms: &[String],
+        path_terms: impl IntoIterator<Item = impl AsRef<str>> + Clone,
         intent: &HybridRankingIntent,
         query_context: &PolicyQueryContext,
     ) -> Self {
@@ -117,7 +117,7 @@ impl QueryPathFacts {
             Some(stored) => SelectionPathFacts::new(
                 path,
                 stored.path_facts().clone(),
-                &stored.path_terms,
+                stored.path_terms(),
                 intent,
                 query_context,
             ),

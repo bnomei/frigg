@@ -408,7 +408,7 @@ pub(super) fn push_symbol_relations(
     linked.sort_by(|left, right| left.path.cmp(&right.path));
     let witness_by_path = path_witness
         .iter()
-        .map(|projection| (projection.path.as_str(), projection))
+        .map(|projection| (projection.path(), projection))
         .collect::<HashMap<_, _>>();
     let mut symbols = Vec::new();
     // The file that declares each symbol.
@@ -455,7 +455,7 @@ pub(super) fn push_symbol_relations(
             .into_iter()
             .filter_map(move |(source, target, relation)| {
                 let (src, dst) = (witness_by_symbol[source], witness_by_symbol[target]);
-                let is_other_file = src.path != dst.path;
+                let is_other_file = src.path() != dst.path();
                 is_other_file.then(|| symbol_relation(src, (&symbols[target], dst), relation))
             })
     };
@@ -590,8 +590,8 @@ fn symbol_relation(
     relation: RelationKind,
 ) -> PathRelationProjection {
     PathRelationProjection {
-        src_path: src.path.clone(),
-        dst_path: dst.path.clone(),
+        src_path: src.path().to_owned(),
+        dst_path: dst.path().to_owned(),
         relation_kind: relation.as_str().to_owned(),
         evidence_source: RETRIEVAL_PROJECTION_INPUT_MODE_AST.to_owned(),
         src_family_bits: family_bits_for_projection(src),
