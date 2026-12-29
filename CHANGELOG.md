@@ -192,11 +192,11 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   of all files for every snapshot. After one edit in Symfony, `frigg index --changed` takes 2.6
   seconds instead of 4.4, and with eight snapshots the database takes 100 MB instead of 1.2 GB.
 - After an edit, `frigg index --changed` and the watcher build only the search rows of the changed
-  files. With one changed file in Kubernetes they take 0.5 seconds instead of 1.4 and 59 MB of memory
-  instead of 401. After an edit of one PHP file in Symfony they take 0.3 seconds instead of 1.9 and
-  40 MB instead of 408.
+  files. With one changed file in Kubernetes they take 0.3 seconds instead of 1.4 and 53 MB of memory
+  instead of 401. After an edit of one PHP file in Symfony they take 0.2 seconds instead of 1.9 and
+  36 MB instead of 408.
 - When an edit changes the names or references of a PHP or Blade file, only the relations of files
-  that use these names are built again. A renamed class in Symfony takes 0.4 seconds instead of 1.9.
+  that use these names are built again. A renamed class in Symfony takes 0.3 seconds instead of 1.9.
   A new or removed file takes 1 second there instead of 1.9. It saves less in repositories without
   PHP and in those with SCIP files, where the relations between all files are built again.
 - `frigg cache make` and `frigg cache load` take about a third of the time, and loading over an

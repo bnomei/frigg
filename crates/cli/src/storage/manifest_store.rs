@@ -255,7 +255,7 @@ fn upsert_manifest_on_connection(
     snapshot_id: &str,
     entries: &[ManifestEntry],
 ) -> FriggResult<()> {
-    let (blocks, files_hash) = encode_files(entries.to_vec())?;
+    let (blocks, files_hash) = encode_files(entries)?;
     let failed = |step: &str, err: rusqlite::Error| {
         FriggError::Internal(format!(
             "failed to {step} snapshot '{snapshot_id}' in repository '{repository_id}': {err}"
@@ -295,9 +295,20 @@ fn upsert_manifest_on_connection(
 }
 
 /// Encodes the files of a snapshot, and returns their blocks and the hash of the list.
-fn encode_files(mut files: Vec<ManifestEntry>) -> FriggResult<(Vec<Block>, [u8; 32])> {
-    files.sort_by(|left, right| left.path.cmp(&right.path));
-    let blocks = encode_blocks(&files)?;
+///
+/// They are stored in the order that every index run lists them in: a folder and all that is in it
+/// come before the names that only start like it.
+fn encode_files(files: &[ManifestEntry]) -> FriggResult<(Vec<Block>, [u8; 32])> {
+    let order = |left: &ManifestEntry, right: &ManifestEntry| {
+        Path::new(&left.path).cmp(Path::new(&right.path))
+    };
+    let blocks = if files.is_sorted_by(|left, right| order(left, right).is_le()) {
+        encode_blocks(files)?
+    } else {
+        let mut files = files.to_vec();
+        files.sort_by(order);
+        encode_blocks(&files)?
+    };
     let files_hash = hash_of_list(blocks.iter().map(Block::hash));
     Ok((blocks, files_hash))
 }
@@ -321,7 +332,7 @@ pub fn rewrite_snapshot_files(
             continue;
         };
         files.iter_mut().for_each(&rewrite);
-        let (blocks, files_hash) = encode_files(files)?;
+        let (blocks, files_hash) = encode_files(&files)?;
         let files = store_blocks(tx, &blocks).map_err(failed)?;
         tx.execute(
             "UPDATE snapshot SET files = ?2, files_hash = ?3 WHERE snapshot_id = ?1",

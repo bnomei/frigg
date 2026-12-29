@@ -3,7 +3,7 @@
 //! A row belongs to a path and carries the key of the content and extractor that produced it, so
 //! readers compare that key with the current file and never depend on which snapshot wrote the row.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use rusqlite::OptionalExtension;
 
@@ -42,16 +42,20 @@ impl StorageSession {
         .map_err(failed)
     }
 
-    /// Loads only the content key of the facts of each file.
-    pub(crate) fn load_source_facts_keys(
+    /// Calls `read` with the path of each file that has facts, and with their content key.
+    pub(crate) fn read_source_facts_keys(
         &self,
         repository_id: &str,
-    ) -> FriggResult<HashMap<String, String>> {
+        mut read: impl FnMut(&str, &str),
+    ) -> FriggResult<()> {
         self.conn
             .prepare("SELECT path, content_key FROM source_facts WHERE repository_id = ?1")
             .and_then(|mut stmt| {
-                stmt.query_map([repository_id], |row| Ok((row.get(0)?, row.get(1)?)))?
-                    .collect::<Result<_, _>>()
+                let mut rows = stmt.query([repository_id])?;
+                while let Some(row) = rows.next()? {
+                    read(row.get_ref(0)?.as_str()?, row.get_ref(1)?.as_str()?);
+                }
+                Ok(())
             })
             .map_err(|err| {
                 FriggError::Internal(format!(

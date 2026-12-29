@@ -54,7 +54,9 @@ pub(crate) use manifest::{FileState, stream_file_blake3_digest};
 #[cfg(test)]
 use semantic::{RuntimeSemanticEmbeddingExecutor, SemanticRuntimeEmbeddingExecutor};
 use semantic::{build_file_semantic_chunks, build_semantic_chunk_candidates};
-pub(crate) use source_facts::{SourceEvidence, SourceFacts, StoredSourceFacts, source_facts_key};
+pub(crate) use source_facts::{
+    SourceEvidence, SourceFacts, StoredSourceFacts, is_source_facts_key, source_facts_key,
+};
 #[cfg(test)]
 pub use symbols::generated_follow_up_structural_for_focus;
 pub use symbols::{

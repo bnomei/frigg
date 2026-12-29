@@ -16,7 +16,7 @@ use crate::settings::{SemanticRuntimeConfig, SemanticRuntimeCredentials};
 use crate::storage::{SemanticChunkEmbeddingRecord, Storage, StorageSession};
 
 use super::super::manifest::{
-    diff, manifest_entry_to_file_digest, normalize_deleted_repository_relative_path,
+    diff, file_digests, normalize_deleted_repository_relative_path,
     normalize_repository_relative_path,
 };
 use super::super::semantic::{
@@ -314,11 +314,7 @@ fn index_repository_with_semantic_executor_and_dirty_paths(
             .map(|snapshot| super::super::RepositoryManifest {
                 repository_id: snapshot.repository_id,
                 snapshot_id: snapshot.snapshot_id,
-                entries: snapshot
-                    .entries
-                    .into_iter()
-                    .map(manifest_entry_to_file_digest)
-                    .collect(),
+                entries: file_digests(snapshot.entries),
             })
     };
     let previous_snapshot_id = previous_manifest
@@ -619,10 +615,7 @@ fn semantic_delta_from_head_manifest(
     let Some(head_manifest) = storage.load_manifest_for_snapshot(semantic_head_snapshot_id)? else {
         return Ok(None);
     };
-    let head_manifest = head_manifest
-        .into_iter()
-        .map(manifest_entry_to_file_digest)
-        .collect::<Vec<_>>();
+    let head_manifest = file_digests(head_manifest);
     let manifest_diff = diff(&head_manifest, current_manifest);
     let changed_paths = manifest_diff
         .added

@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use frigg_syntax::Tree;
 use serde::{Deserialize, Serialize};
@@ -110,6 +110,12 @@ pub(crate) fn source_facts_key(content_digest: &str) -> String {
         "{}/{SOURCE_FACTS_VERSION}/{content_digest}",
         env!("CARGO_PKG_VERSION")
     )
+}
+
+/// Whether `key` is [`source_facts_key`] of this content.
+pub(crate) fn is_source_facts_key(key: &str, content_digest: &str) -> bool {
+    static KEY_WITHOUT_DIGEST: LazyLock<String> = LazyLock::new(|| source_facts_key(""));
+    key.strip_suffix(content_digest) == Some(&KEY_WITHOUT_DIGEST)
 }
 
 impl SourceFacts {

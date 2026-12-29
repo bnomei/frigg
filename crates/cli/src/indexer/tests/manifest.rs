@@ -966,9 +966,10 @@ fn new_and_removed_files_change_the_relations_of_other_files() -> FriggResult<()
     let mailer = "<?php\nnamespace App;\nclass Mailer {}\n";
     let invoice = "<?php\nnamespace App;\nclass Invoice { function mail() { return [Mailer::class, Queue::class]; } }\n";
     // As many classes as a file keeps relations, so nothing is left for those that follow from paths.
+    // As texts, their paths would come before those in `app`.
     let kits = (0..8).map(|number| {
         let text = format!("<?php\nnamespace Kits;\nclass Kit{number} {{}}\n");
-        (format!("kits/Kit{number}.php"), text)
+        (format!("app-kits/Kit{number}.php"), text)
     });
     let kits = kits.collect::<Vec<_>>();
     let references = (0..8).map(|number| format!("\\Kits\\Kit{number}::class, "));
@@ -1028,7 +1029,7 @@ fn new_and_removed_files_change_the_relations_of_other_files() -> FriggResult<()
     write("app/mail/Mailer.php", mailer)?;
     assert_eq!(relations("a moved class")?.1, ["app/mail/Mailer.php"]);
 
-    remove("kits/Kit3.php")?;
+    remove("app-kits/Kit3.php")?;
     assert_eq!(
         relations("one relation less")?.1,
         ["app/mail/Mailer.php", "app/composer.json"]
@@ -1866,7 +1867,13 @@ fn incremental_roundtrip_changed_only_detects_modified_added_and_deleted_files()
     let workspace_root = temp_workspace_root("incremental-changed-workspace");
     prepare_workspace(
         &workspace_root,
-        &[("src/main.rs", "fn main() {}\n"), ("README.md", "hello\n")],
+        &[
+            ("src/main.rs", "fn main() {}\n"),
+            // As text these come before the files in `src`, as paths after them.
+            ("src-gen/lib.rs", "pub fn generated() {}\n"),
+            ("src.rs", "pub fn root() {}\n"),
+            ("README.md", "hello\n"),
+        ],
     )?;
 
     let full_summary =
@@ -1883,7 +1890,7 @@ fn incremental_roundtrip_changed_only_detects_modified_added_and_deleted_files()
         IndexMode::ChangedOnly,
     )?;
 
-    assert_eq!(changed_summary.files_scanned, 2);
+    assert_eq!(changed_summary.files_scanned, 4);
     assert_eq!(changed_summary.files_changed, 2);
     assert_eq!(changed_summary.files_deleted, 1);
     assert_eq!(
@@ -1896,6 +1903,19 @@ fn incremental_roundtrip_changed_only_detects_modified_added_and_deleted_files()
     );
     assert_eq!(changed_summary.diagnostics.total_count(), 0);
     assert_ne!(changed_summary.snapshot_id, full_summary.snapshot_id);
+
+    // A renamed file keeps its text, its time and here also its place in the list.
+    let renamed = workspace_root.join("src/now.rs");
+    fs::rename(workspace_root.join("src/new.rs"), renamed).map_err(FriggError::Io)?;
+    let renamed_summary = index_repository_without_semantic(
+        "repo-001",
+        &workspace_root,
+        &db_path,
+        IndexMode::ChangedOnly,
+    )?;
+    assert_eq!(renamed_summary.changed_paths, ["src/now.rs"]);
+    assert_eq!(renamed_summary.deleted_paths, ["src/new.rs"]);
+    assert_ne!(renamed_summary.snapshot_id, changed_summary.snapshot_id);
 
     cleanup_workspace(&workspace_root);
     cleanup_db(&db_path);

@@ -5,7 +5,7 @@
 //! again instead of running migrations. A newer version is rejected.
 
 /// Latest durable storage schema version written to empty SQLite databases.
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 19;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 20;
 
 /// Full SQLite DDL for the current durable storage schema.
 pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
@@ -44,6 +44,9 @@ pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
       facts BLOB NOT NULL,
       PRIMARY KEY (repository_id, path)
     );
+
+    CREATE INDEX IF NOT EXISTS idx_source_facts_without_tree
+    ON source_facts (repository_id, path) WHERE length(facts) = 0;
 
     CREATE TABLE IF NOT EXISTS semantic_head (
       repository_id TEXT NOT NULL,

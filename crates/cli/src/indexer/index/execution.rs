@@ -23,12 +23,12 @@ use crate::storage::{
 use tracing::warn;
 
 use super::super::manifest::{
-    file_digest_to_manifest_entry, manifest_entry_to_file_digest, manifest_files_unchanged,
+    file_digest_to_manifest_entry, file_digests, manifest_files_unchanged, next_with_path,
     normalize_repository_relative_path,
 };
 use super::super::{
     FileDigest, ManifestBuildDiagnostic, ManifestDiagnosticKind, RepositoryManifest,
-    source_facts_key,
+    is_source_facts_key,
 };
 use super::plan::{
     IndexMode, IndexPlan, IndexProgressEvent, IndexProgressPhase, IndexProgressStatus,
@@ -446,10 +446,7 @@ pub(crate) fn refresh_projections_after_scip_change(
     let Some(manifest) = storage_session.load_manifest_for_snapshot(&snapshot_id)? else {
         return Ok(false);
     };
-    let manifest = manifest
-        .into_iter()
-        .map(manifest_entry_to_file_digest)
-        .collect::<Vec<_>>();
+    let manifest = file_digests(manifest);
     if !manifest_files_unchanged(&manifest) {
         return Ok(false);
     }
@@ -472,7 +469,7 @@ pub(crate) fn refresh_projections_after_scip_change(
     )
 }
 
-/// The file list of a snapshot, with paths that are relative to the repository.
+/// The file list of a snapshot, sorted by path. `paths` are relative to the repository.
 struct ListedFiles<'a> {
     paths: Vec<String>,
     files: &'a [FileDigest],
@@ -487,12 +484,22 @@ impl<'a> ListedFiles<'a> {
         Ok(Self { paths, files })
     }
 
-    fn hashes(&self) -> HashMap<&str, &str> {
-        self.paths
-            .iter()
-            .zip(self.files)
-            .map(|(path, file)| (path.as_str(), file.hash_blake3_hex.as_str()))
-            .collect()
+    fn hashes(&self) -> impl Iterator<Item = (&str, &str)> {
+        let files = self.paths.iter().zip(self.files);
+        files.map(|(path, file)| (path.as_str(), file.hash_blake3_hex.as_str()))
+    }
+
+    /// Hashes of those `paths` that are in the list.
+    fn hashes_of<'p>(&self, paths: impl IntoIterator<Item = &'p String>) -> HashMap<&str, &str> {
+        let hash_of = |path: &String| {
+            let in_order = |listed: &String| Path::new(listed).cmp(Path::new(path));
+            let index = self.paths.binary_search_by(in_order).ok()?;
+            Some((
+                self.paths[index].as_str(),
+                self.files[index].hash_blake3_hex.as_str(),
+            ))
+        };
+        paths.into_iter().filter_map(hash_of).collect()
     }
 }
 
@@ -594,10 +601,7 @@ fn changes_since_searchable_snapshot(
             let Some(entries) = entries else {
                 return Ok(None);
             };
-            loaded = entries
-                .into_iter()
-                .map(manifest_entry_to_file_digest)
-                .collect::<Vec<_>>();
+            loaded = file_digests(entries);
             &loaded
         }
     };
@@ -606,15 +610,17 @@ fn changes_since_searchable_snapshot(
         return Ok(None);
     };
     let mut changes = file_changes(
+        repository_id,
+        workspace_root,
         files,
         &base_files,
         &base.outdated_paths,
-        storage_session.load_source_facts_keys(repository_id)?,
-    );
+        storage_session,
+    )?;
     changes.earlier_facts = load_earlier_facts(
         repository_id,
         &changes,
-        &base_files.hashes(),
+        &base_files.hashes_of(changes.to_read.iter().chain(&changes.removed)),
         &base.outdated_paths,
         storage_session,
     )?;
@@ -639,7 +645,7 @@ fn load_earlier_facts(
         let record = storage_session.load_file_source_facts(repository_id, path)?;
         // A stopped run can have stored newer facts than those that the rows came from.
         let record = record.filter(|record| {
-            record.content_key == source_facts_key(hash) && !outdated_paths.contains(path)
+            is_source_facts_key(&record.content_key, hash) && !outdated_paths.contains(path)
         });
         let Some(record) = record else {
             return Ok(None);
@@ -651,55 +657,74 @@ fn load_earlier_facts(
 
 /// Finds the files whose rows or facts are not those of their listed content.
 fn file_changes(
+    repository_id: &str,
+    workspace_root: &Path,
     files: &ListedFiles<'_>,
     base_files: &ListedFiles<'_>,
     outdated_paths: &[String],
-    mut facts_keys: HashMap<String, String>,
-) -> FileChanges {
-    let mut base_hashes = base_files.hashes();
-    for path in outdated_paths {
-        // The file is in the list, but nothing is known about the content that its rows came from.
-        if let Some(hash) = base_hashes.get_mut(path.as_str()) {
-            *hash = "";
-        }
-    }
+    storage_session: &StorageSession,
+) -> FriggResult<FileChanges> {
+    let (files_with_facts, outdated_facts) =
+        files_with_facts(repository_id, files, storage_session)?;
+    let mut base_hashes = base_files.hashes().peekable();
+    let outdated_paths = outdated_paths
+        .iter()
+        .map(String::as_str)
+        .collect::<HashSet<_>>();
     let mut to_read = Vec::new();
+    let mut removed = Vec::new();
     let mut has_new_files = false;
-    let mut outdated_facts = HashSet::new();
-    for (path, file) in files.paths.iter().zip(files.files) {
-        let hash = file.hash_blake3_hex.as_str();
-        let base_hash = base_hashes.remove(path.as_str());
-        has_new_files |= base_hash.is_none();
-        let facts_key = facts_keys.remove(path);
-        let has_outdated_facts =
-            (facts_key.as_ref()).is_some_and(|key| *key != source_facts_key(hash));
+    for (path, hash) in files.hashes() {
+        let base_file = next_with_path(
+            &mut base_hashes,
+            Path::new(path),
+            |(path, _)| Path::new(*path),
+            |(gone, _)| removed.push(gone.to_owned()),
+        );
+        has_new_files |= base_file.is_none();
+        // Nothing is known about the content that the rows of outdated paths came from.
+        let has_new_text = base_file != Some((path, hash)) || outdated_paths.contains(path);
+        let has_outdated_facts = !outdated_facts.is_empty() && outdated_facts.contains(path);
         // A stopped run can have left a file without facts. Text that is not UTF-8 has none.
         let lacks_facts = || {
-            facts_key.is_none()
-                && SymbolLanguage::from_path(&file.path).is_some()
-                && !std::fs::read(&file.path).is_ok_and(|text| std::str::from_utf8(&text).is_err())
+            !files_with_facts.contains(path)
+                && SymbolLanguage::from_path(Path::new(path)).is_some()
+                && !std::fs::read(workspace_root.join(path))
+                    .is_ok_and(|text| std::str::from_utf8(&text).is_err())
         };
-        if base_hash != Some(hash) || has_outdated_facts || lacks_facts() {
-            to_read.push(path.clone());
-        }
-        if has_outdated_facts {
-            outdated_facts.insert(path.clone());
+        if has_new_text || has_outdated_facts || lacks_facts() {
+            to_read.push(path.to_owned());
         }
     }
-    // The others belong to files that are gone.
-    outdated_facts.extend(facts_keys.into_keys());
-    let removed = base_hashes
-        .into_keys()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
+    removed.extend(base_hashes.map(|(gone, _)| gone.to_owned()));
     let has_other_paths = has_new_files || !removed.is_empty();
-    FileChanges {
+    Ok(FileChanges {
         to_read,
         removed,
         outdated_facts,
         earlier_paths: has_other_paths.then(|| base_files.paths.clone()),
         earlier_facts: None,
-    }
+    })
+}
+
+/// Returns the listed files that have stored facts of any content, and all files whose stored facts
+/// are not those of their listed content. These can be files that are gone.
+fn files_with_facts<'a>(
+    repository_id: &str,
+    files: &'a ListedFiles<'_>,
+    storage_session: &StorageSession,
+) -> FriggResult<(HashSet<&'a str>, HashSet<String>)> {
+    let hashes = files.hashes().collect::<HashMap<_, _>>();
+    let mut with_facts = HashSet::with_capacity(hashes.len());
+    let mut outdated = HashSet::new();
+    storage_session.read_source_facts_keys(repository_id, |path, key| {
+        let file = hashes.get_key_value(path);
+        with_facts.extend(file.map(|(path, _)| *path));
+        if !file.is_some_and(|(_, hash)| is_source_facts_key(key, hash)) {
+            outdated.insert(path.to_owned());
+        }
+    })?;
+    Ok((with_facts, outdated))
 }
 
 /// Builds the projections of a snapshot and stores the facts of the files that it parsed.
@@ -713,23 +738,14 @@ fn build_snapshot_projections(
     reuse_facts: bool,
     storage_session: &mut StorageSession,
 ) -> FriggResult<RetrievalProjectionBundle> {
-    let hashes = files.hashes();
-    let is_current = |path: &str, key: &str| {
-        reuse_facts && (hashes.get(path)).is_some_and(|hash| source_facts_key(hash) == key)
-    };
-    let outdated_facts = storage_session
-        .load_source_facts_keys(repository_id)?
-        .into_iter()
-        .filter(|(path, key)| !is_current(path, key))
-        .map(|(path, _)| path)
-        .collect::<HashSet<_>>();
+    let (_, outdated_facts) = files_with_facts(repository_id, files, storage_session)?;
     let facts = if reuse_facts {
         storage_session.load_source_facts(repository_id, |path| !outdated_facts.contains(path))?
     } else {
         Vec::new()
     };
     let known = KnownFiles {
-        hashes,
+        hashes: files.hashes().collect(),
         facts: by_path(facts),
     };
     let (read, path_rows) = read_and_store_facts(
@@ -768,7 +784,7 @@ fn build_changed_projections(
     let to_read = changes.to_read.iter();
     let current = to_read.filter(|path| !changes.outdated_facts.contains(*path));
     let mut known = KnownFiles {
-        hashes: files.hashes(),
+        hashes: files.hashes_of(&changes.to_read),
         facts: load_facts_of(repository_id, current, storage_session)?,
     };
     let (read, path_rows) = read_and_store_facts(
@@ -799,6 +815,7 @@ fn build_changed_projections(
         Some(affected) => {
             let mut linked = affected.linked;
             linked.retain(|path| !has_been_read.contains(path));
+            known.hashes = files.hashes_of(&linked);
             known.facts = load_facts_of(repository_id, linked.iter(), storage_session)?;
             let path_rows = match path_rows {
                 Some(path_rows) => path_rows,
@@ -819,6 +836,7 @@ fn build_changed_projections(
                 let wanted = linked.iter().map(String::as_str).collect::<HashSet<_>>();
                 let facts = storage_session
                     .load_source_facts(repository_id, |path| wanted.contains(path))?;
+                known.hashes = files.hashes().collect();
                 known.facts = by_path(facts);
             }
             Some(RelationInputs {

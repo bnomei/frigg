@@ -8,8 +8,10 @@ use crate::storage::ManifestEntry;
 use crate::workspace_ignores::hard_excluded_runtime_path;
 use ignore::WalkState;
 use rayon::prelude::*;
-use std::collections::{HashMap, HashSet};
+use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::fs::Metadata;
+use std::iter::Peekable;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// What tells one state of a file from another. Programs can set a modification time back, but not
@@ -175,7 +177,6 @@ impl ManifestBuilder {
         dirty_path_hints: &[PathBuf],
     ) -> FriggResult<ManifestBuildOutput> {
         let metadata_output = self.build_metadata_with_diagnostics(root)?;
-        let previous_by_path = manifest_by_path(previous_entries);
         let hinted_paths = dirty_path_hints
             .iter()
             .filter_map(|path| normalize_dirty_hint_path(root, path))
@@ -189,52 +190,71 @@ impl ManifestBuilder {
         let mut diagnostics = metadata_output.diagnostics;
         let mut hash_jobs = Vec::new();
 
+        let previous_entries = in_path_order(previous_entries);
+        let mut previous_entries = previous_entries.into_iter().peekable();
         for metadata in metadata_output.entries {
+            let previous = next_with_path(
+                &mut previous_entries,
+                &metadata.path,
+                |entry| &entry.path,
+                |_| (),
+            );
             let is_hinted = hinted_paths.contains(&metadata.path)
                 || (!hinted_directories.is_empty()
                     && metadata
                         .path
                         .ancestors()
                         .any(|directory| hinted_directories.contains(directory)));
-            if let Some(previous) = previous_by_path.get(metadata.path.as_path()).copied()
+            if let Some(previous) = previous
                 && !is_hinted
                 && metadata_matches_previous_digest(&metadata, previous)
             {
-                entries.push(previous.clone());
+                entries.push(FileDigest {
+                    path: metadata.path,
+                    size_bytes: metadata.size_bytes,
+                    mtime_ns: metadata.mtime_ns,
+                    hash_blake3_hex: previous.hash_blake3_hex.clone(),
+                });
                 continue;
             }
 
-            hash_jobs.push((metadata, is_hinted));
+            // The hash follows below, and the entry already has its place in the list.
+            hash_jobs.push((entries.len(), previous, is_hinted));
+            entries.push(FileDigest {
+                path: metadata.path,
+                size_bytes: metadata.size_bytes,
+                mtime_ns: metadata.mtime_ns,
+                hash_blake3_hex: String::new(),
+            });
         }
 
-        let hashed_entries = hash_jobs
+        let hashed = hash_jobs
             .into_par_iter()
-            .map(|(metadata, is_hinted)| (hash_manifest_metadata(metadata), is_hinted))
+            .map(|(index, previous, is_hinted)| {
+                let hashed = stream_file_blake3_digest(&entries[index].path);
+                (index, hashed, previous, is_hinted)
+            })
             .collect::<Vec<_>>();
-        for (result, is_hinted) in hashed_entries {
-            match result {
-                Ok(entry) => entries.push(entry),
-                Err((metadata, err)) => {
+        for (index, hashed, previous, is_hinted) in hashed {
+            let entry = &mut entries[index];
+            match hashed {
+                Ok((size_bytes, hash)) => {
+                    entry.size_bytes = size_bytes;
+                    entry.hash_blake3_hex = hash;
+                }
+                Err(err) => {
                     diagnostics.push(ManifestBuildDiagnostic {
-                        path: Some(metadata.path.clone()),
+                        path: Some(entry.path.clone()),
                         kind: ManifestDiagnosticKind::Read,
                         message: err.to_string(),
                     });
-                    if is_hinted {
-                        return Err(FriggError::Io(err));
-                    } else if let Some(previous) =
-                        previous_by_path.get(metadata.path.as_path()).copied()
-                    {
-                        entries.push(previous.clone());
-                    } else {
-                        return Err(FriggError::Io(err));
+                    match previous {
+                        Some(previous) if !is_hinted => entry.clone_from(previous),
+                        _ => return Err(FriggError::Io(err)),
                     }
                 }
             }
         }
-
-        entries.sort_by(file_digest_order);
-        entries.dedup_by(|left, right| left.path == right.path);
         diagnostics.sort_by(manifest_build_diagnostic_order);
 
         Ok(ManifestBuildOutput {
@@ -277,19 +297,6 @@ fn hash_manifest_path_with_diagnostic(
         path: Some(path),
         kind: ManifestDiagnosticKind::Read,
         message: err.to_string(),
-    })
-}
-
-fn hash_manifest_metadata(
-    metadata: FileMetadataDigest,
-) -> Result<FileDigest, (FileMetadataDigest, std::io::Error)> {
-    let (size_bytes, digest) =
-        stream_file_blake3_digest(&metadata.path).map_err(|err| (metadata.clone(), err))?;
-    Ok(FileDigest {
-        path: metadata.path,
-        size_bytes,
-        mtime_ns: metadata.mtime_ns,
-        hash_blake3_hex: digest,
     })
 }
 
@@ -420,6 +427,17 @@ pub(super) fn normalize_deleted_repository_relative_path(
 }
 
 fn repository_relative_path_string(base: &Path, path: &Path) -> Option<String> {
+    // Paths of a walk are the folder, a slash, and the rest as it should be.
+    if let Some((base, path)) = base.to_str().zip(path.to_str())
+        && let Some(relative) = path.strip_prefix(base)
+        && let Some(relative) = relative.strip_prefix('/')
+        && !relative.contains('\\')
+        && relative
+            .split('/')
+            .all(|part| !matches!(part, "" | "." | ".."))
+    {
+        return Some(relative.to_owned());
+    }
     let relative = path.strip_prefix(base).ok()?;
     repository_relative_path_string_from_relative(relative)
 }
@@ -468,15 +486,19 @@ pub(crate) fn stream_file_blake3_digest(path: &Path) -> std::io::Result<(u64, St
 
 /// Computes added, modified, and deleted file entries between two manifest snapshots.
 pub fn diff(old: &[FileDigest], new: &[FileDigest]) -> ManifestDiff {
-    let old_by_path = manifest_by_path(old);
-    let new_by_path = manifest_by_path(new);
-
     let mut added = Vec::new();
     let mut modified = Vec::new();
     let mut deleted = Vec::new();
 
-    for (path, &new_entry) in &new_by_path {
-        match old_by_path.get(path) {
+    let mut old = in_path_order(old).into_iter().peekable();
+    for new_entry in in_path_order(new) {
+        let old_entry = next_with_path(
+            &mut old,
+            &new_entry.path,
+            |entry| &entry.path,
+            |gone| deleted.push(gone.clone()),
+        );
+        match old_entry {
             None => added.push(new_entry.clone()),
             Some(old_entry) if !same_manifest_record(old_entry, new_entry) => {
                 modified.push(new_entry.clone())
@@ -484,15 +506,7 @@ pub fn diff(old: &[FileDigest], new: &[FileDigest]) -> ManifestDiff {
             Some(_) => {}
         }
     }
-
-    for (path, &old_entry) in &old_by_path {
-        if !new_by_path.contains_key(path) {
-            deleted.push(old_entry.clone());
-        }
-    }
-    for entries in [&mut added, &mut modified, &mut deleted] {
-        entries.sort_by(file_digest_order);
-    }
+    deleted.extend(old.cloned());
 
     ManifestDiff {
         added,
@@ -510,42 +524,42 @@ pub(super) fn file_digest_to_manifest_entry(entry: &FileDigest) -> ManifestEntry
     }
 }
 
-pub(super) fn manifest_entry_to_file_digest(entry: ManifestEntry) -> FileDigest {
-    FileDigest {
+/// Turns the stored files of a snapshot, which are sorted by path, into a list like that of an index
+/// run.
+pub(super) fn file_digests(entries: Vec<ManifestEntry>) -> Vec<FileDigest> {
+    let entries = entries.into_iter().map(|entry| FileDigest {
         path: PathBuf::from(entry.path),
         size_bytes: entry.size_bytes,
         mtime_ns: entry.mtime_ns,
         hash_blake3_hex: entry.sha256,
-    }
+    });
+    entries.collect()
 }
 
+/// The id of the snapshot with these files. The same sorted list always has the same id.
 pub(super) fn deterministic_snapshot_id(repository_id: &str, entries: &[FileDigest]) -> String {
-    let mut ordered = entries.to_vec();
-    ordered.sort_by(file_digest_order);
+    const ENTRIES_PER_HASH: usize = 1024;
+    let hash_entries = |entries: &[FileDigest]| {
+        let mut hasher = Hasher::new();
+        for entry in entries {
+            hasher.update(entry.path.to_string_lossy().as_bytes());
+            hasher.update(&[0]);
+            hasher.update(&entry.size_bytes.to_le_bytes());
+            hasher.update(&[u8::from(entry.mtime_ns.is_some())]);
+            hasher.update(&entry.mtime_ns.unwrap_or_default().to_le_bytes());
+            hasher.update(entry.hash_blake3_hex.as_bytes());
+            hasher.update(&[0]);
+        }
+        hasher.finalize()
+    };
+    let hashes = entries.par_chunks(ENTRIES_PER_HASH).map(hash_entries);
+    let hashes = hashes.collect::<Vec<_>>();
 
     let mut hasher = Hasher::new();
     hasher.update(repository_id.as_bytes());
-    hasher.update(&[0]);
-
-    for entry in ordered {
-        hasher.update(entry.path.to_string_lossy().as_bytes());
-        hasher.update(&[0]);
-        hasher.update(entry.size_bytes.to_string().as_bytes());
-        hasher.update(&[0]);
-        match entry.mtime_ns {
-            Some(mtime_ns) => {
-                hasher.update(b"1");
-                hasher.update(mtime_ns.to_string().as_bytes());
-            }
-            None => {
-                hasher.update(b"0");
-            }
-        }
-        hasher.update(&[0]);
-        hasher.update(entry.hash_blake3_hex.as_bytes());
-        hasher.update(&[0]);
+    for hash in hashes {
+        hasher.update(hash.as_bytes());
     }
-
     format!("snapshot-{}", hasher.finalize().to_hex())
 }
 
@@ -556,9 +570,7 @@ fn same_manifest_record(left: &FileDigest, right: &FileDigest) -> bool {
 }
 
 fn metadata_matches_previous_digest(left: &FileMetadataDigest, right: &FileDigest) -> bool {
-    left.path == right.path
-        && left.size_bytes == right.size_bytes
-        && left.mtime_ns == right.mtime_ns
+    left.size_bytes == right.size_bytes && left.mtime_ns == right.mtime_ns
 }
 
 fn normalize_dirty_hint_path(root: &Path, path: &Path) -> Option<PathBuf> {
@@ -572,11 +584,27 @@ fn normalize_dirty_hint_path(root: &Path, path: &Path) -> Option<PathBuf> {
     (!hard_excluded_runtime_path(root, &normalized)).then_some(normalized)
 }
 
-fn manifest_by_path(entries: &[FileDigest]) -> HashMap<&Path, &FileDigest> {
+/// Sorts entries as every manifest is, which takes one pass then.
+fn in_path_order(entries: &[FileDigest]) -> Vec<&FileDigest> {
+    let mut entries = entries.iter().collect::<Vec<_>>();
+    entries.sort_by(|left, right| left.path.cmp(&right.path));
     entries
-        .iter()
-        .map(|entry| (entry.path.as_path(), entry))
-        .collect()
+}
+
+/// Takes the entry of `path` from a list that is sorted by path, and gives those before it to `skip`.
+pub(super) fn next_with_path<T>(
+    entries: &mut Peekable<impl Iterator<Item = T>>,
+    path: &Path,
+    path_of: impl Fn(&T) -> &Path,
+    mut skip: impl FnMut(T),
+) -> Option<T> {
+    loop {
+        match path_of(entries.peek()?).cmp(path) {
+            Ordering::Less => entries.next().map(&mut skip)?,
+            Ordering::Equal => return entries.next(),
+            Ordering::Greater => return None,
+        }
+    }
 }
 
 /// Deterministic ordering for file digests so manifest snapshots sort stably by path then metadata.

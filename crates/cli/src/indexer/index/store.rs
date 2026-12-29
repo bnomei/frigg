@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use crate::domain::FriggResult;
 use crate::storage::Storage;
 
-use super::super::manifest::{file_digest_to_manifest_entry, manifest_entry_to_file_digest};
+use super::super::manifest::{file_digest_to_manifest_entry, file_digests};
 use super::super::{FileDigest, RepositoryManifest};
 
 #[derive(Debug, Clone)]
@@ -64,10 +64,7 @@ impl ManifestStore {
     ) -> FriggResult<Option<Vec<FileDigest>>> {
         self.storage
             .load_manifest_for_snapshot(snapshot_id)
-            .map(|entries| {
-                let entries = entries?.into_iter();
-                Some(entries.map(manifest_entry_to_file_digest).collect())
-            })
+            .map(|entries| entries.map(file_digests))
     }
 
     /// Returns the newest manifest snapshot recorded for `repository_id`.
@@ -81,11 +78,7 @@ impl ManifestStore {
                 snapshot.map(|snapshot| RepositoryManifest {
                     repository_id: snapshot.repository_id,
                     snapshot_id: snapshot.snapshot_id,
-                    entries: snapshot
-                        .entries
-                        .into_iter()
-                        .map(manifest_entry_to_file_digest)
-                        .collect(),
+                    entries: file_digests(snapshot.entries),
                 })
             })
     }

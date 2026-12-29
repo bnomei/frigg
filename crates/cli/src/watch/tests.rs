@@ -674,6 +674,11 @@ fn files_whose_changes_nobody_reported_are_read_after_an_index_run() {
             question().is_none(),
             "so the next question must read the file"
         );
+        let told = index_changed_files(&root, &db_path, std::slice::from_ref(&file));
+        assert_ne!(
+            after.snapshot_id, told.snapshot_id,
+            "a run that is told about the file sees its new text"
+        );
     };
     check(&watcher_was_off, "fn two() {}\n");
     check(&events_were_dropped, "fn six() {}\n");
