@@ -26,8 +26,9 @@ use crate::settings::{
 };
 
 use super::repository::{
-    DirectoryIdentity, WatchedRepository, repository_for_path, repository_relative_watch_path,
-    should_ignore_watch_path, startup_refresh_status, watched_repository_for_workspace,
+    DirectoryIdentity, WatchedRepository, is_database_or_parent, repository_for_path,
+    repository_relative_watch_path, should_ignore_watch_path, startup_refresh_status,
+    watched_repository_for_workspace,
 };
 use super::scheduler::{
     ScheduledRefresh, WatchRefreshClass, WatchRepositoryQueueSnapshot, WatchSchedulerState,
@@ -202,6 +203,8 @@ impl From<notify::Result<Event>> for SupervisorCommand {
 enum WatchRefreshFailureKind {
     Retryable,
     StorageSchemaIncompatible,
+    /// The run was to make an index where there was none.
+    NoIndex,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -223,8 +226,15 @@ impl WatchRefreshFailure {
         }
     }
 
-    fn blocks_retry(&self) -> bool {
-        self.kind == WatchRefreshFailureKind::StorageSchemaIncompatible
+    /// Why the run is not repeated before a file changes.
+    fn blocked_reason(&self) -> Option<&'static str> {
+        match self.kind {
+            WatchRefreshFailureKind::Retryable => None,
+            WatchRefreshFailureKind::StorageSchemaIncompatible => {
+                Some("storage_schema_incompatible")
+            }
+            WatchRefreshFailureKind::NoIndex => Some("no_index"),
+        }
     }
 }
 
@@ -741,6 +751,10 @@ async fn run_supervisor(
                             .unwrap_or_else(|poisoned| poisoned.into_inner())
                             .ensure(&repository.repository_id);
                         scheduler.add_repository(&repository.repository_id);
+                        scheduler.notice_database(
+                            &repository.repository_id,
+                            repository.db_path.is_file(),
+                        );
                         queue_startup_refresh_if_needed(
                             &repository,
                             &mut scheduler,
@@ -901,8 +915,15 @@ async fn run_supervisor(
             // Side effect: blocking index runs off the supervisor tick loop.
             tokio::task::spawn_blocking(move || {
                 let invalidation_epochs = Arc::clone(&worker_epochs);
-                let result = run_caught_watch_index_work(|| match class {
+                // A failed recovery waits for an edit. Startup and embeddings keep their own retry policy.
+                let rebuilding = class == WatchRefreshClass::ManifestFast
+                    && !recent_paths.is_empty()
+                    && !repository.db_path.is_file();
+                let mut result = run_caught_watch_index_work(|| match class {
                     WatchRefreshClass::ManifestFast => {
+                        if rebuilding {
+                            crate::storage::ensure_provenance_db_parent_dir(&repository.root)?;
+                        }
                         let mut lexical_only_runtime = semantic_runtime.clone();
                         lexical_only_runtime.enabled = false;
                         let plan_reporter = reporter.clone();
@@ -1018,6 +1039,12 @@ async fn run_supervisor(
                         )
                     }
                 });
+                if let Err(failure) = &mut result
+                    && rebuilding
+                    && failure.kind == WatchRefreshFailureKind::Retryable
+                {
+                    failure.kind = WatchRefreshFailureKind::NoIndex;
+                }
                 let detail = match &result {
                     Ok(summary) => Some(format!(
                         "refresh_class={} snapshot={} files_changed={} files_deleted={} changed_paths={} deleted_paths={} duration_ms={}",
@@ -1178,6 +1205,31 @@ fn handle_changed_paths(
             continue;
         };
         if should_ignore_watch_path(repository, &path) {
+            // `git clean -fdx` deletes the index too.
+            if is_database_or_parent(repository, &path)
+                && scheduler
+                    .notice_database(&repository.repository_id, repository.db_path.is_file())
+            {
+                queue_whole_repository(
+                    repository,
+                    scheduler,
+                    validated_manifest_candidate_cache,
+                    repository_cache_invalidation_callback,
+                    now,
+                    debounce,
+                );
+                report_watch_event(
+                    reporter,
+                    WatchEvent::RefreshQueued {
+                        repository_id: repository.repository_id.clone(),
+                        root: repository.root.clone(),
+                        refresh_class: WatchRefreshClass::ManifestFast.as_str(),
+                        reason: "index_deleted".to_owned(),
+                        snapshot_id: None,
+                        debounce_ms: u64::try_from(debounce.as_millis()).ok(),
+                    },
+                );
+            }
             continue;
         }
 
@@ -1217,6 +1269,32 @@ fn handle_changed_paths(
     }
 }
 
+fn queue_whole_repository(
+    repository: &WatchedRepository,
+    scheduler: &mut WatchSchedulerState,
+    validated_manifest_candidate_cache: &Arc<RwLock<ValidatedManifestCandidateCache>>,
+    repository_cache_invalidation_callback: Option<&RepositoryCacheInvalidationCallback>,
+    now: Instant,
+    debounce: Duration,
+) {
+    scheduler.record_path_change(
+        &repository.repository_id,
+        repository.root.clone(),
+        now,
+        debounce,
+    );
+    validated_manifest_candidate_cache
+        .write()
+        .expect("validated manifest candidate cache poisoned")
+        .mark_changes_lost(&repository.root);
+    if let Some(callback) = repository_cache_invalidation_callback {
+        callback(
+            &repository.repository_id,
+            RepositoryCacheInvalidation::Unknown,
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_notify_dropped(
     repositories: &Arc<RwLock<BTreeMap<String, WatchedRepository>>>,
@@ -1243,22 +1321,14 @@ fn handle_notify_dropped(
         .cloned()
         .collect::<Vec<_>>();
     for repository in repositories {
-        scheduler.record_path_change(
-            &repository.repository_id,
-            repository.root.clone(),
+        queue_whole_repository(
+            &repository,
+            scheduler,
+            validated_manifest_candidate_cache,
+            repository_cache_invalidation_callback,
             now,
             debounce,
         );
-        validated_manifest_candidate_cache
-            .write()
-            .expect("validated manifest candidate cache poisoned")
-            .mark_changes_lost(&repository.root);
-        if let Some(callback) = repository_cache_invalidation_callback {
-            callback(
-                &repository.repository_id,
-                RepositoryCacheInvalidation::Unknown,
-            );
-        }
         info!(
             repository_id = %repository.repository_id,
             root = %repository.root.display(),
@@ -1343,6 +1413,8 @@ fn handle_index_completed(
         Ok(summary) => {
             scheduler.mark_succeeded(repository_id, class, now);
             if class == WatchRefreshClass::ManifestFast {
+                // The index can be created before the OS starts watching the new directory.
+                scheduler.notice_database(repository_id, true);
                 reconcile_validated_manifest_cache_after_manifest_fast_success(
                     scheduler,
                     repository_id,
@@ -1384,15 +1456,20 @@ fn handle_index_completed(
             }
         }
         Err(failure) => {
-            if failure.blocks_retry() {
-                scheduler.mark_blocked(repository_id, class);
+            if let Some(reason) = failure.blocked_reason() {
+                if failure.kind == WatchRefreshFailureKind::NoIndex {
+                    // Finish without a retry, keeping edits that arrived during the run.
+                    scheduler.mark_succeeded(repository_id, class, now);
+                } else {
+                    scheduler.mark_blocked(repository_id, class);
+                }
                 if reporter.is_none() {
                     warn!(
                         repository_id = %repository.repository_id,
                         root = %repository.root.display(),
                         refresh_class = %class.as_str(),
                         error = %failure.message,
-                        "built-in watch mode refresh blocked; manual repair required"
+                        "built-in watch mode refresh blocked; waiting for a change"
                     );
                 }
                 report_watch_event(
@@ -1401,7 +1478,7 @@ fn handle_index_completed(
                         repository_id: repository.repository_id,
                         root: repository.root,
                         refresh_class: class.as_str(),
-                        reason: "storage_schema_incompatible",
+                        reason,
                         error: failure.message,
                     },
                 );
@@ -2070,13 +2147,16 @@ mod tests {
             failure.kind,
             WatchRefreshFailureKind::StorageSchemaIncompatible
         );
-        assert!(failure.blocks_retry());
+        assert_eq!(
+            failure.blocked_reason(),
+            Some("storage_schema_incompatible")
+        );
         assert!(failure.message.contains("storage schema is incompatible"));
 
         let transient =
             WatchRefreshFailure::from_error(FriggError::Internal("transient read failed".into()));
         assert_eq!(transient.kind, WatchRefreshFailureKind::Retryable);
-        assert!(!transient.blocks_retry());
+        assert_eq!(transient.blocked_reason(), None);
     }
 
     #[test]
@@ -2173,7 +2253,7 @@ mod tests {
         let failure = result.expect_err("panicked watch worker should become a refresh failure");
         assert_eq!(failure.message, WATCH_INDEX_WORKER_PANIC_MESSAGE);
         assert_eq!(failure.kind, WatchRefreshFailureKind::Retryable);
-        assert!(!failure.blocks_retry());
+        assert_eq!(failure.blocked_reason(), None);
     }
 
     #[test]

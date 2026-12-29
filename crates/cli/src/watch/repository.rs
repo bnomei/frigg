@@ -9,7 +9,9 @@ use crate::domain::{FriggError, FriggResult};
 use crate::manifest_validation::ValidatedManifestCandidateCache;
 use crate::mcp::workspace_registry::AttachedWorkspace;
 use crate::settings::{FriggConfig, SemanticRuntimeConfig, SemanticRuntimeCredentials};
-use crate::storage::{Storage, resolve_provenance_db_path};
+use crate::storage::{
+    PROVENANCE_STORAGE_DB_FILE, PROVENANCE_STORAGE_DIR, Storage, resolve_provenance_db_path,
+};
 
 use super::scheduler::WatchRefreshClass;
 use crate::workspace_ignores::{
@@ -219,6 +221,17 @@ pub(super) fn repository_relative_watch_path<'a>(
     }
 
     None
+}
+
+/// A watcher may report the removal of `.frigg` without reporting each file in it.
+pub(super) fn is_database_or_parent(repository: &WatchedRepository, path: &Path) -> bool {
+    if !path.ends_with(PROVENANCE_STORAGE_DIR) && !path.ends_with(PROVENANCE_STORAGE_DB_FILE) {
+        return false;
+    }
+    repository_relative_watch_path(repository, path).is_some_and(|relative| {
+        let dir = Path::new(PROVENANCE_STORAGE_DIR);
+        relative == dir || relative == dir.join(PROVENANCE_STORAGE_DB_FILE)
+    })
 }
 
 pub(super) fn should_ignore_watch_path(repository: &WatchedRepository, path: &Path) -> bool {

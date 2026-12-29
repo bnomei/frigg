@@ -2098,6 +2098,129 @@ async fn watch_runtime_notify_backend_indexes_after_real_file_change() {
     cleanup_workspace(&workspace_root);
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn a_deleted_index_is_rebuilt_once_while_the_repository_is_open() {
+    let root = temp_workspace_root("deleted-index");
+    fs::write(root.join("src.rs"), "fn alpha() {}\n").expect("write source");
+    let db = init_storage(&root);
+    let dir = db.parent().expect("storage directory");
+    let mut config = FriggConfig::from_workspace_roots(vec![root.clone()]).expect("config");
+    config.watch = WatchConfig {
+        mode: WatchMode::On,
+        debounce_ms: 50,
+        retry_ms: 100,
+        ..WatchConfig::default()
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let runtime = maybe_start_watch_runtime_with_reporter(
+        &config,
+        RuntimeTransportKind::Stdio,
+        test_runtime_task_registry(),
+        test_validated_manifest_candidate_cache(),
+        None,
+        Some(Arc::new(move |event| {
+            if matches!(
+                event,
+                WatchEvent::RefreshSucceeded { .. }
+                    | WatchEvent::RefreshBlocked { .. }
+                    | WatchEvent::RefreshFailed { .. }
+            ) {
+                let _ = tx.send(event);
+            }
+        })),
+    )
+    .expect("watch runtime")
+    .expect("watch enabled");
+    runtime
+        .acquire_lease(&test_attached_workspace(&root, &db))
+        .expect("lease");
+    let next = async |rx: &mut tokio::sync::mpsc::UnboundedReceiver<WatchEvent>| {
+        tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("index run should finish")
+            .expect("watcher still active")
+    };
+    assert!(matches!(
+        next(&mut rx).await,
+        WatchEvent::RefreshSucceeded { .. }
+    ));
+    // A clean checkout can remove the whole directory or just the database.
+    for remove_dir in [true, false] {
+        if remove_dir {
+            fs::remove_dir_all(dir).expect("remove storage directory");
+        } else {
+            fs::remove_file(&db).expect("remove database");
+        }
+        assert!(matches!(
+            next(&mut rx).await,
+            WatchEvent::RefreshSucceeded { .. }
+        ));
+        assert_eq!(
+            Storage::new(&db)
+                .sole_repository_id()
+                .expect("read repository")
+                .as_deref(),
+            Some("repo-001")
+        );
+        let snapshot = Storage::new(&db)
+            .load_latest_manifest_for_repository("repo-001")
+            .expect("read restored index")
+            .expect("restored snapshot");
+        assert_eq!(snapshot.entries.len(), 1);
+    }
+
+    #[cfg(unix)]
+    {
+        let old = rusqlite::Connection::open(&db).expect("open old database");
+        old.execute_batch(
+            "INSERT INTO repository VALUES ('other', 'other', 'other', 'other');
+             BEGIN; SELECT * FROM repository;",
+        )
+        .expect("keep a reader and a committed write in the WAL");
+        let wal = db.with_extension("sqlite3-wal");
+        let committed = fs::read(&wal).expect("read WAL");
+        fs::remove_file(&db).expect("remove database but keep its journal");
+        assert!(matches!(
+            next(&mut rx).await,
+            WatchEvent::RefreshBlocked {
+                reason: "no_index",
+                ..
+            }
+        ));
+        assert!(!db.exists());
+        assert_eq!(fs::read(&wal).expect("WAL still present"), committed);
+        drop(old);
+        fs::remove_dir_all(dir).expect("remove old journals");
+        fs::write(root.join("src.rs"), "fn changed() {}\n").expect("edit source");
+        assert!(matches!(
+            next(&mut rx).await,
+            WatchEvent::RefreshSucceeded { .. }
+        ));
+    }
+
+    // The parent cannot be created. Removing the obstacle alone must not start a retry.
+    fs::remove_dir_all(dir).expect("remove storage directory");
+    fs::write(dir, "occupied").expect("occupy storage path");
+    assert!(matches!(
+        next(&mut rx).await,
+        WatchEvent::RefreshBlocked { .. }
+    ));
+    fs::remove_file(dir).expect("free storage path");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(rx.is_empty() && !db.exists());
+    fs::write(root.join("src.rs"), "fn beta() {}\n").expect("edit source");
+    assert!(matches!(
+        next(&mut rx).await,
+        WatchEvent::RefreshSucceeded { .. }
+    ));
+
+    runtime.release_lease("repo-001");
+    fs::remove_dir_all(dir).expect("remove closed index");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(rx.is_empty() && !db.exists());
+    cleanup_workspace(&root);
+}
+
 /// The changes are not injected, so only the events of the operating system can make it pass.
 #[tokio::test(flavor = "current_thread")]
 async fn watch_runtime_hears_of_every_kind_of_change_but_not_of_reads() {

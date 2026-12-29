@@ -203,6 +203,8 @@ fn retry_backoff_delay(base: Duration, attempts_after_failure: u32) -> Duration 
 
 #[derive(Debug, Clone)]
 pub(super) struct RepositoryWatchState {
+    /// Whether the database existed when the watcher last looked.
+    has_database: bool,
     manifest_fast: RefreshQueueState,
     semantic_followup: RefreshQueueState,
     recent_paths: VecDeque<PathBuf>,
@@ -410,6 +412,7 @@ impl WatchSchedulerState {
         self.repositories
             .entry(repository_id.to_owned())
             .or_insert_with(|| RepositoryWatchState {
+                has_database: false,
                 manifest_fast: RefreshQueueState::default(),
                 semantic_followup: RefreshQueueState::default(),
                 recent_paths: VecDeque::new(),
@@ -418,6 +421,15 @@ impl WatchSchedulerState {
                 semantic_followup_paths: BTreeSet::new(),
                 semantic_followup_inflight_paths: BTreeSet::new(),
             });
+    }
+
+    /// Remembers whether the database of a repository exists. Returns whether it has been deleted
+    /// since the last look.
+    pub(super) fn notice_database(&mut self, repository_id: &str, exists: bool) -> bool {
+        let Some(state) = self.repositories.get_mut(repository_id) else {
+            return false;
+        };
+        std::mem::replace(&mut state.has_database, exists) && !exists
     }
 
     pub(super) fn remove_repository(&mut self, repository_id: &str) {
