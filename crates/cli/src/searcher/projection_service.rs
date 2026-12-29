@@ -15,11 +15,11 @@ use crate::storage::{
     SubtreeCoverageProjection,
 };
 
+use super::candidates::ListedFiles;
 use super::graph_channel::HybridGraphStore;
 use super::overlay_projection::StoredEntrypointSurfaceProjection;
 use super::overlay_projection::StoredTestSubjectProjection;
 use super::path_witness_projection::StoredPathWitnessProjection;
-use super::types::SearchCandidateFiles;
 
 mod changed_files;
 mod loaders;
@@ -39,7 +39,7 @@ where
     }
 }
 
-type IndexedFiles = (Weak<Vec<FileMetadataDigest>>, SearchCandidateFiles);
+type LastListedFiles = (Weak<Vec<FileMetadataDigest>>, ListedFiles);
 
 /// Repository id and root of a [`FamilyCache`] entry.
 type RepositoryKey = (String, PathBuf);
@@ -66,8 +66,8 @@ pub(crate) struct ProjectionStoreService {
     path_anchor_sketch_cache: FamilyCache<Vec<PathAnchorSketchProjection>>,
     /// Changed files per repository, as the last question found them.
     changed_files: Arc<Mutex<BTreeMap<String, Arc<ChangedFiles>>>>,
-    /// Files per repository, and the checked index that they were listed from.
-    indexed_files: Arc<Mutex<BTreeMap<String, IndexedFiles>>>,
+    /// Files per repository, and the list of them that was seen last.
+    listed_files: Arc<Mutex<BTreeMap<String, LastListedFiles>>>,
     /// Graphs for queries that stored relations cannot answer.
     pub(super) hybrid_graphs: Arc<HybridGraphStore>,
     projection_cache_epoch: Arc<AtomicU64>,
@@ -153,6 +153,7 @@ impl ProjectionStoreService {
     pub(crate) fn forget_repository(&self, repository_id: &str) {
         // Raises the epoch first, so a question that is still loading rows does not cache them.
         self.invalidate_repository(repository_id);
+        self.forget_listed_files(repository_id);
         self.forget_stored_links(repository_id);
         forget_rows(&self.path_witness_cache, repository_id);
         forget_rows(&self.entrypoint_surface_cache, repository_id);
@@ -179,7 +180,6 @@ impl ProjectionStoreService {
         self.projection_cache_epoch.fetch_add(1, Ordering::Relaxed);
         self.hybrid_graphs.invalidate_repository(repository_id);
         self.forget_changed_files(repository_id);
-        self.forget_indexed_files(repository_id);
         expire(&self.path_witness_cache, repository_id);
         expire(&self.test_subject_cache, repository_id);
         expire(&self.entrypoint_surface_cache, repository_id);

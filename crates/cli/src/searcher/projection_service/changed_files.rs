@@ -20,7 +20,7 @@ use crate::storage::{
     ProjectionRows, SubtreeCoverageProjection,
 };
 
-use super::super::candidates::list_candidate_files;
+use super::super::candidates::ListedFiles;
 use super::super::lexical_channel::HybridPathWitnessQueryContext;
 use super::super::overlay_projection::{
     StoredTestSubjectProjection, build_entrypoint_surface_projection_records_from_paths,
@@ -255,28 +255,32 @@ impl ProjectionStoreService {
         lock(&self.changed_files).contains_key(repository_id)
     }
 
-    /// The files of an index that the live files match. Every question starts from this list, so it is
-    /// made once per check of the live files.
-    pub(crate) fn indexed_files(
+    /// The files of a repository in the order of an answer. Every question starts from this list, so it
+    /// is made anew only when files were added or removed.
+    pub(crate) fn listed_files(
         &self,
         repository_id: &str,
         root: &Path,
-        digests: &Arc<Vec<FileMetadataDigest>>,
+        files: &Arc<Vec<FileMetadataDigest>>,
     ) -> SearchCandidateFiles {
-        let mut lists = lock(&self.indexed_files);
-        let made_from = Arc::downgrade(digests);
-        if let Some((last_made_from, files)) = lists.get(repository_id)
-            && last_made_from.ptr_eq(&made_from)
-        {
-            return Arc::clone(files);
-        }
-        let files = list_candidate_files(root, digests.iter().map(|digest| &digest.path));
-        lists.insert(repository_id.to_owned(), (made_from, Arc::clone(&files)));
+        // Held while a list is made, so that questions asked at once share it.
+        let mut lists = lock(&self.listed_files);
+        let made_from = Arc::downgrade(files);
+        let listed = match lists.remove(repository_id) {
+            Some((last_made_from, listed))
+                if last_made_from.ptr_eq(&made_from) || listed.is_of(files) =>
+            {
+                listed
+            }
+            _ => ListedFiles::new(root, files),
+        };
+        let files = Arc::clone(&listed.files);
+        lists.insert(repository_id.to_owned(), (made_from, listed));
         files
     }
 
-    pub(super) fn forget_indexed_files(&self, repository_id: &str) {
-        lock(&self.indexed_files).remove(repository_id);
+    pub(super) fn forget_listed_files(&self, repository_id: &str) {
+        lock(&self.listed_files).remove(repository_id);
     }
 
     /// Frees the rows of changed files, for a repository whose files are all indexed.

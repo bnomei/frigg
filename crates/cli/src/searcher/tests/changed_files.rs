@@ -104,6 +104,13 @@ fn hybrid_search_answers_like_the_finished_index_before_changes_are_indexed() ->
             fs::remove_file(root.join("tests/Listeners/OrderListenerTest.php"))
                 .map_err(FriggError::Io)
         }),
+        ("renamed, so there are as many files as before", |root| {
+            fs::rename(
+                root.join("src/Handlers/RefundHandler.php"),
+                root.join("src/Handlers/BigOrderHandler.php"),
+            )
+            .map_err(FriggError::Io)
+        }),
         (
             "edited, next to an edit that keeps size and date and that no index run sees",
             |root| {

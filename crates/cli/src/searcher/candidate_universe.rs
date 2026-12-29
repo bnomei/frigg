@@ -18,8 +18,8 @@ use crate::workspace_ignores::{build_root_ignore_matcher, should_ignore_runtime_
 
 use super::attribution::elapsed_us;
 use super::candidates::{
-    candidate_files, hidden_workflow_candidates_for_repository, list_candidate_files,
-    normalize_repository_relative_path, repository_path_is_hidden, retain_candidate_files,
+    candidate_files, hidden_workflow_candidates_for_repository, normalize_repository_relative_path,
+    repository_path_is_hidden, retain_candidate_files,
     root_scoped_runtime_config_candidates_for_repository,
     search_root_scoped_runtime_config_candidates_for_repository, unlisted_candidate_files,
     walk_candidate_files_for_repository,
@@ -331,7 +331,10 @@ impl TextSearcher {
         {
             // These files were listed just now, with the current ignore rules.
             let relative = |path: &PathBuf| normalize_repository_relative_path(root, path);
-            let files = list_candidate_files(root, since_index.files.iter());
+            let files = &since_index.files;
+            let listed = self
+                .projection_store_service
+                .listed_files(repository_id, root, files);
             let changes = FileChanges {
                 snapshot_id: snapshot_id.clone(),
                 changed: since_index
@@ -341,13 +344,13 @@ impl TextSearcher {
                     .collect(),
                 all_paths: since_index
                     .other_files
-                    .then(|| since_index.files.iter().map(relative).collect()),
+                    .then(|| files.iter().map(|file| relative(&file.path)).collect()),
             };
-            (snapshot_id, files, Some(changes))
+            (snapshot_id, listed, Some(changes))
         } else if let Some(snapshot) = validated {
             let mut files =
                 self.projection_store_service
-                    .indexed_files(repository_id, root, &snapshot.digests);
+                    .listed_files(repository_id, root, &snapshot.digests);
             let root_is_dirty = self
                 .validated_manifest_candidate_cache
                 .read()

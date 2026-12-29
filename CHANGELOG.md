@@ -133,6 +133,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   the files that changed, so answers right after an edit or a branch switch are those of the
   finished index. Only relations that come from the content of a file, such as a PHP class and its
   listener, stay as they were until the file is indexed.
+- The first `search_hybrid` after an edit takes about half the time: 0.08 instead of 0.19 seconds in
+  Symfony. Without a watcher, as over stdio by default, every search gains, because each one looks for
+  changed files.
 - `search_hybrid` keeps using embeddings after an edit. It ran without them until the changes were
   indexed. A passage of a changed file counts while the file still contains it, at its new line.
 - `search_hybrid` no longer leaves rows empty when it found more files. Ranking looks at four matches

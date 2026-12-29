@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use crate::indexer::ManifestDiagnosticKind;
+use crate::indexer::{FileMetadataDigest, ManifestDiagnosticKind};
 use crate::manifest_validation::live_files;
 use crate::workspace_ignores::hard_excluded_runtime_path;
 use ignore::{WalkBuilder, WalkState};
@@ -51,16 +51,43 @@ pub(super) fn candidate_files(files: Vec<(String, PathBuf)>) -> SearchCandidateF
     FilePiecesStore::of_process().list(files)
 }
 
-/// The files of an index or a walk in the order of an answer, each once.
-pub(super) fn list_candidate_files<'a>(
-    root: &Path,
-    paths: impl Iterator<Item = &'a PathBuf>,
-) -> SearchCandidateFiles {
-    let files = paths.map(|path| (normalize_repository_relative_path(root, path), path.clone()));
-    let mut files = files.collect::<Vec<_>>();
-    files.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
-    files.dedup();
-    candidate_files(files)
+/// The files of a repository in the order of an answer.
+pub(super) struct ListedFiles {
+    pub(super) files: SearchCandidateFiles,
+    /// Where each file is in the list that this one was made from.
+    places: Vec<u32>,
+}
+
+impl ListedFiles {
+    /// `files` has each file once.
+    pub(super) fn new(root: &Path, files: &[FileMetadataDigest]) -> Self {
+        let files = files.iter().zip(0..);
+        let mut files = files
+            .map(|(file, place)| {
+                let relative_path = normalize_repository_relative_path(root, &file.path);
+                (relative_path, file.path.clone(), place)
+            })
+            .collect::<Vec<_>>();
+        files.sort_unstable();
+        let places = files.iter().map(|(_, _, place)| *place).collect();
+        let files = files
+            .into_iter()
+            .map(|(relative, path, _)| (relative, path));
+        Self {
+            files: candidate_files(files.collect()),
+            places,
+        }
+    }
+
+    /// Whether a list made from `files` would be this one.
+    pub(super) fn is_of(&self, files: &[FileMetadataDigest]) -> bool {
+        let places = self.places.iter().map(|place| files.get(*place as usize));
+        let mut both = self.files.iter().zip(places);
+        files.len() == self.files.len()
+            && both.all(|(own, file)| {
+                file.is_some_and(|file| file.path.as_os_str() == own.absolute_path.as_os_str())
+            })
+    }
 }
 
 /// Drops the files that `keep` refuses. A list that keeps all of them stays shared.

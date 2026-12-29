@@ -712,7 +712,7 @@ fn check_latest_manifest(
 /// The files of a repository as they are now and how they differ from a snapshot.
 pub(crate) struct ChangesSinceSnapshot {
     /// Every file of the repository as it is now.
-    pub files: Vec<PathBuf>,
+    pub files: Arc<Vec<FileMetadataDigest>>,
     /// New files and files with other content, with the hash of what they contain now. A file with
     /// a new date but the same bytes is not one.
     pub changed: Vec<(PathBuf, String)>,
@@ -808,7 +808,7 @@ fn changes_since<'a>(
         .collect();
     Some(ChangesSinceSnapshot {
         other_files: live.entries.len() != stored_count || stored.iter().any(Option::is_none),
-        files: live.entries.iter().map(|file| file.path.clone()).collect(),
+        files: Arc::clone(&live.entries),
         changed,
     })
 }
