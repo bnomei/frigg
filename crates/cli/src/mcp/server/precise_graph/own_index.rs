@@ -810,7 +810,7 @@ impl<'a> OwnIndex<'a> {
 
 /// Reads a source file. A file that is not UTF-8 is read as Latin-1 where it has to be, because its
 /// other names are as good as those of any file.
-fn read_text(path: &Path) -> Option<String> {
+pub(in crate::mcp::server) fn read_text(path: &Path) -> Option<String> {
     let bytes = match String::from_utf8(fs::read(path).ok()?) {
         Ok(text) => return Some(text),
         Err(error) => error.into_bytes(),

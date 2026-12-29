@@ -5,6 +5,7 @@
 
 use frigg_scip::Guess;
 
+use super::precise_graph::read_text;
 use super::*;
 use crate::graph::{PreciseRange, is_symbol_of_own_index};
 use crate::languages::{lua_is_called, resolver_of_symbol};
@@ -47,7 +48,7 @@ impl OccurrenceSources {
                 root.join(occurrence_path)
             };
             let source = FriggMcpServer::navigation_path_within_root(root, &absolute_path)
-                .then(|| fs::read_to_string(absolute_path).ok())
+                .then(|| read_text(&absolute_path))
                 .flatten()
                 .map(|text| {
                     let language = SymbolLanguage::from_path(occurrence_path);

@@ -2951,7 +2951,8 @@ fn lua_and_goose_navigation_is_precise_without_a_tool() {
         fs::write(workspace_root.join(path), contents).expect("failed to write fixture");
     }
     // One byte for the `é`, as in Latin-1.
-    let old = b"-- caf\xe9\nlocal M = {}\nfunction M.play() end\nreturn M\n";
+    let old = b"-- caf\xe9\nlocal M = {}\nfunction M.play() end\n\
+                local s = \"\xe9\" require(\"util\").load \"a\"\nreturn M\n";
     fs::write(workspace_root.join("old.lua"), old).expect("failed to write fixture");
     let play = "require(\"old\").play()\nrequire(\"util\").load \"a\"\n";
     fs::write(workspace_root.join("play.lua"), play).expect("failed to write fixture");
@@ -3018,7 +3019,8 @@ fn lua_and_goose_navigation_is_precise_without_a_tool() {
             ("run", 5, "calls"),
             ("run", 6, "calls"),
             ("run", 9, "refers_to"),
-            // No function contains this call.
+            // No function contains these calls.
+            ("old.lua", 4, "calls"),
             ("play.lua", 2, "calls")
         ]
         .map(|(caller, line, relation)| (

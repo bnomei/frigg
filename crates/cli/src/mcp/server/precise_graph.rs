@@ -29,7 +29,7 @@ mod own_index;
 use index_run::BegunGeneration;
 pub use index_run::PreciseGenerationRun;
 use own_index::{OWN_TOOL, OwnIndex};
-pub(in crate::mcp::server) use own_index::{OwnIndexChecks, RepositoryFiles};
+pub(in crate::mcp::server) use own_index::{OwnIndexChecks, RepositoryFiles, read_text};
 
 const PRECISE_WORKSPACE_CONFIG_FILE: &str = ".frigg/precise.json";
 
