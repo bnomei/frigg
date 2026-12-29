@@ -33,6 +33,8 @@
 //!   exporting it, that one is meant. The one of `system` is linked.
 //! - A number that the compiler computes, as in `f(1 + 2)`, still fits `int8`, and better than
 //!   `Natural`. Here it is an `int`, so that the routine for `Natural` is linked.
+//! - With `type S = sink A`, a parameter `x: S` can be changed. `f(x)` leads to `f(x: A)` although
+//!   `f(x: var A)` is meant.
 //! - A few rare pairs of overloads that both fit, about one in 2,500 calls that were tried, such as
 //!   `seq[T]` with `T: int` and `var seq[T]` with `T: SomeInteger`. The other one is linked.
 

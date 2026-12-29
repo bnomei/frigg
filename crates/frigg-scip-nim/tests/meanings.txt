@@ -1626,3 +1626,19 @@ proc main() =
     let b = ""
     echo two(b) #? b a.nim:3
 main()
+=== a template gets a value or a variable
+==> a.nim
+type A = object
+proc f(x: var A): string = ""
+proc f(x: A): string = ""
+template two(x: sink A) = echo f(x) #? f a.nim:3
+template three(x: A) = echo f(x) #? f a.nim:2
+iterator g(x: A, y: var A): string = yield ""
+proc g(x: A, y: var A): seq[string] = @[""]
+template four(x: A, y: var A) =
+  for i in g(x, y): echo i #= g a.nim:6
+let a = A()
+var b = A()
+two(a)
+three(b)
+four(a, b)

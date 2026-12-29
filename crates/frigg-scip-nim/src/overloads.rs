@@ -1359,6 +1359,42 @@ impl<'p> Engine<'_, 'p> {
         if self.again == Again::Dotted && self.has_other(&chosen.decl, true) {
             return true;
         }
+        let is_iterator = |decl: &Decl| {
+            let routine = decl.routine();
+            routine.is_some_and(|routine| routine.kind == RoutineKind::Iterator)
+        };
+        let is_rival = |decl: &Decl| {
+            decl.id != chosen.decl.id && is_iterator(decl) == is_iterator(&chosen.decl)
+        };
+        let is_better = |decl: &DeclRef<'p>, arguments: &[Argument]| {
+            let other = self.try_routine(decl, arguments, explicit);
+            other.is_some_and(|other| {
+                // If both are equal then the one is taken that is there where the code is used.
+                !other.fits.contains(&Fit::No)
+                    && self.better(chosen, &other, false) != Some(Ordering::Greater)
+            })
+        };
+        // What a template gets can be a variable, and then `x: var T` fits better.
+        if self.again == Again::Dotted {
+            let variables = arguments.iter().map(|argument| Argument {
+                ty: match argument.ty {
+                    Ty::Number(_) | Ty::FloatLiteral | Ty::Nil => argument.ty.clone(),
+                    _ => argument.ty.clone().var(),
+                },
+                ..*argument
+            });
+            let variables = variables.collect::<Vec<_>>();
+            let takes_variable = |decl: &DeclRef<'p>| {
+                let parameters = decl.routine().map(|routine| routine.parameters.iter());
+                let mut types = parameters.into_iter().flatten().map(|one| &one.ty);
+                types.any(|ty| matches!(ty, Ty::Var(_)))
+            };
+            let others = candidates.all.iter().map(|(_, decl)| decl);
+            let mut others = others.filter(|decl| is_rival(decl) && takes_variable(decl));
+            if others.any(|decl| is_better(decl, &variables)) {
+                return true;
+            }
+        }
         let Some(Answer::Names(names)) = self.ask(Question::Routines(chosen.decl.name)) else {
             return false;
         };
@@ -1367,21 +1403,9 @@ impl<'p> Engine<'_, 'p> {
         }
         let known = candidates.all.iter().map(|(_, decl)| decl.id);
         let known = known.collect::<FxHashSet<_>>();
-        let is_iterator = |decl: &Decl| {
-            let routine = decl.routine();
-            routine.is_some_and(|routine| routine.kind == RoutineKind::Iterator)
-        };
-        let mut others = names.decls.iter().filter(|decl| {
-            !known.contains(&decl.id) && is_iterator(decl) == is_iterator(&chosen.decl)
-        });
-        others.any(|decl| {
-            let other = self.try_routine(&DeclRef::Project(decl), arguments, explicit);
-            other.is_some_and(|other| {
-                // If both are equal then the one is taken that is there where the code is used.
-                !other.fits.contains(&Fit::No)
-                    && self.better(chosen, &other, false) != Some(Ordering::Greater)
-            })
-        })
+        let others = names.decls.iter();
+        let mut others = others.filter(|decl| is_rival(decl) && !known.contains(&decl.id));
+        others.any(|decl| is_better(&DeclRef::Project(decl), arguments))
     }
 
     /// Whether a routine that nobody knows about could not fit better. It does not know the types

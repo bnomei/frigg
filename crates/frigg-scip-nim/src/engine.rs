@@ -1042,7 +1042,8 @@ impl<'a, 'p> Engine<'a, 'p> {
                         None if is_meta => Ty::basic(Basic::Untyped),
                         None => Ty::Unknown,
                     };
-                    let is_sink = parameter.says().is_some_and(|ty| self.is_sink(ty));
+                    // A template puts the argument itself there, which can be a value.
+                    let is_sink = !is_meta && parameter.says().is_some_and(|ty| self.is_sink(ty));
                     ParameterDecl {
                         is_sink,
                         name: parameter.name.name(),
