@@ -172,6 +172,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - `frigg index` prints `ok index: lexical status=ready` for each repository before the precise
   generators start. A server can search the repository from then on. `ok index: complete` is still
   the last line.
+- `duration_ms` in the last line of `frigg index` is the time of the whole run. It left out the
+  precise generators, and Frigg's own indexes with them. `without_precise_ms` has the time without
+  them.
 - The index no longer depends on how the root is written. After `frigg index` inside a repository, a
   server or a command with the full path or a symlink took every unchanged file for a new one.
 - After `frigg cache load`, `frigg index --changed` reads and embeds only the files that differ from

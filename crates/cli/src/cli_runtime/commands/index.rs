@@ -6,6 +6,7 @@
 //! continue incrementally without creating a second partition from startup configuration.
 
 use std::error::Error;
+use std::time::Instant;
 
 use frigg::domain::FriggError;
 use frigg::indexer::{
@@ -58,10 +59,12 @@ pub(crate) fn run_index_command_with_output(
     let mut total_read_diagnostics = 0usize;
     let mut total_parse_diagnostics = 0usize;
     let mut total_duration_ms = 0u128;
+    let mut total_without_precise_ms = 0u128;
     let precise_server = FriggMcpServer::new(config.clone());
     let mut total_precise = CliPreciseGenerationCounters::default();
 
     for repo in &repositories {
+        let started_at = Instant::now();
         let root = match config.root_by_repository_id(&repo.repository_id.0) {
             Some(root) => root,
             None => {
@@ -217,7 +220,7 @@ pub(crate) fn run_index_command_with_output(
         total_walk_diagnostics += diagnostics_walk;
         total_read_diagnostics += diagnostics_read;
         total_parse_diagnostics += diagnostics_parse;
-        total_duration_ms += summary.duration_ms;
+        total_without_precise_ms += summary.duration_ms;
 
         if summary.semantic_refresh_mode.as_str() != "disabled"
             && summary.semantic_refresh_mode.as_str() != "reuse_existing"
@@ -287,6 +290,8 @@ pub(crate) fn run_index_command_with_output(
             begun,
         );
         total_precise.add(precise_counters);
+        let duration_ms = started_at.elapsed().as_millis();
+        total_duration_ms += duration_ms;
 
         let mut repo_fields = vec![
             field("status", "ok"),
@@ -300,7 +305,8 @@ pub(crate) fn run_index_command_with_output(
             field("diagnostics_walk", diagnostics_walk),
             field("diagnostics_read", diagnostics_read),
             field("diagnostics_parse", diagnostics_parse),
-            field("duration_ms", summary.duration_ms),
+            field("duration_ms", duration_ms),
+            field("without_precise_ms", summary.duration_ms),
             field("db", db_path.display()),
         ];
         repo_fields.extend(precise_counter_fields(precise_counters));
@@ -325,6 +331,7 @@ pub(crate) fn run_index_command_with_output(
         field("diagnostics_read", total_read_diagnostics),
         field("diagnostics_parse", total_parse_diagnostics),
         field("duration_ms", total_duration_ms),
+        field("without_precise_ms", total_without_precise_ms),
     ];
     summary_fields.extend(precise_counter_fields(total_precise));
     output.summary_event(OutputLevel::Ok, "index", "complete", &summary_fields, None)?;

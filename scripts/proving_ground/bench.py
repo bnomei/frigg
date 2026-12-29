@@ -53,9 +53,13 @@ def repeat(action, budget: float, exhausted=lambda: False) -> list:
 
 
 def index_summary(runs: list[dict]) -> dict:
+    def reported(fields: dict) -> int:
+        # Without precise generators, which older builds left out of `duration_ms`.
+        return int(fields.get("without_precise_ms", fields["duration_ms"]))
+
     return {
         "wall_s": summary([run["wall_s"] for run in runs]),
-        "reported_s": summary([int(run["fields"]["duration_ms"]) / 1000 for run in runs]),
+        "reported_s": summary([reported(run["fields"]) / 1000 for run in runs]),
         "peak_rss_kb": max(run["rss_kb"] for run in runs),
         "changed": runs[-1]["fields"]["changed"],
     }

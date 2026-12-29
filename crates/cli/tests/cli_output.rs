@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 fn temp_workspace_root(test_name: &str) -> PathBuf {
     let nanos_since_epoch = SystemTime::now()
@@ -231,12 +231,23 @@ fn index_reports_the_lexical_index_before_a_generator_ends() {
     );
     let artifact = root.join(".frigg/scip/python.scip");
     assert!(!artifact.exists(), "the line waited for the generator");
+    std::thread::sleep(Duration::from_millis(300));
     fs::write(&finish, "").expect("let the generator finish");
     let complete = line().expect("the last line");
     assert!(
         complete.starts_with("ok index: complete status=ok mode=full "),
         "{complete}"
     );
+    let time = |line: &str, name: &str| {
+        let mut words = line.split(' ');
+        let value = words.find_map(|word| word.strip_prefix(name)?.strip_prefix('='));
+        value.map(|value| value.parse::<u64>().expect("milliseconds"))
+    };
+    let without_generators = time(&complete, "without_precise_ms");
+    assert_eq!(without_generators, time(&lexical, "duration_ms"));
+    let all = time(&complete, "duration_ms").expect("the time of the run");
+    let without_generators = without_generators.expect("the time without them");
+    assert!(all >= without_generators + 300, "{complete}");
     // The other one is Frigg's own, for the Rust file.
     assert!(complete.contains("precise_succeeded=2"), "{complete}");
     assert!(artifact.exists());
