@@ -1660,6 +1660,8 @@ proc g(x: int, y: varargs[int], z: string, u: int): string = ""
 template g(x: varargs[untyped]): string = ""
 proc h(x: varargs[int], y: int, z = 1): string = ""
 template h(x: varargs[untyped]): string = ""
+proc k(x: varargs[int], y: int = 1, z: string = ""): string = ""
+template k(x: varargs[untyped]): string = ""
 echo f(1, 2) #= f a.nim:1
 echo f(1, 2, 3) #= f a.nim:1
 echo f(1) #= f a.nim:2
@@ -1668,3 +1670,7 @@ echo g(1, 2, 3, "", 4) #= g a.nim:3
 echo g(1, "", 4) #= g a.nim:4
 echo h(1, 2) #= h a.nim:6
 echo h(1, 2, 3) #= h a.nim:5
+echo k(1) #= k a.nim:7
+echo k(1, "") #= k a.nim:7
+echo k(1, 2) #= k a.nim:8
+echo k(1, 2, "") #= k a.nim:7

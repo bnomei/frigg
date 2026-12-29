@@ -159,11 +159,16 @@ pub(crate) fn places(routine: &RoutineDecl, arguments: &[Argument]) -> Option<Ve
             block - 1
         } else {
             let place = next;
-            // In `f(a, b, c)` with `x: varargs[int], y: int` the last one is for `y`.
-            let is_last = arguments.len() + place == parameters.len() + number;
             let parameter = parameters.get(place);
-            let has_more = parameter.is_some_and(|parameter| is_list(&parameter.ty));
-            next += usize::from(is_last || !has_more);
+            if parameter.is_some_and(|parameter| is_list(&parameter.ty)) {
+                // The arguments behind it are for the last parameters. In `f(a, b, c)` with
+                // `x: varargs[int], y: int`, `c` is for `y`. In `f(a, b)` with `y = 1, z = 1`, `b` is
+                // for `z`.
+                let end = parameters.len() + number + 1;
+                next = next.max(end.saturating_sub(arguments.len()));
+            } else {
+                next += 1;
+            }
             place
         };
         let is_repeated = std::mem::replace(is_given.get_mut(place)?, true);
