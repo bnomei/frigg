@@ -9,18 +9,8 @@ use super::precise_graph::read_text;
 use super::*;
 use crate::graph::{PreciseRange, is_symbol_of_own_index};
 use crate::indexer::SymbolKind;
-use crate::languages::{lua_is_called, resolver_of_outside_name, resolver_of_symbol};
+use crate::languages::{Resolver, lua_is_called, resolver_of_outside_name, resolver_of_symbol};
 use crate::mcp::types::{PRECISE_DATA_HINT, ResultUnit};
-
-pub(in crate::mcp::server) struct DirectPreciseNavigationTarget {
-    pub repository_id: String,
-    pub root: PathBuf,
-    pub precise_target: crate::graph::PreciseSymbolRecord,
-    pub coverage_mode: PreciseCoverageMode,
-    pub ingest_stats: PreciseIngestStats,
-    pub graph: Arc<SymbolGraph>,
-    pub source_files_discovered: usize,
-}
 
 /// A symbol of a precise index that a name can mean.
 struct Meaning {
@@ -564,7 +554,8 @@ impl FriggMcpServer {
         };
         let (graph, repository_id) = (&precise_graph.graph, &corpus.repository_id);
         let path = Self::canonicalize_navigation_path(&corpus.root, path);
-        let found = graph.outside_name_at(repository_id, &path, line, columns)?;
+        let names = graph.outside_name_at(repository_id, &path, line, columns)?;
+        let found = names.last()?;
         let source = OccurrenceSource::new(read_text(&corpus.root.join(&path))?, false);
         let name = source.word_at(&found.range)?;
         let resolver = resolver_of_outside_name(&found.symbol);
@@ -584,10 +575,31 @@ impl FriggMcpServer {
         };
         let of_file = Self::precise_graph_for_file(precise_graph.clone(), &path);
         let is_full = matches!(of_file.coverage_mode, PreciseCoverageMode::Full);
+        let is_nameless = |resolver: &dyn Resolver| resolver.outside_symbol(name) == found.symbol;
+        let is_one_thing = names.iter().all(|other| other.symbol == found.symbol)
+            && !resolver.is_some_and(is_nameless);
+        let uses = is_one_thing.then(|| DirectPreciseNavigationTarget {
+            repository_id: repository_id.clone(),
+            root: corpus.root.clone(),
+            precise_target: crate::graph::PreciseSymbolRecord {
+                repository_id: repository_id.clone(),
+                symbol: found.symbol.clone(),
+                display_name: name.to_owned(),
+                kind: "unknown".to_owned(),
+            },
+            coverage_mode: match of_file.coverage_mode {
+                PreciseCoverageMode::Full if !is_sure => PreciseCoverageMode::Partial,
+                coverage => coverage,
+            },
+            ingest_stats: of_file.ingest_stats,
+            graph: Arc::clone(graph),
+            source_files_discovered: corpus.source_paths.len(),
+        });
         Some(ResolvedNavigationTarget {
             symbol_query: name.to_owned(),
             selection: NavigationTargetSelection::Outside {
                 is_sure: is_sure && is_full,
+                uses: uses.map(Box::new),
             },
             resolution_source: "location_precise",
             precise_graph: Some(precise_graph.clone()),

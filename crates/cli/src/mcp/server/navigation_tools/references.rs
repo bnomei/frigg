@@ -641,6 +641,18 @@ impl FriggMcpServer {
                         Err(error) => return Err(error),
                     }
                 };
+                let mut is_outside = false;
+                let resolved_target = match resolved_target {
+                    Ok(ResolvedNavigationTarget {
+                        selection: NavigationTargetSelection::Outside { uses: Some(uses), .. },
+                        resolution_source,
+                        ..
+                    }) => {
+                        is_outside = true;
+                        Err((*uses, resolution_source))
+                    }
+                    resolved_target => resolved_target,
+                };
                 let resolved_target = match resolved_target {
                     Ok(resolved_target) => resolved_target,
                     Err((mut direct_precise_target, source)) => {
@@ -778,7 +790,7 @@ impl FriggMcpServer {
                         Self::precise_resolution_precision(direct_precise_target.coverage_mode)
                     };
                     resolution_precision = Some(precision.to_owned());
-                    let target_selection = Some(
+                    let mut target_selection =
                         Self::navigation_target_selection_summary_for_direct(
                             if symbol_query.is_empty() {
                                 &display_symbol
@@ -792,8 +804,10 @@ impl FriggMcpServer {
                                     .clone(),
                             ),
                             source,
-                        ),
-                    );
+                        );
+                    if is_outside {
+                        target_selection.status = NavigationTargetSelectionStatus::OutsideRepository;
+                    }
                     let mut metadata = json!({
                         "precision": precision,
                         "heuristic": false,
@@ -855,7 +869,7 @@ impl FriggMcpServer {
                         mode: FriggMcpServer::navigation_mode_from_precision_label(
                             Some(precision),
                         ),
-                        target_selection,
+                        target_selection: Some(target_selection),
                         metadata,
                         note,
         recovery: RecoveryFields::default(),

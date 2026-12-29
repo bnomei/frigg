@@ -103,10 +103,11 @@ use crate::mcp::server_cache::{
     SessionResultHandleEntry, WorkspaceSemanticRefreshPlan,
 };
 use crate::mcp::server_state::{
-    CachedPreciseGraph, DeterministicSignatureHasher, DisambiguationRequiredSymbolTarget,
-    ExploreExecution, FindReferencesExecution, FindReferencesResourceBudgets, LoadedScipFiles,
-    NavigationTargetSelection, PRECISE_TOOL_LOOKUP_PHASE, PreciseArtifactFailureSample,
-    PreciseCoverageMode, PreciseIngestStats, RankedFiles, RankedSymbolMatch, ReadFileExecution,
+    CachedPreciseGraph, DeterministicSignatureHasher, DirectPreciseNavigationTarget,
+    DisambiguationRequiredSymbolTarget, ExploreExecution, FindReferencesExecution,
+    FindReferencesResourceBudgets, LoadedScipFiles, NavigationTargetSelection,
+    PRECISE_TOOL_LOOKUP_PHASE, PreciseArtifactFailureSample, PreciseCoverageMode,
+    PreciseIngestStats, RankedFiles, RankedSymbolMatch, ReadFileExecution,
     RepositoryDiagnosticsSummary, RepositorySymbolCorpus, ResolvedNavigationTarget,
     ResolvedSymbolTarget, RuntimeTaskGuard, RuntimeTaskRegistry, ScipArtifactDigest,
     ScipArtifactDiscovery, ScipArtifactFormat, ScipFileSet, SearchHybridExecution,

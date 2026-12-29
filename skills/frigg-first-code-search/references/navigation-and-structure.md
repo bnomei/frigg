@@ -23,8 +23,9 @@ moment before you conclude anything from what is missing.
 
 At a place where the name comes from a dependency or the language, navigation tools return no rows and
 the `error_code` `OUTSIDE_REPOSITORY`. With `mode` `precise` that is the whole answer: a symbol of the
-repository with the same name is another one. `find_references` and the call tools do not list the
-uses of such a name. `search_text` finds where it is written.
+repository with the same name is another one. If Frigg knows which package declares the name,
+`find_references` and `incoming_calls` list its uses in the repository, and
+`target_selection.status` is `outside_repository`. Otherwise `search_text` finds where it is written.
 
 ## Navigation completeness is separate from navigation precision
 

@@ -3858,7 +3858,7 @@ fn a_name_beside_a_file_means_one_symbol_or_frigg_asks_back() {
 
 const RUST_WITH_NAMES_FROM_OUTSIDE: &str = "use std::collections::HashMap;\npub struct Sender;\n\
     impl Sender { pub fn insert(&self) {} }\npub fn run(map: &mut HashMap<u8, u8>, sender: &Sender) {\n\
-    map.insert(1, 2);\nsender.insert();\nmap.insert(3, 4); map.insert(5, 6);\nmap.insert(7, 8); sender.insert();\n}\n";
+    map.insert(1, 2);\nsender.insert();\nmap.insert(3, 4); map.insert(5, 6);\nmap.insert(7, 8); sender.insert();\nmissing().clear(); missing().insert();\n}\n";
 const GO_WITH_NAMES_FROM_OUTSIDE: &str = "package wire\ntype Wire struct { Conn }\n\
     func (w *Wire) Send() { w.Write(1); Printf(2); lost(); Println(3) }\nfunc Printf() {}\n";
 
@@ -3925,39 +3925,60 @@ fn a_name_from_outside_is_not_answered_with_a_namesake() {
         let place = |path: &str, source: &str, line: usize, text: &str| json!({"path": path, "line": line, "column": column_of(source, line, text)});
         let rust = |line, text| place("src/lib.rs", RUST_WITH_NAMES_FROM_OUTSIDE, line, text);
         let go = |line, text| place("wire.go", GO_WITH_NAMES_FROM_OUTSIDE, line, text);
-        for (question, name, is_sure) in [
-            (rust(1, "HashMap"), "HashMap", true),
-            (rust(5, "insert"), "insert", true),
+        // The lines of all uses, and how many of them are calls. Without a package they are not known.
+        let inserts = Some((vec![5, 7, 7, 8], 4));
+        for (question, name, is_sure, uses) in [
+            (rust(1, "HashMap"), "HashMap", true, Some((vec![1, 4], 0))),
+            (rust(5, "insert"), "insert", true, inserts.clone()),
             (
                 json!({"symbol": "insert", "path": "src/lib.rs", "line": 5}),
                 "insert",
                 true,
+                inserts.clone(),
             ),
             (
                 json!({"symbol": "insert", "path": "src/lib.rs", "line": 7}),
                 "insert",
                 true,
+                inserts,
             ),
-            (go(3, "Write"), "Write", true),
-            (go(3, "Printf"), "Printf", true),
+            (rust(9, "clear"), "clear", true, None),
+            (go(3, "Write"), "Write", true, Some((vec![3], 1))),
+            (go(3, "Printf"), "Printf", true, Some((vec![3], 1))),
             // Frigg does not yet trust itself in this language.
             (
                 json!({"path": "app.py", "line": 6, "column": 6}),
                 "dumps",
                 false,
+                None,
             ),
         ] {
             for (tool, answer) in navigation_answers(&server, &question) {
-                assert_eq!(answer["matches"], json!([]), "{tool} {question}");
+                let matches = answer["matches"].as_array().expect("matches are a list");
+                let calls = matches.iter().filter(|call| call["relation"] == "calls");
+                let lines = matches.iter().map(|one| one["line"].as_u64());
+                let lines = lines.collect::<Option<Vec<_>>>();
+                match (tool, &uses) {
+                    ("find_references", Some((expected, _))) => {
+                        assert_eq!(lines.as_ref(), Some(expected), "{question}");
+                    }
+                    ("incoming_calls", Some((_, expected))) => {
+                        assert_eq!(calls.count(), *expected, "{question}");
+                    }
+                    _ => assert!(matches.is_empty(), "{tool} {question}: {matches:?}"),
+                }
                 let selection = &answer["target_selection"];
                 assert_eq!(
                     selection["status"], "outside_repository",
                     "{tool} {question}"
                 );
                 assert_eq!(selection["symbol_query"], name, "{tool} {question}");
-                // The uses are not known, only that there is no declaration.
-                let is_complete =
-                    is_sure && matches!(tool, "go_to_definition" | "find_declarations");
+                let is_complete = match tool {
+                    "go_to_definition" | "find_declarations" => is_sure,
+                    // The last `insert` can be any of them, because nobody knows the value.
+                    "find_references" | "incoming_calls" => uses.is_some() && name != "insert",
+                    _ => false,
+                };
                 let mode = if is_complete {
                     "precise"
                 } else {
@@ -3969,7 +3990,7 @@ fn a_name_from_outside_is_not_answered_with_a_namesake() {
                     "{tool} {question}"
                 );
                 // The other answers first say that this repository was not indexed.
-                if is_complete {
+                if is_complete && matches.is_empty() {
                     assert_eq!(
                         answer["error_code"], "OUTSIDE_REPOSITORY",
                         "{tool} {question}"

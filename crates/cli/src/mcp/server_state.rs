@@ -256,6 +256,18 @@ pub(crate) struct DisambiguationRequiredSymbolTarget {
     pub selected_rank_candidate_count: usize,
 }
 
+/// A target that is only in the precise data, without a symbol in the corpus.
+#[derive(Clone)]
+pub(crate) struct DirectPreciseNavigationTarget {
+    pub repository_id: String,
+    pub root: PathBuf,
+    pub precise_target: PreciseSymbolRecord,
+    pub coverage_mode: PreciseCoverageMode,
+    pub ingest_stats: PreciseIngestStats,
+    pub graph: Arc<SymbolGraph>,
+    pub source_files_discovered: usize,
+}
+
 /// Result of resolving one navigation symbol query to a target or candidate set.
 #[derive(Clone)]
 pub(crate) enum NavigationTargetSelection {
@@ -265,6 +277,8 @@ pub(crate) enum NavigationTargetSelection {
     /// without a declaration is complete.
     Outside {
         is_sure: bool,
+        /// The symbol of the precise data, if all its places mean the same thing.
+        uses: Option<Box<DirectPreciseNavigationTarget>>,
     },
 }
 

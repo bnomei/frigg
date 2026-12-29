@@ -5,7 +5,7 @@
 
 use super::precise_store::StoredOccurrence;
 use super::*;
-use crate::languages::{SymbolLanguage, resolver_of_symbol};
+use crate::languages::{SymbolLanguage, resolver_of_outside_name, resolver_of_symbol};
 
 impl SymbolGraph {
     fn precise_parts(&self, repository_id: &str) -> impl Iterator<Item = &PreciseRepository> {
@@ -213,15 +213,15 @@ impl SymbolGraph {
         Some((precise, selected))
     }
 
-    /// The name at the last of these columns, if the repository declares nothing that the names at
-    /// any of them mean, as far as precise data can tell. The columns are in order.
+    /// The names at these columns, if the repository declares nothing that any of them means, as far
+    /// as precise data can tell. The columns are in order.
     pub(crate) fn outside_name_at(
         &self,
         repository_id: &str,
         path: &str,
         line: usize,
         columns: &[usize],
-    ) -> Option<PreciseOccurrenceRecord> {
+    ) -> Option<Vec<PreciseOccurrenceRecord>> {
         let precise = self.part_with_file(repository_id, path)?;
         let is_asked = |found: &&StoredOccurrence| {
             let first = columns.partition_point(|column| *column <= found.start_column as usize);
@@ -247,8 +247,8 @@ impl SymbolGraph {
             let name = found[..next].last()?;
             (*column <= name.end_column as usize + 1).then_some(*name)
         });
-        let name = names.collect::<Option<Vec<_>>>()?.pop()?;
-        Some(precise.to_record(repository_id, path, name))
+        let names = names.map(|name| Some(precise.to_record(repository_id, path, name?)));
+        names.collect()
     }
 
     /// Whether a symbol stands for something that nothing in the repository declares. Frigg's own
@@ -309,14 +309,22 @@ impl SymbolGraph {
     }
 
     /// Number of places with the name of a symbol that Frigg's own index leaves open. References to
-    /// the symbol can be among them. Other indexes do not tell what they leave out.
+    /// the symbol can be among them. If the symbol is from outside, that is also so where only this
+    /// much is known. Other indexes do not tell what they leave out.
     pub(crate) fn open_places_with_name_of(
         &self,
         repository_id: &str,
         target: &PreciseSymbolRecord,
     ) -> Option<usize> {
-        let open = resolver_of_symbol(&target.symbol)?.open_symbol(&target.display_name);
-        Some(self.occurrences_of(repository_id, &open, |_| true).count())
+        let name = &target.display_name;
+        let count = |symbol: String| {
+            self.occurrences_of(repository_id, &symbol, |_| true)
+                .count()
+        };
+        if let Some(resolver) = resolver_of_outside_name(&target.symbol) {
+            return Some(count(resolver.open_symbol(name)) + count(resolver.outside_symbol(name)));
+        }
+        Some(count(resolver_of_symbol(&target.symbol)?.open_symbol(name)))
     }
 
     /// The places that [`Self::open_places_with_name_of`] counts, as far as their file has to do with

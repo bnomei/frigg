@@ -54,6 +54,8 @@ pub(crate) trait Resolver: Sync {
     fn role_of(&self, path: &str) -> Option<Role>;
     /// The symbol of all places where a name is left open.
     fn open_symbol(&self, name: &str) -> String;
+    /// The symbol of all places where a name is from outside, and nobody knows of which package.
+    fn outside_symbol(&self, name: &str) -> String;
     /// See [`Language::can_guess`].
     fn can_guess(&self, guess: &Guess<'_>) -> bool;
     /// See [`Language::is_sure_of_outside`].
@@ -84,6 +86,10 @@ impl<L: Language> Resolver for L {
 
     fn open_symbol(&self, name: &str) -> String {
         frigg_scip::open_symbol(self, name)
+    }
+
+    fn outside_symbol(&self, name: &str) -> String {
+        frigg_scip::outside_symbol(self, name)
     }
 
     fn can_guess(&self, guess: &Guess<'_>) -> bool {

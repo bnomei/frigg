@@ -82,6 +82,10 @@ impl Resolver for Blood {
         format!("{OPEN_PREFIX}blood . {name}.")
     }
 
+    fn outside_symbol(&self, name: &str) -> String {
+        outside_symbol(name)
+    }
+
     /// Open names hid none of the 9,098 references that Blood's language server knows in three
     /// projects, so a guess could only be wrong.
     fn can_guess(&self, _guess: &Guess<'_>) -> bool {

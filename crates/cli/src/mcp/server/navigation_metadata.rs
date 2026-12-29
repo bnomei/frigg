@@ -298,7 +298,7 @@ impl FriggMcpServer {
     ) -> (NavigationMode, Value) {
         let asks_for_declaration = matches!(unit, ResultUnit::Definition | ResultUnit::Declaration);
         let (mode, precision) = match selection {
-            NavigationTargetSelection::Outside { is_sure: true } if asks_for_declaration => {
+            NavigationTargetSelection::Outside { is_sure: true, .. } if asks_for_declaration => {
                 (NavigationMode::Precise, "precise")
             }
             NavigationTargetSelection::Outside { .. } => {

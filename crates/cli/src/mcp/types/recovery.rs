@@ -1505,8 +1505,9 @@ impl RecoveryFields {
         }
         Self {
             correction_hint: Some(
-                "Frigg does not list the uses of names from outside. `search_text` finds where the \
-                 repository writes this name, also where it means something else."
+                "Frigg can list the uses of a name from outside only if it knows which package \
+                 declares it. `search_text` finds where the repository writes this name, also where \
+                 it means something else."
                     .to_owned(),
             ),
             related_tools: vec!["search_text".to_owned()],

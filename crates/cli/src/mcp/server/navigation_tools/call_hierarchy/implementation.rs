@@ -401,6 +401,80 @@ impl FriggMcpServer {
                     ));
                 let target_resolution = match resolved_target.selection {
                     NavigationTargetSelection::Resolved(target_resolution) => target_resolution,
+                    NavigationTargetSelection::Outside {
+                        uses: Some(uses), ..
+                    } => {
+                        let corpus = corpora
+                            .iter()
+                            .find(|corpus| corpus.repository_id == uses.repository_id)
+                            .ok_or_else(|| {
+                                Self::internal("the repository of a name is gone", None)
+                            })?;
+                        let target = &uses.precise_target;
+                        let (graph, coverage) = (&uses.graph, uses.coverage_mode);
+                        let mut matches = Self::precise_incoming_matches_from_occurrences(
+                            corpus,
+                            &uses.root,
+                            &symbol_query,
+                            Self::precise_match_precision(coverage),
+                            target,
+                            graph
+                                .precise_references_for_symbol(&uses.repository_id, &target.symbol),
+                        );
+                        if include_follow_up_structural {
+                            Self::populate_call_hierarchy_match_follow_up_structural(
+                                &uses.root,
+                                &mut matches,
+                            );
+                        }
+                        let open_places =
+                            graph.open_places_with_name_of(&uses.repository_id, target);
+                        let precision = Self::precision_with_open_places(coverage, open_places);
+                        let mode = Self::navigation_mode_from_precision_label(Some(precision));
+                        selected_precise_symbol = Some(target.symbol.clone());
+                        resolution_precision = Some(precision.to_owned());
+                        let availability = Self::call_hierarchy_availability(
+                            coverage,
+                            &uses.ingest_stats,
+                            matches.len(),
+                            0,
+                        );
+                        let metadata = json!({
+                            "precision": precision,
+                            "heuristic": false,
+                            "availability": &availability,
+                            "target_precise_symbol": &selected_precise_symbol,
+                            "resolution_source": &resolution_source,
+                            "target_selection": &target_selection,
+                            "open_places_with_this_name": open_places,
+                            "precise": Self::precise_note_with_count(
+                                coverage,
+                                &uses.ingest_stats,
+                                "incoming_count",
+                                matches.len(),
+                            ),
+                        });
+                        let (metadata, note) = Self::metadata_note_pair(attach_freshness(metadata));
+                        return Ok(Json(IncomingCallsResponse {
+                            completeness: FriggMcpServer::navigation_completeness(
+                                ResultUnit::IncomingCall,
+                                matches.len(),
+                                Some(matches.len()),
+                                mode,
+                                false,
+                                None,
+                            ),
+                            matches,
+                            result_handle: None,
+                            mode,
+                            availability: Some(availability),
+                            target_selection,
+                            metadata,
+                            note,
+
+                            recovery: RecoveryFields::default(),
+                        }));
+                    }
                     selection => {
                         let availability = Self::availability_without_target(&selection);
                         let (mode, mut metadata) = Self::answer_without_target(
