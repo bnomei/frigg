@@ -396,6 +396,26 @@ fn blood_that_upstream_does_not_read() {
             "defer_statement",
             &["defer c(a)"],
         ),
+        (
+            "fn f() { while a { let b = c() ?? break // d\nif b { return\n} }\nreturn A {\nd: 1 } }",
+            "break_expr",
+            &["break"],
+        ),
+        (
+            "fn f() { let b = c() ?? return\nif b { d() }\nreturn A {\nd: 1 } }",
+            "return_expr",
+            &["return", "return A {\nd: 1 }"],
+        ),
+        (
+            "fn f() { let a = b\n- c\nif a { return 1 }\n-1 }",
+            "unary_expr",
+            &["-1"],
+        ),
+        (
+            "fn f(assert: bool) { if assert { assert a }\nassert | b }",
+            "assert_expr",
+            &["assert a"],
+        ),
     ] {
         let mut parser = Parser::new(frigg_grammar_blood::LANGUAGE.into());
         let tree = parser.parse(source).unwrap();

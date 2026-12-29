@@ -6,7 +6,8 @@
 //!
 //! `update.sh` does not regenerate this file. When the C scanner changes, carry the change over here.
 //!
-//! Changed for Frigg: `PATH_DOT`, `OPEN_DOT`, `RECORD_LBRACE` and `OPEN_LBRACE` are not in the C scanner.
+//! Changed for Frigg: `PATH_DOT`, `OPEN_DOT`, `RECORD_LBRACE`, `OPEN_LBRACE`, and `LINE_MINUS` to `BREAK_EOL`
+//! are not in the C scanner.
 
 use frigg_syntax_tables::{ExternalScanner, Lexer};
 
@@ -42,19 +43,29 @@ const APPLIED_END: u16 = 11;
 const APPLIED_LBRACE: u16 = 12;
 /// The empty separator of type arguments on two lines (`parse_expr_type_args` in `closure.blood`).
 const TYPE_ARG_NL: u16 = 13;
+/// `-` at the start of a line and right before its operand, which starts a new expression
+/// (`expr_line_prefix` in `expr.blood`).
+const LINE_MINUS: u16 = 14;
+/// `assert` before a token that cannot start its operand, where it is a plain name
+/// (`assert_takes_operand` in `expr.blood`).
+const ASSERT_NAME: u16 = 15;
+/// `return` at the end of a line, where it has no value (`control_value` in `control.blood`).
+const RETURN_EOL: u16 = 16;
+/// The same for `break`.
+const BREAK_EOL: u16 = 17;
 
 // These are never emitted. The grammar allows them where the scanner has to hold a token back.
 
 /// After a keyword such as `assert` or `try`, where `(` and `[` start the operand.
-const NO_POSTFIX_OPEN: u16 = 14;
+const NO_POSTFIX_OPEN: u16 = 18;
 /// After a keyword such as `fail` or `try`, where `{` opens a block.
-const NO_POSTFIX_BRACE: u16 = 15;
+const NO_POSTFIX_BRACE: u16 = 19;
 /// After `assert` and `fail`, where `.Variant` after a space starts the operand.
-const NO_DETACHED_DOT: u16 = 16;
+const NO_DETACHED_DOT: u16 = 20;
 /// After `try` and `let assert`, where `.Variant` always starts the operand.
-const NO_MEMBER_DOT: u16 = 17;
+const NO_MEMBER_DOT: u16 = 21;
 /// Valid only while the parser recovers from an error, when it allows every token.
-const ERROR_SENTINEL: u16 = 18;
+const ERROR_SENTINEL: u16 = 22;
 
 const MAX_NEST_DEPTH: usize = 64;
 /// How far a closure header or type argument is read ahead, so that unclosed input stays cheap.
@@ -130,7 +141,7 @@ fn scan(lexer: &mut Lexer<'_>, valid_symbols: &[bool]) -> Option<u16> {
     if valid(STRING_CONTENT) {
         return string_content(lexer);
     }
-    if !(RAW_STRING..=TYPE_ARG_NL).any(valid) {
+    if !(RAW_STRING..=BREAK_EOL).any(valid) {
         return None;
     }
     if valid(APPLIED_END) || valid(APPLIED_LBRACE) || valid(TYPE_ARG_NL) {
@@ -189,10 +200,25 @@ fn scan(lexer: &mut Lexer<'_>, valid_symbols: &[bool]) -> Option<u16> {
     }
 
     match ascii(c) {
-        b'v' if valid(VIEW_EOL) => view_at_line_end(lexer),
-        b'r' if valid(RAW_STRING) => {
+        b'v' if valid(VIEW_EOL) => at_line_end(lexer, "view").then_some(VIEW_EOL),
+        b'b' if valid(BREAK_EOL) => at_line_end(lexer, "break").then_some(BREAK_EOL),
+        b'a' if valid(ASSERT_NAME) => assert_name(lexer).then_some(ASSERT_NAME),
+        b'-' if valid(LINE_MINUS) && saw_newline => {
             lexer.advance(false);
-            if !Ahead::new(lexer, usize::MAX).raw_string_after_r()? {
+            lexer.mark_end();
+            let next = lexer.lookahead();
+            let ends = is_hspace(next)
+                || is_newline(next)
+                || matches!(ascii(next), b'=' | b'>' | b'/' | 0);
+            (!ends).then_some(LINE_MINUS)
+        }
+        b'r' if valid(RAW_STRING) || valid(RETURN_EOL) => {
+            lexer.advance(false);
+            if is(lexer.lookahead(), b'e') {
+                let ends = valid(RETURN_EOL) && at_line_end(lexer, "eturn");
+                return ends.then_some(RETURN_EOL);
+            }
+            if !valid(RAW_STRING) || !Ahead::new(lexer, usize::MAX).raw_string_after_r()? {
                 return None;
             }
             lexer.mark_end();
@@ -407,17 +433,34 @@ fn continues_type(ahead: &mut Ahead<'_, '_>) -> bool {
     false
 }
 
-fn view_at_line_end(lexer: &mut Lexer<'_>) -> Option<u16> {
-    for letter in *b"view" {
+/// Reads `word`, and nothing behind it when it does not end there.
+fn word(lexer: &mut Lexer<'_>, word: &str) -> bool {
+    for letter in word.bytes() {
         if !is(lexer.lookahead(), letter) {
-            return None;
+            return false;
         }
         lexer.advance(false);
     }
     if is_ident_continue(lexer.lookahead()) {
-        return None;
+        return false;
     }
     lexer.mark_end();
+    true
+}
+
+/// Whether `assert` is a name here: a `{` or `|` behind it is the body or the operator of something else.
+fn assert_name(lexer: &mut Lexer<'_>) -> bool {
+    word(lexer, "assert")
+        && matches!(
+            ascii(Ahead::new(lexer, MAX_LOOKAHEAD).next_token().0),
+            b'{' | b'|'
+        )
+}
+
+fn at_line_end(lexer: &mut Lexer<'_>, text: &str) -> bool {
+    if !word(lexer, text) {
+        return false;
+    }
     while is_hspace(lexer.lookahead()) {
         lexer.advance(false);
     }
@@ -426,7 +469,7 @@ fn view_at_line_end(lexer: &mut Lexer<'_>) -> Option<u16> {
         lexer.advance(false);
         at_line_end = is(lexer.lookahead(), b'/');
     }
-    at_line_end.then_some(VIEW_EOL)
+    at_line_end
 }
 
 /// Reads past the end of the token for a limited number of characters. `None` stands for input that

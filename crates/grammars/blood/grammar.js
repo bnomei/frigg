@@ -15,7 +15,7 @@
  *
  * Changed for Frigg, from `editors/tree-sitter/grammar.js` of Blood at a063899: it reads strings with a
  * tag, `catch` after a block or an operator chain, `${` in the names of tests, the fields in conditions
- * such as `if a is B { c } && d`, and a `defer` after a `return` as Blood 0.0.25 does.
+ * such as `if a is B { c } && d`, and lines after `return`, `break` or before a `-` as Blood 0.0.25 does.
  * The scanner tells the `.` of a path from the one of a `member_expr`, and the `{` of fields from the one
  * of a block, so that the parser seldom has to follow both.
  * After an edit, run `crates/grammars/update.sh blood`.
@@ -61,16 +61,11 @@ const VIEW_EXCLUDED_WORDS = [
 const CONTEXT_WORDS = [
   'pub', 'prop', 'default', 'bundle', 'shareable',
   'extern', 'service', 'layer', 'trait', 'impl', 'type', 'linear',
-  'view', 'dyn',
-  'fail', 'try', 'provide',
+  'defer', 'errdefer', 'view', 'dyn',
+  'assert', 'fail', 'try', 'provide',
 ];
 
-// Names too, but a line that starts with one after a `return` without a value is a statement, and not
-// the value.
-const DEFER_WORDS = ['defer', 'errdefer'];
-
 const FORK_CONTEXT_WORDS = [
-  'assert',
   'scope', 'fork', 'all', 'race', 'race_ok', 'with_timeout', 'quote',
 ];
 
@@ -113,6 +108,11 @@ module.exports = grammar({
     $._applied_end,
     $._applied_lbrace,
     $._type_arg_nl,
+    // Where a line break or the next token decides, so that the parser has nothing to follow twice.
+    $._line_minus,
+    $._assert_name,
+    $._return_eol,
+    $._break_eol,
     $._no_postfix_open,
     $._no_postfix_brace,
     $._no_detached_dot,
@@ -139,16 +139,12 @@ module.exports = grammar({
     // `[x for y in z]`: the element comma is optional, so `for` can continue
     // the list or start the comprehension clause.
     [$.list_expr, $.comprehension],
-    [$.return_expr],
-    [$.break_expr],
     [$.scope_expr, $._ident],
     [$.fork_expr, $._ident],
     [$.all_expr, $._ident],
     [$.race_expr, $._ident],
     [$.with_timeout_expr, $._ident],
     // Additional contextual words allowed in `_ident` (compiler/syntax/parse_words.blood).
-    [$.assert_expr, $._ident],
-    [$.let_statement, $.assert_expr, $._ident],
     [$.view_type, $._binder, $._ident],
     [$.path_segment, $.block_params],
     [$.quote_open, $._ident],
@@ -736,7 +732,7 @@ module.exports = grammar({
       );
     },
 
-    unary_expr: $ => prec(PREC.UNARY, seq(choice('!', '-', '~', 'move'), $._expr)),
+    unary_expr: $ => prec(PREC.UNARY, seq(choice('!', '-', alias($._line_minus, '-'), '~', 'move'), $._expr)),
 
     cast_expr: $ => prec.left(PREC.CAST, seq($._expr, 'as', $._type)),
 
@@ -1222,8 +1218,9 @@ module.exports = grammar({
     assert_expr: $ => prec.dynamic(1, prec.right(PREC.PREFIX, seq('assert', choice($._no_postfix_open, $._no_detached_dot, $._expr)))),
     fail_expr: $ => prec.dynamic(1, prec.right(PREC.PREFIX, seq('fail', choice($._no_postfix_open, $._no_postfix_brace, $._no_detached_dot, $._expr)))),
 
-    return_expr: $ => prec(PREC.PREFIX, seq('return', optional($._expr))),
-    break_expr: $ => prec(PREC.PREFIX, seq('break', optional($._expr))),
+    // The value is on the same line (`control_value` in `compiler/syntax/parse/control.blood`).
+    return_expr: $ => prec.right(PREC.PREFIX, choice(seq('return', optional($._expr)), alias($._return_eol, 'return'))),
+    break_expr: $ => prec.right(PREC.PREFIX, choice(seq('break', optional($._expr)), alias($._break_eol, 'break'))),
     continue_expr: $ => prec.right(seq(
       'continue',
       optional($._arg_list),
@@ -1306,16 +1303,14 @@ module.exports = grammar({
     _view_ident: $ => choice(
       $.identifier,
       prec(-1, alias(choice(...CONTEXT_WORDS), $.identifier)),
-      prec.dynamic(-1, prec(-1, alias(choice(...DEFER_WORDS), $.identifier))),
-      alias($._view_eol, $.identifier),
+      alias(choice($._view_eol, $._assert_name), $.identifier),
       alias(choice(...FORK_CONTEXT_WORDS), $.identifier),
     ),
 
     _ident: $ => choice(
       $.identifier,
       prec(-1, alias(choice(...CONTEXT_WORDS, ...VIEW_EXCLUDED_WORDS), $.identifier)),
-      prec.dynamic(-1, prec(-1, alias(choice(...DEFER_WORDS), $.identifier))),
-      alias($._view_eol, $.identifier),
+      alias(choice($._view_eol, $._assert_name), $.identifier),
       alias(choice(...FORK_CONTEXT_WORDS), $.identifier),
     ),
 
