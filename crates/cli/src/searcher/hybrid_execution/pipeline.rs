@@ -397,11 +397,10 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
         .as_micros()
         .try_into()
         .unwrap_or(u64::MAX);
-    let path_facts = Rc::new(policy::QueryPathFacts::new(
-        searcher
-            .projection_store_service
-            .stored_path_facts(&candidate_universe.repositories),
-    ));
+    let stored_path_facts = searcher
+        .projection_store_service
+        .stored_path_facts(&candidate_universe.repositories);
+    let path_facts = Rc::new(policy::QueryPathFacts::new(stored_path_facts.clone()));
     let policy_context = policy::PolicyQueryContext::new(&ranking_intent, &query_text);
     let path_quality =
         |path: &str| path_facts.quality_multiplier(path, &ranking_intent, &policy_context);
@@ -598,6 +597,7 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
     Ok(SearchHybridExecutionOutput {
         matches,
         omits_files,
+        path_facts: stored_path_facts,
         ranked_anchors: fusion_result.ranked_anchors,
         coverage_grouped_pool: fusion_result.coverage_grouped_pool,
         diagnostics,

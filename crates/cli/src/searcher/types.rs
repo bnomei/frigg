@@ -16,6 +16,7 @@ use crate::languages::SymbolLanguage;
 
 use super::attribution::SearchStageAttribution;
 use super::file_pieces::KeptPieces;
+use super::path_witness_projection::StoredPathFacts;
 use super::policy::PostSelectionTrace;
 use super::projection_service::ChangedFiles;
 
@@ -438,6 +439,8 @@ pub struct SearchHybridExecutionOutput {
     pub matches: Vec<HybridRankedEvidence>,
     /// Whether the search found files that `matches` lacks, so that a higher limit shows more.
     pub(crate) omits_files: bool,
+    /// What the index knows about the paths of the searched files.
+    pub(crate) path_facts: StoredPathFacts,
     /// Pre-diversification ranked anchors retained for inspection and tooling.
     pub ranked_anchors: Vec<HybridRankedEvidence>,
     #[allow(dead_code)]

@@ -18,8 +18,7 @@ use crate::mcp::types::{
 };
 use crate::searcher::{
     SearchLexicalBackend, hybrid_match_definition_navigation_supported,
-    hybrid_match_document_symbols_supported, hybrid_match_is_live_navigation_pivot,
-    hybrid_match_source_class, hybrid_match_surface_families,
+    hybrid_match_document_symbols_supported, hybrid_match_path_facts,
 };
 
 mod batch;

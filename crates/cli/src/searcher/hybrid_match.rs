@@ -5,19 +5,49 @@
 
 use std::path::Path;
 
-use crate::domain::SourceClass;
+use crate::domain::{PathClass, SourceClass};
 use crate::languages::{LanguageCapability, supported_language_for_path};
 
-use super::path_witness_projection::{self, StoredPathWitnessProjection};
-use super::surfaces::{hybrid_source_class, is_frontend_runtime_noise_path, is_repo_metadata_path};
+use super::path_witness_projection::{self, StoredPathFacts, StoredPathWitnessProjection};
+use super::surfaces::is_repo_metadata_path;
 
-pub(crate) fn hybrid_match_source_class(path: &str) -> SourceClass {
-    hybrid_source_class(path)
+/// What a match says about its path.
+pub(crate) struct HybridMatchPathFacts {
+    pub(crate) path_class: PathClass,
+    pub(crate) source_class: SourceClass,
+    pub(crate) surface_families: Vec<String>,
+    pub(crate) is_live_navigation_pivot: bool,
 }
 
-pub(crate) fn hybrid_match_surface_families(path: &str) -> Vec<String> {
-    let projection = StoredPathWitnessProjection::from_path(path);
-    path_witness_projection::generic_surface_families_for_projection(&projection)
+/// Classifies only paths that have no stored projection, because it takes longer than all else that
+/// is done for a match.
+pub(crate) fn hybrid_match_path_facts(
+    path: &str,
+    stored: &StoredPathFacts,
+) -> HybridMatchPathFacts {
+    let computed;
+    let projection = match stored.get(path) {
+        Some(projection) => projection,
+        None => {
+            computed = StoredPathWitnessProjection::from_path(path);
+            &computed
+        }
+    };
+    HybridMatchPathFacts {
+        path_class: projection.path_class,
+        source_class: projection.source_class,
+        surface_families: surface_family_names(projection),
+        is_live_navigation_pivot: !projection.flags.is_frontend_runtime_noise
+            && matches!(
+                projection.source_class,
+                SourceClass::Runtime | SourceClass::Support | SourceClass::Tests
+            )
+            && !is_repo_metadata_path(path),
+    }
+}
+
+fn surface_family_names(projection: &StoredPathWitnessProjection) -> Vec<String> {
+    path_witness_projection::generic_surface_families_for_projection(projection)
         .into_iter()
         .map(|family| {
             match family {
@@ -43,15 +73,4 @@ pub(crate) fn hybrid_match_document_symbols_supported(path: &str) -> bool {
 
 pub(crate) fn hybrid_match_definition_navigation_supported(path: &str) -> bool {
     supported_language_for_path(Path::new(path), LanguageCapability::SymbolCorpus).is_some()
-}
-
-pub(crate) fn hybrid_match_is_live_navigation_pivot(path: &str) -> bool {
-    if is_repo_metadata_path(path) || is_frontend_runtime_noise_path(path) {
-        return false;
-    }
-
-    matches!(
-        hybrid_source_class(path),
-        SourceClass::Runtime | SourceClass::Support | SourceClass::Tests
-    )
 }

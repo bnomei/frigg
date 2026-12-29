@@ -55,8 +55,7 @@ pub use attribution::{SearchStageAttribution, SearchStageSample};
 use graph_channel::search_graph_channel_hits;
 pub(crate) use hybrid_match::{
     hybrid_match_definition_navigation_supported, hybrid_match_document_symbols_supported,
-    hybrid_match_is_live_navigation_pivot, hybrid_match_source_class,
-    hybrid_match_surface_families,
+    hybrid_match_path_facts,
 };
 pub(crate) use intent::HybridRankingIntent;
 use laravel::{
@@ -79,6 +78,7 @@ use lexical_recall::{build_hybrid_lexical_recall_regex, hybrid_lexical_recall_to
 use ordering::{sort_matches_deterministically, sort_search_diagnostics_deterministically};
 #[cfg(test)]
 use overlay_projection::StoredEntrypointSurfaceProjection;
+pub(crate) use path_witness_projection::StoredPathFacts;
 use path_witness_projection::StoredPathWitnessProjection;
 #[cfg(test)]
 pub(crate) use path_witness_projection::{

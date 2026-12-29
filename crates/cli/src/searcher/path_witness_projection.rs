@@ -128,7 +128,7 @@ pub(crate) struct StoredPathWitnessProjection {
 }
 
 /// Cached projections of the searched repositories, each sorted by path, as a source of path facts.
-#[derive(Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct StoredPathFacts(pub(super) Vec<Arc<ProjectionRows<StoredPathWitnessProjection>>>);
 
 impl FileRow for StoredPathWitnessProjection {

@@ -12,7 +12,6 @@ use crate::mcp::types::{
     ResultCompleteness, ResultIncompleteReason, ResultTruncationReason, ResultUnit,
     SearchHybridExactPivotAssistance, SearchHybridQueryShape, SearchHybridRankReason,
 };
-use crate::path_class::classify_repository_path;
 use crate::searcher::{SearchFilters, SearchTextQuery, TextSearcher};
 
 #[derive(Debug, Clone, Default)]
@@ -218,10 +217,11 @@ impl FriggMcpServer {
                     // the files that only fill rows after those with a name from the question.
                     let ranked_candidate_count = search_output.ranked_anchors.len();
                     let omits_files = search_output.omits_files;
+                    let path_facts = search_output.path_facts;
                     let mut matches = search_output
                         .matches
                         .into_iter()
-                        .map(Self::search_hybrid_match_from_evidence)
+                        .map(|found| Self::search_hybrid_match_from_evidence(found, &path_facts))
                         .collect::<Vec<_>>();
                     // Exact hits overrule the ranking only when the question itself is code. A word
                     // that merely occurs in the best matches says little about a sentence.
@@ -1127,8 +1127,10 @@ impl FriggMcpServer {
 
     fn search_hybrid_match_from_evidence(
         evidence: crate::searcher::HybridRankedEvidence,
+        stored_path_facts: &crate::searcher::StoredPathFacts,
     ) -> SearchHybridMatch {
-        let path = evidence.document.path.clone();
+        let path = evidence.document.path;
+        let path_facts = hybrid_match_path_facts(&path, stored_path_facts);
         let mut lexical_sources = evidence.lexical_sources;
         lexical_sources.extend(evidence.witness_sources);
         lexical_sources.sort();
@@ -1139,7 +1141,6 @@ impl FriggMcpServer {
             match_id: None,
             target_ref: None,
             repository_id: evidence.document.repository_id,
-            path: path.clone(),
             line: evidence.anchor.start_line,
             column: evidence.anchor.start_column,
             excerpt: evidence.excerpt.to_string(),
@@ -1152,15 +1153,16 @@ impl FriggMcpServer {
             graph_sources: evidence.graph_sources,
             semantic_sources: evidence.semantic_sources,
             graph_mode,
-            path_class: Some(classify_repository_path(&path)),
-            source_class: Some(hybrid_match_source_class(&path)),
-            surface_families: hybrid_match_surface_families(&path),
+            path_class: Some(path_facts.path_class),
+            source_class: Some(path_facts.source_class),
+            surface_families: path_facts.surface_families,
             navigation_hint: Some(SearchHybridNavigationHint {
-                pivotable: hybrid_match_is_live_navigation_pivot(&path),
+                pivotable: path_facts.is_live_navigation_pivot,
                 document_symbols: hybrid_match_document_symbols_supported(&path),
                 go_to_definition: hybrid_match_definition_navigation_supported(&path),
             }),
             rank_reasons: Vec::new(),
+            path,
         }
     }
 
@@ -1442,6 +1444,7 @@ mod tests {
                 graph_sources: Vec::new(),
                 semantic_sources: Vec::new(),
             },
+            &Default::default(),
         );
 
         assert_eq!(
