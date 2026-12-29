@@ -8597,8 +8597,8 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "edited:outgoing_calls/python:symbol:set_attr",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
-    "differences": "25219a893209b37f"
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet. Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "32a52a534693417f"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
@@ -8735,8 +8735,8 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "outgoing_calls/python:symbol:set_attr",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
-    "differences": "25219a893209b37f"
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet. Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "32a52a534693417f"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
@@ -8813,8 +8813,8 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "restored:outgoing_calls/python:symbol:set_attr",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet.",
-    "differences": "25219a893209b37f"
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. In PHP, uses after a factory of Laravel are not found yet. Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "32a52a534693417f"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
@@ -9253,5 +9253,485 @@
     "answer": "search_structural/kotlin:1",
     "reason": "The new Kotlin grammar reads classes and functions with annotations (5321242).",
     "differences": "b40b30a7bb7e8af3"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "edited:find_declarations/python:variable",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "6236da9ba3da9415"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "edited:find_implementations/python:location:Hailuo03RegenerationRequest",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "042fdcad28eefd35"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "edited:go_to_definition/python:variable",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "807c967867f8e987"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "find_declarations/python:field",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "df0c1817483a4b5f"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "find_declarations/python:location:Hailuo03RegenerationRequest",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "91f4e559ed4baa38"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "find_declarations/python:location:get_mask",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "746a5c95545db53d"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "find_declarations/python:target:Hailuo03RegenerationRequest",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "660766993cb167e8"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "find_declarations/python:variable",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "6236da9ba3da9415"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "find_implementations/python:location:Hailuo03RegenerationRequest",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "042fdcad28eefd35"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "find_references/python:field",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "a559c379ed0bec95"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "find_references/python:variable",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "13f4ee70ffc1b7d3"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "go_to_definition/python:field",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "289af13a8706d3aa"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "go_to_definition/python:target:Hailuo03RegenerationRequest",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "9c509d72afb731a9"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "go_to_definition/python:variable",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "807c967867f8e987"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "impact_bundle/python:target:Hailuo03RegenerationRequest",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "8c0f97ee50b3c91b"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "incoming_calls/python:target:Hailuo03RegenerationRequest",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "59461b03c06a4ff3"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "outgoing_calls/python:target:Hailuo03RegenerationRequest",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "7f400ee68923df45"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "restored:find_declarations/python:variable",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "6236da9ba3da9415"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "restored:find_implementations/python:location:Hailuo03RegenerationRequest",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "042fdcad28eefd35"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "restored:go_to_definition/python:variable",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "807c967867f8e987"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "edited:find_declarations/php:target:withPersonalCompany",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "751c5caf4b4bb752"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "edited:find_implementations/php:location:withPersonalCompany",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "d569deeb03f4e051"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "edited:find_references/php:variable",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "3d787949468d0868"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "find_declarations/php:field",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "9dfaba3b1728b1bf"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "find_declarations/php:location:PhoneBuilder",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "cf4df1f5582d829a"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "find_declarations/php:location:withPersonalCompany",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "a8edb25c86870883"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "find_declarations/php:target:withPersonalCompany",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "751c5caf4b4bb752"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "find_declarations/php:variable",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "fbaefc55375d0e8b"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "find_implementations/php:location:withPersonalCompany",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "d569deeb03f4e051"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "find_references/php:field",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "fe28166b6ce3d43b"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "find_references/php:variable",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "1cbb58a6f12f9150"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "go_to_definition/php:field",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "a28b67a0fb1664ef"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "go_to_definition/php:target:withPersonalCompany",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "751c5caf4b4bb752"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "go_to_definition/php:variable",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "4c5821e69484d614"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "impact_bundle/php:target:withPersonalCompany",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "f9bcfcf4da3e2a5e"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "incoming_calls/php:target:withPersonalCompany",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "957dab9fdd7b5f0f"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "outgoing_calls/php:target:withPersonalCompany",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "957dab9fdd7b5f0f"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "restored:find_declarations/php:field",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "9dfaba3b1728b1bf"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "restored:find_declarations/php:target:withPersonalCompany",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "751c5caf4b4bb752"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "restored:find_implementations/php:location:withPersonalCompany",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "d569deeb03f4e051"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "restored:find_references/php:variable",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "1cbb58a6f12f9150"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "edited:find_declarations/rust:field",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "f6494668e0a349f9"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "edited:find_references/rust:field",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "9a9f045e1f9947aa"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "find_declarations/rust:field",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "f6494668e0a349f9"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "find_declarations/rust:location:StripAnsiMode",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "f444f5a3cf5a69fc"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "find_declarations/rust:location:to_ansi_color",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "db3ce641361bbb2d"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "find_declarations/rust:target:to_ansi_color",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "4f4d7889ef68a82f"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "find_declarations/rust:variable",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "d9e6e0b19c129976"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "find_implementations/rust:location:to_ansi_color",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "20d34f334862d4c2"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "find_references/rust:field",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "e9e7507d8a2fb27a"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "find_references/rust:variable",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "0e994830ba85cf5a"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "go_to_definition/rust:field",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "948ca99b739da034"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "go_to_definition/rust:target:to_ansi_color",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "4f4d7889ef68a82f"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "go_to_definition/rust:variable",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "3c4bdebf2ab0968e"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "impact_bundle/rust:target:to_ansi_color",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "f4a668e7e97ece05"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "incoming_calls/rust:target:to_ansi_color",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "7a41b09f262e499a"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "outgoing_calls/rust:target:to_ansi_color",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "d3e2ea48bcd4a82e"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:find_declarations/rust:field",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "e9ab6a0829b76211"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:find_declarations/rust:location:StripAnsiMode",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "c156f0dee6ef91c1"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:find_declarations/rust:location:to_ansi_color",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "825f12b7ba58bfff"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:find_declarations/rust:variable",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "847072d3cea56207"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:go_to_definition/rust:variable",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "6b39e4b3650d954c"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "restored:find_declarations/rust:field",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "f6494668e0a349f9"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "restored:find_references/rust:field",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "e9e7507d8a2fb27a"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "restored:find_references/rust:variable",
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
+    "differences": "0e994830ba85cf5a"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_declarations/go:target:V2ProxyTransportSpec",
+    "reason": "search_symbol finds names outside of runtime code, so there is a target to ask about, and find_declarations asks the SCIP file what stands at a place.",
+    "differences": "0a5d8c54ee9e46d1"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "go_to_definition/go:target:V2ProxyTransportSpec",
+    "reason": "search_symbol finds names outside of runtime code, so there is a target to ask about, and find_declarations asks the SCIP file what stands at a place.",
+    "differences": "b734dd3f543f7121"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "impact_bundle/go:target:V2ProxyTransportSpec",
+    "reason": "search_symbol finds names outside of runtime code, so there is a target to ask about, and find_declarations asks the SCIP file what stands at a place.",
+    "differences": "873a4dbae7665b5a"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "incoming_calls/go:target:V2ProxyTransportSpec",
+    "reason": "search_symbol finds names outside of runtime code, so there is a target to ask about, and find_declarations asks the SCIP file what stands at a place.",
+    "differences": "ccdb423cdb0adef5"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "outgoing_calls/go:target:V2ProxyTransportSpec",
+    "reason": "search_symbol finds names outside of runtime code, so there is a target to ask about, and find_declarations asks the SCIP file what stands at a place.",
+    "differences": "2aa363ede666c46c"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_declarations/go:field",
+    "reason": "search_symbol finds names outside of runtime code, so there is a target to ask about, and find_declarations asks the SCIP file what stands at a place.",
+    "differences": "01042746bd30f28a"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_declarations/go:location:V2ProxyTransportSpec",
+    "reason": "search_symbol finds names outside of runtime code, so there is a target to ask about, and find_declarations asks the SCIP file what stands at a place.",
+    "differences": "b0b9057354f5d9d5"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_declarations/go:location:startCommonTCPListenersHandler",
+    "reason": "search_symbol finds names outside of runtime code, so there is a target to ask about, and find_declarations asks the SCIP file what stands at a place.",
+    "differences": "b5e7885e5303b4ea"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_declarations/go:target:V2ProxyTransportSpec",
+    "reason": "search_symbol finds names outside of runtime code, so there is a target to ask about, and find_declarations asks the SCIP file what stands at a place.",
+    "differences": "ec9c5f6ca4388db2"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_declarations/go:variable",
+    "reason": "search_symbol finds names outside of runtime code, so there is a target to ask about, and find_declarations asks the SCIP file what stands at a place.",
+    "differences": "1eead46396d6d29c"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:go_to_definition/go:target:V2ProxyTransportSpec",
+    "reason": "search_symbol finds names outside of runtime code, so there is a target to ask about, and find_declarations asks the SCIP file what stands at a place.",
+    "differences": "557e79d8f0afec4d"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:go_to_definition/go:variable",
+    "reason": "search_symbol finds names outside of runtime code, so there is a target to ask about, and find_declarations asks the SCIP file what stands at a place.",
+    "differences": "3f34572b725abb9a"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:impact_bundle/go:target:V2ProxyTransportSpec",
+    "reason": "search_symbol finds names outside of runtime code, so there is a target to ask about, and find_declarations asks the SCIP file what stands at a place.",
+    "differences": "690cf6215c0c6023"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:incoming_calls/go:target:V2ProxyTransportSpec",
+    "reason": "search_symbol finds names outside of runtime code, so there is a target to ask about, and find_declarations asks the SCIP file what stands at a place.",
+    "differences": "b5e7d0d317d7453f"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:outgoing_calls/go:target:V2ProxyTransportSpec",
+    "reason": "search_symbol finds names outside of runtime code, so there is a target to ask about, and find_declarations asks the SCIP file what stands at a place.",
+    "differences": "87718d5292d55c70"
   }
 ]
