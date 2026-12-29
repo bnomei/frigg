@@ -77,6 +77,8 @@ pub(crate) struct FileChanges {
     pub(crate) other_paths: bool,
     /// Whether PHP or Blade files have other names or references.
     pub(crate) other_links: bool,
+    /// Files whose stored facts are not those of their listed content.
+    pub(crate) outdated_facts: HashSet<String>,
 }
 
 impl FileChanges {

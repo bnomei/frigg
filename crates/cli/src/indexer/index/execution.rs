@@ -593,7 +593,7 @@ fn changes_since_searchable_snapshot(
         files,
         &base_files,
         &base.outdated_paths,
-        &storage_session.load_source_facts_keys(repository_id)?,
+        storage_session.load_source_facts_keys(repository_id)?,
     );
     if !changes.other_paths {
         let hashes = base_files.hashes();
@@ -628,7 +628,7 @@ fn file_changes(
     files: &ListedFiles<'_>,
     base_files: &ListedFiles<'_>,
     outdated_paths: &[String],
-    facts_keys: &HashMap<String, String>,
+    mut facts_keys: HashMap<String, String>,
 ) -> FileChanges {
     let mut base_hashes = base_files.hashes();
     for path in outdated_paths {
@@ -639,23 +639,29 @@ fn file_changes(
     }
     let mut to_read = Vec::new();
     let mut other_paths = false;
+    let mut outdated_facts = HashSet::new();
     for (path, file) in files.paths.iter().zip(files.files) {
         let hash = file.hash_blake3_hex.as_str();
         let base_hash = base_hashes.remove(path.as_str());
         other_paths |= base_hash.is_none();
-        let has_current_facts = || match facts_keys.get(path) {
-            Some(key) => *key == source_facts_key(hash),
-            // A stopped run can have left a file without facts. Text that is not UTF-8 has none.
-            None => {
-                SymbolLanguage::from_path(&file.path).is_none()
-                    || std::fs::read(&file.path)
-                        .is_ok_and(|text| std::str::from_utf8(&text).is_err())
-            }
+        let facts_key = facts_keys.remove(path);
+        let has_outdated_facts =
+            (facts_key.as_ref()).is_some_and(|key| *key != source_facts_key(hash));
+        // A stopped run can have left a file without facts. Text that is not UTF-8 has none.
+        let lacks_facts = || {
+            facts_key.is_none()
+                && SymbolLanguage::from_path(&file.path).is_some()
+                && !std::fs::read(&file.path).is_ok_and(|text| std::str::from_utf8(&text).is_err())
         };
-        if base_hash != Some(hash) || !has_current_facts() {
+        if base_hash != Some(hash) || has_outdated_facts || lacks_facts() {
             to_read.push(path.clone());
         }
+        if has_outdated_facts {
+            outdated_facts.insert(path.clone());
+        }
     }
+    // The others belong to files that are gone.
+    outdated_facts.extend(facts_keys.into_keys());
     let removed = base_hashes
         .into_keys()
         .map(str::to_owned)
@@ -664,6 +670,7 @@ fn file_changes(
         to_read,
         other_paths: other_paths || !removed.is_empty(),
         other_links: false,
+        outdated_facts,
         removed,
     }
 }
@@ -685,25 +692,39 @@ fn build_snapshot_projections(
     let is_current = |path: &str, key: &str| {
         reuse_facts && (hashes.get(path)).is_some_and(|hash| source_facts_key(hash) == key)
     };
-    let outdated_paths = storage_session
-        .load_source_facts_keys(repository_id)?
-        .into_iter()
+    let outdated_paths = match changes {
+        Some(changes) => changes.outdated_facts.clone(),
+        None => (storage_session
+            .load_source_facts_keys(repository_id)?
+            .into_iter())
         .filter(|(path, key)| !is_current(path, key))
         .map(|(path, _)| path)
-        .collect::<HashSet<_>>();
-    let to_read = changes.map(|changes| {
-        let paths = changes.to_read.iter().map(String::as_str);
-        paths.collect::<HashSet<_>>()
-    });
-    let change_relations = changes.is_none_or(FileChanges::change_relations);
-    let facts = if reuse_facts {
-        storage_session.load_source_facts(repository_id, |path| {
-            !outdated_paths.contains(path)
-                && (change_relations && has_symbol_relations(path)
-                    || (to_read.as_ref()).is_none_or(|to_read| to_read.contains(path)))
-        })?
-    } else {
-        Vec::new()
+        .collect(),
+    };
+    let facts = match changes {
+        _ if !reuse_facts => Vec::new(),
+        None => storage_session
+            .load_source_facts(repository_id, |path| !outdated_paths.contains(path))?,
+        Some(changes) => {
+            let to_read = changes.to_read.iter().map(String::as_str);
+            let to_read = to_read.collect::<HashSet<_>>();
+            if changes.change_relations() {
+                storage_session.load_source_facts(repository_id, |path| {
+                    !outdated_paths.contains(path)
+                        && (has_symbol_relations(path) || to_read.contains(path))
+                })?
+            } else {
+                let current = to_read
+                    .into_iter()
+                    .filter(|path| !outdated_paths.contains(*path));
+                current
+                    .filter_map(|path| {
+                        let facts = storage_session.load_file_source_facts(repository_id, path);
+                        facts.transpose()
+                    })
+                    .collect::<FriggResult<_>>()?
+            }
+        }
     };
     let known = KnownFiles {
         hashes,

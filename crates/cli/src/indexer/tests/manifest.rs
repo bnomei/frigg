@@ -648,8 +648,16 @@ fn changed_only_index_stores_the_same_projections_as_a_fresh_full_index() -> Fri
     let edited_mailer = original_mailer.replace("send()", "deliver() {} public function send()");
     fs::write(&mailer, edited_mailer).map_err(FriggError::Io)?;
     assert_same_as_fresh_index("edit")?;
+    // A stopped run can leave a file without facts.
+    let conn = rusqlite::Connection::open(&db_path).expect("open index database");
+    let removed = conn.execute("DELETE FROM source_facts WHERE path = 'app/Report.php'", []);
+    assert_eq!(removed, Ok(1));
+    drop(conn);
     fs::write(&mailer, original_mailer).map_err(FriggError::Io)?;
     assert_same_as_fresh_index("undo")?;
+    let ledger = workspace_root.join("src/lib.rs");
+    fs::write(&ledger, b"pub struct Ledger; // \xff\n").map_err(FriggError::Io)?;
+    assert_same_as_fresh_index("text that is not UTF-8")?;
     // Edits that move names and references, and edits that change them.
     for (path, from, to, relates_to_report) in [
         ("app/Mailer.php", "class", "// Sends mail.\nclass", false),
@@ -1170,6 +1178,16 @@ pub(super) fn assert_changed_run_equals_new_index(
     assert_eq!(
         stored_projections(db_path, &changed.snapshot_id),
         stored_projections(&new_db_path, &new.snapshot_id),
+        "{step}"
+    );
+    let source_facts = |db_path: &Path| {
+        let session = Storage::new(db_path).open_session()?;
+        let facts = session.load_source_facts("repo-001", |_| true)?.into_iter();
+        let facts = facts.map(|record| (record.path, (record.content_key, record.facts)));
+        FriggResult::Ok(facts.collect::<BTreeMap<_, _>>())
+    };
+    assert!(
+        source_facts(db_path)? == source_facts(&new_db_path)?,
         "{step}"
     );
     cleanup_db(&new_db_path);
