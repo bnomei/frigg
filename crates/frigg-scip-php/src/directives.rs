@@ -47,16 +47,70 @@ impl<'v> ProjectView<'v, '_> {
         }
     }
 
-    /// Finds the class or the template for `<x-name>`, in the order in which Laravel does.
-    fn component(&self, tag: &str) -> Choice<Key> {
-        let class = |name: &str| match self.class(class_name(name)) {
+    /// Finds a class of the project by its full name.
+    fn class_of_component(&self, name: &str) -> Choice<Key> {
+        match self.class(class_name(name.trim_start_matches('\\'))) {
             Choice::One(class) if class.origin != Origin::Project => Choice::Nothing,
             Choice::One(class) if !class.others.is_empty() => Choice::Unclear,
             choice => choice.map(|class| class.key),
+        }
+    }
+
+    /// Finds the class for `nav.main-menu` in a namespace: `Nav\MainMenu`, or one in a namespace
+    /// with this name that `ends` or the name itself says.
+    fn component_in(&self, namespace: &str, name: &str, ends: &[&str]) -> Choice<Key> {
+        let path = name.replace('.', "\\").replace(['-', '_'], "");
+        let last = path.rsplit('\\').next().unwrap_or(&path);
+        let first = format!("{namespace}\\{path}");
+        let others = ends.iter().copied().chain([last]);
+        let others = others.map(|end| format!("{first}\\{end}"));
+        for name in std::iter::once(first.clone()).chain(others) {
+            match self.class_of_component(&name) {
+                Choice::Nothing => {}
+                choice => return choice,
+            }
+        }
+        Choice::Nothing
+    }
+
+    /// Finds the class for `<livewire:name>`, in the order in which Livewire does. It is only
+    /// settled if one class fits.
+    fn livewire(&self, name: &str) -> Choice<Key> {
+        if !self.budget.spend(COMPONENT + name.len()) {
+            return Choice::Unclear;
+        }
+        match self.setup(SetupKind::Livewire, name) {
+            Choice::One(class) => return self.class_of_component(class),
+            Choice::Unclear => return Choice::Unclear,
+            Choice::Nothing => {}
+        }
+        let namespaces = match self.setup(SetupKind::LivewireClasses, "") {
+            Choice::One(namespace) => vec![namespace.to_owned()],
+            Choice::Unclear => return Choice::Unclear,
+            Choice::Nothing => match self.setup(SetupKind::Classes, "") {
+                // Before its third version, Livewire had them next to the controllers.
+                Choice::One(own) => ["Livewire", "Http\\Livewire"]
+                    .map(|end| format!("{own}{end}"))
+                    .into(),
+                _ => return Choice::Unclear,
+            },
         };
+        let mut found = Choice::Nothing;
+        for namespace in namespaces {
+            match (self.component_in(&namespace, name, &["Index"]), &found) {
+                (Choice::Nothing, _) => {}
+                (choice, Choice::Nothing) => found = choice,
+                _ => return Choice::Unclear,
+            }
+        }
+        found
+    }
+
+    /// Finds the class or the template for `<x-name>`, in the order in which Laravel does.
+    fn component(&self, tag: &str) -> Choice<Key> {
         match self.setup(SetupKind::Component, tag) {
             Choice::One(name) => {
-                let found = match class(name.trim_start_matches('\\')) {
+                let found = match self.class_of_component(name) {
                     Choice::Nothing => self.template(name),
                     choice => choice,
                 };
@@ -77,18 +131,9 @@ impl<'v> ProjectView<'v, '_> {
                     true => &format!("{namespace}View\\Components"),
                     false => namespace.trim_matches('\\'),
                 };
-                let is_letter = |letter: &char| !matches!(letter, '-' | '_');
-                let path = name.replace('.', "\\");
-                let path = path.chars().filter(is_letter).collect::<String>();
-                let last = last.chars().filter(is_letter).collect::<String>();
-                for name in [
-                    format!("{namespace}\\{path}"),
-                    format!("{namespace}\\{path}\\{last}"),
-                ] {
-                    match class(&name) {
-                        Choice::Nothing => {}
-                        choice => return choice,
-                    }
+                match self.component_in(namespace, name, &[]) {
+                    Choice::Nothing => {}
+                    choice => return choice,
                 }
             }
             Choice::Unclear => return Choice::Unclear,
@@ -142,9 +187,11 @@ pub(crate) fn link_components(
             _ => out.open(place.clone()),
         }
     }
-    // Livewire has rules of its own, and applications change them.
     for place in &template.livewire {
-        out.open(place.clone());
+        match view.livewire(source.get(place.clone()).unwrap_or("")) {
+            Choice::One(key) => out.refer(place.clone(), key),
+            _ => out.open(place.clone()),
+        }
     }
 }
 
@@ -184,9 +231,13 @@ impl Body<'_, '_, '_> {
                 return true;
             }
             "_livewire" => {
-                let name = values(arguments).next();
-                if let Some(name) = name.filter(|name| literal(*name, self.source).is_some()) {
-                    self.link_open(literal_place(name));
+                let value = values(arguments).next();
+                let name = value.and_then(|value| literal(value, self.source));
+                if let Some((value, name)) = value.zip(name).filter(|_| !self.is_dry()) {
+                    match self.view.livewire(&name) {
+                        Choice::One(key) => self.link(literal_place(value), key),
+                        _ => self.link_open(literal_place(value)),
+                    }
                 }
                 &[]
             }

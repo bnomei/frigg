@@ -16,7 +16,7 @@ use crate::laravel::is_vague;
 use crate::names::{ClassAround, Context, Imports, is_relative_class};
 use crate::project::Global;
 use crate::syntax::{Kind, NodeExt, Span, is_declaration};
-use crate::templates::{ALIASES, SetupReader, USERS, VIEW_PATHS, is_file};
+use crate::templates::{ALIASES, LIVEWIRE, Setup, SetupReader, USERS, VIEW_PATHS, is_file};
 use crate::types::{MAX_SIZE, Scope, Ty, class_name};
 
 /// The longest text whose content is kept.
@@ -214,6 +214,8 @@ impl<'c> Lowering<'c> {
         let has_aliases = is_file(self.path, ALIASES);
         let has_views = is_file(self.path, VIEW_PATHS);
         let has_users = is_file(self.path, USERS);
+        let has_livewire = is_file(self.path, LIVEWIRE);
+        let is_config = has_aliases || has_views || has_users || has_livewire;
         let mut aliases_end = 0;
         for node in tree.root_node().descendants() {
             if node.start_byte() < names_end {
@@ -258,7 +260,7 @@ impl<'c> Lowering<'c> {
                 | Kind::FunctionCall
                 | Kind::MemberCall
                 | Kind::ScopedCall => {}
-                Kind::ArrayElement if has_aliases || has_views || has_users => {}
+                Kind::ArrayElement if is_config => {}
                 Kind::Error => self.broken(node, &imports),
                 _ if has_changed => {}
                 _ => continue,
@@ -285,7 +287,7 @@ impl<'c> Lowering<'c> {
                     self.out.code.setups.extend(reader.read(node));
                     self.out.code.macros.extend(self.macro_name(node));
                 }
-                Kind::ArrayElement if has_aliases || has_views || has_users => {
+                Kind::ArrayElement if is_config => {
                     let parts = node.parts();
                     let [key, value] = parts[..] else { continue };
                     let Some(key) = literal(key, self.source) else {
@@ -295,6 +297,9 @@ impl<'c> Lowering<'c> {
                         self.out.code.setups.extend(reader.views("", Some(value)));
                     } else if key == "model" && has_users {
                         self.out.code.setups.push(reader.user(value));
+                    } else if key == "class_namespace" && has_livewire {
+                        let namespace = literal(value, self.source).unwrap_or_default();
+                        self.out.code.setups.push(Setup::livewire(&namespace));
                     } else if key == "aliases" && has_aliases {
                         aliases_end = node.end_byte();
                     } else if node.start_byte() < aliases_end

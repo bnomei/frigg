@@ -41,6 +41,10 @@ stored! {
         Parts,
         /// The class or the template for a component. It is empty if nobody knows it.
         Component,
+        /// The class for a component of Livewire. It is empty if nobody knows it.
+        Livewire,
+        /// The namespace of the classes for Livewire. It is empty if nobody knows it.
+        LivewireClasses,
         /// The model for who is logged in. It is empty if nobody knows it.
         User,
         /// Code finds the names of factories and their models in a way that nobody knows.
@@ -57,6 +61,15 @@ impl Setup {
             to: class.into(),
         }
     }
+
+    /// The namespace of the classes for Livewire. No name says that it is not known.
+    pub(crate) fn livewire(namespace: &str) -> Self {
+        Self {
+            kind: SetupKind::LivewireClasses,
+            name: "".into(),
+            to: namespace.trim_matches('\\').into(),
+        }
+    }
 }
 
 /// The file in which Laravel gives classes second names.
@@ -67,6 +80,9 @@ pub(crate) const VIEW_PATHS: &str = "config/view.php";
 
 /// The file that says which model is for who is logged in.
 pub(crate) const USERS: &str = "config/auth.php";
+
+/// The file that says where the classes for Livewire are.
+pub(crate) const LIVEWIRE: &str = "config/livewire.php";
 
 /// Whether a path is this file of some application.
 pub(crate) fn is_file(path: &str, name: &str) -> bool {
@@ -391,19 +407,26 @@ impl SetupReader<'_> {
             return Vec::new();
         }
         let name = name.to_ascii_lowercase();
-        // Livewire has a method for components too.
-        let is_of_blade = || {
+        // Blade and Livewire have a method for components.
+        let is_of = |name: &str| {
             let object = node.field("object").or_else(|| node.field("scope"));
             let object = object.map_or("", |object| object.text(self.source));
-            object.len() <= 64 && object.to_ascii_lowercase().contains("blade")
+            object.len() <= 64 && object.to_ascii_lowercase().contains(name)
         };
-        if name.starts_with("component") && !is_of_blade() {
+        let is_of_livewire = name == "component" && is_of("livewire");
+        if name.starts_with("component") && !is_of_livewire && !is_of("blade") {
             return Vec::new();
         }
         let values = values(node.field("arguments")).take(3).collect::<Vec<_>>();
         let value = |at: usize| values.get(at).copied();
         let text = |at: usize| literal(value(at)?, self.source);
         let found = match &*name {
+            "component" if is_of_livewire => text(0).map(|name| {
+                let class = value(1).and_then(|class| self.class(class));
+                let (name, to) = (name.into(), class.unwrap_or_default().into());
+                let kind = SetupKind::Livewire;
+                vec![Setup { kind, name, to }]
+            }),
             "loadviewsfrom" => text(1).map(|name| self.views(&name, value(0))),
             "addnamespace" | "prependnamespace" | "replacenamespace" => {
                 text(0).map(|name| self.views(&name, value(1)))

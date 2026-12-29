@@ -268,6 +268,66 @@ $this->loadViewComponentsAs('our', [\App\View\Components\Nav\MainMenu::class, 'c
     ]);
 }
 
+/// `nav.main-menu` is the class `Nav\MainMenu` in the namespace for Livewire.
+#[test]
+fn livewire_components_have_names() {
+    let composer = (
+        "composer.json",
+        r#"{"autoload": {"psr-4": {"App\\": "app/", "Shop\\": "shop/"}}}"#,
+    );
+    expect(&[
+        composer,
+        (
+            "app/Livewire/all.php",
+            r"namespace App\Livewire; class Form {} class Both {}
+namespace App\Livewire\Nav; class MainMenu { function nav() {} }
+namespace App\Livewire\Posts; class Index {}
+namespace App\Livewire\Cart; class Cart {}",
+        ),
+        (
+            "app/Http/Livewire/all.php",
+            r"namespace App\Http\Livewire; class Old {} class Both {}",
+        ),
+        ("shop/Basket.php", r"namespace Shop; class Basket {}"),
+        (
+            "app/Provider.php",
+            r"use Shop\Basket; use Livewire\Livewire;             //= Shop/Basket#
+Livewire::component('basket', Basket::class); Livewire::component('nav.other', Basket::class); //= Shop/Basket# Shop/Basket#
+Livewire::component('form', $class); Livewire::component('lost', \Vendor\Lost::class);",
+        ),
+        (
+            "resources/views/a.blade.php",
+            r"<livewire:nav.main-menu/> @livewire('nav.main-menu', ['a' => 1]) <livewire:old></livewire:old> {{--= App/Livewire/Nav/MainMenu# App/Livewire/Nav/MainMenu# App/Http/Livewire/Old# App/Http/Livewire/Old# --}}
+<livewire:posts/> <livewire:posts.index/> <livewire:cart/> {{--= App/Livewire/Posts/Index# App/Livewire/Posts/Index# App/Livewire/Cart/Cart# --}}
+<livewire:basket/> @livewire('nav.other') @livewire(Shop\Basket::class) {{--= Shop/Basket# Shop/Basket# Shop/Basket# --}}
+<livewire:both/> <livewire:form/> <livewire:lost/>    {{--= both? form? lost? --}}
+<livewire:nav.missing/> <livewire:shop::basket/> @livewire($name) {{--= `nav.missing`? `shop::basket`? --}}
+",
+        ),
+    ]);
+    for (namespace, wanted) in [("'Shop\\\\Parts'", "Shop/Parts/Form#"), ("$own", "form?")] {
+        expect(&[
+            composer,
+            (
+                "app/Livewire/Form.php",
+                r"namespace App\Livewire; class Form {}",
+            ),
+            (
+                "shop/Parts/Form.php",
+                r"namespace Shop\Parts; class Form {}",
+            ),
+            (
+                "config/livewire.php",
+                &format!("return ['class_namespace' => {namespace}];"),
+            ),
+            (
+                "resources/views/a.blade.php",
+                &format!("<livewire:form/> {{{{--= {wanted} --}}}}\n"),
+            ),
+        ]);
+    }
+}
+
 /// Places are bytes in lines of the template, whatever stands in front of a name.
 #[test]
 fn places_are_those_of_the_template() {

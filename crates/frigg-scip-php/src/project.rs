@@ -14,7 +14,7 @@ use crate::facts::{
 use crate::inherit::{Bindings, Found, Inherited, MadeFrom};
 use crate::is_manifest;
 use crate::laravel::other_name;
-use crate::templates::{ALIASES, Setup, SetupKind, Templates, USERS, is_file};
+use crate::templates::{ALIASES, LIVEWIRE, Setup, SetupKind, Templates, USERS, is_file};
 use crate::types::{Scope, Ty, class_name};
 
 stored! {
@@ -290,6 +290,9 @@ impl Project {
                     knows_aliases &= !is_file(&path, ALIASES);
                     if is_file(&path, USERS) {
                         setups.push((file, Setup::user("")));
+                    }
+                    if is_file(&path, LIVEWIRE) {
+                        setups.push((file, Setup::livewire("")));
                     }
                     None
                 }

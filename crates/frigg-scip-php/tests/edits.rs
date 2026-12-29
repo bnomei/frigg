@@ -371,7 +371,26 @@ const TEMPLATES: Parts<'_> = &[
                 "Blade::anonymousComponentPath(__DIR__.'/../shop/views');\n",
                 "Blade::anonymousComponentPath(__DIR__.'/../shop/views', 'shop');\n",
             ],
+            &[
+                "Livewire::component('item', Alert::class);\n",
+                "Livewire::component('part.item', $class);\n",
+            ],
         ],
+    ),
+    (
+        "app/Livewire/Item.php",
+        &[&[
+            "<?php\nnamespace App\\Livewire;\nclass Item {}\n",
+            "<?php\nnamespace App\\Http\\Livewire;\nclass Item {}\n",
+            "<?php\nnamespace App\\Livewire;\nclass Item {}\nnamespace App\\Livewire\\Part;\nclass Item {}\n",
+        ]],
+    ),
+    (
+        "config/livewire.php",
+        &[&[
+            "<?php return ['class_namespace' => 'App\\Livewire'];\n",
+            "<?php return ['class_namespace' => $class];\n",
+        ]],
     ),
     (
         "app/Alert.php",
@@ -458,6 +477,7 @@ const TEMPLATES: Parts<'_> = &[
             &["<x-alert/> <x-item/> <x-part/> <x-my-alert/> <x-my-item/>\n"],
             &["<x-shop::part/> <x-shop::alert/> <x-shop::item/>\n"],
             &["@extends('part') @include('shop::part') @include('components.part')\n"],
+            &["<livewire:item/> @livewire('part.item')\n"],
             &["{{ Short::run()->run() }} {{ $one?->run() }}\n"],
         ],
     ),
