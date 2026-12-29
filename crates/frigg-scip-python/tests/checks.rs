@@ -117,7 +117,7 @@ const PARTS: &[(&str, &[&[&str]])] = &[
                 "del Mixin\n",
             ],
             &[
-                "def change(one): one.part = Base()\n",
+                "def change(one): one.part = Base(); one.pkg_part = 1\n",
                 "def change(one): return one\n",
                 "def change(one): change_more(one)\ndef change_more(one): del one.part\n",
                 "def change(one): pkg.base.Part = pkg.base.make = Base\n",
@@ -136,6 +136,13 @@ const PARTS: &[(&str, &[&[&str]])] = &[
         &[&[
             "from pkg import Base\nhelp = Base()\n",
             "def help(): return 1\n",
+        ]],
+    ),
+    (
+        "lib/tests/other.py",
+        &[&[
+            "import outside\noutside.pkg_part.run; outside.run; dict(width=1)\n",
+            "from test_pkg import some\nsome.run\n",
         ]],
     ),
     ("tests/helper.py", &[&["class help:\n    part = 1\n"]]),

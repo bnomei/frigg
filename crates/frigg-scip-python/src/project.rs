@@ -179,6 +179,10 @@ known! {
         special = "_Special" in "typing",
         cast = "cast" in "typing",
         new_type = "NewType" in "typing",
+        named_tuple = "NamedTuple" in "typing",
+        mutable_mapping = "MutableMapping" in "typing",
+        partial = "partial" in "functools",
+        replace = "replace" in "dataclasses",
         enumeration = "Enum" in "enum",
         enum_meta = "EnumMeta" in "enum",
         abstract_meta = "ABCMeta" in "abc",
@@ -188,8 +192,11 @@ known! {
         new = "__new__",
         call = "__call__",
         get = "__get__",
+        get_other = "__getattr__",
         set_value = "__set__",
         class = "__class__",
+        cls = "cls",
+        obj = "obj",
         iter = "__iter__",
         next = "__next__",
         aiter = "__aiter__",
@@ -218,6 +225,8 @@ pub struct Project {
     /// Names of modules and of what they and their classes have.
     declared: FxHashSet<Name>,
     parameters: FxHashSet<Name>,
+    /// Names of attributes that code gives to other objects than its own.
+    given: FxHashSet<Name>,
     /// The modules that an import of some file names.
     imported: FxHashSet<ModuleId>,
     /// The slots of variables that code of another place assigns to, as in `object.name = value`.
@@ -251,6 +260,7 @@ struct Naming<'s> {
     slots: u32,
     declared: FxHashSet<Name>,
     parameters: FxHashSet<Name>,
+    given: FxHashSet<Name>,
     classes_by_name: Vec<(Name, ScopeId)>,
 }
 
@@ -389,6 +399,7 @@ impl Project {
             variables: Vec::new(),
             slots: 0,
             declared: FxHashSet::default(),
+            given: FxHashSet::default(),
             parameters: FxHashSet::default(),
             classes_by_name: Vec::new(),
         };
@@ -437,10 +448,21 @@ impl Project {
                 let parts = parts.map(|name| name.unwrap_or(Name::none()));
                 let parts = parts.collect::<Vec<_>>();
                 let module = ModuleId(number as u32);
-                let found = match budget.spend(parts.len()) {
+                let mut found = match budget.spend(parts.len()) {
                     true => modules.resolve(module, import.level, &parts, budget),
                     false => vec![Resolved::Missing],
                 };
+                // `pytest_celery` hands out what belongs to Celery.
+                let first = import.parts.first();
+                let first = first.and_then(|(name, _)| file.code.names.get(*name as usize));
+                if found.first() == Some(&Resolved::Outside)
+                    && first.is_some_and(|name| {
+                        let mut parts = name.split('_').map(Name::of);
+                        name.contains('_') && parts.any(|part| modules.has_package(part))
+                    })
+                {
+                    found.fill(Resolved::Missing);
+                }
                 file.imports.push(found);
             }
             let key = (!is_standard)
@@ -453,6 +475,10 @@ impl Project {
                 let parts = source.path.split('/');
                 let parts = parts.map(|part| part.split_once('.').map_or(part, |(stem, _)| stem));
                 naming.declared.extend(parts.map(Name::of));
+                let given = file.code.set_names.iter();
+                naming
+                    .given
+                    .extend(given.filter_map(|name| file.names.get(*name as usize)));
             }
             first += file.code.scopes.len() as u32;
             files.push(file);
@@ -535,6 +561,7 @@ impl Project {
             constants,
             values: Values::default(),
             declared: naming.declared,
+            given: naming.given,
             parameters: naming.parameters,
             has_unknown_file,
             classes,
@@ -555,14 +582,8 @@ impl Project {
     /// is, all attributes with this name count.
     fn find_patched(&self, budget: &Budget) -> FxHashMap<u32, bool> {
         let mut out = FxHashMap::default();
-        let own = || self.files.iter().filter(|file| !file.is_standard);
-        let names = own().flat_map(|file| {
-            let names = file.code.set_names.iter();
-            names.filter_map(|name| file.names.get(*name as usize).copied())
-        });
-        let names = names.collect::<FxHashSet<_>>();
         let count = self.variable_keys.len();
-        if !budget.spend(names.len() + count) {
+        if !budget.spend(self.given.len() + count) {
             return out;
         }
         for (class, scope) in self
@@ -576,14 +597,14 @@ impl Project {
                 if variable.is_assigned
                     && !variable.is_declared
                     && !file.is_standard
-                    && name.is_some_and(|name| names.contains(name))
+                    && name.is_some_and(|name| self.given.contains(name))
                     && let Some(slot) = self.slot(*class, number)
                 {
                     out.insert(slot, false);
                 }
             }
         }
-        for file in own() {
+        for file in self.files.iter().filter(|file| !file.is_standard) {
             for patch in &file.code.patches {
                 let parts = file.imports.get(patch.import as usize);
                 let from = parts.and_then(|parts| match patch.is_first {
@@ -691,6 +712,17 @@ impl Project {
         }
     }
 
+    /// Whether something is in the project. That does not mean that it has a symbol.
+    pub(crate) fn is_ours(&self, target: Target) -> bool {
+        match target {
+            Target::Scope(scope) => !self.is_standard(scope),
+            Target::Variable(id) => !self.is_standard(id.scope),
+            Target::Module(module) => !self.modules.is_standard(module),
+            Target::Open => true,
+            Target::Absent => false,
+        }
+    }
+
     /// The name of a class or function.
     pub(crate) fn name_of(&self, id: ScopeId) -> Name {
         let names = &self.file(id).names;
@@ -730,14 +762,13 @@ impl Project {
         (number < count).then(|| self.result_slot(scope) + 1 + number)
     }
 
-    /// Whether anything in the project can have a name.
-    pub(crate) fn declares(&self, name: Name, as_parameter: bool) -> bool {
-        let names = if as_parameter {
-            &self.parameters
-        } else {
-            &self.declared
-        };
-        self.has_unknown_file || names.contains(&name)
+    /// Whether anything in the project can have a name. The name of an argument can mean a parameter,
+    /// but also something else, such as a field in `create(title=text)`.
+    pub(crate) fn declares(&self, name: Name, is_keyword: bool) -> bool {
+        self.has_unknown_file
+            || self.declared.contains(&name)
+            || self.given.contains(&name)
+            || is_keyword && self.parameters.contains(&name)
     }
 
     pub(crate) fn class_number(&self, id: ScopeId) -> Option<usize> {

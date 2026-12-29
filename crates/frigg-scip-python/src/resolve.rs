@@ -14,7 +14,7 @@ use crate::names::Name;
 use crate::project::Project;
 use crate::slice::outline;
 use crate::syntax::{Kind, NodeExt, parse};
-use crate::types::{Atom, Form, ModuleId, ScopeId, Sources, Target, Ty, VariableId};
+use crate::types::{Atom, Form, ModuleId, ScopeId, Target, Ty, VariableId};
 use crate::view::{Answer, Ask, Content, Question, View};
 
 pub(crate) fn resolve(
@@ -275,7 +275,9 @@ impl Resolver<'_, '_, '_> {
         }
         self.mentioned.insert(link.at.0, false);
         let mut is_linked = false;
+        let mut is_ours = false;
         for target in self.project.types.targets(link.sources) {
+            is_ours |= self.project.is_ours(*target);
             if let Some(key) = self.project.key(*target) {
                 self.out.refer(range.clone(), key);
                 is_linked = true;
@@ -294,7 +296,7 @@ impl Resolver<'_, '_, '_> {
         // A class gives such a name a longer one.
         let is_private = text.starts_with("__") && !text.ends_with("__");
         let is_declared = || is_private || self.view.declares(Name::of(text), link.is_keyword);
-        match (link.is_open || link.sources == Sources::OPEN) && is_declared() {
+        match (link.is_open || is_ours) && is_declared() {
             true => self.out.open(range),
             false => self.out.outside(range),
         }

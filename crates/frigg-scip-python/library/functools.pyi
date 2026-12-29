@@ -19,11 +19,7 @@ class partial(Generic[_T]):
     keywords: dict[str, Any]
     def __init__(self, func: Callable[..., _T], /, *args: object, **keywords: object) -> None: ...
     def __call__(self, *args: object, **keywords: object) -> _T: ...
-class partialmethod(Generic[_T]):
-    func: Any
-    args: tuple[Any, ...]
-    keywords: dict[str, Any]
-    def __init__(self, func: Callable[..., _T], /, *args: object, **keywords: object) -> None: ...
+partialmethod = partial
 
 class cached_property(Generic[_T]):
     func: Any

@@ -60,7 +60,9 @@ stored! {
         /// Whether a call of a function or class can assign to an attribute with this name.
         Changes { scope: u64, name: Name },
         /// Whether anything in the project has a name.
-        Declared { name: Name, as_parameter: bool },
+        Declared { name: Name, is_keyword: bool },
+        /// Whether a project has a package or module with this name.
+        Package(Name),
     }
 }
 
@@ -601,9 +603,17 @@ impl<'p> View<'p> {
     }
 
     /// Whether anything in the project can have a name.
-    pub(crate) fn declares(&self, name: Name, as_parameter: bool) -> bool {
-        self.ask(|| Question::Declared { name, as_parameter })
-            && self.project.declares(name, as_parameter)
+    pub(crate) fn declares(&self, name: Name, is_keyword: bool) -> bool {
+        self.ask(|| Question::Declared { name, is_keyword })
+            && self.project.declares(name, is_keyword)
+    }
+
+    /// Whether a name starts with that of a package of the project, as `pytest_collect_file` does.
+    pub(crate) fn is_about_project(&self, name: &str) -> bool {
+        name.split_once('_').is_some_and(|(package, _)| {
+            let package = Name::of(package);
+            self.ask(|| Question::Package(package)) && self.project.modules.has_package(package)
+        })
     }
 
     /// Whether a call of a function or class can assign to an attribute with this name.
@@ -698,7 +708,18 @@ impl Project {
                 continue;
             };
             if known.is_own && (member.is_declared || !member.is_own && is_property()) {
-                return (Some(member), steps);
+                // What the project puts there says more than a type from outside.
+                let in_object = match self.types.is_from_outside(binding.ty) {
+                    true => known.binding.ty,
+                    false => Ty::NEVER,
+                };
+                return (
+                    Some(Member {
+                        in_object,
+                        ..member
+                    }),
+                    steps,
+                );
             }
             let join = |one: &mut Ty| *one = self.types.join(*one, binding.ty);
             if is_settled {
@@ -824,8 +845,12 @@ impl Project {
                 .changes
                 .contains(self.scope_of_hash(scope)?, name)
                 .then_some(Content::Declared)?,
-            Question::Declared { name, as_parameter } => self
-                .declares(name, as_parameter)
+            Question::Declared { name, is_keyword } => self
+                .declares(name, is_keyword)
+                .then_some(Content::Declared)?,
+            Question::Package(name) => self
+                .modules
+                .has_package(name)
                 .then_some(Content::Declared)?,
         };
         Some(Answer {

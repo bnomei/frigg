@@ -554,6 +554,12 @@ impl Modules {
         found
     }
 
+    /// Whether a project has a package or module with this name.
+    pub(crate) fn has_package(&self, name: Name) -> bool {
+        let mut sources = self.projects.get(&name).into_iter().flatten();
+        sources.any(|source| matches!(self.look(*source, name), Some(Ok(_))))
+    }
+
     /// The stub next to a module with code.
     pub(crate) fn stub(&self, module: ModuleId) -> Option<ModuleId> {
         self.stubs.get(&module).copied()

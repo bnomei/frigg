@@ -107,6 +107,9 @@ stored! {
         /// The arguments are in [`FileCode::arguments`]. Their values are above the callee. `place`
         /// is the object whose method is called.
         Call { first: u32, count: u32, place: Option<Place> },
+        /// What is on the stack, a marker as in `pytest.mark.slow`, is called next. The project can
+        /// read what its own markers get.
+        Marker,
         /// `super()` without arguments.
         Super { at: At },
         Index { count: u32 },

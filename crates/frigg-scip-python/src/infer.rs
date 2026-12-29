@@ -66,13 +66,6 @@ impl Found {
         is_open: false,
     };
 
-    fn of(ty: Ty) -> Self {
-        Self {
-            ty,
-            ..Self::NOTHING
-        }
-    }
-
     /// What is known of the possibilities, if that is all of them.
     pub(crate) fn all_sources(self) -> Sources {
         match self.is_open {
@@ -170,17 +163,35 @@ impl<'v, 'p> Infer<'v, 'p> {
         let mut is_missing = false;
         for atom in atoms {
             // Descriptors and calls lead back here.
-            let found = self.view.deeper(|| self.attribute_of(*atom, name));
-            let found = found.unwrap_or(Found::OPEN);
+            let Some(found) = self.view.deeper(|| self.attribute_of(*atom, name)) else {
+                return Found::OPEN;
+            };
+            // The code means one of the others if a class is known not to have it.
+            if found.is_open && self.is_closed(*atom) {
+                is_missing = true;
+                if self.makes_attributes(*atom) {
+                    out.ty = self.join(out.ty, Ty::UNKNOWN);
+                }
+                continue;
+            }
             out.ty = self.join(out.ty, found.ty);
             out.sources = self.types().join_sources(out.sources, found.sources);
-            // The code means one of the others if a class is known not to have it.
-            let is_without = found.is_open && self.is_closed(*atom);
-            is_missing |= is_without;
-            out.is_open |= found.is_open && !is_without;
+            out.is_open |= found.is_open;
         }
-        out.is_open |= is_missing && out.sources == Sources::EMPTY;
-        out
+        match is_missing && out.sources == Sources::EMPTY {
+            true => Found::OPEN,
+            false => out,
+        }
+    }
+
+    /// Whether a method can answer for attributes that the class does not have.
+    fn makes_attributes(&self, atom: Atom) -> bool {
+        let class = match atom {
+            Atom::Instance(class, _) | Atom::Own(class, Form::Instance) => class,
+            _ => return false,
+        };
+        let method = self.view.member(class, self.known().get_other, false);
+        method.is_some()
     }
 
     /// Whether this is an object or a class of which all bases are known.
@@ -189,6 +200,12 @@ impl<'v, 'p> Infer<'v, 'p> {
             Atom::Instance(class, _) | Atom::Class(class, _) | Atom::Own(class, _) => {
                 self.view.class(class).is_some_and(|info| !info.is_open())
             }
+            // The bound of a bound is not worth looking at.
+            Atom::Variable(_, _, bound) => self
+                .types()
+                .atoms(bound)
+                .iter()
+                .all(|atom| !matches!(atom, Atom::Variable(..)) && self.is_closed(*atom)),
             _ => false,
         }
     }
@@ -327,13 +344,12 @@ impl<'v, 'p> Infer<'v, 'p> {
         if let Some(member) = self.view.member(class, name, false) {
             return self.bind(class, arguments, member, own, true);
         }
-        if name == self.known().class {
-            return Found::of(class_form(self.types(), own));
-        }
-        // What is described of the standard library is nearly complete, and nothing in it has the
-        // attributes of a project.
-        match self.project().is_standard(class) {
-            true => Found::OUTSIDE,
+        match name == self.known().class {
+            true => Found {
+                ty: class_form(self.types(), own),
+                sources: self.types().sources(&[Target::Scope(self.known().type_)]),
+                is_open: false,
+            },
             false => Found::OPEN,
         }
     }
@@ -374,13 +390,7 @@ impl<'v, 'p> Infer<'v, 'p> {
                 None => found,
             };
         }
-        if let Some(found) = own_found {
-            return found;
-        }
-        match self.project().is_standard(class) {
-            true => Found::OUTSIDE,
-            false => Found::OPEN,
-        }
+        own_found.unwrap_or(Found::OPEN)
     }
 
     /// Takes an attribute of a class from an object with this class, or from the class itself.
@@ -825,6 +835,17 @@ impl<'v, 'p> Infer<'v, 'p> {
                 if class == known.type_ && given.len() == 1 {
                     return class_form(types, first);
                 }
+                // `type(name, bases, names)` and `Enum(name, members)` make a class.
+                let is_enum = || {
+                    let info = self.view.class(class).filter(|info| info.is_enum);
+                    info.is_some() && self.project().is_standard(class)
+                };
+                if class == known.type_ || class == known.named_tuple || is_enum() {
+                    return match given.len() {
+                        1 => self.construct(class, arguments, given),
+                        _ => Ty::UNKNOWN,
+                    };
+                }
                 if class == known.super_ {
                     let object = given.get(1).map_or(Ty::UNKNOWN, |given| given.ty);
                     return self.over(first, |atom| match atom {
@@ -1236,8 +1257,75 @@ impl<'v, 'p> Infer<'v, 'p> {
         Some(parts.collect())
     }
 
-    /// Where the names of keyword arguments lead for something that is called.
-    pub(crate) fn keyword(&self, callee: Ty, name: Name) -> Found {
+    /// What the names of keyword arguments in a call can be about. Each one counts if those before it
+    /// say nothing.
+    pub(crate) fn keyword_owners(&self, callee: Ty, given: &[Given]) -> SmallVec<[Ty; 3]> {
+        let types = self.types();
+        let known = self.known();
+        let mut out = SmallVec::from_iter([callee]);
+        // These pass on what they get.
+        let first = given.first().map_or(Ty::UNKNOWN, |given| given.ty);
+        match *types.atoms(callee) {
+            [Atom::Class(class, _)] if class == known.partial => out.push(first),
+            [Atom::Function(function, _)] if function == known.replace => {
+                out.push(class_form(types, first));
+            }
+            // `_replace`
+            [Atom::Function(function, object)]
+                if self.project().parent(function) == Some(known.named_tuple) =>
+            {
+                out.push(class_form(types, object));
+            }
+            _ => {}
+        }
+        // A function of the project without the parameter is not what the code means, but another one
+        // that replaces it. Something from outside can also call what it gets. And who keeps names,
+        // as in `dict(size=1)`, can pass them on.
+        let is_ours = |own: ScopeId| !self.project().is_standard(own);
+        let is_vague = |atom: &Atom| match *atom {
+            Atom::Class(class, _) => {
+                self.is_subclass(class, known.dict)
+                    || self.view.member(class, known.get_other, false).is_some()
+            }
+            Atom::Instance(class, _) => {
+                class == known.partial || class == known.type_ || is_ours(class)
+            }
+            Atom::Function(function, _) => {
+                let class = self.project().parent(function);
+                is_ours(function)
+                    || class.is_some_and(|class| {
+                        [known.object, known.dict, known.mutable_mapping].contains(&class)
+                    })
+            }
+            Atom::Own(_, Form::Instance) => true,
+            _ => false,
+        };
+        // `option(cls=Color, shade=1)` makes a `Color`, whatever that is.
+        let can_be_called = |given: &Given, atom: &Atom| match *atom {
+            Atom::Function(own, _) | Atom::Class(own, _) => is_ours(own),
+            Atom::Unknown | Atom::Argument(..) => given.name == known.cls,
+            _ => false,
+        };
+        let last = out.last().map_or(&[][..], |ty| types.atoms(*ty));
+        let mut atoms = given.iter().flat_map(|given| {
+            let atoms = types.atoms(given.ty).iter();
+            atoms.map(move |atom| (given, atom))
+        });
+        if last.iter().any(is_vague) || atoms.any(|(given, atom)| can_be_called(given, atom)) {
+            out.push(Ty::UNKNOWN);
+        }
+        out
+    }
+
+    /// Where the name of a keyword argument leads.
+    pub(crate) fn keyword(&self, owners: &[Ty], name: Name) -> Found {
+        let found = owners.iter().map(|ty| self.named_parameter(*ty, name));
+        let mut found = found.filter(|found| found.is_open || found.sources != Sources::EMPTY);
+        found.next().unwrap_or(Found::NOTHING)
+    }
+
+    /// The parameter with a name in each of the possibilities.
+    fn named_parameter(&self, callee: Ty, name: Name) -> Found {
         let mut out = Found::NOTHING;
         for atom in self.types().atoms(callee) {
             // `__init__` can be anything, also something with an `__init__`.
@@ -1249,25 +1337,54 @@ impl<'v, 'p> Infer<'v, 'p> {
         out
     }
 
+    /// The functions among these possibilities as methods of an object.
+    fn of_object(&self, ty: Ty, object: Ty) -> Ty {
+        self.over(ty, |atom| match atom {
+            Atom::Function(function, _) => self.types().one(Atom::Function(function, object)),
+            _ => self.types().one(atom),
+        })
+    }
+
+    /// The method that `super()` leads to in another one, if that is known.
+    fn next_method(&self, function: ScopeId, object: Ty) -> Option<Ty> {
+        let own = self.project().parent(function)?;
+        let class = match *self.types().atoms(object) {
+            [Atom::Instance(class, _) | Atom::Class(class, _) | Atom::Own(class, _)] => class,
+            _ => own,
+        };
+        let info = self.view.class(class)?;
+        let name = self.project().name_of(function);
+        let place = info.order.iter().position(|(base, _)| *base == own)?;
+        for ((base, _), place) in info.order.iter().zip(0..).skip(place + 1) {
+            if !self.spend(1) || info.gap.is_some_and(|gap| gap.place <= place) {
+                return None;
+            }
+            let member = self.view.member(*base, name, false);
+            if let Some(member) = member.filter(|member| member.variable.scope == *base) {
+                return Some(self.of_object(member.binding.ty, object));
+            }
+        }
+        None
+    }
+
     fn keyword_of(&self, atom: Atom, name: Name) -> Found {
         let known = self.known();
         match atom {
-            Atom::Function(function, _) => {
+            Atom::Function(function, object) => {
                 if !self.spend(self.project().scope(function).parameters.len()) {
                     return Found::OPEN;
                 }
                 let found = self.view.parameter_named(function, name);
                 let Some(number) = found else {
-                    let class = self.project().parent(function);
-                    if let Some(class) = class
-                        && self.view.flags(function).has(Flags::FORWARDS)
-                        && let Some(member) =
-                            self.view
-                                .member(class, self.project().name_of(function), true)
+                    if self.view.flags(function).has(Flags::FORWARDS)
+                        && let Some(next) = self.next_method(function, object)
                     {
-                        return self.keyword(member.binding.ty, name);
+                        let found = self.named_parameter(next, name);
+                        if found.sources != Sources::EMPTY {
+                            return found;
+                        }
                     }
-                    // `**others` can lead to another function.
+                    // `**others` can lead to another function, or the code looks for the name in it.
                     let is_ours = !self.project().is_standard(function);
                     let mut all = self.project().scope(function).parameters.iter();
                     return Found {
@@ -1286,13 +1403,19 @@ impl<'v, 'p> Infer<'v, 'p> {
                 }
             }
             Atom::Class(class, _) | Atom::Own(class, Form::Class) => {
+                let is_standard = self.project().is_standard(class);
                 for constructor in [known.init, known.new] {
                     let Some(member) = self.view.member(class, constructor, false) else {
                         continue;
                     };
-                    if !self.project().is_standard(member.variable.scope) {
-                        return self.keyword(member.binding.ty, name);
+                    if is_standard || !self.project().is_standard(member.variable.scope) {
+                        let object = self.instance(class, &[]);
+                        let method = self.of_object(member.binding.ty, object);
+                        return self.named_parameter(method, name);
                     }
+                }
+                if is_standard {
+                    return Found::NOTHING;
                 }
                 // Without its own `__init__` a class with annotations often gets one.
                 match self.view.member(class, name, false) {
@@ -1301,7 +1424,6 @@ impl<'v, 'p> Infer<'v, 'p> {
                         sources: member.binding.sources,
                         is_open: false,
                     },
-                    _ if self.project().is_standard(class) => Found::NOTHING,
                     _ => Found {
                         is_open: self.view.class(class).is_none_or(ClassInfo::is_open),
                         ..Found::NOTHING
@@ -1312,9 +1434,9 @@ impl<'v, 'p> Infer<'v, 'p> {
                 let own = self.types().one(atom);
                 let found = self.attribute(own, known.call);
                 match self.types().atoms(found.ty) {
-                    [Atom::Function(..)] => self.keyword(found.ty, name),
+                    [Atom::Function(..)] => self.named_parameter(found.ty, name),
                     _ => Found {
-                        is_open: found.is_open,
+                        is_open: found.is_open || found.ty.is_unknown(),
                         ..Found::NOTHING
                     },
                 }
@@ -1507,7 +1629,11 @@ impl<'v, 'p> Infer<'v, 'p> {
                 }
                 _ => Ty::UNKNOWN,
             },
-            Atom::Outside => Ty::OUTSIDE,
+            // `Mapped[Project]` has something of the project in it.
+            Atom::Outside => match arguments.iter().any(|ty| self.has_ours(*ty)) {
+                true => Ty::UNKNOWN,
+                false => Ty::OUTSIDE,
+            },
             Atom::None => Ty::NEVER,
             Atom::Unknown | Atom::Argument(..) => Ty::UNKNOWN,
             // An alias with type variables.
@@ -1663,6 +1789,26 @@ impl<'v, 'p> Infer<'v, 'p> {
         self.types().atoms(ty).iter().all(|atom| match atom {
             Atom::Instance(class, List::EMPTY) => self.project().is_standard(*class),
             Atom::None | Atom::Outside => true,
+            _ => false,
+        })
+    }
+
+    /// Whether there is something of the project in a type.
+    fn has_ours(&self, ty: Ty) -> bool {
+        if !self.spend(self.types().atoms(ty).len()) {
+            return true;
+        }
+        let list = |list| self.types().parts(list).iter().any(|ty| self.has_ours(*ty));
+        self.types().atoms(ty).iter().any(|atom| match *atom {
+            Atom::Instance(class, parts) | Atom::Class(class, parts) => {
+                !self.project().is_standard(class) || list(parts)
+            }
+            Atom::Tuple(parts) | Atom::Callable(parts) => list(parts),
+            Atom::Form(ty) => self.has_ours(ty),
+            Atom::Function(function, _) => !self.project().is_standard(function),
+            Atom::Module(module) => !self.project().modules.is_standard(module),
+            Atom::Own(..) | Atom::Super(..) | Atom::Property(_) => true,
+            Atom::Variable(id, ..) => !self.project().is_standard(id.scope),
             _ => false,
         })
     }

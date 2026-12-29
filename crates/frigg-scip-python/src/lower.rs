@@ -59,6 +59,16 @@ const PROPERTIES: &[&str] = &[
     "threaded_cached_property",
 ];
 
+/// The markers whose arguments only pytest reads.
+const MARKERS_OF_PYTEST: &[&str] = &[
+    "filterwarnings",
+    "parametrize",
+    "skip",
+    "skipif",
+    "usefixtures",
+    "xfail",
+];
+
 /// How long the name of a class can be that becomes a part of the private names in it.
 const MAX_CLASS_NAME: usize = 200;
 
@@ -2361,6 +2371,12 @@ impl<'t> Lower<'t, '_> {
         let callee = self.callee(node);
         if callee == "staticmethod" {
             self.loosen(node);
+        }
+        let owner = object.and_then(|function| function.field("object"));
+        if owner.is_some_and(|owner| self.last_name(owner) == "mark")
+            && !MARKERS_OF_PYTEST.contains(&callee)
+        {
+            self.ops.push(Op::Marker);
         }
         // The numbers of the arguments that are types.
         let types = match callee {

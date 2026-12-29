@@ -1,0 +1,6 @@
+from typing import Any
+
+class Namespace:
+    def __init__(self, **kwargs: object) -> None: ...
+    # `add_argument("--name")` makes it.
+    def __getattr__(self, name: str) -> Any: ...

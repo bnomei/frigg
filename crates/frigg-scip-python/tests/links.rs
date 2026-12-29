@@ -301,17 +301,17 @@ fn values_tell_the_types_of_variables_attributes_and_results() {
             "a.py/Car#all.",
             "a.py/Wheel#turn().",
             "a.py/Wheel#turn().",
-            // A list does not turn, and nothing else has to do with it.
-            "-",
+            // A list does not turn, so the code knows better what this is.
+            "?",
             "a.py/Wheel#turn().",
             "a.py/Car#make().",
             "a.py/Car#wheel().",
             "a.py/Wheel#turn().",
             "a.py/Wheel#turn().",
-            "-",
+            "?",
             "a.py/Wheel#turn().",
             "a.py/Wheel#turn().",
-            "-",
+            "?",
             "a.py/Wheel#turn().",
             "a.py/Wheel#turn().",
             "a.py/Wheel#turn().",
@@ -518,8 +518,8 @@ fn arguments_with_names_lead_to_parameters() {
             "a.py/f().(b)",
             "?",
             "a.py/f().(d)",
-            // Only parameters count, and none has this name.
-            "-",
+            // Fields can have a value by their name as well.
+            "?",
             "a.py/Point#x.",
             "a.py/Point#y.",
             "a.py/Pair#one.",
@@ -577,7 +577,7 @@ fn functions_keep_their_name_and_type_below_decorators() {
             "a.py/Thing#run().",
             "a.py/Thing#run().",
             "a.py/Thing#run().",
-            "-",
+            "?",
         ],
     );
 }
@@ -590,12 +590,13 @@ fn what_the_code_does_not_tell_is_open() {
             "import outside\n\
              class Thing:\n\
              \x20   def run(self): ...\n\
+             \x20   def strip(self): ...\n\
              class Mixed(outside.Base): ...\n\
              class Changes:\n\
              \x20   def __getattr__(self, name): ...\n\
              def f(thing, text: str, foreign: outside.Type):\n\
              \x20   thing.<<run>>(); thing.<<stroll>>()\n\
-             \x20   text.<<run>>()\n\
+             \x20   text.<<run>>(); text.<<strip>>()\n\
              \x20   foreign.<<run>>(); outside.<<run>>()\n\
              \x20   Mixed().<<run>>()\n\
              \x20   Changes().<<run>>()\n\
@@ -607,6 +608,8 @@ fn what_the_code_does_not_tell_is_open() {
             "?",
             // Nothing in the project has this name.
             "-",
+            // No text runs, so it is something else.
+            "?",
             "-",
             "-",
             "-",
@@ -618,6 +621,216 @@ fn what_the_code_does_not_tell_is_open() {
             "?",
         ],
     );
+}
+
+/// Names that the project has as well only count as from outside if nothing speaks for the project.
+#[test]
+fn outside_is_only_what_is_sure_to_be_there() {
+    check_each(&[
+        // The type is from outside, but not what it is about.
+        (
+            "import outside\n\
+             def f(a: outside.Mapped[A], b: outside.Mapped[int], c: outside.Mapped[list[A]]):\n\
+             \x20   a.<<run>>(); b.<<run>>(); c.<<run>>()\n\
+             \x20   a.inner.<<run>>(); b.inner.<<run>>()\n",
+            "? | - | ? | ? | -",
+        ),
+        // Classes that a call makes.
+        (
+            "from enum import Enum\n\
+             from typing import NamedTuple\n\
+             C = type('C', (A,), {}); D = Enum('D', 'run'); E = NamedTuple('E', [('run', int)])\n\
+             C.<<run>>; D.<<run>>; E(1).<<run>>; type(A()).<<run>>\n",
+            "? | ? | ? | A#run().",
+        ),
+        // Any class can be a `type`, and any object an `object`.
+        (
+            "def f(a: type, b: object, c: Exception):\n\
+             \x20   a.<<run>>; b.<<run>>; c.<<run>>; a.<<__name__>>; c.<<args>>\n\
+             class C: args = 1\n",
+            "? | ? | ? | - | -",
+        ),
+        // The code gives something to an object from outside.
+        (
+            "import outside\n\
+             outside.place.run = 1\n\
+             outside.place.<<run>>; outside.<<walk>>; outside.place.run.<<walk>>\n\
+             class C:\n\
+             \x20   def walk(self): pass\n",
+            "? | - | ?",
+        ),
+        (
+            "import outside\n\
+             class C:\n\
+             \x20   one: outside.One\n\
+             class D(C):\n\
+             \x20   def __init__(self): self.one = A()\n\
+             C().one.<<run>>; D().one.<<run>>\n",
+            "- | A#run().",
+        ),
+        // These have whatever somebody puts there.
+        (
+            "from argparse import Namespace\n\
+             from types import ModuleType\n\
+             from unittest.mock import Mock\n\
+             def f(a: Namespace, b: ModuleType, c: Mock):\n\
+             \x20   a.<<run>>; b.<<run>>; c.<<run>>; c.<<called>>\n\
+             class C: called = 1\n",
+            "? | ? | ? | -",
+        ),
+        (
+            "import click\n\
+             @click.pass_context\n\
+             def f(context: click.Context): context.<<run>>; context.obj.<<run>>\n",
+            "- | ?",
+        ),
+        // `self.run = ...` says nothing about what it was before.
+        (
+            "class C:\n\
+             \x20   def f(self): self.<<run>> = g(self.<<run>>)\n",
+            "? | ?",
+        ),
+        // One of the possibilities has it. The others do not, unless they answer for everything.
+        (
+            "class C: pass\n\
+             class D:\n\
+             \x20   def __getattr__(self, name): ...\n\
+             def f(a, b):\n\
+             \x20   one = A() if a else C(); one.<<run>>\n\
+             \x20   two = A() if a else D(); two.<<run>>\n\
+             \x20   three = C() if a else D(); three.<<run>>\n",
+            "A#run(). | A#run(). | ?",
+        ),
+    ]);
+    // What has the name of the project in its own is made for it.
+    check(
+        &[
+            ("app/__init__.py", "def app_run(): pass\ndef run(): pass\n"),
+            (
+                "main.py",
+                "from pytest_app import one\n\
+                 from outside import other\n\
+                 one.<<run>>; other.<<run>>; other.<<app_run>>\n",
+            ),
+            ("pyproject.toml", ""),
+        ],
+        &["?", "-", "?"],
+    );
+    // Directories without a file of their own have no symbol.
+    check(
+        &[
+            ("app/parts/wheel.py", "class Wheel: pass\n"),
+            (
+                "main.py",
+                "import <<app>>.<<parts>>.<<wheel>>\n\
+                 from <<app>> import <<parts>>, <<other>>\n\
+                 from <<app>>.<<parts>>.<<wheel>> import <<Wheel>>\n\
+                 import other.<<parts>>\n",
+            ),
+        ],
+        &[
+            "?",
+            "?",
+            "app/parts/wheel.py/",
+            "?",
+            "?",
+            "-",
+            "?",
+            "?",
+            "app/parts/wheel.py/",
+            "app/parts/wheel.py/Wheel#",
+            "-",
+        ],
+    );
+}
+
+/// Arguments that go on to something else than what is called.
+#[test]
+fn arguments_with_names_are_passed_on() {
+    check_each(&[
+        (
+            "from functools import partial, partialmethod\n\
+             def f(size, **others): pass\n\
+             g = partial(f, <<size>>=1, <<color>>=2)\n\
+             g(<<size>>=2); partial(g, <<size>>=3)\n\
+             class C:\n\
+             \x20   color = 1\n\
+             \x20   h = partialmethod(f, <<size>>=1)\n",
+            "f().(size) | ? | ? | ? | f().(size)",
+        ),
+        (
+            "from dataclasses import dataclass, replace\n\
+             import copy\n\
+             @dataclass\n\
+             class Point:\n\
+             \x20   x: int\n\
+             def f(point: Point): replace(point, <<x>>=1); copy.replace(point, <<x>>=1)\n",
+            "Point#x. | Point#x.",
+        ),
+        // Something from outside can call what it gets.
+        (
+            "import outside\n\
+             def f(size): pass\n\
+             outside.call(f, <<size>>=1); outside.call(1, <<size>>=1); print(<<size>>=1)\n\
+             def g(a): outside.call(a, <<size>>=1); outside.call(cls=a, <<size>>=1)\n",
+            "? | - | - | - | ?",
+        ),
+        // The project can have a fixture that reads what its own markers get.
+        (
+            "import pytest\n\
+             def f(size, reason): pass\n\
+             @pytest.mark.slow(<<size>>=1)\n\
+             @pytest.mark.skipif(True, <<reason>>='')\n\
+             def test_f(): pass\n",
+            "? | -",
+        ),
+        // `super()` goes on in the order of the object, not in that of the class around it.
+        (
+            "class Plain:\n\
+             \x20   def __init__(self, size): pass\n\
+             class Mixin:\n\
+             \x20   def __init__(self, **others): super().__init__(**others)\n\
+             class Both(Mixin, Plain): pass\n\
+             Both(<<size>>=1); Mixin(<<size>>=1)\n\
+             class Unclear(Mixin, unknown, Plain): pass\n\
+             Unclear(<<size>>=1)\n",
+            "Plain#__init__().(size) | ? | ?",
+        ),
+        // The method that this means has the parameter, or it becomes something else.
+        (
+            "class Base:\n\
+             \x20   def go(self): self.go(<<speed>>=1)\n\
+             class Fast(Base):\n\
+             \x20   def go(self, speed): pass\n\
+             class Item:\n\
+             \x20   title = 1\n\
+             \x20   @classmethod\n\
+             \x20   def create(cls, **values): return cls()\n\
+             Item.create(<<title>>=1, <<other>>=2)\n",
+            "? | ? | -",
+        ),
+        (
+            "def f(a: type, size): a(<<size>>=1)\n\
+             class C(list): pass\n\
+             C(<<size>>=1)\n",
+            "? | -",
+        ),
+        (
+            "from typing import NamedTuple\n\
+             class Point(NamedTuple):\n\
+             \x20   x: int\n\
+             Point(1)._replace(<<x>>=2)\n",
+            "Point#x.",
+        ),
+        // Who keeps names can pass them on.
+        (
+            "from unittest.mock import Mock\n\
+             def f(size, name): pass\n\
+             class C(dict): pass\n\
+             dict(<<size>>=1); C(<<size>>=1); {}.update(<<size>>=1); Mock(<<size>>=1, <<name>>='f')\n",
+            "? | ? | ? | ? | -",
+        ),
+    ]);
 }
 
 #[test]

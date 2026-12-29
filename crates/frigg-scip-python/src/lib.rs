@@ -46,6 +46,7 @@ macro_rules! library {
 
 library! {
     "abc.pyi",
+    "argparse.pyi",
     "asyncio/__init__.pyi",
     "builtins.pyi",
     "collections/__init__.pyi",
@@ -59,10 +60,12 @@ library! {
     "enum.pyi",
     "functools.pyi",
     "itertools.pyi",
+    "types.pyi",
     "typing.pyi",
     "typing_extensions.pyi",
     "unittest/__init__.pyi",
     "unittest/case.pyi",
+    "unittest/mock.pyi",
     "weakref.pyi",
 }
 
@@ -87,7 +90,7 @@ const COMMON_ATTRIBUTES: &str = "\
 
 impl Language for Python {
     const NAME: &'static str = "python";
-    const VERSION: u64 = 2;
+    const VERSION: u64 = 3;
 
     type Facts = code::FileCode;
     type Project = project::Project;

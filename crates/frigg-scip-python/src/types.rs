@@ -322,6 +322,11 @@ impl Types {
         &self.data(ty).atoms
     }
 
+    /// Whether a value of this type can be something from outside.
+    pub(crate) fn is_from_outside(&self, ty: Ty) -> bool {
+        self.atoms(ty).contains(&Atom::Outside)
+    }
+
     pub(crate) fn hash(&self, ty: Ty) -> u64 {
         self.data(ty).hash
     }

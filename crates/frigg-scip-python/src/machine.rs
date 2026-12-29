@@ -826,7 +826,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
 
     /// The link of a name that gets this value.
     fn link_stored(&mut self, at: At, Binding { ty, sources }: Binding) {
-        self.link(at, sources, false);
+        self.link(at, sources, sources == Sources::EMPTY);
         if let Some(link) = self.links.last_mut().filter(|link| link.at == at) {
             link.ty = ty;
         }
@@ -834,15 +834,32 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
 
     /// The link of a name with this value.
     fn link_binding(&mut self, at: At, binding: Binding) {
-        let is_unknown =
-            |ty: Ty| ty == Ty::NEVER || self.types().atoms(ty).contains(&Atom::Unknown);
-        let is_open = !at.is_none() && is_unknown(binding.ty);
+        let is_open = !at.is_none()
+            && (self.is_lost(binding) || self.types().atoms(binding.ty).contains(&Atom::Unknown));
         self.link(at, binding.sources, is_open);
     }
 
-    fn link_found(&mut self, at: At, found: Found) {
-        let is_nothing = found.ty == Ty::NEVER && found.sources == Sources::EMPTY;
-        self.link(at, found.all_sources(), found.is_open || is_nothing);
+    fn link_attribute(&mut self, at: At, name: u32, found: Found) {
+        let Found { ty, sources, .. } = found;
+        let is_open =
+            found.is_open || self.is_lost(Binding { ty, sources }) || self.is_given(name, sources);
+        self.link(at, found.all_sources(), is_open);
+    }
+
+    /// Whether an object from outside can have this attribute from the project.
+    fn is_given(&self, name: u32, sources: Sources) -> bool {
+        let text = || self.code.names.get(name as usize);
+        sources == Sources::EMPTY
+            && (self.code.set_names.binary_search(&name).is_ok()
+                // In `click`, `context.obj` is what the program puts there.
+                || self.name(name) == self.infer.known().obj
+                || text().is_some_and(|name| self.infer.view.is_about_project(name)))
+    }
+
+    /// Whether nothing tells where a value comes from.
+    fn is_lost(&self, Binding { ty, sources }: Binding) -> bool {
+        let mut targets = self.types().targets(sources).iter();
+        targets.all(|target| *target == Target::Absent) && !self.types().is_from_outside(ty)
     }
 
     /// The link of the name of an argument.
@@ -1222,9 +1239,10 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
     fn attribute(&mut self, name: u32, at: At, chain: Option<u32>) -> Ty {
         let object = self.pop();
         let found = self.infer.attribute(object, self.name(name));
-        self.link_found(at, found);
+        self.link_attribute(at, name, found);
         match chain.and_then(|chain| self.held(chain)) {
             Some(known) if !self.is_exhausted() => known.ty,
+            _ if self.is_given(name, found.sources) => Ty::UNKNOWN,
             _ => found.ty,
         }
     }
@@ -1436,11 +1454,17 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
     }
 
     fn link_keywords(&mut self, callee: Ty, arguments: &[Argument], given: &[Given]) {
-        for (argument, given) in arguments.iter().zip(given) {
-            if argument.kind != ArgumentKind::Keyword || argument.at.is_none() {
-                continue;
-            }
-            let found = self.infer.keyword(callee, given.name);
+        let named = arguments.iter().zip(given);
+        let named = named.filter(|(argument, _)| {
+            argument.kind == ArgumentKind::Keyword && !argument.at.is_none()
+        });
+        let mut named = named.peekable();
+        if named.peek().is_none() {
+            return;
+        }
+        let owners = self.infer.keyword_owners(callee, given);
+        for (argument, given) in named {
+            let found = self.infer.keyword(&owners, given.name);
             self.link_keyword(argument.at, found);
         }
     }
@@ -1640,6 +1664,10 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
                 let ty = self.call(first, count, place);
                 self.push(ty);
             }
+            Op::Marker => {
+                let ty = self.pop();
+                self.push(if ty == Ty::OUTSIDE { Ty::UNKNOWN } else { ty });
+            }
             Op::Super { at } => {
                 self.link(at, Sources::EMPTY, false);
                 self.push(self.super_());
@@ -1773,7 +1801,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
                 let object = self.pop();
                 let ty = self.pop();
                 let found = self.infer.attribute(object, self.name(name));
-                self.link_found(at, found);
+                self.link_attribute(at, name, found);
                 let is_computed = self.infer.is_computed(object, self.name(name));
                 self.forget_others(self.name(name), chain);
                 self.set_chain(chain, (!is_computed).then_some(ty));
@@ -1894,7 +1922,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
                     let method = self
                         .infer
                         .attribute(bases, self.infer.known().init_subclass);
-                    let found = self.infer.keyword(method.ty, name);
+                    let found = self.infer.keyword(&[method.ty], name);
                     self.link_keyword(at, found);
                 }
             }
