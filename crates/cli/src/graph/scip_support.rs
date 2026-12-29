@@ -391,8 +391,10 @@ impl<'g> ScipOverlay<'g> {
         }
     }
 
-    /// Sorts what was added and makes it visible in the graph.
+    /// Sorts what was added and makes it visible in the graph. Each list goes as soon as its sorted
+    /// copy exists, because the indexes at the end take as much memory again.
     pub fn finish(self) {
+        drop(self.descriptions);
         let (paths, path_ranks) = self.paths.into_sorted_table();
         let (symbols, symbol_ranks) = self.symbols.into_sorted_table();
 
@@ -429,6 +431,7 @@ impl<'g> ScipOverlay<'g> {
             occurrences.append(&mut in_file);
             path_ends.push(occurrences.len() as u32);
         }
+        drop(self.occurrences);
         occurrences.shrink_to_fit();
 
         let mut relationships = self.relationships;
@@ -439,6 +442,7 @@ impl<'g> ScipOverlay<'g> {
         relationships.sort_unstable();
         relationships.dedup();
         relationships.shrink_to_fit();
+        drop(symbol_ranks);
 
         *self.target = PreciseRepository {
             paths,

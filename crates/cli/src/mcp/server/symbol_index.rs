@@ -428,6 +428,11 @@ impl RepositorySymbolCorpus {
         }
         drop(stored_facts);
         self.is_incomplete = self.source_files.iter().any(|file| file.left_to_index);
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        if changed > CORPUS_BATCH_FILES {
+            // They take up to a seventh of the finished corpus.
+            crate::heap_trim::trim();
+        }
         for (path, _) in old_paths.iter().zip(gone).filter(|(_, gone)| *gone) {
             self.remove_evidence(path);
         }
