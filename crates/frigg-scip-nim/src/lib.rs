@@ -23,6 +23,8 @@
 //!   same happens in a template that looks a name up again around its call.
 //! - A template can put the code that it gets into another one that declares a name in it, such as
 //!   `mapIt(code)`. An `it` in that code leads to what has the name around the call.
+//! - A template can write an argument after a dot. With `template show(x, name: untyped) = echo x.name`,
+//!   the second one in `show(a, size)` is a field. What has the name around the call is linked.
 //! - A pragma is not seen if `push` gives it to several routines, such as `dirty`.
 //! - `export name` leads to the first module that has the name, although one that only hands it on
 //!   can have another routine. `export module` in one file of a module does not see an `import` in
@@ -36,7 +38,9 @@
 //! - With `type S = sink A`, a parameter `x: S` can be changed. `f(x)` leads to `f(x: A)` although
 //!   `f(x: var A)` is meant.
 //! - A few rare pairs of overloads that both fit, about one in 2,500 calls that were tried, such as
-//!   `seq[T]` with `T: int` and `var seq[T]` with `T: SomeInteger`. The other one is linked.
+//!   `seq[T]` with `T: int` and `var seq[T]` with `T: SomeInteger`. The other one is linked. The
+//!   same goes for `varargs[string]` with `openArray[char]` for a string, and for `varargs[typed]` or
+//!   `varargs[untyped]` with a type parameter, an open array or a `cstring`.
 
 mod code;
 mod engine;
