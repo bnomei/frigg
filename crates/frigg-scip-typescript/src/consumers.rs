@@ -24,6 +24,9 @@ const TEMPLATE: &str = ".html";
 
 /// Symbols cut names that are longer.
 const MAX_NAME: usize = 200;
+/// How many steps it takes to leave another name for the same thing open. A few letters can stand
+/// for any number of them.
+const COST_OF_NAME: usize = 100;
 
 pub(crate) fn is_consumer(path: &str) -> bool {
     ENDINGS.iter().any(|ending| path.ends_with(ending))
@@ -71,7 +74,10 @@ pub(crate) fn open_names(
                     is_declared,
                     renamed,
                 }) => {
-                    waiting.extend(renamed.iter().map(|name| Cow::Borrowed(&**name)));
+                    let cost = renamed.len().saturating_mul(COST_OF_NAME);
+                    if view.budget().spend(cost) {
+                        waiting.extend(renamed.iter().map(|name| Cow::Borrowed(&**name)));
+                    }
                     is_declared
                 }
                 // When nobody answers any more, it could be.

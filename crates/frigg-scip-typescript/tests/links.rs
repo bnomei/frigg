@@ -1509,3 +1509,22 @@ export const parts = { host: ['text'] }; // text = nothing
 ",
     )]);
 }
+
+/// A few letters can stand for any number of names, and each of many files can have them.
+#[test]
+fn a_name_for_too_much_leaves_the_file_open() {
+    let mut names = String::from("export let shown = 1;\n");
+    for number in 0..25_000 {
+        names += &format!("let x{number} = 1; export {{ x{number} as all }};\n");
+    }
+    let page = "all; unheard; shown;";
+    let texts = texts(&[
+        ("a.ts", &names),
+        ("a.js", page),
+        ("b.js", "unheard; shown;"),
+    ]);
+    let run = check::run(&TypeScript, &texts, None);
+    assert_eq!(run.summary.unfinished, 1);
+    assert_eq!(open_names(&run, "a.js", page), ["all", "shown", "unheard"]);
+    assert_eq!(open_names(&run, "b.js", "unheard; shown;"), ["shown"]);
+}
