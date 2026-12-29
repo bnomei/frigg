@@ -66,6 +66,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   Without a `path`, a field that several types have is no longer answered with the first one: Frigg
   asks back. If the `line` for `find_references` does not have the `symbol`, the answer is about the
   symbol in the line, says so, and is not complete.
+- An empty answer of a navigation tool that only looked by name says so, with the code
+  `PRECISE_GRAPH_UNAVAILABLE`, and suggests a search. It used to say "Trust this zero".
 - Roc files are read in the syntax of Roc 0.1.0. Methods in `.{ … }`, names from patterns, and
   functions that the platform or the compiler provides are symbols now, functions have the kind
   `function`, and `$n = …` no longer counts as a declaration. Names of nodes for `search_structural`

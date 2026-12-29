@@ -1712,8 +1712,12 @@ impl FriggMcpServer {
             Self::attach_recovery_index_if_missing(&mut recovery, index);
             return recovery;
         }
-        let reason_override = matches!(mode, NavigationMode::UnavailableNoPrecise)
-            .then_some(ZeroHitReason::PreciseGraphUnavailable);
+        // A guess by name that finds nothing does not show that there is nothing.
+        let reason_override = matches!(
+            mode,
+            NavigationMode::HeuristicNoPrecise | NavigationMode::UnavailableNoPrecise
+        )
+        .then_some(ZeroHitReason::PreciseGraphUnavailable);
         RecoveryFields::for_zero_hit(ZeroHitInput {
             tool,
             query,
@@ -3371,9 +3375,10 @@ mod tests {
             None,
             &[],
         );
-        assert!(!defs.recovery.is_empty());
-        let defs_value = serde_json::to_value(&defs).expect("serialize defs");
-        assert!(defs_value.get("zero_hit_reason").is_some());
+        assert_eq!(
+            defs.recovery.zero_hit_reason,
+            Some(ZeroHitReason::PreciseGraphUnavailable)
+        );
     }
 
     #[test]
