@@ -188,7 +188,7 @@ pub(crate) enum RuntimeCacheFreshnessContract {
     RequestLocal,
 }
 
-/// Entry and byte limits applied to one cache family or the global runtime cache envelope.
+/// Limits that code enforces for one cache family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RuntimeCacheBudget {
     pub(crate) max_entries: Option<usize>,
@@ -196,7 +196,7 @@ pub(crate) struct RuntimeCacheBudget {
 }
 
 impl RuntimeCacheBudget {
-    /// Constructs an optional entry and/or byte ceiling (`None` means unbounded on that axis).
+    /// Constructs an optional entry and/or byte ceiling (`None` means that nothing limits it).
     pub(crate) const fn new(max_entries: Option<usize>, max_bytes: Option<usize>) -> Self {
         Self {
             max_entries,
@@ -226,19 +226,9 @@ pub(crate) struct RuntimeCacheFamilyPolicy {
     pub(crate) dirty_root_bypass: bool,
 }
 
-impl RuntimeCacheFamilyPolicy {
-    /// Whether values may be retained and reused across MCP requests under this policy.
-    #[cfg(test)]
-    pub(crate) const fn supports_cross_request_reuse(self) -> bool {
-        matches!(self.residency, RuntimeCacheResidency::ProcessWide)
-            && !matches!(self.reuse_class, RuntimeCacheReuseClass::RequestLocalOnly)
-    }
-}
-
 /// Default runtime cache registry with per-family budgets and freshness contracts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RuntimeCacheRegistry {
-    pub(crate) global_budget: RuntimeCacheBudget,
     families: BTreeMap<RuntimeCacheFamily, RuntimeCacheFamilyPolicy>,
 }
 
@@ -283,10 +273,7 @@ impl Default for RuntimeCacheRegistry {
             families.insert(family, runtime_cache_family_policy(family));
         }
 
-        Self {
-            global_budget: RuntimeCacheBudget::entry_and_byte_bound(1024, 96 * 1024 * 1024),
-            families,
-        }
+        Self { families }
     }
 }
 
@@ -294,12 +281,6 @@ impl RuntimeCacheRegistry {
     /// Policy for one named runtime cache family, if registered.
     pub(crate) fn policy(&self, family: RuntimeCacheFamily) -> Option<&RuntimeCacheFamilyPolicy> {
         self.families.get(&family)
-    }
-
-    /// Full family→policy map (tests / diagnostics).
-    #[cfg(test)]
-    pub(crate) fn families(&self) -> &BTreeMap<RuntimeCacheFamily, RuntimeCacheFamilyPolicy> {
-        &self.families
     }
 }
 
@@ -314,21 +295,21 @@ const fn runtime_cache_family_policy(family: RuntimeCacheFamily) -> RuntimeCache
             residency: Residency::ProcessWide,
             reuse_class: Reuse::SnapshotScopedReusable,
             freshness_contract: Freshness::RepositorySnapshot,
-            budget: RuntimeCacheBudget::entry_and_byte_bound(128, 16 * 1024 * 1024),
+            budget: RuntimeCacheBudget::new(None, None),
             dirty_root_bypass: true,
         },
         Family::ProjectionFamily => RuntimeCacheFamilyPolicy {
             residency: Residency::ProcessWide,
             reuse_class: Reuse::DeferredUntilReadOnly,
             freshness_contract: Freshness::RepositorySnapshot,
-            budget: RuntimeCacheBudget::entry_and_byte_bound(64, 24 * 1024 * 1024),
+            budget: RuntimeCacheBudget::new(None, None),
             dirty_root_bypass: true,
         },
         Family::ProjectedGraphContext => RuntimeCacheFamilyPolicy {
             residency: Residency::ProcessWide,
             reuse_class: Reuse::DeferredUntilReadOnly,
             freshness_contract: Freshness::RepositorySnapshot,
-            budget: RuntimeCacheBudget::entry_and_byte_bound(64, 16 * 1024 * 1024),
+            budget: RuntimeCacheBudget::new(None, None),
             dirty_root_bypass: true,
         },
         Family::HeuristicReference => RuntimeCacheFamilyPolicy {
@@ -831,25 +812,6 @@ mod tests {
             "a value over the budget stays, or every request would rebuild it"
         );
         assert_eq!(cache.keys().count(), 1);
-    }
-
-    #[test]
-    fn runtime_cache_registry_defines_budgets_for_cross_request_families() {
-        let registry = RuntimeCacheRegistry::default();
-
-        for policy in registry.families().values() {
-            if policy.supports_cross_request_reuse() {
-                assert!(
-                    policy.budget.is_defined(),
-                    "cross-request cache families must define an explicit budget contract"
-                );
-            }
-        }
-
-        assert!(
-            registry.global_budget.is_defined(),
-            "registry must define a global budget envelope"
-        );
     }
 
     #[test]

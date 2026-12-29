@@ -431,7 +431,7 @@ fn repository_response_cache_freshness_returns_ready_manifest_scope() {
         .expect("runtime cache contract should be present in freshness basis");
     assert!(runtime_contract.iter().any(|entry| {
         entry.get("family").and_then(Value::as_str) == Some("validated_manifest_candidate")
-            && entry.pointer("/budget/max_entries").and_then(Value::as_u64) == Some(128)
+            && entry.pointer("/budget/max_entries") == Some(&Value::Null)
     }));
     assert_eq!(runtime_contract.len(), 1);
 

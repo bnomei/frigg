@@ -19,7 +19,6 @@ fn runtime_cache_registry_classifies_snapshot_metadata_and_request_local_familie
         RuntimeCacheFreshnessContract::RepositorySnapshot
     );
     assert!(manifest.dirty_root_bypass);
-    assert_eq!(manifest.budget.max_entries, Some(128));
 
     let process_metadata = server.runtime_cache_policy(RuntimeCacheFamily::HeuristicReference);
     assert_eq!(
