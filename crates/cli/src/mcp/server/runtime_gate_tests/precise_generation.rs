@@ -3250,8 +3250,9 @@ fn go_lua_and_goose_navigation_is_precise_without_a_tool() {
 }
 
 /// Nobody knows of which type the value of `missing` is. Nobody calls `unused` either, so the
-/// compiler of Goose would not notice that `Pixel` lacks its namespace.
-const FILES_WITH_OPEN_NAMES: [(&str, &str); 4] = [
+/// compiler of Goose would not notice that `Pixel` lacks its namespace. No component is called
+/// `price.missing`, and `price()` has nothing to do with it.
+const FILES_WITH_OPEN_NAMES: [(&str, &str); 6] = [
     ("Cargo.toml", "[package]\nname = \"demo\"\n"),
     (
         "src/lib.rs",
@@ -3265,6 +3266,11 @@ const FILES_WITH_OPEN_NAMES: [(&str, &str); 4] = [
         "import image;\nfn main() {}\nfn unused<T>(p: Pixel&, t: T) {}\n",
     ),
     ("image.goose", "namespace image;\nstruct Pixel { x: i64 }\n"),
+    (
+        "app/Cart.php",
+        "<?php\nclass Cart { function price() {} }\n",
+    ),
+    ("resources/views/cart.blade.php", "<x-price.missing />\n"),
 ];
 
 type QuestionBesideOpenNames = (&'static str, usize, Option<&'static str>);
@@ -3278,9 +3284,11 @@ fn ask_beside_open_names(
     let bin_dir = temp_workspace_root("no-generators");
     with_fake_precise_generator_path(&bin_dir, || {
         let workspace_root = temp_workspace_root("navigation-open-names");
-        fs::create_dir_all(workspace_root.join("src")).expect("failed to create a directory");
         for (path, contents) in FILES_WITH_OPEN_NAMES {
-            fs::write(workspace_root.join(path), contents).expect("failed to write fixture");
+            let path = workspace_root.join(path);
+            fs::create_dir_all(path.parent().expect("a file is in a directory"))
+                .expect("failed to create a directory");
+            fs::write(path, contents).expect("failed to write fixture");
         }
         let server = FriggMcpServer::new(
             FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
@@ -3335,11 +3343,12 @@ fn an_open_name_is_not_answered_with_the_function_around_it() {
         ("src/lib.rs", 9, Some("Self")),
         ("main.goose", 3, Some("Pixel")),
         ("main.goose", 3, Some("fn")),
+        ("resources/views/cart.blade.php", 1, Some("price.missing")),
     ];
     ask_beside_open_names(&questions, |question, tool, answer| {
         let selection = &answer["target_selection"];
         match question {
-            (_, _, Some(name @ ("size" | "Self" | "Pixel"))) => {
+            (_, _, Some(name @ ("size" | "Self" | "Pixel" | "price.missing"))) => {
                 assert_eq!(answer["mode"], "heuristic_no_precise", "{tool} {name}");
                 assert_eq!(answer["matches"], json!([]), "{tool} {name}");
                 assert_eq!(selection["status"], "unresolved", "{tool} {name}");

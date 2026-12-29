@@ -606,24 +606,24 @@ impl FriggMcpServer {
         })
     }
 
-    /// Says that nobody knows what a name means, if the only answer at its place is about the function
-    /// around it. That has another name. `Self` is not in Frigg's own index, but it is no keyword to
-    /// skip either.
+    /// Says that nobody knows what a name means, if the only answer at its place has another name. It
+    /// is about the function around it, or about one word of a name such as `cart.total-price`, which
+    /// stands for a part of a page. `Self` is not in Frigg's own index, but it is no keyword to skip
+    /// either.
     pub(in crate::mcp::server) fn unless_open(
         resolved: Result<ResolvedNavigationTarget, ErrorData>,
         corpora: &[Arc<RepositorySymbolCorpus>],
         precise_graph: Option<&CachedPreciseGraph>,
         (path, line, column): (&str, usize, usize),
     ) -> Result<ResolvedNavigationTarget, ErrorData> {
-        let is_about_name = |resolved: &ResolvedNavigationTarget| {
-            resolved.resolution_source != "location_enclosing_symbol"
-        };
         let [corpus] = corpora else {
             return resolved;
         };
-        if resolved.as_ref().is_ok_and(is_about_name) {
-            return resolved;
-        }
+        let is_about_word = match resolved.as_ref().map(|it| it.resolution_source) {
+            Ok("location_token") => true,
+            Ok("location_enclosing_symbol") | Err(_) => false,
+            Ok(_) => return resolved,
+        };
         let open_name = || {
             let path = Self::canonicalize_navigation_path(&corpus.root, path);
             let graph = &precise_graph?.graph;
@@ -631,8 +631,17 @@ impl FriggMcpServer {
             let source = OccurrenceSource::new(read_text(&corpus.root.join(&path))?, false);
             source.word_at(&found.range).map(str::to_owned)
         };
-        let own_type = Self::rust_self_at_place(corpora, (path, line, column), None);
-        match own_type.map(|_| "Self".to_owned()).or_else(open_name) {
+        let has_several_words = |name: &String| {
+            let words = name.split(|letter: char| letter != '_' && !letter.is_alphanumeric());
+            words.filter(|word| !word.is_empty()).count() > 1
+        };
+        let name = if is_about_word {
+            open_name().filter(has_several_words)
+        } else {
+            let own_type = Self::rust_self_at_place(corpora, (path, line, column), None);
+            own_type.map(|_| "Self".to_owned()).or_else(open_name)
+        };
+        match name {
             Some(symbol_query) => Ok(ResolvedNavigationTarget {
                 symbol_query,
                 selection: NavigationTargetSelection::Unresolved,
