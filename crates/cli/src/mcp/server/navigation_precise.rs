@@ -476,8 +476,7 @@ impl FriggMcpServer {
             Some(symbol) => vec![symbol.clone()],
             None => Self::matching_precise_symbols_for_resolved_target(
                 &data.graph,
-                &corpus.repository_id,
-                &corpus.root,
+                corpus,
                 symbol_query,
                 &candidate.symbol,
             ),
@@ -789,6 +788,66 @@ impl FriggMcpServer {
         Some((direct, resolved))
     }
 
+    fn is_own_jvm_file(graph: &SymbolGraph, repository_id: &str, path: &str) -> bool {
+        matches!(
+            SymbolLanguage::from_path(Path::new(path)),
+            Some(SymbolLanguage::Java | SymbolLanguage::Kotlin)
+        ) && graph.is_file_of_own_index(repository_id, path)
+    }
+
+    /// A Java or Kotlin outline starts at the first annotation, which can even be on the line of
+    /// another overload. The last declaration that starts before the name must contain it. A
+    /// parameter or local with the same name does not stand for the declaration around it.
+    fn jvm_outline<'c>(
+        corpus: &'c RepositorySymbolCorpus,
+        graph: &SymbolGraph,
+        target: &crate::graph::PreciseSymbolRecord,
+        definition: &crate::graph::PreciseOccurrenceRecord,
+    ) -> Option<&'c SymbolDefinition> {
+        let range = &definition.range;
+        let symbols = corpus.symbols_by_relative_path.get(&definition.path)?;
+        let end = symbols.partition_point(|position| {
+            let symbol = &corpus.symbols[*position];
+            (symbol.line, symbol.span.start_column) <= (range.start_line, range.start_column)
+        });
+        let symbol = &corpus.symbols[*symbols[..end].last()?];
+        let fits = symbol.kind.as_str() == target.kind
+            || matches!(
+                (symbol.kind, target.kind.as_str()),
+                (SymbolKind::Method, "static_method" | "constructor")
+                    | (SymbolKind::Class, "interface" | "object")
+                    | (
+                        SymbolKind::Property | SymbolKind::Constant,
+                        "field" | "static_variable"
+                    )
+                    | (SymbolKind::EnumCase, "enum_member")
+            );
+        if !fits
+            || symbol.name != target.display_name
+            || !Self::source_span_contains_precise_range(&symbol.span, range)
+        {
+            return None;
+        }
+        // Kotlin omits local functions from the outline. Only the first function in this span
+        // can be the top-level one, even when a local function has the very same name.
+        if symbol.kind == SymbolKind::Function {
+            let start = (symbol.line, symbol.span.start_column);
+            let name = (range.start_line, range.start_column);
+            let id = &corpus.repository_id;
+            let mut definitions = graph.precise_definitions_in(id, &definition.path, start..=name);
+            let first = definitions.find(|other| {
+                other.symbol == target.symbol
+                    || graph
+                        .precise_symbol(id, &other.symbol)
+                        .is_some_and(|other| other.kind == "function")
+            })?;
+            if first.symbol != target.symbol {
+                return None;
+            }
+        }
+        Some(symbol)
+    }
+
     /// The symbol of the corpus that an index defines at a place.
     fn corpus_symbol_of<'c>(
         corpus: &'c RepositorySymbolCorpus,
@@ -796,6 +855,9 @@ impl FriggMcpServer {
         precise_target: &crate::graph::PreciseSymbolRecord,
         definition: &crate::graph::PreciseOccurrenceRecord,
     ) -> Option<&'c SymbolDefinition> {
+        if Self::is_own_jvm_file(graph, &corpus.repository_id, &definition.path) {
+            return Self::jvm_outline(corpus, graph, precise_target, definition);
+        }
         let name = Self::precise_symbol_label(precise_target);
         let line = definition.range.start_line;
         let symbols = corpus.symbols_by_relative_path.get(&definition.path)?;
@@ -915,9 +977,31 @@ impl FriggMcpServer {
             return None;
         }
         let budgets = self.find_references_resource_budgets();
+        let mut in_index = BTreeSet::new();
         let loaded = corpora.iter().filter_map(|corpus| {
             let precise_graph = self.precise_graph_for_corpus(corpus, budgets).ok()?;
             let meanings = Self::meanings_of_name(corpus, &precise_graph.graph, name, place);
+            // Count a JVM declaration once, at its name, before comparing with the requested line.
+            let id = &corpus.repository_id;
+            if !candidates.is_empty()
+                && matches!(
+                    language,
+                    Some(SymbolLanguage::Java | SymbolLanguage::Kotlin)
+                )
+            {
+                for meaning in &meanings {
+                    if Self::is_own_jvm_file(&precise_graph.graph, id, &meaning.definition.path)
+                        && let Some(symbol) = Self::jvm_outline(
+                            corpus,
+                            &precise_graph.graph,
+                            &meaning.target,
+                            &meaning.definition,
+                        )
+                    {
+                        in_index.insert((id, symbol.stable_id));
+                    }
+                }
+            }
             Some((corpus, precise_graph, meanings))
         });
         let mut loaded = loaded.collect::<Vec<_>>();
@@ -925,6 +1009,7 @@ impl FriggMcpServer {
             let symbol = &candidate.symbol;
             symbol.name.eq_ignore_ascii_case(name)
                 && (language.is_none() || SymbolLanguage::of_names_in(&symbol.path) == language)
+                && !in_index.contains(&(&candidate.repository_id, symbol.stable_id))
         });
         let path_of = |candidate: &SymbolCandidate| {
             Self::relative_display_path(&candidate.root, &candidate.symbol.path)
@@ -1057,6 +1142,7 @@ impl FriggMcpServer {
                     });
                 }
                 // A question about the place of the name means this symbol.
+                candidate.symbol.line = definition.range.start_line;
                 candidate.symbol.span.start_column = definition.range.start_column;
                 candidates.push(candidate);
             }
@@ -1224,26 +1310,40 @@ impl FriggMcpServer {
 
     fn matching_precise_symbols_for_resolved_target(
         graph: &SymbolGraph,
-        repository_id: &str,
-        root: &Path,
+        corpus: &RepositorySymbolCorpus,
         symbol_query: &str,
         target_symbol: &SymbolDefinition,
     ) -> Vec<crate::graph::PreciseSymbolRecord> {
+        let repository_id = &corpus.repository_id;
         let language = SymbolLanguage::of_names_in(&target_symbol.path);
-        let file = Self::relative_display_path(root, &target_symbol.path);
+        let file = Self::relative_display_path(&corpus.root, &target_symbol.path);
+        let mut named = graph.matching_precise_symbols_for_navigation(
+            repository_id,
+            symbol_query,
+            &target_symbol.name,
+        );
+        if Self::is_own_jvm_file(graph, repository_id, &file) {
+            // A search result selects one outline. Only the matching definition belongs to it.
+            named.retain(|target| {
+                graph
+                    .precise_definition_occurrence_for_symbol(repository_id, &target.symbol)
+                    .filter(|definition| definition.path == file)
+                    .and_then(|definition| Self::jvm_outline(corpus, graph, target, &definition))
+                    .is_some_and(|symbol| symbol.stable_id == target_symbol.stable_id)
+            });
+            if named.len() > 1 {
+                named.clear();
+            }
+            return named;
+        }
         let is_file_known = graph.has_precise_file(repository_id, &file);
-        let mut candidates = graph
-            .matching_precise_symbols_for_navigation(
-                repository_id,
-                symbol_query,
-                &target_symbol.name,
-            )
+        let mut candidates = named
             .into_iter()
             .map(|candidate| {
                 let rank = Self::precise_navigation_candidate_anchor_rank(
                     graph,
                     repository_id,
-                    root,
+                    &corpus.root,
                     target_symbol,
                     &candidate,
                 );

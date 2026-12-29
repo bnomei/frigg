@@ -3568,6 +3568,91 @@ fn with_indexed_files(files: &[(&str, &str)], test: impl FnOnce(&FriggMcpServer)
 }
 
 #[test]
+fn annotated_jvm_declarations_have_one_name_both_in_the_outline_and_in_the_index() {
+    let java = "class A {\n@Deprecated\nstatic void send() {}\nvoid run() { send(); }\n\
+                @Deprecated\nvoid save(int n) {} @Deprecated\nvoid save(String s) {}\n\
+                void call() { save(1); save(\"s\"); }\n}\n";
+    let kotlin = "@Deprecated(\"old\")\nprivate fun show() {}\nfun run() = show()\n\
+                  @Deprecated(\"old\")\nfun echo(echo: Int) = echo\nfun call() = echo(1)\n\
+                  @Deprecated(\"old\")\nfun wrap(): Int {\nfun wrap() = 3\nreturn wrap()\n}\nfun use() = wrap()\n";
+    with_indexed_files(&[("A.java", java), ("K.kt", kotlin)], |server| {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
+        let references = |question: Value| {
+            let params = serde_json::from_value(question).expect("a question is valid");
+            let answer = runtime.block_on(server.find_references(Parameters(params)));
+            serde_json::to_value(answer.expect("there should be an answer").0)
+                .expect("an answer is JSON")
+        };
+        for (path, name, line, column, call) in
+            [("A.java", "send", 3, 13, 4), ("K.kt", "show", 2, 13, 3)]
+        {
+            let place = references(json!({"path": path, "line": line, "column": column}));
+            assert_eq!(place["mode"], "precise");
+            for question in [
+                json!({"symbol": name}),
+                json!({"symbol": name, "path": path}),
+            ] {
+                let answer = references(question.clone());
+                assert_eq!(answer["mode"], "precise", "{question}");
+                assert_eq!(answer["total_matches"], 2);
+                assert_eq!(answer["matches"][0]["line"], line);
+                assert_eq!(answer["matches"][0]["column"], column);
+                assert_eq!(answer["matches"][1]["line"], call);
+                assert_eq!(
+                    answer["target_selection"]["selected_stable_symbol_id"],
+                    place["target_selection"]["selected_stable_symbol_id"]
+                );
+            }
+        }
+        // The annotation of the second overload shares a line with the first name. A parameter
+        // or a local function can also have the name of its function. Keep both places selectable.
+        for (path, name, places) in [
+            ("A.java", "save", [(6, 6), (7, 6)]),
+            ("K.kt", "echo", [(5, 5), (5, 10)]),
+            ("K.kt", "wrap", [(8, 5), (9, 5)]),
+        ] {
+            let answer = references(json!({"symbol": name, "path": path}));
+            let selection = &answer["target_selection"];
+            assert_eq!(selection["status"], "disambiguation_required");
+            assert_eq!(selection["candidate_count"], 2);
+            let mut ids = BTreeSet::new();
+            for (index, (line, column)) in places.into_iter().enumerate() {
+                let choice = &selection["candidates"][index];
+                assert_eq!(choice["line"], line);
+                assert_eq!(choice["column"], column);
+                let at = references(json!({"path": path, "line": line, "column": column}));
+                assert_eq!(at["matches"][0]["column"], column);
+                assert_eq!(at["total_matches"], 2);
+                let id = &at["target_selection"]["selected_stable_symbol_id"];
+                assert!(ids.insert(id.as_str().expect("a selected symbol has an id").to_owned()));
+            }
+        }
+        let outer = references(json!({"symbol": "wrap"}));
+        assert_eq!(outer["mode"], "precise");
+        assert_eq!(outer["matches"][1]["line"], 12);
+        let search = SearchSymbolParams {
+            query: "save".to_owned(),
+            ..Default::default()
+        };
+        let found = runtime.block_on(server.search_symbol(Parameters(search)));
+        let second = found
+            .expect("the overloads should be found")
+            .0
+            .matches
+            .into_iter()
+            .find(|row| row.line == 6)
+            .expect("the second annotation is on line 6");
+        let answer = references(json!({"target": second.target_ref}));
+        assert_eq!(answer["mode"], "precise");
+        assert_eq!(answer["matches"][0]["line"], 7);
+        assert_eq!(
+            answer["matches"][1]["column"],
+            column_of(java, 8, "save(\"s\"")
+        );
+    });
+}
+
+#[test]
 fn only_a_line_with_several_names_is_ambiguous() {
     let questions = [(1, Some("Reel")), (3, Some("size")), (1, None), (2, None)];
     let questions = questions.map(|(line, text)| ("src/lib.rs", line, text));

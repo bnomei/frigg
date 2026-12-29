@@ -161,16 +161,28 @@ impl SymbolGraph {
         path: &'g str,
         line: usize,
     ) -> impl Iterator<Item = PreciseOccurrenceRecord> + 'g {
+        self.precise_definitions_in(repository_id, path, (line, 1)..=(line, usize::MAX))
+    }
+
+    /// The definitions whose names start in the given range, in source order.
+    pub(crate) fn precise_definitions_in<'g>(
+        &'g self,
+        repository_id: &'g str,
+        path: &'g str,
+        positions: std::ops::RangeInclusive<(usize, usize)>,
+    ) -> impl Iterator<Item = PreciseOccurrenceRecord> + 'g {
         let precise = self.part_with_file(repository_id, path);
+        let (from, to) = positions.into_inner();
         precise.into_iter().flat_map(move |precise| {
             let occurrences = precise.occurrences_in(path);
-            let line_of = |occurrence: &StoredOccurrence| occurrence.start_line as usize + 1;
+            let position =
+                |it: &StoredOccurrence| (it.start_line as usize + 1, it.start_column as usize + 1);
             let start =
-                occurrences.partition_point(|item| line_of(&item.unpack(&precise.wide)) < line);
+                occurrences.partition_point(|item| position(&item.unpack(&precise.wide)) < from);
             occurrences[start..]
                 .iter()
                 .map(|item| item.unpack(&precise.wide))
-                .take_while(move |occurrence| line_of(occurrence) == line)
+                .take_while(move |it| position(it) <= to)
                 .filter(|occurrence| is_definition(occurrence.roles))
                 .map(move |occurrence| precise.to_record(repository_id, path, occurrence))
         })
