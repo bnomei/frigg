@@ -297,13 +297,15 @@ impl FriggMcpServer {
                         )
                     }
                 })?;
-                let mut candidates = Vec::new();
-                Self::push_symbol_candidate(&mut candidates, corpus, index, 0);
                 Ok(ResolvedNavigationTarget {
                     symbol_query: corpus.symbols[index].name.clone(),
                     selection: NavigationTargetSelection::Resolved(Box::new(
                         ResolvedSymbolTarget {
-                            candidate: candidates.remove(0),
+                            candidate: Self::symbol_candidate(
+                                corpus,
+                                corpus.symbols[index].clone(),
+                                0,
+                            ),
                             corpus: Arc::clone(corpus),
                             candidate_count: 1,
                             selected_rank_candidate_count: 1,
@@ -351,13 +353,15 @@ impl FriggMcpServer {
                         "Issue a fresh symbol result.",
                     )
                 })?;
-                let mut candidates = Vec::new();
-                Self::push_symbol_candidate(&mut candidates, corpus, index, 0);
                 Ok(ResolvedNavigationTarget {
                     symbol_query: corpus.symbols[index].name.clone(),
                     selection: NavigationTargetSelection::Resolved(Box::new(
                         ResolvedSymbolTarget {
-                            candidate: candidates.remove(0),
+                            candidate: Self::symbol_candidate(
+                                corpus,
+                                corpus.symbols[index].clone(),
+                                0,
+                            ),
                             corpus: Arc::clone(corpus),
                             candidate_count: 1,
                             selected_rank_candidate_count: 1,
@@ -530,27 +534,15 @@ impl FriggMcpServer {
         }
     }
 
-    pub(in crate::mcp::server) fn push_symbol_candidate(
-        candidates: &mut Vec<SymbolCandidate>,
-        corpus: &RepositorySymbolCorpus,
-        symbol_index: usize,
-        rank: u8,
-    ) {
-        let symbol = corpus.symbols[symbol_index].clone();
-        candidates.push(Self::symbol_candidate(corpus, symbol, rank));
-    }
-
     pub(in crate::mcp::server) fn symbol_candidate(
         corpus: &RepositorySymbolCorpus,
         symbol: SymbolDefinition,
         rank: u8,
     ) -> SymbolCandidate {
         let relative_path = Self::relative_display_path(&corpus.root, &symbol.path);
-        let path_class = Self::navigation_path_class(&relative_path);
         SymbolCandidate {
             rank,
-            path_class_rank: Self::navigation_path_class_rank(path_class),
-            path_class,
+            path_class: Self::navigation_path_class(&relative_path),
             repository_id: corpus.repository_id.clone(),
             root: corpus.root.clone(),
             kind: symbol.kind.as_str().to_owned(),
@@ -607,6 +599,7 @@ impl FriggMcpServer {
 
     /// Rank one corpus symbol for navigation/search.
     pub(in crate::mcp::server) fn build_ranked_symbol_match<'a>(
+        files: &mut RankedFiles,
         corpus: &'a RepositorySymbolCorpus,
         symbol_index: usize,
         rank: u8,
@@ -614,8 +607,11 @@ impl FriggMcpServer {
         path_regex: Option<&regex::Regex>,
     ) -> Option<RankedSymbolMatch<'a>> {
         let symbol = &corpus.symbols[symbol_index];
-        let path = Self::relative_display_path(&corpus.root, &symbol.path);
-        let path_class = Self::navigation_path_class(&path);
+        let (path, path_class) = files.get_or_read(&symbol.path, || {
+            let path = Self::relative_display_path(&corpus.root, &symbol.path);
+            let path_class = Self::navigation_path_class(&path);
+            (path.into(), path_class)
+        });
         if let Some(path_class_filter) = path_class_filter
             && path_class_filter.is_concrete_filter()
             && path_class != path_class_filter.as_str()
@@ -666,7 +662,7 @@ impl FriggMcpServer {
             repository_id: corpus.repository_id.clone(),
             symbol: symbol.name.clone(),
             kind: symbol.kind.as_str().to_owned(),
-            path: ranked.path,
+            path: ranked.path.to_string(),
             line: symbol.line,
             column: (symbol.span.start_column > 0).then_some(symbol.span.start_column),
             excerpt: signature
@@ -681,6 +677,7 @@ impl FriggMcpServer {
     /// Blood and Goose symbols that a query such as `View.spring` or `image::blur` names, best fit
     /// first.
     pub(in crate::mcp::server) fn ranked_full_name_matches<'a>(
+        files: &mut RankedFiles,
         corpus: &'a RepositorySymbolCorpus,
         query: &str,
         path_class_filter: Option<SearchSymbolPathClass>,
@@ -701,6 +698,7 @@ impl FriggMcpServer {
         ))
         .filter_map(|(symbol_index, name_match)| {
             Self::build_ranked_symbol_match(
+                files,
                 corpus,
                 symbol_index,
                 name_match as u8,
@@ -743,13 +741,33 @@ impl FriggMcpServer {
         require_disambiguation: bool,
         path_class_filter: Option<SearchSymbolPathClass>,
     ) -> Result<NavigationTargetSelection, ErrorData> {
-        let mut candidates = Vec::new();
+        let mut files = RankedFiles::default();
+        let mut ranked = Vec::new();
+        // By repository and language, the first symbol that has exactly this name.
+        let mut namesakes = BTreeMap::new();
         let query_looks_canonical = symbol_query.contains('\\')
             || symbol_query.contains("::")
             || symbol_query.contains('$');
         for corpus in corpora {
+            let mut add = |symbol_index: usize, rank: u8| {
+                let symbol = &corpus.symbols[symbol_index];
+                if location_relative_path.is_none() && symbol.name == symbol_query {
+                    let language = SymbolLanguage::of_names_in(&symbol.path);
+                    namesakes
+                        .entry((corpus.repository_id.as_str(), language))
+                        .or_insert(symbol);
+                }
+                ranked.extend(Self::build_ranked_symbol_match(
+                    &mut files,
+                    corpus,
+                    symbol_index,
+                    rank,
+                    path_class_filter,
+                    None,
+                ));
+            };
             if let Some(symbol_index) = corpus.symbol_index(symbol_query) {
-                Self::push_symbol_candidate(&mut candidates, corpus, symbol_index, 0);
+                add(symbol_index, 0);
             }
             for (symbol_index, name_match) in blood_symbols_named(
                 symbol_query,
@@ -765,8 +783,7 @@ impl FriggMcpServer {
                 &corpus.canonical_symbol_names,
             )) {
                 if name_match < BloodNameMatch::Prefix {
-                    let rank = 1 + name_match as u8;
-                    Self::push_symbol_candidate(&mut candidates, corpus, symbol_index, rank);
+                    add(symbol_index, 1 + name_match as u8);
                 }
             }
             if query_looks_canonical {
@@ -775,72 +792,32 @@ impl FriggMcpServer {
                     .ignoring_case(symbol_query)
                 {
                     let name = corpus.canonical_symbol_names[position].as_deref();
-                    let rank = if name == Some(symbol_query) { 1 } else { 2 };
-                    Self::push_symbol_candidate(&mut candidates, corpus, position, rank);
+                    add(position, if name == Some(symbol_query) { 1 } else { 2 });
                 }
             }
             let name_rank_offset = if query_looks_canonical { 3 } else { 1 };
             for position in corpus.symbols_by_name().ignoring_case(symbol_query) {
                 let symbol = &corpus.symbols[position];
                 if let Some(rank @ 1..=2) = navigation_symbol_target_rank(symbol, symbol_query) {
-                    let rank = name_rank_offset + rank - 1;
-                    Self::push_symbol_candidate(&mut candidates, corpus, position, rank);
+                    add(position, name_rank_offset + rank - 1);
                 }
             }
-        }
-
-        // By repository and language, a file in which a symbol has exactly this name.
-        let mut namesakes = BTreeMap::new();
-        if location_relative_path.is_none() {
-            for candidate in &candidates {
-                let SymbolCandidate { root, symbol, .. } = candidate;
-                if symbol.name == symbol_query {
-                    let language = SymbolLanguage::of_names_in(&symbol.path);
-                    namesakes
-                        .entry((candidate.repository_id.clone(), language))
-                        .or_insert_with(|| Self::relative_display_path(root, &symbol.path));
-                }
-            }
-        }
-
-        if let Some(path_class_filter) = path_class_filter {
-            candidates.retain(|candidate| {
-                corpora.iter().any(|corpus| {
-                    corpus.repository_id == candidate.repository_id
-                        && corpus
-                            .symbol_index(&candidate.symbol.stable_id)
-                            .is_some_and(|symbol_index| {
-                                Self::build_ranked_symbol_match(
-                                    corpus,
-                                    symbol_index,
-                                    candidate.rank,
-                                    Some(path_class_filter),
-                                    None,
-                                )
-                                .is_some()
-                            })
-                })
-            });
         }
 
         let language =
             location_relative_path.and_then(|path| SymbolLanguage::of_names_in(Path::new(path)));
-        let fit = |candidate: &SymbolCandidate| {
-            let path = &candidate.symbol.path;
-            let is_other_language =
-                language.is_some() && SymbolLanguage::of_names_in(path) != language;
+        let fit = |candidate: &RankedSymbolMatch<'_>| {
+            let is_other_language = language.is_some()
+                && SymbolLanguage::of_names_in(&candidate.symbol().path) != language;
             // A file that is asked for together with a name means its own symbol.
             let is_elsewhere = require_disambiguation
-                && location_relative_path.is_some_and(|location| {
-                    Self::relative_display_path(&candidate.root, path) != location
-                });
+                && location_relative_path.is_some_and(|location| *candidate.path != *location);
             (is_other_language, candidate.rank, is_elsewhere)
         };
-        let mut ranked = candidates
+        let mut ranked = ranked
             .into_iter()
             .map(|candidate| {
                 let context = Self::navigation_symbol_context_ranks(
-                    corpora,
                     &candidate,
                     location_relative_path,
                     rust_hint,
@@ -850,14 +827,19 @@ impl FriggMcpServer {
             .collect::<Vec<_>>();
         ranked.sort_by(
             |(left_fit, left_context, left), (right_fit, right_context, right)| {
+                let (left_symbol, right_symbol) = (left.symbol(), right.symbol());
+                let same_file = Arc::ptr_eq(&left_symbol.path, &right_symbol.path);
                 left_fit
                     .cmp(right_fit)
                     .then(left_context.cmp(right_context))
                     .then(left.path_class_rank.cmp(&right.path_class_rank))
-                    .then(left.repository_id.cmp(&right.repository_id))
-                    .then(left.symbol.path.cmp(&right.symbol.path))
-                    .then(left.symbol.line.cmp(&right.symbol.line))
-                    .then(left.symbol.stable_id.cmp(&right.symbol.stable_id))
+                    .then_with(|| left.corpus.repository_id.cmp(&right.corpus.repository_id))
+                    .then_with(|| match same_file {
+                        true => std::cmp::Ordering::Equal,
+                        false => left_symbol.path.cmp(&right_symbol.path),
+                    })
+                    .then(left_symbol.line.cmp(&right_symbol.line))
+                    .then_with(|| left_symbol.stable_id.cmp(&right_symbol.stable_id))
             },
         );
         let selected_rank_candidate_count = ranked
@@ -869,7 +851,7 @@ impl FriggMcpServer {
             .map(|(_, _, candidate)| candidate)
             .collect::<Vec<_>>();
         let candidate_count = candidates.len();
-        let candidate = candidates.first().cloned().ok_or_else(|| {
+        let candidate = candidates.first().ok_or_else(|| {
             Self::symbol_not_found(
                 corpora,
                 "symbol not found",
@@ -881,14 +863,14 @@ impl FriggMcpServer {
         })?;
         let corpus = corpora
             .iter()
-            .find(|corpus| corpus.repository_id == candidate.repository_id)
+            .find(|corpus| corpus.repository_id == candidate.corpus.repository_id)
             .cloned()
             .ok_or_else(|| {
                 Self::internal(
                     "target symbol repository was not present in corpus set",
                     Some(json!({
-                        "repository_id": candidate.repository_id.clone(),
-                        "symbol_id": candidate.symbol.stable_id.clone(),
+                        "repository_id": candidate.corpus.repository_id.clone(),
+                        "symbol_id": candidate.symbol().stable_id.clone(),
                     })),
                 )
             })?;
@@ -899,14 +881,18 @@ impl FriggMcpServer {
                 let mut repos = candidates
                     .iter()
                     .take(selected_rank_candidate_count)
-                    .map(|c| c.repository_id.as_str());
+                    .map(|candidate| candidate.corpus.repository_id.as_str());
                 let first = repos.next();
                 first.is_some_and(|first_repo| repos.any(|repo| repo != first_repo))
             };
+        let copy = |listed: &RankedSymbolMatch<'_>| {
+            Self::symbol_candidate(listed.corpus, listed.symbol().clone(), listed.rank)
+        };
         if (require_disambiguation && selected_rank_candidate_count > 1) || multi_repo_same_rank {
             let same_rank_candidates = candidates
-                .into_iter()
+                .iter()
                 .take(selected_rank_candidate_count.min(Self::MAX_LISTED_CANDIDATES))
+                .map(copy)
                 .collect::<Vec<_>>();
             return Ok(NavigationTargetSelection::DisambiguationRequired(
                 DisambiguationRequiredSymbolTarget {
@@ -917,18 +903,18 @@ impl FriggMcpServer {
             ));
         }
 
-        let own = SymbolLanguage::of_names_in(&candidate.symbol.path);
+        let own = SymbolLanguage::of_names_in(&candidate.symbol().path);
         let is_other = |repository_id: &str, language| {
-            repository_id == candidate.repository_id && language != own
+            repository_id == candidate.corpus.repository_id && language != own
         };
         let namesakes = namesakes
             .into_iter()
             .filter(|((repository_id, language), _)| is_other(repository_id, *language))
-            .map(|(_, path)| path)
+            .map(|(_, symbol)| Self::relative_display_path(&corpus.root, &symbol.path))
             .collect();
         Ok(NavigationTargetSelection::Resolved(Box::new(
             ResolvedSymbolTarget {
-                candidate,
+                candidate: copy(candidate),
                 corpus,
                 candidate_count,
                 selected_rank_candidate_count,
@@ -1029,15 +1015,15 @@ impl FriggMcpServer {
     }
 
     fn navigation_symbol_context_ranks(
-        corpora: &[Arc<RepositorySymbolCorpus>],
-        candidate: &SymbolCandidate,
+        candidate: &RankedSymbolMatch<'_>,
         location_relative_path: Option<&str>,
         rust_hint: Option<&crate::languages::RustNavigationQueryHint>,
     ) -> (u8, u8, u8, u8, u8) {
-        let relative_path = Self::relative_display_path(&candidate.root, &candidate.symbol.path);
+        let symbol = candidate.symbol();
+        let relative_path = &*candidate.path;
         let same_file_rank = match rust_hint {
             Some(hint) if hint.prefer_same_file => {
-                if location_relative_path == Some(relative_path.as_str()) {
+                if location_relative_path == Some(relative_path) {
                     0
                 } else {
                     1
@@ -1045,7 +1031,7 @@ impl FriggMcpServer {
             }
             Some(_) => 1,
             None => {
-                if location_relative_path == Some(relative_path.as_str()) {
+                if location_relative_path == Some(relative_path) {
                     0
                 } else {
                     1
@@ -1053,26 +1039,20 @@ impl FriggMcpServer {
             }
         };
         let method_rank = rust_hint.map_or(0, |hint| {
-            if hint.prefer_method && candidate.symbol.kind != crate::indexer::SymbolKind::Method {
+            if hint.prefer_method && symbol.kind != crate::indexer::SymbolKind::Method {
                 1
             } else {
                 0
             }
         });
         let module_rank = rust_hint.map_or(0, |hint| {
-            Self::rust_navigation_module_affinity_rank(&hint.module_path_segments, &relative_path)
+            Self::rust_navigation_module_affinity_rank(&hint.module_path_segments, relative_path)
         });
         let impl_rank = rust_hint.map_or(0, |hint| {
             if hint.enclosing_impl_type.is_none() {
                 return 0;
             }
-            let Some(corpus) = corpora
-                .iter()
-                .find(|corpus| corpus.repository_id == candidate.repository_id)
-            else {
-                return 1;
-            };
-            let context = rust_enclosing_symbol_context(&candidate.symbol, &corpus.symbols);
+            let context = rust_enclosing_symbol_context(symbol, &candidate.corpus.symbols);
             if context
                 .impl_type
                 .as_deref()
@@ -1088,13 +1068,7 @@ impl FriggMcpServer {
             if hint.enclosing_trait.is_none() {
                 return 0;
             }
-            let Some(corpus) = corpora
-                .iter()
-                .find(|corpus| corpus.repository_id == candidate.repository_id)
-            else {
-                return 1;
-            };
-            let context = rust_enclosing_symbol_context(&candidate.symbol, &corpus.symbols);
+            let context = rust_enclosing_symbol_context(symbol, &candidate.corpus.symbols);
             let target_trait = hint.enclosing_trait.as_deref().unwrap_or_default();
             if context
                 .trait_name

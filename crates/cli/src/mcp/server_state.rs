@@ -227,7 +227,6 @@ pub(crate) struct RepositoryDiagnosticsSummary {
 #[derive(Clone)]
 pub(crate) struct SymbolCandidate {
     pub rank: u8,
-    pub path_class_rank: u8,
     pub path_class: &'static str,
     pub repository_id: String,
     pub root: PathBuf,
@@ -700,14 +699,35 @@ pub(crate) struct RankedSymbolMatch<'a> {
     pub context_rank: u8,
     pub corpus: &'a RepositorySymbolCorpus,
     pub symbol_index: usize,
-    pub path: String,
+    pub path: Arc<str>,
     pub path_class: &'static str,
 }
 
+/// Relative paths and path classes of the files whose symbols one request ranks. A file can have a
+/// million of them.
+#[derive(Default)]
+pub(crate) struct RankedFiles(HashMap<*const Path, (Arc<str>, &'static str)>);
+
+impl RankedFiles {
+    /// Path and path class of a file by the path that its symbols share, or what `read` returns.
+    pub(crate) fn get_or_read(
+        &mut self,
+        path: &Arc<Path>,
+        read: impl FnOnce() -> (Arc<str>, &'static str),
+    ) -> (Arc<str>, &'static str) {
+        let file = self.0.entry(Arc::as_ptr(path)).or_insert_with(read);
+        (Arc::clone(&file.0), file.1)
+    }
+}
+
 impl RankedSymbolMatch<'_> {
+    pub(crate) fn symbol(&self) -> &SymbolDefinition {
+        &self.corpus.symbols[self.symbol_index]
+    }
+
     /// What tells two rows of an answer apart, in the order that sorts equally ranked ones.
     pub(crate) fn row_key(&self) -> (&str, &str, usize, &'static str, &str) {
-        let symbol = &self.corpus.symbols[self.symbol_index];
+        let symbol = self.symbol();
         (
             &self.corpus.repository_id,
             &self.path,

@@ -274,6 +274,7 @@ impl FriggMcpServer {
         let query_lower = query.to_ascii_lowercase();
         let query_looks_canonical =
             query.contains('\\') || query.contains("::") || query.contains('$');
+        let mut files = RankedFiles::default();
         let mut ranked_matches: Vec<RankedSymbolMatch<'a>> = Vec::new();
         for corpus in corpora {
             if crate::mcp::search_work_should_stop() {
@@ -283,6 +284,7 @@ impl FriggMcpServer {
                 ));
             }
             ranked_matches.extend(Self::ranked_full_name_matches(
+                &mut files,
                 corpus,
                 query,
                 path_class_filter,
@@ -297,6 +299,7 @@ impl FriggMcpServer {
                     _ => 2,
                 };
                 ranked_matches.extend(Self::build_ranked_symbol_match(
+                    &mut files,
                     corpus,
                     symbol_index,
                     rank_offset + rank,
@@ -351,6 +354,7 @@ impl FriggMcpServer {
             }
             for symbol_index in containing.into_iter().flatten() {
                 if let Some(candidate) = Self::build_ranked_symbol_match(
+                    &mut files,
                     corpus,
                     symbol_index,
                     if query_looks_canonical { 6 } else { 3 },
