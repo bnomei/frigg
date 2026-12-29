@@ -420,7 +420,7 @@ impl<'a> OwnIndex<'a> {
         if !files.all(|name| is_regular_file(&directory.join(name))) {
             return None;
         }
-        let mut text = fs::read_to_string(directory.join(SOURCES)).ok()?;
+        let mut text = workspace_file::read_to_string(self.root, &directory.join(SOURCES)).ok()?;
         let end = text.trim_end_matches('\n').rfind('\n')? + 1;
         let hash = blake3::hash(&text.as_bytes()[..end]).to_hex();
         let is_intact = text[end..].trim_end() == hash.as_str();
@@ -444,7 +444,7 @@ impl<'a> OwnIndex<'a> {
             };
         }
         Some(OpenIndex {
-            file: fs::File::open(self.path()).ok()?,
+            file: workspace_file::open(self.root, &self.path()).ok()?,
             list: list.to_owned(),
             parts,
             end,
@@ -563,7 +563,7 @@ impl<'a> OwnIndex<'a> {
             match generators.find(|generator| name == generator.output_artifact_name) {
                 Some(generator) => self.is_for(generator),
                 // One that cannot be read is no help, so it does not stand in the way.
-                None => fs::File::open(&path).is_ok_and(|payload| {
+                None => workspace_file::open(self.root, &path).is_ok_and(|payload| {
                     let is_meant = |path: &str| self.resolver.role_of(path) == Some(Role::Source);
                     scip_index_covers(format.encoding(), payload, is_meant).unwrap_or(false)
                 }),
@@ -749,7 +749,8 @@ impl<'a> OwnIndex<'a> {
         mut earlier: Option<OpenIndex>,
     ) -> FriggResult<String> {
         let directory = self.directory();
-        let state = earlier.as_ref().map(|_| fs::read(directory.join(STATE)));
+        let state =
+            (earlier.as_ref()).map(|_| workspace_file::read(self.root, &directory.join(STATE)));
         let state = state.transpose()?;
 
         let grown = earlier.as_ref().filter(|earlier| earlier.can_grow());
@@ -785,7 +786,7 @@ impl<'a> OwnIndex<'a> {
             &|path| {
                 let path = self.root.join(path);
                 let is_too_large = fs::metadata(&path).ok()?.len() > MAX_SOURCE_BYTES;
-                (!is_too_large).then(|| read_text(&path))?
+                (!is_too_large).then(|| read_text(self.root, &path))?
             },
             state.as_deref(),
             &mut |path, document| {
@@ -863,10 +864,10 @@ impl<'a> OwnIndex<'a> {
     }
 }
 
-/// Reads a source file. A file that is not UTF-8 is read as Latin-1 where it has to be, because its
-/// other names are as good as those of any file.
-pub(in crate::mcp::server) fn read_text(path: &Path) -> Option<String> {
-    let bytes = match String::from_utf8(fs::read(path).ok()?) {
+/// Reads a source file below `root`. A file that is not UTF-8 is read as Latin-1 where it has to be,
+/// because its other names are as good as those of any file.
+pub(in crate::mcp::server) fn read_text(root: &Path, path: &Path) -> Option<String> {
+    let bytes = match String::from_utf8(workspace_file::read(root, path).ok()?) {
         Ok(text) => return Some(text),
         Err(error) => error.into_bytes(),
     };

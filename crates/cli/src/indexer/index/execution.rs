@@ -21,6 +21,7 @@ use crate::storage::{
     PathWitnessProjection, ProjectionBase, RetrievalProjectionBundle, SourceFactsRecord, Storage,
     StorageSession, TestSubjectProjection,
 };
+use crate::workspace_file;
 use tracing::warn;
 
 use super::super::manifest::{
@@ -768,7 +769,7 @@ fn file_changes(
         let lacks_facts = || {
             !files_with_facts.contains(path)
                 && SymbolLanguage::from_path(Path::new(path)).is_some()
-                && !std::fs::read(workspace_root.join(path))
+                && !workspace_file::read(workspace_root, &workspace_root.join(path))
                     .is_ok_and(|text| std::str::from_utf8(&text).is_err())
         };
         if has_new_text || has_outdated_facts || lacks_facts() {

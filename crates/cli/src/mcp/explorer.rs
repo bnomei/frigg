@@ -3,11 +3,9 @@
 
 use std::borrow::Cow;
 use std::io;
-use std::path::Path;
 
 use regex::Regex;
 
-use crate::mcp::server_cache::FileContentSnapshot;
 use crate::mcp::types::{ExploreAnchor, ExploreCursor, ExploreLineWindow};
 
 /// Default context lines above/below an explore zoom anchor.
@@ -136,40 +134,6 @@ pub(crate) fn line_window_around_anchor(
         start_line: anchor.start_line.saturating_sub(context_lines).max(1),
         end_line: anchor.end_line.saturating_add(context_lines),
     }
-}
-
-/// Path convenience wrapper: load a file snapshot then slice a lossy line window.
-#[allow(dead_code)]
-pub(crate) fn read_line_slice_lossy(
-    path: &Path,
-    line_start: usize,
-    line_end: Option<usize>,
-    max_bytes: usize,
-) -> Result<LossyLineSlice, LossyLineSliceError> {
-    let snapshot = FileContentSnapshot::from_path(path)?;
-    snapshot.read_line_slice_lossy(line_start, line_end, max_bytes)
-}
-
-/// Path convenience wrapper: load a file snapshot then run an explore scope scan.
-#[allow(dead_code)]
-pub(crate) fn scan_file_scope_lossy(
-    path: &Path,
-    scope: ExploreScopeRequest,
-    matcher: Option<&ExploreMatcher>,
-    max_matches: usize,
-    resume_from: Option<&ExploreCursor>,
-    include_scope_content: bool,
-    max_scope_bytes: Option<usize>,
-) -> Result<ExploreScanResult, io::Error> {
-    let snapshot = FileContentSnapshot::from_path(path)?;
-    Ok(snapshot.scan_file_scope_lossy(
-        scope,
-        matcher,
-        max_matches,
-        resume_from,
-        include_scope_content,
-        max_scope_bytes,
-    ))
 }
 
 /// Strips trailing CR/LF and decodes a line lossily; second value is true when replacement occurred.

@@ -49,6 +49,7 @@ pub use crate::manifest_validation::ValidatedManifestCandidateCache;
 use crate::settings::DEFAULT_MAX_FILE_BYTES;
 use crate::settings::{FriggConfig, SemanticRuntimeCredentials};
 use crate::storage::{DEFAULT_VECTOR_DIMENSIONS, latest_storage_schema_version};
+use crate::workspace_file;
 /// Stage timing and cardinality samples for hybrid search profiling.
 pub use attribution::{SearchStageAttribution, SearchStageSample};
 use graph_channel::search_graph_channel_hits;
@@ -821,7 +822,7 @@ fn partition_candidate_universe_for_ripgrep(
                 continue;
             }
             if content_scrub::should_scrub_leading_markdown_comment(&candidate.relative_path)
-                || candidate_contains_invalid_utf8(&candidate.absolute_path)
+                || candidate_contains_invalid_utf8(&repository.root, &candidate.absolute_path)
             {
                 native_candidates.push(candidate.clone());
             } else {
@@ -871,8 +872,8 @@ fn partition_candidate_universe_for_ripgrep(
 /// Ripgrep's default binary handling cannot provide the same per-occurrence JSON stream as the
 /// native scanner. Route non-UTF-8 candidates through native, which intentionally applies
 /// Frigg's established lossy UTF-8 line policy to preserve deterministic rows and counts.
-fn candidate_contains_invalid_utf8(path: &std::path::Path) -> bool {
-    std::fs::read(path).is_ok_and(|bytes| std::str::from_utf8(&bytes).is_err())
+fn candidate_contains_invalid_utf8(root: &Path, path: &Path) -> bool {
+    workspace_file::read(root, path).is_ok_and(|bytes| std::str::from_utf8(&bytes).is_err())
 }
 
 fn normalize_search_filters(filters: SearchFilters) -> FriggResult<NormalizedSearchFilters> {

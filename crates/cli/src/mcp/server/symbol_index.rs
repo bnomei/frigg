@@ -94,8 +94,8 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn read_source(path: &Path) -> Option<(String, blake3::Hash)> {
-    let source = fs::read_to_string(path).ok()?;
+fn read_source(root: &Path, path: &Path) -> Option<(String, blake3::Hash)> {
+    let source = workspace_file::read_to_string(root, path).ok()?;
     let hash = blake3::hash(source.as_bytes());
     Some((source, hash))
 }
@@ -111,7 +111,7 @@ fn facts_of_index_run(
 ) -> (StoredSourceFacts, bool) {
     for batch in open_files.chunks_mut(READ_BATCH_FILES) {
         batch.par_iter_mut().with_max_len(8).for_each(|file| {
-            file.hash = read_source(file.path).map(|(_, hash)| hash);
+            file.hash = read_source(root, file.path).map(|(_, hash)| hash);
         });
     }
     // An index run reports all files, and most of them still have the content they had.
@@ -204,7 +204,7 @@ impl RepositorySymbolCorpus {
 
     pub(super) fn source_within_root(&self, path: &Path) -> Option<String> {
         FriggMcpServer::navigation_path_within_root(&self.root, path)
-            .then(|| fs::read_to_string(path).ok())
+            .then(|| workspace_file::read_to_string(&self.root, path).ok())
             .flatten()
     }
 
@@ -341,7 +341,7 @@ impl RepositorySymbolCorpus {
             {
                 return SourceFileUpdate::Kept(old);
             }
-            let Some((source, hash)) = read_source(&file.path) else {
+            let Some((source, hash)) = read_source(&root, &file.path) else {
                 return SourceFileUpdate::Read(None, None);
             };
             match old {
@@ -667,7 +667,7 @@ impl RepositorySymbolCorpus {
         if !FriggMcpServer::navigation_path_within_root(&self.root, path) {
             return None;
         }
-        let (source, hash) = read_source(path)?;
+        let (source, hash) = read_source(&self.root, path)?;
         if self.source_files[file].hash != Some(hash) {
             return Some(SymbolFacts::Outdated);
         }
@@ -777,7 +777,7 @@ impl FriggMcpServer {
     ) -> Option<SourceFacts> {
         supported_language_for_path(path, LanguageCapability::SymbolCorpus)?;
         let relative_path = Self::relative_display_path(&workspace.root, path);
-        let (source, hash) = read_source(path)
+        let (source, hash) = read_source(&workspace.root, path)
             .filter(|(_, hash)| expected_hash.is_none_or(|expected| expected == hash))?;
         StoredSourceFacts::load_file(stored, &workspace.runtime_repository_id, &relative_path)
             .current(path, &relative_path, &source, &hash)
@@ -905,7 +905,7 @@ impl FriggMcpServer {
         };
         files
             .par_iter()
-            .all(|(path, file)| read_source(path).map(|(_, hash)| hash) == file.hash)
+            .all(|(path, file)| read_source(&corpus.root, path).map(|(_, hash)| hash) == file.hash)
             .then_some(())?;
         Some(corpus)
     }

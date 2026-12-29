@@ -42,6 +42,42 @@ fn literal_search_returns_sorted_deterministic_matches() -> FriggResult<()> {
     Ok(())
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn files_that_become_links_to_the_outside_are_not_searched() -> FriggResult<()> {
+    use crate::searcher::{LinePattern, NormalizedSearchFilters, Wanted, search_candidates};
+    use std::os::unix::fs::symlink;
+
+    let base = temp_workspace_root("literal-search-late-link");
+    let (root, outside) = (base.join("work"), base.join("outside"));
+    let files = [("a.txt", "needle one\n"), ("src/b.txt", "needle two\n")];
+    prepare_workspace(&root, &files)?;
+    let secrets = [("a.txt", "needle secret\n"), ("b.txt", "needle secret\n")];
+    prepare_workspace(&outside, &secrets)?;
+
+    let searcher = TextSearcher::new(FriggConfig::from_workspace_roots(vec![root.clone()])?);
+    let query = SearchTextQuery {
+        query: "needle".to_owned(),
+        path_regex: None,
+        limit: 10,
+    };
+    let listed = searcher.build_candidate_universe(&query, &NormalizedSearchFilters::default());
+    fs::remove_file(root.join("a.txt")).map_err(FriggError::Io)?;
+    fs::remove_dir_all(root.join("src")).map_err(FriggError::Io)?;
+    symlink(outside.join("a.txt"), root.join("a.txt")).map_err(FriggError::Io)?;
+    symlink(&outside, root.join("src")).map_err(FriggError::Io)?;
+
+    let pattern = LinePattern::literal(&query.query);
+    let found = search_candidates(&query, &listed, &pattern, Wanted::AllMatches)?;
+    assert_eq!(found.matches, vec![]);
+    let unread = found.diagnostics.entries.iter();
+    let unread = unread.map(|entry| entry.path.as_deref());
+    assert!(unread.eq([Some("a.txt"), Some("src/b.txt")]));
+
+    cleanup_workspace(&base);
+    Ok(())
+}
+
 #[test]
 fn literal_search_repository_filter_accepts_stable_repository_id_alias() -> FriggResult<()> {
     let root = temp_workspace_root("literal-search-stable-repository-filter");

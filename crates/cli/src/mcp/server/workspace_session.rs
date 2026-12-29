@@ -11,6 +11,16 @@ pub(super) struct WorkspaceAttachTargetOutcome {
     pub(super) rollback_guard: Option<WorkspaceAttachRollbackGuard>,
 }
 
+/// The file that a request names.
+pub(super) struct ResolvedFile {
+    pub(super) repository_id: String,
+    /// The root of its repository.
+    pub(super) root: PathBuf,
+    /// Where it is, without links.
+    pub(super) path: PathBuf,
+    pub(super) display_path: String,
+}
+
 type WorkspaceTargetResolution = Result<
     (
         AttachedWorkspace,
@@ -1256,7 +1266,7 @@ impl FriggMcpServer {
     pub(super) fn resolve_file_path(
         &self,
         params: &ReadFileParams,
-    ) -> Result<(String, PathBuf, String), ErrorData> {
+    ) -> Result<ResolvedFile, ErrorData> {
         let requested = PathBuf::from(&params.path);
         let roots = if requested.is_absolute() && params.repository_id.is_none() {
             self.attached_workspaces()
@@ -1307,7 +1317,12 @@ impl FriggMcpServer {
                     if metadata.is_file() {
                         let display_path =
                             Self::relative_display_path(root_canonical, &candidate_canonical);
-                        matches.push((repository_id.clone(), candidate_canonical, display_path));
+                        matches.push(ResolvedFile {
+                            repository_id: repository_id.clone(),
+                            root: root_canonical.clone(),
+                            path: candidate_canonical,
+                            display_path,
+                        });
                     }
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -1336,7 +1351,7 @@ impl FriggMcpServer {
                     "path": params.path,
                     "repository_ids": matches
                         .iter()
-                        .map(|(repository_id, _, _)| repository_id)
+                        .map(|file| &file.repository_id)
                         .collect::<Vec<_>>(),
                 })),
             ));

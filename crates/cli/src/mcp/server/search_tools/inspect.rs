@@ -19,6 +19,7 @@ use crate::mcp::types::{StructuralAnchorSelection, StructuralCaptureItem, Struct
 use rayon::prelude::*;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::io::Read;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicUsize;
 
@@ -237,8 +238,12 @@ impl FriggMcpServer {
                     presentation_mode: None,
                     include_context_efficiency: None,
                 };
-                let (repository_id, absolute_path, display_path) =
-                    server.resolve_file_path(&read_params)?;
+                let ResolvedFile {
+                    repository_id,
+                    root,
+                    path: absolute_path,
+                    display_path,
+                } = server.resolve_file_path(&read_params)?;
                 resolved_repository_id = Some(repository_id.clone());
                 resolved_path = Some(display_path.clone());
                 let language =
@@ -254,15 +259,17 @@ impl FriggMcpServer {
                             )
                         })?;
                 language_name = Some(language.as_str().to_owned());
-                let metadata = fs::metadata(&absolute_path).map_err(|err| {
+                let failed = |err: std::io::Error| {
                     Self::internal(
                         format!(
-                            "failed to stat source file {}: {err}",
+                            "failed to read source file {}: {err}",
                             absolute_path.display()
                         ),
                         None,
                     )
-                })?;
+                };
+                let mut file = workspace_file::open(&root, &absolute_path).map_err(failed)?;
+                let metadata = file.metadata().map_err(failed)?;
                 let bytes = usize::try_from(metadata.len()).unwrap_or(usize::MAX);
                 if bytes > server.config.max_file_bytes {
                     return Err(Self::invalid_params(
@@ -275,15 +282,8 @@ impl FriggMcpServer {
                         })),
                     ));
                 }
-                let source = fs::read_to_string(&absolute_path).map_err(|err| {
-                    Self::internal(
-                        format!(
-                            "failed to read source file {}: {err}",
-                            absolute_path.display()
-                        ),
-                        None,
-                    )
-                })?;
+                let mut source = String::new();
+                file.read_to_string(&mut source).map_err(failed)?;
                 let include_follow_up_structural =
                     params_for_blocking.include_follow_up_structural == Some(true);
                 let (inspection, follow_up_structural) = if include_follow_up_structural {
@@ -633,7 +633,7 @@ impl FriggMcpServer {
                         return Ok(None);
                     }
 
-                    let source = match fs::read_to_string(source_path) {
+                    let source = match workspace_file::read_to_string(&corpus.root, source_path) {
                         Ok(source) => source,
                         Err(err) => {
                             warn!(

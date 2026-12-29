@@ -26,6 +26,7 @@ use crate::languages::{
     BladeSourceEvidence, PhpSourceEvidence, SymbolLanguage, resolve_blade_relation_evidence_edges,
 };
 use crate::mcp::{ByteLruCache, search_work_should_stop, string_vec_map_bytes, symbol_vec_bytes};
+use crate::workspace_file;
 use blake3::Hasher as SignatureHasher;
 
 use super::super::projection_service::{AdjacentRelation, adjacent_relations};
@@ -1098,7 +1099,8 @@ fn build_hybrid_graph(
             .par_iter()
             .with_max_len(8)
             .map(|file| {
-                let source = fs::read_to_string(&file.absolute_path).ok()?;
+                let source =
+                    workspace_file::read_to_string(&repository.root, &file.absolute_path).ok()?;
                 let hash = blake3::hash(source.as_bytes());
                 stored_facts.current(&file.absolute_path, &file.relative_path, &source, &hash)
             })

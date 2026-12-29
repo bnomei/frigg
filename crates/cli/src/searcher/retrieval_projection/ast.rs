@@ -4,7 +4,6 @@
 //! relate to each other through symbols, which are resolved once all of them are read.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
 use std::sync::mpsc;
@@ -23,6 +22,7 @@ use crate::storage::{
     LinkNames, PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection,
     SourceFactsRecord,
 };
+use crate::workspace_file;
 
 use super::super::path_witness_projection::StoredPathWitnessProjection;
 use super::super::path_witness_projection::family_bits_for_projection;
@@ -81,7 +81,7 @@ pub(super) fn read_sources(
     mut on_parsed: impl FnMut(Vec<(SourceFactsRecord, LinkNames)>),
 ) -> ReadSources {
     let read = |path: &String| {
-        let text = fs::read(workspace_root.join(path)).ok();
+        let text = workspace_file::read(workspace_root, &workspace_root.join(path)).ok();
         let hash = text.as_deref().map(|text| blake3::hash(text).to_hex());
         let is_outdated = hash.as_deref() != known.hashes.get(path.as_str()).copied();
         let source = text.and_then(|text| String::from_utf8(text).ok());

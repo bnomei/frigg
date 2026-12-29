@@ -110,7 +110,7 @@ impl FriggMcpServer {
                     continue;
                 }
 
-                let Ok(source) = fs::read_to_string(path) else {
+                let Ok(source) = workspace_file::read_to_string(&corpus.root, path) else {
                     continue;
                 };
 

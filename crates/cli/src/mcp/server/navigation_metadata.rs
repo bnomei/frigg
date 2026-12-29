@@ -36,7 +36,7 @@ impl FriggMcpServer {
             let file =
                 supported_language_for_path(&absolute_path, LanguageCapability::StructuralSearch)
                     .and_then(|language| {
-                        let source = fs::read_to_string(&absolute_path).ok()?;
+                        let source = workspace_file::read_to_string(root, &absolute_path).ok()?;
                         StructuralFollowUpFile::parse(language, &absolute_path, source).ok()
                     });
             file_cache.insert(absolute_path.clone(), file);
@@ -613,7 +613,7 @@ impl FriggMcpServer {
                     &target_corpus.container_symbol_index_by_index,
                     |path| {
                         Self::navigation_path_within_root(target_root, path)
-                            .then(|| fs::read_to_string(path).ok())
+                            .then(|| workspace_file::read_to_string(target_root, path).ok())
                             .flatten()
                     },
                 );

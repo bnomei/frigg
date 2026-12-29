@@ -2,7 +2,6 @@
 //! into manifests, symbol inventories, semantic chunks, and retrieval projections that the
 //! search, graph, and MCP layers can reuse instead of rescanning the filesystem on every request.
 
-use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -20,6 +19,7 @@ pub(crate) use crate::languages::{
     php_heuristic_implementation_candidates_for_target, resolve_blade_relation_evidence_edges,
     resolve_php_target_evidence_edges,
 };
+use crate::workspace_file;
 use blake3::Hasher;
 use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};

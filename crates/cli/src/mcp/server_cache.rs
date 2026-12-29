@@ -4,9 +4,9 @@
 
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, VecDeque};
-use std::fs;
 use std::io;
 use std::ops::{Deref, Range};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -23,6 +23,7 @@ use crate::mcp::types::{
     WorkspacePreciseGeneratorState,
 };
 use crate::searcher::HYBRID_GRAPH_CACHE_MAX_BYTES;
+use crate::workspace_file;
 
 /// Compiling a pattern again takes about two milliseconds.
 pub(crate) const COMPILED_PATTERN_CACHE_MAX_BYTES: usize = 1024 * 1024;
@@ -561,9 +562,9 @@ pub(crate) struct FileContentSnapshot {
 }
 
 impl FileContentSnapshot {
-    /// Reads a file from disk into a shared raw+normalized line snapshot.
-    pub(crate) fn from_path(path: &std::path::Path) -> Result<Self, io::Error> {
-        fs::read(path).map(Self::from_bytes)
+    /// Reads a file below `root` into a shared raw+normalized line snapshot.
+    pub(crate) fn from_path(root: &Path, path: &Path) -> Result<Self, io::Error> {
+        workspace_file::read(root, path).map(Self::from_bytes)
     }
 
     /// Builds a snapshot from owned bytes without re-reading the filesystem.

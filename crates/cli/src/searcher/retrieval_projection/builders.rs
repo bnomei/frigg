@@ -5,7 +5,6 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fs;
 use std::path::Path;
 
 use memchr::memmem::Finder;
@@ -15,6 +14,7 @@ use crate::storage::{
     PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection,
     SubtreeCoverageProjection,
 };
+use crate::workspace_file;
 
 use super::super::overlay_projection::{
     StoredEntrypointSurfaceProjection, StoredTestSubjectProjection,
@@ -369,7 +369,8 @@ pub(crate) fn build_path_anchor_sketch_projection_records(
         .par_iter()
         .filter_map(|projection| {
             let surface_terms = surface_terms_by_path.get(projection.path())?;
-            let source = fs::read_to_string(workspace_root.join(projection.path())).ok()?;
+            let path = workspace_root.join(projection.path());
+            let source = workspace_file::read_to_string(workspace_root, &path).ok()?;
             Some(line_anchors(projection, surface_terms, &source))
         })
         .flatten()

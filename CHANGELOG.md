@@ -461,6 +461,11 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - Attaching a workspace no longer waits for a precise generation that never started.
 - Requests stay fast while a precise generator runs after an edit. Each one checked every file of the
   repository again until the generator was done.
+- Answers have text only from files that are inside of the workspace when Frigg opens them. It checked
+  the path and opened it later, so a file or folder that became a link to the outside in between could
+  show text from there in searches, and bring it into the index and to an embedding provider. Links to
+  a place inside work as before. This holds on Linux and macOS, and not for the `ripgrep` backend,
+  external generators and hard links. `list_files` leaves out such files too.
 - Added `scripts/proving_ground`, which compares the answers of two Frigg builds row by row on
   pinned repositories and times them.
 

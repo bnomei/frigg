@@ -15,7 +15,6 @@ use crate::mcp::server::presentation::SessionResultHandleLookup;
 use crate::mcp::server_cache::ResultHandleMatchAnchor;
 use crate::mcp::types::{INDEX_HINT, TargetRef};
 use crate::storage::StorageSession;
-use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::ops::RangeInclusive;
 use std::path::Component;
@@ -1140,11 +1139,12 @@ impl FriggMcpServer {
         3
     }
 
-    fn navigation_location_absolute_paths(
-        corpora: &[Arc<RepositorySymbolCorpus>],
+    /// The files that a request names, each with the root of its repository.
+    fn navigation_location_files<'a>(
+        corpora: &'a [Arc<RepositorySymbolCorpus>],
         raw_path: &str,
         repository_id_hint: Option<&str>,
-    ) -> Vec<PathBuf> {
+    ) -> Vec<(&'a Path, PathBuf)> {
         corpora
             .iter()
             .filter(|corpus| {
@@ -1157,7 +1157,7 @@ impl FriggMcpServer {
                 let absolute_path = corpus.root.join(&requested_path);
                 (Self::navigation_path_within_root(&corpus.root, &absolute_path)
                     && absolute_path.is_file())
-                .then_some(absolute_path)
+                .then_some((corpus.root.as_path(), absolute_path))
             })
             .collect()
     }
@@ -1172,7 +1172,7 @@ impl FriggMcpServer {
         let path = path?;
         corpora.iter().find_map(|corpus| {
             let corpora = std::slice::from_ref(corpus);
-            let files = Self::navigation_location_absolute_paths(corpora, path, repository_id_hint);
+            let files = Self::navigation_location_files(corpora, path, repository_id_hint);
             (!files.is_empty()).then(|| Self::requested_location_path_for_corpus(corpus, path))
         })
     }
@@ -1256,14 +1256,14 @@ impl FriggMcpServer {
         (path, line, column): (&str, usize, usize),
         repository_id_hint: Option<&str>,
     ) -> Option<RustSelf> {
-        let files = Self::navigation_location_absolute_paths(corpora, path, repository_id_hint);
-        let [file] = &files[..] else {
+        let files = Self::navigation_location_files(corpora, path, repository_id_hint);
+        let [(root, file)] = &files[..] else {
             return None;
         };
         if SymbolLanguage::of_names_in(file) != Some(SymbolLanguage::Rust) {
             return None;
         }
-        rust_self_at(file, &read_text(file)?, line, column)
+        rust_self_at(file, &read_text(root, file)?, line, column)
     }
 
     /// Whether a line has nothing with the name that is asked for together with it: neither the name
@@ -1326,10 +1326,10 @@ impl FriggMcpServer {
         (path, line): (&str, usize),
         repository_id_hint: Option<&str>,
     ) -> Vec<RangeInclusive<usize>> {
-        let files = Self::navigation_location_absolute_paths(corpora, path, repository_id_hint);
+        let files = Self::navigation_location_files(corpora, path, repository_id_hint);
         let columns = files
             .first()
-            .map(|file| Self::columns_of_name(file, line, name.trim()));
+            .map(|(root, file)| Self::columns_of_name(root, file, line, name.trim()));
         columns.unwrap_or_default()
     }
 
@@ -1342,10 +1342,10 @@ impl FriggMcpServer {
         line: usize,
         repository_id_hint: Option<&str>,
     ) -> usize {
-        let files = Self::navigation_location_absolute_paths(corpora, path, repository_id_hint);
+        let files = Self::navigation_location_files(corpora, path, repository_id_hint);
         let text = files
             .first()
-            .and_then(|file| Self::read_source_line_for_navigation(file, line).ok())
+            .and_then(|(root, file)| Self::read_source_line_for_navigation(root, file, line).ok())
             .unwrap_or_default();
         let known = match corpora {
             [corpus] => {
@@ -1370,8 +1370,13 @@ impl FriggMcpServer {
     }
 
     /// Where a name stands in a line, with the column behind it, which editors count to the name.
-    fn columns_of_name(file: &Path, line: usize, name: &str) -> Vec<RangeInclusive<usize>> {
-        let Ok(source) = Self::read_source_line_for_navigation(file, line) else {
+    fn columns_of_name(
+        root: &Path,
+        file: &Path,
+        line: usize,
+        name: &str,
+    ) -> Vec<RangeInclusive<usize>> {
+        let Ok(source) = Self::read_source_line_for_navigation(root, file, line) else {
             return Vec::new();
         };
         if name.is_empty() {
@@ -1400,7 +1405,7 @@ impl FriggMcpServer {
         let symbols = corpus.symbols_by_relative_path.get(path)?.iter();
         let mut symbols = symbols.map(|index| &corpus.symbols[*index]);
         let symbol = symbols.find(|symbol| symbol.line == line && symbol.name == name)?;
-        let columns = Self::columns_of_name(&corpus.root.join(path), line, name);
+        let columns = Self::columns_of_name(&corpus.root, &corpus.root.join(path), line, name);
         let mut columns = columns.iter();
         let own = columns.find(|columns| *columns.start() >= symbol.span.start_column)?;
         own.contains(&column).then(|| {
@@ -1434,15 +1439,14 @@ impl FriggMcpServer {
             return Ok(());
         }
 
-        let matching_paths =
-            Self::navigation_location_absolute_paths(corpora, raw_path, repository_id_hint);
+        let matching_paths = Self::navigation_location_files(corpora, raw_path, repository_id_hint);
         if matching_paths.is_empty() {
             return Ok(());
         }
 
         let mut first_bounds_error = None;
-        for absolute_path in &matching_paths {
-            let snapshot = FileContentSnapshot::from_path(absolute_path).map_err(|err| {
+        for (root, absolute_path) in &matching_paths {
+            let snapshot = FileContentSnapshot::from_path(root, absolute_path).map_err(|err| {
                 Self::map_lossy_line_slice_error(absolute_path, LossyLineSliceError::Io(err))
             })?;
             match snapshot.read_line_slice_lossy(line, Some(line), usize::MAX) {
@@ -1626,7 +1630,8 @@ impl FriggMcpServer {
             let language =
                 supported_language_for_path(&absolute_path, LanguageCapability::StructuralSearch);
             if language == Some(SymbolLanguage::Rust) {
-                let Ok(source) = fs::read_to_string(&absolute_path) else {
+                let Ok(source) = workspace_file::read_to_string(&corpus.root, &absolute_path)
+                else {
                     continue;
                 };
                 if let Some(rust_hint) =
@@ -1659,7 +1664,8 @@ impl FriggMcpServer {
                 continue;
             }
 
-            let Ok(line_source) = Self::read_source_line_for_navigation(&absolute_path, line)
+            let Ok(line_source) =
+                Self::read_source_line_for_navigation(&corpus.root, &absolute_path, line)
             else {
                 continue;
             };
@@ -1679,7 +1685,7 @@ impl FriggMcpServer {
                 });
             }
             if language == Some(SymbolLanguage::Blood)
-                && let Ok(source) = fs::read_to_string(&absolute_path)
+                && let Ok(source) = workspace_file::read_to_string(&corpus.root, &absolute_path)
                 && let Some(offset) = byte_offset_for_line_column(&source, line, column)
                 && let Some(name) =
                     Self::blood_name_at(corpus, &requested_path, line, &source, offset)
@@ -1693,7 +1699,7 @@ impl FriggMcpServer {
                 });
             }
             if language == Some(SymbolLanguage::Goose) {
-                let source = fs::read_to_string(&absolute_path).ok()?;
+                let source = workspace_file::read_to_string(&corpus.root, &absolute_path).ok()?;
                 let offset = byte_offset_for_line_column(&source, line, column)?;
                 let named = goose_symbol_at(
                     corpus.goose_symbols(),
@@ -1787,11 +1793,15 @@ impl FriggMcpServer {
         })
     }
 
-    fn read_source_line_for_navigation(path: &Path, line: usize) -> std::io::Result<String> {
+    fn read_source_line_for_navigation(
+        root: &Path,
+        path: &Path,
+        line: usize,
+    ) -> std::io::Result<String> {
         if line == 0 {
             return Ok(String::new());
         }
-        let file = File::open(path)?;
+        let file = workspace_file::open(root, path)?;
         let mut reader = BufReader::new(file);
         let mut buffer = String::new();
         for current_line in 1..=line {

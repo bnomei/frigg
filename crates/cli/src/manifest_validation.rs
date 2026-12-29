@@ -26,6 +26,7 @@ use crate::languages::semantic_chunk_language_for_path;
 use crate::searcher::Moment;
 use crate::settings::SemanticRuntimeConfig;
 use crate::storage::{ManifestEntry, RepositoryManifestSnapshot, Storage};
+use crate::workspace_file;
 
 #[cfg(test)]
 pub(crate) fn system_time_to_unix_nanos(system_time: SystemTime) -> Option<u64> {
@@ -394,7 +395,7 @@ fn check_manifest_snapshot(
                 |state: FileState| checked_at_ns.is_some_and(|time| state.is_unchanged_since(time));
             let current = contents.1.is_some_and(is_unchanged)
                 || checked.is_some_and(|checked| checked.covers(digest, &contents))
-                || stream_file_blake3_digest(&digest.path)
+                || stream_file_blake3_digest(root, &digest.path)
                     .is_ok_and(|(_, hash)| hash == contents.0);
             current.then_some(contents)
         })
@@ -414,7 +415,7 @@ fn check_manifest_again(root: &Path, last: &Arc<CheckedManifest>) -> Option<Arc<
     let files = last.digests.par_iter().zip(&last.contents);
     let is_current = files.zip(&states).all(|((digest, (hash, known)), state)| {
         (state.is_some() && state == known)
-            || stream_file_blake3_digest(&digest.path).is_ok_and(|(_, found)| found == *hash)
+            || stream_file_blake3_digest(root, &digest.path).is_ok_and(|(_, found)| found == *hash)
     });
     if !is_current {
         return None;
@@ -455,7 +456,7 @@ fn places_in_live_files(
     for (place, file) in live.entries.iter().enumerate() {
         match digests.get(places.len()) {
             Some(digest) if digest == file => places.push(place),
-            _ if can_be_read(&file.path) => return None,
+            _ if can_be_read(root, &file.path) => return None,
             _ => {}
         }
     }
@@ -464,8 +465,8 @@ fn places_in_live_files(
     is_complete.then_some(places)
 }
 
-fn can_be_read(path: &Path) -> bool {
-    let file = std::fs::File::open(path);
+fn can_be_read(root: &Path, path: &Path) -> bool {
+    let file = workspace_file::open(root, path);
     file.and_then(|mut file| file.read(&mut [0])).is_ok()
 }
 
@@ -969,7 +970,7 @@ fn changes_since<'a>(
             let hash = match known.filter(|(known, _)| Some(*known) == state) {
                 Some((_, hash)) => Cow::Borrowed(hash.as_str()),
                 // A file that cannot be read has no hash, so it counts as changed.
-                None => stream_file_blake3_digest(&file.path)
+                None => stream_file_blake3_digest(root, &file.path)
                     .map(|(_, hash)| Cow::Owned(hash))
                     .unwrap_or_default(),
             };

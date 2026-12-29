@@ -906,15 +906,13 @@ impl FriggMcpServer {
                 presentation_mode: None,
                 include_context_efficiency: None,
             };
-            let Ok((resolved_repository_id, canonical_path, _)) =
-                self.resolve_file_path(&read_params)
-            else {
+            let Ok(file) = self.resolve_file_path(&read_params) else {
                 continue;
             };
-            if resolved_repository_id != repository_id {
+            if file.repository_id != repository_id {
                 continue;
             }
-            let Ok(revision) = self.file_source_revision(&canonical_path) else {
+            let Ok(revision) = self.file_source_revision(&file.root, &file.path) else {
                 continue;
             };
             snapshots.insert(
@@ -1258,13 +1256,13 @@ impl FriggMcpServer {
             presentation_mode: None,
             include_context_efficiency: None,
         };
-        let (_, canonical_path, _) = self.resolve_file_path(&read_params)?;
-        let snapshot = self.file_content_snapshot(&canonical_path)?;
+        let file = self.resolve_file_path(&read_params)?;
+        let snapshot = self.file_content_snapshot(&file.root, &file.path)?;
         let line_start = found.line.saturating_sub(context_lines).max(1);
         let line_end = found.line.saturating_add(context_lines);
         let slice = snapshot
             .read_line_slice_lossy(line_start, Some(line_end), self.config.max_file_bytes)
-            .map_err(|err| Self::map_lossy_line_slice_error(&canonical_path, err))?;
+            .map_err(|err| Self::map_lossy_line_slice_error(&file.path, err))?;
         if slice.bytes > self.config.max_file_bytes {
             return Err(Self::invalid_params(
                 format!(

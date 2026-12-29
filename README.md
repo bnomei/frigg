@@ -628,7 +628,7 @@ Precedence is `CLI flag > environment variable > default`.
 | `--watch-retry-ms` / `FRIGG_WATCH_RETRY_MS` | `5000` | Retry delay after a failed watch refresh. |
 | `--watch-manifest-fast-concurrency` / `FRIGG_WATCH_MANIFEST_FAST_CONCURRENCY` | `1` | Maximum concurrent manifest-fast watch refreshes. |
 | `--watch-semantic-followup-concurrency` / `FRIGG_WATCH_SEMANTIC_FOLLOWUP_CONCURRENCY` | `1` | Maximum concurrent semantic-followup watch refreshes. |
-| `--lexical-backend` / `FRIGG_LEXICAL_BACKEND` | `auto` | Lexical backend. `auto` and `native` search inside Frigg on all threads. `ripgrep` runs `rg` instead, which is slower. |
+| `--lexical-backend` / `FRIGG_LEXICAL_BACKEND` | `auto` | Lexical backend. `auto` and `native` search inside Frigg on all threads. `ripgrep` runs `rg` instead, which is slower. `rg` opens the files by itself, so a file that turns into a link to the outside during a search can show text from there. |
 | `--ripgrep-executable` / `FRIGG_RIPGREP_EXECUTABLE` | PATH lookup | `rg` executable used by the ripgrep backend. |
 | `FRIGG_MCP_TOOL_SURFACE_PROFILE` | `extended` | MCP surface profile: `extended` or `core`. |
 | `FRIGG_SQLITE_BUSY_TIMEOUT_MS` | `30000` | SQLite wait timeout for transient writer contention. |

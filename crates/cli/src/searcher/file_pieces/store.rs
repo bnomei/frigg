@@ -17,6 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use memchr::{memchr, memchr_iter};
 
 use crate::indexer::FileState;
+use crate::workspace_file;
 
 use super::super::content_scrub::should_scrub_leading_markdown_comment;
 use super::super::scan_engine::{decode, searched_text, without_byte_order_mark};
@@ -110,11 +111,12 @@ impl KnownBlocks {
     /// changed.
     pub(in crate::searcher) fn read(
         &self,
+        root: &Path,
         path: &Path,
         lines: &Lines,
         content: &mut Vec<u8>,
     ) -> Option<()> {
-        let mut file = File::open(path).ok()?;
+        let mut file = workspace_file::open(root, path).ok()?;
         file.seek(SeekFrom::Start(lines.bytes.start)).ok()?;
         content.resize((lines.bytes.end - lines.bytes.start) as usize, 0);
         file.read_exact(content).ok()?;
@@ -231,7 +233,9 @@ impl KeptPieces {
 }
 
 /// Files to collect, and when a search listed them.
-type Listed = (Vec<Arc<SearchCandidateFile>>, Moment);
+type Listed = (Vec<OutdatedFiles>, Moment);
+/// The root of a repository, and files of it.
+type OutdatedFiles = (PathBuf, Vec<Arc<SearchCandidateFile>>);
 
 /// The pieces of files that were searched in the last minutes, for all repositories.
 pub(in crate::searcher) struct FilePiecesStore {
@@ -331,11 +335,7 @@ impl FilePiecesStore {
     }
 
     /// Has the pieces of outdated files collected soon.
-    pub(in crate::searcher) fn collect(
-        &self,
-        files: Vec<Arc<SearchCandidateFile>>,
-        listed_at: Moment,
-    ) {
+    pub(in crate::searcher) fn collect(&self, files: Vec<OutdatedFiles>, listed_at: Moment) {
         _ = self.collector.try_send((files, listed_at));
     }
 
@@ -345,7 +345,9 @@ impl FilePiecesStore {
             match listed.recv_timeout(KEEP_UNUSED / 10) {
                 Ok((files, listed_at)) => {
                     let settled = settled_before(SystemTime::now());
-                    self.add_files(&files, listed_at, settled, &mut pieces);
+                    for (root, files) in files {
+                        self.add_files(&root, &files, listed_at, settled, &mut pieces);
+                    }
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -356,6 +358,7 @@ impl FilePiecesStore {
 
     fn add_files(
         &self,
+        root: &Path,
         files: &[Arc<SearchCandidateFile>],
         listed_at: Moment,
         settled: SystemTime,
@@ -363,7 +366,7 @@ impl FilePiecesStore {
     ) {
         let mut content = Vec::new();
         for file in files {
-            self.add_file(file, listed_at, settled, pieces, &mut content);
+            self.add_file(root, file, listed_at, settled, pieces, &mut content);
         }
     }
 
@@ -371,6 +374,7 @@ impl FilePiecesStore {
     /// `content` has its text then.
     pub(in crate::searcher) fn add_file(
         &self,
+        root: &Path,
         file: &SearchCandidateFile,
         listed_at: Moment,
         settled: SystemTime,
@@ -387,7 +391,7 @@ impl FilePiecesStore {
             return false;
         }
         // A file that cannot be read has no pieces, and the search reports it.
-        let found = read_settled(&file.absolute_path, settled, content);
+        let found = read_settled(root, &file.absolute_path, settled, content);
         let Ok(Some((state, seen_at, is_read))) = found else {
             return false;
         };
@@ -452,12 +456,13 @@ impl FilePiecesStore {
 /// an edit in the meantime leaves the file in another state. The last value is whether the file was
 /// read, which makes sense only if its time tells every edit.
 fn read_settled(
+    root: &Path,
     path: &Path,
     settled: SystemTime,
     content: &mut Vec<u8>,
 ) -> io::Result<Option<(FileState, Moment, bool)>> {
     let seen_at = Moment::now();
-    let file = File::open(path)?;
+    let file = workspace_file::open(root, path)?;
     let state = FileState::of(&file.metadata()?).filter(|state| is_settled(state, settled));
     let Some(state) = state else {
         return Ok(None);
@@ -563,7 +568,14 @@ mod tests {
             let content = fs::read(&path).expect("content");
             for limit in [1, 150, 20_000] {
                 let whole = search_file(pattern, "a.txt", &content, limit);
-                let blocks = search_blocks(pattern, &file, known, limit, &mut Vec::new());
+                let blocks = search_blocks(
+                    pattern,
+                    &std::env::temp_dir(),
+                    &file,
+                    known,
+                    limit,
+                    &mut Vec::new(),
+                );
                 assert!(whole.count > 0, "{pattern:?}");
                 assert!(rows(blocks.expect("rows")) == rows(whole), "{pattern:?}");
             }
@@ -612,7 +624,13 @@ mod tests {
             // Time stamps of files are coarser than the time between two edits here.
             std::thread::sleep(Duration::from_millis(50));
             let settled = SystemTime::now() + wait - SETTLED_AFTER;
-            store.add_files(&list, Moment::now(), settled, &mut PieceSet::new());
+            store.add_files(
+                &directory,
+                &list,
+                Moment::now(),
+                settled,
+                &mut PieceSet::new(),
+            );
         };
         let look_up_after = |wait: Duration, text| {
             let listed_at = Moment::now();
@@ -680,7 +698,13 @@ mod tests {
         let (store, _listed) = FilePiecesStore::new();
         let before = store.list(files.to_vec());
         let settled = SystemTime::now() + Duration::from_secs(2);
-        store.add_files(&before, Moment::now(), settled, &mut PieceSet::new());
+        store.add_files(
+            &directory,
+            &before,
+            Moment::now(),
+            settled,
+            &mut PieceSet::new(),
+        );
         fs::remove_dir_all(&directory).expect("clean up");
         if !is_local {
             return;
@@ -717,7 +741,7 @@ mod tests {
         let before = search(None);
         let settled = SystemTime::now() + Duration::from_secs(2);
         let store = FilePiecesStore::of_process();
-        store.add_files(&before, Moment::now(), settled, &mut PieceSet::new());
+        store.add_files(&root, &before, Moment::now(), settled, &mut PieceSet::new());
         let has_pieces = || before[0].pieces.known.read().expect("lock").is_some();
 
         assert!(search(Some(r"\.rs$")).is_empty());
@@ -738,7 +762,13 @@ mod tests {
         let (store, _listed) = FilePiecesStore::new();
         let list = store.list(vec![("a.txt".to_owned(), path.clone())]);
         let settled = SystemTime::now() + SETTLED_AFTER;
-        store.add_files(&list, Moment::now(), settled, &mut PieceSet::new());
+        store.add_files(
+            Path::new("/dev/shm"),
+            &list,
+            Moment::now(),
+            settled,
+            &mut PieceSet::new(),
+        );
         let needed = Needed::by_text("join").expect("pieces");
         let known = store.look_up(&list[0], &needed, Moment(0));
         fs::remove_file(&path).expect("clean up");

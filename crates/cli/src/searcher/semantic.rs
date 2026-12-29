@@ -4,7 +4,6 @@
 //! relative score floors, and reports channel health when embeddings or snapshots are missing.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
@@ -24,6 +23,7 @@ use crate::storage::{
     DEFAULT_VECTOR_DIMENSIONS, MAX_SEMANTIC_VECTOR_MATCHES, SemanticChunkPayload, Storage,
     resolve_provenance_db_path,
 };
+use crate::workspace_file;
 use crate::workspace_ignores::{build_root_ignore_matcher, should_ignore_runtime_path};
 
 use super::{
@@ -489,7 +489,8 @@ pub(super) fn search_semantic_channel_hits(
                     texts
                         .entry(passage.path.as_str())
                         .or_insert_with(|| {
-                            fs::read_to_string(repository.root.join(&passage.path)).ok()
+                            let path = repository.root.join(&passage.path);
+                            workspace_file::read_to_string(&repository.root, &path).ok()
                         })
                         .as_deref()
                         .and_then(|text| current_start_line(text, passage))

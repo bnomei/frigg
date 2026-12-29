@@ -1,6 +1,5 @@
 //! Rows that follow from the path and the content of one file.
 
-use std::fs;
 use std::path::Path;
 
 use regex::bytes::{Regex, RegexBuilder};
@@ -8,6 +7,7 @@ use regex::bytes::{Regex, RegexBuilder};
 use crate::indexer::{SymbolDefinition, extract_symbols_from_source_with_identity_path};
 use crate::languages::SymbolLanguage;
 use crate::storage::{PathAnchorSketchProjection, PathSurfaceTermProjection};
+use crate::workspace_file;
 
 use super::super::overlay_projection::StoredEntrypointSurfaceProjection;
 use super::super::path_witness_projection::StoredPathWitnessProjection;
@@ -44,7 +44,8 @@ pub(crate) fn file_may_have_terms(
         || has_word(terms_of_path(&StoredPathWitnessProjection::from_path(path)))
         || SymbolLanguage::from_path(&absolute_path).is_some()
             && (words.iter().any(|word| super::ast::is_kind_term(word))
-                || fs::read(&absolute_path).is_ok_and(|source| pattern.is_match(&source)))
+                || workspace_file::read(workspace_root, &absolute_path)
+                    .is_ok_and(|source| pattern.is_match(&source)))
 }
 
 /// A pattern for [`file_may_have_terms`]. The words of terms are lower case and stand in the text as
@@ -73,7 +74,7 @@ pub(crate) fn read_file_rows(
     scip_anchors: &[PathAnchorSketchProjection],
 ) -> FileRows {
     let absolute_path = workspace_root.join(path);
-    let source = fs::read_to_string(&absolute_path).ok();
+    let source = workspace_file::read_to_string(workspace_root, &absolute_path).ok();
     let symbols = source
         .as_deref()
         .zip(SymbolLanguage::from_path(&absolute_path))

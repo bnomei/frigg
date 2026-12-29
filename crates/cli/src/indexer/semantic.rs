@@ -3,7 +3,6 @@
 //! Turns manifest entries into bounded text chunks, assigns deterministic chunk ids, and batches
 //! embedding requests through the configured semantic runtime.
 
-use std::fs;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -676,7 +675,7 @@ pub(crate) fn build_semantic_chunk_candidates(
             };
             let repository_relative_path =
                 normalize_repository_relative_path(workspace_root, &entry.path)?;
-            let bytes = fs::read(&entry.path).map_err(|err| {
+            let bytes = workspace_file::read(workspace_root, &entry.path).map_err(|err| {
                 let message = format!("cannot read {repository_relative_path}: {err}");
                 FriggError::Io(std::io::Error::new(err.kind(), message))
             })?;

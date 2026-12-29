@@ -5,10 +5,10 @@
 
 use crate::domain::model::TextMatch;
 use crate::domain::{EvidenceAnchor, EvidenceAnchorKind, EvidenceChannel, EvidenceHit};
+use crate::workspace_file;
 use memchr::memchr_iter;
 use rustc_hash::FxHashMap;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -283,11 +283,12 @@ fn max_path_witness_anchor_score(
 }
 
 pub(super) fn best_path_witness_anchor_in_file(
+    root: &Path,
     path: &str,
     file_path: &Path,
     query_context: &HybridPathWitnessQueryContext,
 ) -> Option<(usize, String)> {
-    let bytes = fs::read(file_path).ok()?;
+    let bytes = workspace_file::read(root, file_path).ok()?;
     best_path_witness_anchor_in_bytes(path, &bytes, query_context)
 }
 

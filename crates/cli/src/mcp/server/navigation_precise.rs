@@ -50,7 +50,7 @@ impl OccurrenceSources {
                 root.join(occurrence_path)
             };
             let source = FriggMcpServer::navigation_path_within_root(root, &absolute_path)
-                .then(|| read_text(&absolute_path))
+                .then(|| read_text(root, &absolute_path))
                 .flatten()
                 .map(|text| {
                     let language = SymbolLanguage::from_path(occurrence_path);
@@ -385,7 +385,7 @@ impl FriggMcpServer {
         let Some(column) = column.filter(|_| !is_settled) else {
             return true;
         };
-        let Some(source) = read_text(&corpus.root.join(path)) else {
+        let Some(source) = read_text(&corpus.root, &corpus.root.join(path)) else {
             return false;
         };
         let name = byte_offset_for_line_column(&source, line, column)
@@ -558,7 +558,8 @@ impl FriggMcpServer {
         let path = Self::canonicalize_navigation_path(&corpus.root, path);
         let names = graph.outside_name_at(repository_id, &path, line, columns)?;
         let found = names.last()?;
-        let source = OccurrenceSource::new(read_text(&corpus.root.join(&path))?, false);
+        let source =
+            OccurrenceSource::new(read_text(&corpus.root, &corpus.root.join(&path))?, false);
         let name = source.word_at(&found.range)?;
         let resolver = resolver_of_outside_name(&found.symbol);
         let is_sure = match resolver {
@@ -630,7 +631,8 @@ impl FriggMcpServer {
             let path = Self::canonicalize_navigation_path(&corpus.root, path);
             let graph = &precise_graph?.graph;
             let found = graph.open_name_at(&corpus.repository_id, &path, line, column)?;
-            let source = OccurrenceSource::new(read_text(&corpus.root.join(&path))?, false);
+            let source =
+                OccurrenceSource::new(read_text(&corpus.root, &corpus.root.join(&path))?, false);
             source.word_at(&found.range).map(str::to_owned)
         };
         let has_several_words = |name: &String| {
@@ -789,7 +791,7 @@ impl FriggMcpServer {
         (file, line): (Option<&str>, Option<usize>),
     ) -> Vec<Meaning> {
         let id = &corpus.repository_id;
-        let source = file.and_then(|file| read_text(&corpus.root.join(file)));
+        let source = file.and_then(|file| read_text(&corpus.root, &corpus.root.join(file)));
         let source = source.map(|text| OccurrenceSource::new(text, false));
         let mut targets = graph
             .matching_precise_symbols_for_navigation(id, name, name)

@@ -5,7 +5,6 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 use std::sync::{Arc, atomic::Ordering};
@@ -15,6 +14,7 @@ use memchr::{memchr, memchr_iter, memrchr};
 use rayon::prelude::*;
 
 use crate::domain::{FriggError, FriggResult};
+use crate::workspace_file;
 
 use super::{
     FileMatchSummary, SearchCandidateFile, SearchCandidateUniverse, SearchDiagnostic,
@@ -55,7 +55,7 @@ pub(super) fn search_candidates(
         .iter()
         .flat_map(|repository| {
             let candidates = repository.candidates.iter();
-            candidates.map(|candidate| (&repository.repository_id, candidate))
+            candidates.map(move |candidate| (repository, candidate))
         })
         .collect::<Vec<_>>();
     let cancellation = crate::mcp::search_work_cancellation_token();
@@ -69,7 +69,7 @@ pub(super) fn search_candidates(
     let mut files = files
         .into_par_iter()
         .with_min_len(FILES_PER_BUFFER)
-        .filter_map(|(repository_id, candidate)| {
+        .filter_map(|(repository, candidate)| {
             let mut paths = query.path_regex.iter();
             if !paths.all(|scope| scope.is_match(&candidate.relative_path)) || is_cancelled() {
                 return None;
@@ -77,21 +77,27 @@ pub(super) fn search_candidates(
             let known = pattern
                 .needed()
                 .map(|needed| FilePiecesStore::of_process().look_up(candidate, needed, listed_at));
-            (known != Some(Known::CannotMatch)).then_some((repository_id, candidate, known))
+            (known != Some(Known::CannotMatch)).then_some((repository, candidate, known))
         })
         .collect::<Vec<_>>();
-    let outdated = files
-        .iter()
-        .filter(|(_, _, known)| *known == Some(Known::Outdated));
-    let outdated = outdated.map(|(_, candidate, _)| Arc::clone(candidate));
+    // The files of a repository are next to each other.
+    let of_repositories = files.chunk_by(|(one, ..), (other, ..)| std::ptr::eq(*one, *other));
+    let outdated = of_repositories.map(|files| {
+        let outdated = files
+            .iter()
+            .filter(|(_, _, known)| *known == Some(Known::Outdated));
+        let outdated = outdated.map(|(_, candidate, _)| Arc::clone(candidate));
+        (files[0].0.root.clone(), outdated.collect::<Vec<_>>())
+    });
+    let outdated = outdated.filter(|(_, outdated)| !outdated.is_empty());
     let outdated = outdated.collect::<Vec<_>>();
     let settled = (wanted == Wanted::FirstMatches && !outdated.is_empty())
         .then(|| settled_before(SystemTime::now()));
     let mut searched = Vec::new();
     let mut count = files.len();
     if wanted == Wanted::FirstMatches {
-        files.sort_by_key(|(repository_id, candidate, _)| {
-            (*repository_id, &candidate.relative_path)
+        files.sort_by_key(|(repository, candidate, _)| {
+            (&repository.repository_id, &candidate.relative_path)
         });
         count = FIRST_FILES;
     }
@@ -110,19 +116,20 @@ pub(super) fn search_candidates(
             .with_min_len(FILES_PER_BUFFER)
             .map_init(
                 || (Vec::new(), None),
-                |(buffer, pieces), (repository_id, candidate, known)| {
+                |(buffer, pieces), (repository, candidate, known)| {
+                    let root = &repository.root;
                     if is_cancelled() {
                         return None;
                     }
                     let found = match known {
                         Some(Known::MayMatchIn(blocks)) => {
-                            search_blocks(pattern, candidate, &blocks, query.limit, buffer)
+                            search_blocks(pattern, root, candidate, &blocks, query.limit, buffer)
                         }
                         Some(Known::Outdated)
                             if settled.is_some_and(|settled| {
                                 let pieces = pieces.get_or_insert_with(PieceSet::new);
                                 let store = FilePiecesStore::of_process();
-                                store.add_file(candidate, listed_at, settled, pieces, buffer)
+                                store.add_file(root, candidate, listed_at, settled, pieces, buffer)
                             }) =>
                         {
                             Ok(search_file(
@@ -132,12 +139,12 @@ pub(super) fn search_candidates(
                                 query.limit,
                             ))
                         }
-                        _ => read_and_search(pattern, candidate, query.limit, buffer),
+                        _ => read_and_search(pattern, root, candidate, query.limit, buffer),
                     };
                     match found {
                         Ok(found) if found.count == 0 => None,
                         found => Some((
-                            repository_id.clone(),
+                            repository.repository_id.clone(),
                             candidate.relative_path.clone(),
                             found,
                         )),
@@ -197,17 +204,18 @@ pub(super) fn search_candidates(
 /// Searches the blocks of a large file that may match, on all threads.
 pub(super) fn search_blocks(
     pattern: &LinePattern,
+    root: &Path,
     candidate: &SearchCandidateFile,
     known: &KnownBlocks,
     limit: usize,
     buffer: &mut Vec<u8>,
 ) -> io::Result<FileMatchSummary> {
     let found = known.lines.par_iter().map_init(Vec::new, |buffer, lines| {
-        known.read(&candidate.absolute_path, lines, buffer)?;
+        known.read(root, &candidate.absolute_path, lines, buffer)?;
         Some(search_content(pattern, buffer, lines.first, limit))
     });
     let Some(found) = found.collect::<Option<Vec<_>>>() else {
-        return read_and_search(pattern, candidate, limit, buffer);
+        return read_and_search(pattern, root, candidate, limit, buffer);
     };
     let mut all = FileMatchSummary::default();
     for found in found {
@@ -221,11 +229,12 @@ pub(super) fn search_blocks(
 
 fn read_and_search(
     pattern: &LinePattern,
+    root: &Path,
     candidate: &SearchCandidateFile,
     limit: usize,
     buffer: &mut Vec<u8>,
 ) -> io::Result<FileMatchSummary> {
-    read_file(&candidate.absolute_path, buffer)?;
+    read_file(root, &candidate.absolute_path, buffer)?;
     Ok(search_file(
         pattern,
         &candidate.relative_path,
@@ -234,10 +243,12 @@ fn read_and_search(
     ))
 }
 
-fn read_file(path: &Path, buffer: &mut Vec<u8>) -> io::Result<()> {
+fn read_file(root: &Path, path: &Path, buffer: &mut Vec<u8>) -> io::Result<()> {
     buffer.clear();
     // `take` hides the file from the standard library, which would ask for its size first.
-    File::open(path)?.take(u64::MAX).read_to_end(buffer)?;
+    workspace_file::open(root, path)?
+        .take(u64::MAX)
+        .read_to_end(buffer)?;
     Ok(())
 }
 

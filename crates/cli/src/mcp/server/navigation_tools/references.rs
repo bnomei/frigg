@@ -312,7 +312,7 @@ impl FriggMcpServer {
                 }
             }
 
-            match fs::read_to_string(path) {
+            match workspace_file::read_to_string(&target_corpus.root, path) {
                 Ok(source) => {
                     let source_bytes = Self::usize_to_u64(source.len());
                     if source_bytes > source_max_file_bytes {

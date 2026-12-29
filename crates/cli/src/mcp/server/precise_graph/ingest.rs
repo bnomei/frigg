@@ -188,7 +188,7 @@ impl FriggMcpServer {
         let read_source = |path: &str| {
             let path = workspace_root.join(path);
             Self::navigation_path_within_root(workspace_root, &path)
-                .then(|| read_text(&path))
+                .then(|| read_text(workspace_root, &path))
                 .flatten()
         };
         let mut overlay = graph.scip_overlay(repository_id);
@@ -290,10 +290,12 @@ impl FriggMcpServer {
                     document_hashes = index.hashes();
                     index.into_payload()
                 }),
-                None => fs::File::open(&artifact_digest.path).and_then(|file| {
-                    let bytes = file.metadata()?.len();
-                    Ok(FileParts::new(std::iter::once(0..bytes), file))
-                }),
+                None => {
+                    workspace_file::open(workspace_root, &artifact_digest.path).and_then(|file| {
+                        let bytes = file.metadata()?.len();
+                        Ok(FileParts::new(std::iter::once(0..bytes), file))
+                    })
+                }
             };
             let payload = match opened {
                 Ok(opened) => opened,

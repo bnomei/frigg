@@ -6,6 +6,7 @@
 use super::*;
 use crate::mcp::server_cache::ResultHandleSourceRevision;
 use serde::Serialize;
+use std::io::Read;
 
 impl FriggMcpCacheState {
     /// Drops everything the server remembers about a repository, which can be gigabytes. The next
@@ -141,14 +142,20 @@ impl FriggMcpServer {
             .expect("runtime cache family policy should exist")
     }
 
-    fn read_file_content_bytes_bounded(&self, canonical_path: &Path) -> Result<Vec<u8>, ErrorData> {
+    fn read_file_content_bytes_bounded(
+        &self,
+        root: &Path,
+        canonical_path: &Path,
+    ) -> Result<Vec<u8>, ErrorData> {
         let max_file_bytes = self.config.max_file_bytes;
-        let metadata = fs::metadata(canonical_path).map_err(|err| {
+        let failed = |err: std::io::Error| {
             Self::internal(
-                format!("failed to stat file {}: {err}", canonical_path.display()),
+                format!("failed to read file {}: {err}", canonical_path.display()),
                 None,
             )
-        })?;
+        };
+        let mut file = workspace_file::open(root, canonical_path).map_err(failed)?;
+        let metadata = file.metadata().map_err(failed)?;
         let file_bytes = usize::try_from(metadata.len()).unwrap_or(usize::MAX);
         if file_bytes > max_file_bytes {
             return Err(Self::invalid_params(
@@ -160,28 +167,27 @@ impl FriggMcpServer {
                 })),
             ));
         }
-        fs::read(canonical_path).map_err(|err| {
-            Self::internal(
-                format!("failed to read file {}: {err}", canonical_path.display()),
-                None,
-            )
-        })
+        let mut content = Vec::new();
+        file.read_to_end(&mut content).map_err(failed)?;
+        Ok(content)
     }
 
     pub(super) fn file_content_snapshot(
         &self,
+        root: &Path,
         canonical_path: &Path,
     ) -> Result<Arc<FileContentSnapshot>, ErrorData> {
-        let bytes = self.read_file_content_bytes_bounded(canonical_path)?;
+        let bytes = self.read_file_content_bytes_bounded(root, canonical_path)?;
         Ok(Arc::new(FileContentSnapshot::from_bytes(bytes)))
     }
 
     /// Revision of a file that a result row names. A snapshot would also split and decode its text.
     pub(super) fn file_source_revision(
         &self,
+        root: &Path,
         canonical_path: &Path,
     ) -> Result<ResultHandleSourceRevision, ErrorData> {
-        let bytes = self.read_file_content_bytes_bounded(canonical_path)?;
+        let bytes = self.read_file_content_bytes_bounded(root, canonical_path)?;
         Ok(ResultHandleSourceRevision::of(&bytes))
     }
 

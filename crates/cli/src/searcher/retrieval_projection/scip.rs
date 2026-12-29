@@ -14,6 +14,7 @@ use crate::graph::{
     is_local_symbol,
 };
 use crate::storage::{PathAnchorSketchProjection, PathRelationProjection};
+use crate::workspace_file;
 
 use super::super::path_witness_projection::{
     StoredPathWitnessProjection, family_bits_for_projection,
@@ -361,7 +362,7 @@ pub(super) fn read_scip_artifact_inputs(workspace_root: &Path) -> Vec<ScipArtifa
         if file_bytes > MAX_SCIP_ARTIFACT_BYTES as u64 {
             continue;
         }
-        let Ok(payload) = fs::read(&path) else {
+        let Ok(payload) = workspace_file::read(workspace_root, &path) else {
             continue;
         };
         if payload.len() > MAX_SCIP_ARTIFACT_BYTES {

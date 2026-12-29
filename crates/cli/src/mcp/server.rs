@@ -56,6 +56,7 @@ use crate::searcher::{
 use crate::settings::SemanticRuntimeCredentials;
 use crate::settings::{FriggConfig, SemanticRuntimeConfig};
 use crate::storage::{Storage, ensure_provenance_db_parent_dir, resolve_provenance_db_path};
+use crate::workspace_file;
 use rmcp::handler::server::common::reject_cursor;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
@@ -186,6 +187,7 @@ mod symbol_index;
 mod workspace;
 mod workspace_freshness;
 mod workspace_session;
+use workspace_session::ResolvedFile;
 
 pub use precise_graph::PreciseGenerationRun;
 

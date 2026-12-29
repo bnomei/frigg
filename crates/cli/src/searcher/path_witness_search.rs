@@ -263,7 +263,14 @@ impl TextSearcher {
                 });
             let file_anchor = if projected_anchor.is_none() || projected_needs_build_anchor_upgrade
             {
-                best_path_witness_anchor_in_file(rel_path, path, &query_context)
+                base_repositories.get(repository_id).and_then(|repository| {
+                    best_path_witness_anchor_in_file(
+                        &repository.root,
+                        rel_path,
+                        path,
+                        &query_context,
+                    )
+                })
             } else {
                 None
             };

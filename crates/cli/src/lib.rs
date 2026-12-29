@@ -61,4 +61,5 @@ pub(crate) mod text_sanitization;
 /// Incremental freshness runtime that keeps attached workspaces indexed without pushing watch
 /// logic into request handlers.
 pub mod watch;
+pub(crate) mod workspace_file;
 pub(crate) mod workspace_ignores;

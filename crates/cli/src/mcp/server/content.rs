@@ -47,10 +47,11 @@ enum BoundedProofReadError {
 
 /// Read no more than `max_bytes + 1` bytes, so a size race cannot allocate an unbounded source.
 fn read_proof_bytes_bounded(
+    root: &Path,
     path: &Path,
     max_bytes: usize,
 ) -> Result<Vec<u8>, BoundedProofReadError> {
-    let mut file = fs::File::open(path).map_err(BoundedProofReadError::Io)?;
+    let mut file = workspace_file::open(root, path).map_err(BoundedProofReadError::Io)?;
     let read_limit = u64::try_from(max_bytes.saturating_add(1)).unwrap_or(u64::MAX);
     let mut bytes = Vec::with_capacity(max_bytes.min(64 * 1024));
     file.by_ref()
@@ -185,8 +186,12 @@ impl FriggMcpServer {
                         ));
                     }
 
-                    let (repository_id, path, display_path) =
-                        server.resolve_file_path(&params_for_blocking)?;
+                    let ResolvedFile {
+                        repository_id,
+                        path,
+                        display_path,
+                        ..
+                    } = server.resolve_file_path(&params_for_blocking)?;
                     resolved_repository_id = Some(repository_id.clone());
                     resolved_path = Some(display_path.clone());
                     resolved_absolute_path = Some(path.display().to_string());
@@ -202,12 +207,14 @@ impl FriggMcpServer {
                             )
                         })?;
                     let pre_read_bytes = if !has_line_range {
-                        let metadata = fs::metadata(&path).map_err(|err| {
-                            Self::internal(
-                                format!("failed to stat file {}: {err}", path.display()),
-                                None,
-                            )
-                        })?;
+                        let metadata = workspace_file::open(&workspace.root, &path)
+                            .and_then(|file| file.metadata())
+                            .map_err(|err| {
+                                Self::internal(
+                                    format!("failed to stat file {}: {err}", path.display()),
+                                    None,
+                                )
+                            })?;
                         Some(usize::try_from(metadata.len()).unwrap_or(usize::MAX))
                     } else {
                         None
@@ -231,7 +238,7 @@ impl FriggMcpServer {
                     let snapshot = if proof_expectation_for_blocking.is_some() {
                         server.file_content_snapshot_for_bound_proof(&workspace, &path)?
                     } else {
-                        server.file_content_snapshot(&path)?
+                        server.file_content_snapshot(&workspace.root, &path)?
                     };
                     if proof_expectation_for_blocking
                         .as_ref()
@@ -553,8 +560,8 @@ impl FriggMcpServer {
                 presentation_mode: None,
                 include_context_efficiency: None,
             };
-            let (repository_id, canonical_path, _) = self.resolve_file_path(&params)?;
-            if repository_id != anchor.repository_id {
+            let file = self.resolve_file_path(&params)?;
+            if file.repository_id != anchor.repository_id {
                 return Err(Self::resource_not_found(
                     "proof repository no longer matches its anchor",
                     None,
@@ -567,8 +574,7 @@ impl FriggMcpServer {
                 .ok_or_else(|| {
                     Self::resource_not_found("proof repository is no longer attached", None)
                 })?;
-            let snapshot =
-                self.file_content_snapshot_for_bound_proof(&workspace, &canonical_path)?;
+            let snapshot = self.file_content_snapshot_for_bound_proof(&workspace, &file.path)?;
             if snapshot.source_revision() != anchor.revision {
                 return Err(Self::resource_not_found(
                     "source revision no longer matches the proof anchor",
@@ -609,8 +615,8 @@ impl FriggMcpServer {
     ) -> Result<Arc<FileContentSnapshot>, ErrorData> {
         let max_file_bytes = self.config.max_file_bytes;
         let proof_path = self.bound_proof_path_within_workspace(workspace, canonical_path)?;
-        let bytes =
-            read_proof_bytes_bounded(&proof_path, max_file_bytes).map_err(|error| match error {
+        let bytes = read_proof_bytes_bounded(&workspace.root, &proof_path, max_file_bytes)
+            .map_err(|error| match error {
                 BoundedProofReadError::TooLarge => Self::invalid_params(
                     format!("file exceeds max_file_bytes={max_file_bytes}"),
                     Some(json!({
@@ -1102,8 +1108,12 @@ impl FriggMcpServer {
                         presentation_mode: Some(ReadPresentationMode::Json),
                         include_context_efficiency: None,
                     };
-                    let (repository_id, path, display_path) =
-                        server.resolve_file_path(&read_params)?;
+                    let ResolvedFile {
+                        repository_id,
+                        path,
+                        display_path,
+                        ..
+                    } = server.resolve_file_path(&read_params)?;
                     resolved_repository_id = Some(repository_id.clone());
                     resolved_path = Some(display_path.clone());
                     resolved_absolute_path = Some(path.display().to_string());
@@ -1118,7 +1128,7 @@ impl FriggMcpServer {
                                 Some(json!({ "repository_id": repository_id })),
                             )
                         })?;
-                    let snapshot = server.file_content_snapshot(&path)?;
+                    let snapshot = server.file_content_snapshot(&workspace.root, &path)?;
                     let snapshot_revision = snapshot.source_revision();
                     let snapshot_fingerprints = vec![format!(
                         "{}:{}:{}:{}",
@@ -1909,11 +1919,11 @@ mod tests {
         fs::write(&path, b"0123456789").expect("write oversized fixture");
 
         assert!(matches!(
-            read_proof_bytes_bounded(&path, 4),
+            read_proof_bytes_bounded(&directory, &path, 4),
             Err(BoundedProofReadError::TooLarge)
         ));
         assert_eq!(
-            read_proof_bytes_bounded(&path, 10).expect("exact-bound source succeeds"),
+            read_proof_bytes_bounded(&directory, &path, 10).expect("exact-bound source succeeds"),
             b"0123456789"
         );
 

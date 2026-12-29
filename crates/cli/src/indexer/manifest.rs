@@ -70,7 +70,7 @@ impl ManifestBuilder {
         let (paths, _diagnostics) = walk_manifest_files(root, self.follow_symlinks, Ok);
         let mut out = paths
             .into_par_iter()
-            .map(hash_manifest_path)
+            .map(|path| hash_manifest_path(root, path))
             .collect::<std::io::Result<Vec<_>>>()
             .map_err(FriggError::Io)?;
         out.sort_by(file_digest_order);
@@ -93,7 +93,7 @@ impl ManifestBuilder {
         let mut entries = Vec::new();
         for result in paths
             .into_par_iter()
-            .map(hash_manifest_path_with_diagnostic)
+            .map(|path| hash_manifest_path_with_diagnostic(root, path))
             .collect::<Vec<_>>()
         {
             match result {
@@ -271,7 +271,7 @@ impl ManifestBuilder {
         let hashed = hash_jobs
             .into_par_iter()
             .map(|(index, previous, is_hinted)| {
-                let hashed = stream_file_blake3_digest(&entries[index].path);
+                let hashed = stream_file_blake3_digest(root, &entries[index].path);
                 (index, hashed, previous, is_hinted)
             })
             .collect::<Vec<_>>();
@@ -289,6 +289,8 @@ impl ManifestBuilder {
                         message: err.to_string(),
                     });
                     match previous {
+                        // It went away after the walk.
+                        Some(_) if workspace_file::is_not_inside(&err) => {}
                         Some(previous) if !is_hinted => {
                             entry.clone_from(previous);
                             files_checked_at_ns = previous_checked_at_ns;
@@ -299,7 +301,7 @@ impl ManifestBuilder {
                 }
             }
         }
-        // Only new files that could not be read still have no hash.
+        // New files that could not be read and files that went away still have no hash.
         entries.retain(|entry| !entry.hash_blake3_hex.is_empty());
         diagnostics.sort_by(manifest_build_diagnostic_order);
 
@@ -311,13 +313,13 @@ impl ManifestBuilder {
     }
 }
 
-fn hash_manifest_path(path: PathBuf) -> std::io::Result<FileDigest> {
+fn hash_manifest_path(root: &Path, path: PathBuf) -> std::io::Result<FileDigest> {
     let mtime_ns = path
         .metadata()
         .ok()
         .and_then(|metadata| metadata.modified().ok())
         .and_then(system_time_to_unix_nanos);
-    let (size_bytes, digest) = stream_file_blake3_digest(&path)?;
+    let (size_bytes, digest) = stream_file_blake3_digest(root, &path)?;
 
     Ok(FileDigest {
         path,
@@ -338,9 +340,10 @@ pub(super) fn manifest_files_unchanged(entries: &[FileDigest]) -> bool {
 }
 
 fn hash_manifest_path_with_diagnostic(
+    root: &Path,
     path: PathBuf,
 ) -> Result<FileDigest, ManifestBuildDiagnostic> {
-    hash_manifest_path(path.clone()).map_err(|err| ManifestBuildDiagnostic {
+    hash_manifest_path(root, path.clone()).map_err(|err| ManifestBuildDiagnostic {
         path: Some(path),
         kind: ManifestDiagnosticKind::Read,
         message: err.to_string(),
@@ -512,9 +515,12 @@ fn frigg_walk_builder(root: &Path, follow_symlinks: bool) -> WalkBuilder {
     builder
 }
 
-/// Size and content hash of a file, as a manifest records them.
-pub(crate) fn stream_file_blake3_digest(path: &Path) -> std::io::Result<(u64, String)> {
-    let mut file = File::open(path)?;
+/// Size and content hash of a file below `root`, as a manifest records them.
+pub(crate) fn stream_file_blake3_digest(
+    root: &Path,
+    path: &Path,
+) -> std::io::Result<(u64, String)> {
+    let mut file = workspace_file::open(root, path)?;
     let mut hasher = Hasher::new();
     let mut buffer = [0_u8; 64 * 1024];
     let mut total_bytes = 0_u64;

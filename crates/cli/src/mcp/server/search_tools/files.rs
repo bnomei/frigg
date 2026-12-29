@@ -9,6 +9,8 @@ use crate::mcp::types::{
     ContinuationValidationError, ListFilesEntry, ResultCompleteness, ResultTruncationReason,
     ResultUnit,
 };
+use crate::workspace_file;
+use rayon::prelude::*;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -205,6 +207,24 @@ impl FriggMcpServer {
                             next_position: resume_offset.saturating_add(page.len()),
                         })
                     });
+                    // The walk goes by paths. Where a folder was a link at that moment, it found the
+                    // files outside.
+                    let listed = page.len();
+                    let check = |mut file: ListFilesEntry| {
+                        let mut workspaces = scoped_workspaces.iter();
+                        let AttachedWorkspace { root, .. } = workspaces
+                            .find(|workspace| workspace.repository_id == file.repository_id)?;
+                        let found = workspace_file::open(root, &root.join(&file.path))
+                            .and_then(|found| found.metadata());
+                        match found {
+                            Ok(found) => file.size_bytes = found.len(),
+                            Err(error) if workspace_file::is_not_inside(&error) => return None,
+                            Err(_) => {}
+                        }
+                        Some(file)
+                    };
+                    let page = page.into_par_iter().filter_map(check).collect::<Vec<_>>();
+                    let total_files = total_files - (listed - page.len());
                     let completeness = ResultCompleteness::try_new(
                         ResultUnit::File,
                         page.len(),
