@@ -99,7 +99,7 @@ pub(crate) use bundle::{
     ChangedPathRows, PathRows, RelationInputs, add_groups_that_differ,
     build_retrieval_projection_bundle, read_files, test_links_in_order,
 };
-pub(crate) use file_rows::{FileRows, file_may_have_terms, read_file_rows, words_in_any_case};
+pub(crate) use file_rows::{file_may_have_terms, read_file_rows, words_in_any_case};
 use normalize::normalize_path_anchor_sketch_projection_records;
 pub(crate) use normalize::normalize_path_relation_projection_records;
 pub(crate) use scip::{

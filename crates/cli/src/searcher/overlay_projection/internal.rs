@@ -12,7 +12,10 @@ use crate::domain::{FriggError, FriggResult, PathClass, SourceClass};
 use crate::languages::SymbolLanguage;
 use crate::path_class::classify_repository_path;
 use crate::searcher::lexical_channel::HybridPathWitnessQueryContext;
-use crate::searcher::projection_service::{PathRelation, PathRelations, QuestionTerms, TermMatch};
+use crate::searcher::projection_service::{
+    PathRelation, PathRelations, QuestionTerms, TermMatch, TestSubjectBlock, TestSubjectLink,
+    TestSubjects,
+};
 use crate::searcher::query_terms::hybrid_term_overlaps_any;
 use crate::searcher::retrieval_projection::{RETRIEVAL_PROJECTION_INPUT_MODE_SCIP, insert_bounded};
 use crate::storage::{EntrypointSurfaceProjection, ProjectionRows, TestSubjectProjection};
@@ -532,7 +535,7 @@ pub(in crate::searcher) fn entrypoint_surface_overlay_boost(
 }
 
 pub(in crate::searcher) fn accumulate_test_subject_overlay_boosts(
-    projections: &ProjectionRows<StoredTestSubjectProjection>,
+    test_subjects: &TestSubjects,
     intent: &HybridRankingIntent,
     query_context: &HybridPathWitnessQueryContext,
 ) -> BTreeMap<String, PathOverlayBoost> {
@@ -541,89 +544,114 @@ pub(in crate::searcher) fn accumulate_test_subject_overlay_boosts(
     }
 
     let mut boosts = BTreeMap::<String, PathOverlayBoost>::new();
-    for projection in projections.iter() {
-        let shared_overlap =
-            hybrid_overlap_count(&projection.shared_terms, &query_context.query_overlap_terms)
-                as u32;
-        let exact_term_match = query_context.exact_terms.iter().any(|term| {
-            projection
-                .shared_terms
-                .iter()
-                .any(|candidate| candidate == term)
+    for block in test_subjects.iter() {
+        // Many links share a term, so each is compared with the question only once.
+        let terms = block.terms().map(|term| {
+            let overlaps = hybrid_term_overlaps_any(term, &query_context.query_overlap_terms);
+            let mut exact_terms = query_context.exact_terms.iter();
+            (overlaps, exact_terms.any(|exact| exact == term))
         });
-        if shared_overlap == 0 && !exact_term_match {
+        let terms = terms.collect::<Vec<_>>();
+        if !terms
+            .iter()
+            .any(|(overlaps, is_exact)| *overlaps || *is_exact)
+        {
             continue;
         }
-
-        let capped_score_hint = projection.score_hint.min(24) as u32;
-        let mut test_boost = PathOverlayBoost {
-            bonus_millis: shared_overlap
-                .saturating_mul(180)
-                .saturating_add(capped_score_hint.saturating_mul(10)),
-            scip_bonus_millis: 0,
-            provenance_ids: BTreeSet::from([format!(
-                "overlay:test_subject:test:{}:{}",
-                projection.test_path, projection.subject_path
-            )]),
-            relations: Vec::new(),
-        };
-        if exact_term_match {
-            test_boost.bonus_millis = test_boost.bonus_millis.saturating_add(160);
+        for link in block.iter() {
+            add_test_subject_boosts(&mut boosts, block, link, &terms, intent);
         }
-        if projection.flags.exact_stem_match {
-            test_boost.bonus_millis = test_boost.bonus_millis.saturating_add(120);
-        }
-        if projection.flags.same_language {
-            test_boost.bonus_millis = test_boost.bonus_millis.saturating_add(60);
-        }
-        if projection.flags.runtime_subject {
-            test_boost.bonus_millis = test_boost.bonus_millis.saturating_add(120);
-        }
-        if projection.flags.support_subject {
-            test_boost.bonus_millis = test_boost.bonus_millis.saturating_add(40);
-        }
-        boosts
-            .entry(projection.test_path.clone())
-            .or_default()
-            .merge(test_boost);
-
-        let mut subject_boost = PathOverlayBoost {
-            bonus_millis: shared_overlap
-                .saturating_mul(90)
-                .saturating_add(capped_score_hint.saturating_mul(6)),
-            scip_bonus_millis: 0,
-            provenance_ids: BTreeSet::from([format!(
-                "overlay:test_subject:subject:{}:{}",
-                projection.subject_path, projection.test_path
-            )]),
-            relations: Vec::new(),
-        };
-        if exact_term_match {
-            subject_boost.bonus_millis = subject_boost.bonus_millis.saturating_add(80);
-        }
-        if projection.flags.exact_stem_match {
-            subject_boost.bonus_millis = subject_boost.bonus_millis.saturating_add(60);
-        }
-        if projection.flags.runtime_subject {
-            subject_boost.bonus_millis = subject_boost.bonus_millis.saturating_add(90);
-        }
-        if projection.flags.runtime_subject
-            && intent.wants_test_witness_recall
-            && !intent.wants_entrypoint_build_flow
-        {
-            subject_boost.bonus_millis = subject_boost.bonus_millis.saturating_add(360);
-            subject_boost.provenance_ids.insert(format!(
-                "overlay:test_subject:reverse_focus:{}:{}",
-                projection.subject_path, projection.test_path
-            ));
-        }
-        boosts
-            .entry(projection.subject_path.clone())
-            .or_default()
-            .merge(subject_boost);
     }
 
     boosts
+}
+
+/// `terms` says for each term of the block whether it overlaps with one of the question and whether it
+/// is an exact term of it.
+fn add_test_subject_boosts(
+    boosts: &mut BTreeMap<String, PathOverlayBoost>,
+    block: &TestSubjectBlock,
+    link: &TestSubjectLink,
+    terms: &[(bool, bool)],
+    intent: &HybridRankingIntent,
+) {
+    let shared_terms = block
+        .shared_terms(link)
+        .iter()
+        .map(|term| terms[*term as usize]);
+    let shared_overlap = shared_terms
+        .clone()
+        .filter(|(overlaps, _)| *overlaps)
+        .count() as u32;
+    let exact_term_match = shared_terms.clone().any(|(_, is_exact)| is_exact);
+    if shared_overlap == 0 && !exact_term_match {
+        return;
+    }
+
+    let (test_path, subject_path) = (block.test_path(link), block.subject_path(link));
+    let capped_score_hint = link.score_hint.min(24) as u32;
+    let mut test_boost = PathOverlayBoost {
+        bonus_millis: shared_overlap
+            .saturating_mul(180)
+            .saturating_add(capped_score_hint.saturating_mul(10)),
+        scip_bonus_millis: 0,
+        provenance_ids: BTreeSet::from([format!(
+            "overlay:test_subject:test:{test_path}:{subject_path}"
+        )]),
+        relations: Vec::new(),
+    };
+    if exact_term_match {
+        test_boost.bonus_millis = test_boost.bonus_millis.saturating_add(160);
+    }
+    if link.flags.exact_stem_match {
+        test_boost.bonus_millis = test_boost.bonus_millis.saturating_add(120);
+    }
+    if link.flags.same_language {
+        test_boost.bonus_millis = test_boost.bonus_millis.saturating_add(60);
+    }
+    if link.flags.runtime_subject {
+        test_boost.bonus_millis = test_boost.bonus_millis.saturating_add(120);
+    }
+    if link.flags.support_subject {
+        test_boost.bonus_millis = test_boost.bonus_millis.saturating_add(40);
+    }
+    boosts
+        .entry(test_path.to_owned())
+        .or_default()
+        .merge(test_boost);
+
+    let mut subject_boost = PathOverlayBoost {
+        bonus_millis: shared_overlap
+            .saturating_mul(90)
+            .saturating_add(capped_score_hint.saturating_mul(6)),
+        scip_bonus_millis: 0,
+        provenance_ids: BTreeSet::from([format!(
+            "overlay:test_subject:subject:{subject_path}:{test_path}"
+        )]),
+        relations: Vec::new(),
+    };
+    if exact_term_match {
+        subject_boost.bonus_millis = subject_boost.bonus_millis.saturating_add(80);
+    }
+    if link.flags.exact_stem_match {
+        subject_boost.bonus_millis = subject_boost.bonus_millis.saturating_add(60);
+    }
+    if link.flags.runtime_subject {
+        subject_boost.bonus_millis = subject_boost.bonus_millis.saturating_add(90);
+    }
+    if link.flags.runtime_subject
+        && intent.wants_test_witness_recall
+        && !intent.wants_entrypoint_build_flow
+    {
+        subject_boost.bonus_millis = subject_boost.bonus_millis.saturating_add(360);
+        subject_boost.provenance_ids.insert(format!(
+            "overlay:test_subject:reverse_focus:{subject_path}:{test_path}"
+        ));
+    }
+    boosts
+        .entry(subject_path.to_owned())
+        .or_default()
+        .merge(subject_boost);
 }
 
 pub(in crate::searcher) fn accumulate_companion_surface_overlay_boosts(
@@ -1572,33 +1600,52 @@ mod tests {
 
     #[test]
     fn test_subject_overlay_boosts_promote_related_tests_and_subjects() {
-        let projections = vec![StoredTestSubjectProjection {
-            test_path: "tests/unit/user_service_test.rs".to_owned(),
-            subject_path: "src/user_service.rs".to_owned(),
-            shared_terms: vec!["user".to_owned(), "service".to_owned()],
-            score_hint: 23,
-            flags: TestSubjectProjectionFlags {
-                exact_stem_match: true,
-                same_language: true,
-                runtime_subject: true,
-                support_subject: false,
-            },
-        }];
+        let link = |test_path: &str, subject_path: &str, shared_terms: &[&str], score_hint| {
+            StoredTestSubjectProjection {
+                test_path: test_path.to_owned(),
+                subject_path: subject_path.to_owned(),
+                shared_terms: shared_terms.iter().map(|term| (*term).to_owned()).collect(),
+                score_hint,
+                flags: TestSubjectProjectionFlags::default(),
+            }
+        };
+        let mut user = link(
+            "tests/user_service.rs",
+            "src/user_service.rs",
+            &["user", "service"],
+            23,
+        );
+        user.flags = TestSubjectProjectionFlags {
+            exact_stem_match: true,
+            same_language: true,
+            runtime_subject: true,
+            support_subject: false,
+        };
+        let projections = vec![
+            link("tests/billing.rs", "src/billing.rs", &["billing"], 12),
+            // Overlaps with the question, but is none of its words.
+            link("tests/services.rs", "src/services.rs", &["services"], 30),
+            user,
+        ];
         let intent = HybridRankingIntent::from_query("user service tests");
         let query_context = HybridPathWitnessQueryContext::from_query_text("user service tests");
 
         let boosts =
             accumulate_test_subject_overlay_boosts(&projections.into(), &intent, &query_context);
 
-        assert!(
-            boosts
-                .get("tests/unit/user_service_test.rs")
-                .is_some_and(|boost| boost.bonus_millis > 0)
-        );
-        assert!(
-            boosts
-                .get("src/user_service.rs")
-                .is_some_and(|boost| boost.bonus_millis > 0)
+        let boosts = boosts.iter();
+        let boosts = boosts.map(|(path, boost)| (path.as_str(), boost.bonus_millis));
+        assert_eq!(
+            boosts.collect::<Vec<_>>(),
+            [
+                ("src/services.rs", 90 + 24 * 6),
+                ("src/user_service.rs", 2 * 90 + 23 * 6 + 80 + 60 + 90 + 360),
+                ("tests/services.rs", 180 + 24 * 10),
+                (
+                    "tests/user_service.rs",
+                    2 * 180 + 23 * 10 + 160 + 120 + 60 + 120
+                ),
+            ]
         );
     }
 

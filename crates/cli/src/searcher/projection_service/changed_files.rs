@@ -15,21 +15,25 @@ use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 
 use crate::indexer::FileMetadataDigest;
-use crate::storage::{PathAnchorSketchProjection, ProjectionRows, SubtreeCoverageProjection};
+use crate::storage::{
+    PathAnchorSketchProjection, PathSurfaceTermProjection, ProjectionRows,
+    SubtreeCoverageProjection,
+};
 
 use super::super::candidates::ListedFiles;
 use super::super::file_pieces::FilePiecesStore;
-use super::super::overlay_projection::StoredTestSubjectProjection;
 use super::super::path_witness_projection::StoredPathWitnessProjection;
 use super::super::retrieval_projection::{
-    FileRows, RETRIEVAL_PROJECTION_INPUT_MODE_PATH, Sources, add_groups_that_differ,
+    RETRIEVAL_PROJECTION_INPUT_MODE_PATH, Sources, add_groups_that_differ,
     build_path_relation_projection_records, build_subtree_coverage_projection_records,
     file_may_have_terms, normalize_path_relation_projection_records, read_file_rows,
     scip_anchors_by_path, sources_with_other_path_relations, test_links_in_order,
     words_in_any_case,
 };
 use super::ProjectionStoreService;
+use super::anchors::AnchorBlock;
 use super::relations::{PathRelations, with_relations_from};
+use super::test_subjects::{TestSubjectBlock, TestSubjects};
 
 /// A syntax tree takes many times the memory of its file. When every thread parses a large file, the
 /// trees add up to hundreds of megabytes, so only a few threads do.
@@ -55,9 +59,17 @@ pub(crate) struct ChangedFiles {
     root: PathBuf,
     changes: FileChanges,
     /// Rows of each changed file, once a question needed them.
-    files: BTreeMap<String, OnceLock<FileRows>>,
+    files: BTreeMap<String, OnceLock<ChangedFile>>,
     scip_anchors: OnceLock<BTreeMap<String, Vec<PathAnchorSketchProjection>>>,
     links: OnceLock<FileLinks>,
+}
+
+/// Rows about the content of a file, as it is now.
+#[derive(Debug)]
+pub(super) struct ChangedFile {
+    pub(super) surface_terms: PathSurfaceTermProjection,
+    pub(super) anchors: AnchorBlock,
+    symbol_names: Vec<String>,
 }
 
 /// The rows follow from the changes.
@@ -72,14 +84,14 @@ impl Eq for ChangedFiles {}
 /// Rows of the snapshot in use, from which the links between the files that exist now are made.
 pub(super) struct StoredLinks {
     pub(super) path_witness: Arc<ProjectionRows<StoredPathWitnessProjection>>,
-    pub(super) test_subjects: Arc<ProjectionRows<StoredTestSubjectProjection>>,
+    pub(super) test_subjects: Arc<TestSubjects>,
     pub(super) relations: Arc<PathRelations>,
 }
 
 /// Rows about several files, for the files that exist now.
 #[derive(Debug)]
 pub(super) struct FileLinks {
-    pub(super) test_subjects: Arc<ProjectionRows<StoredTestSubjectProjection>>,
+    pub(super) test_subjects: Arc<TestSubjects>,
     pub(super) coverage: Arc<ProjectionRows<SubtreeCoverageProjection>>,
     pub(super) relations: Arc<PathRelations>,
 }
@@ -138,7 +150,7 @@ impl ChangedFiles {
         others.into_iter().map(|(path, _)| path.clone()).collect()
     }
 
-    fn read_files(&self, files: Vec<(&String, &OnceLock<FileRows>)>) {
+    fn read_files(&self, files: Vec<(&String, &OnceLock<ChangedFile>)>) {
         let mut large = Vec::new();
         let mut others = Vec::new();
         for (path, rows) in files {
@@ -213,15 +225,20 @@ impl ChangedFiles {
     }
 
     /// Reads the file on first use. Returns `None` for a file that did not change.
-    pub(super) fn rows_of(&self, path: &str) -> Option<&FileRows> {
+    pub(super) fn rows_of(&self, path: &str) -> Option<&ChangedFile> {
         Some(self.read(path, self.files.get(path)?))
     }
 
-    fn read<'a>(&self, path: &str, rows: &'a OnceLock<FileRows>) -> &'a FileRows {
+    fn read<'a>(&self, path: &str, rows: &'a OnceLock<ChangedFile>) -> &'a ChangedFile {
         rows.get_or_init(|| {
             let scip_anchors = self.scip_anchors().get(path);
             let scip_anchors = scip_anchors.map_or(&[][..], Vec::as_slice);
-            read_file_rows(&self.root, path, scip_anchors)
+            let rows = read_file_rows(&self.root, path, scip_anchors);
+            ChangedFile {
+                surface_terms: rows.surface_terms,
+                anchors: rows.anchors.into(),
+                symbol_names: rows.symbol_names,
+            }
         })
     }
 
@@ -326,7 +343,8 @@ fn build_file_links(paths: &[String], stored: &StoredLinks) -> FileLinks {
     let mut sources = sources_with_other_path_relations(&others, &removed, &added);
     let files = [others, added].concat();
     let test_subjects = test_links_in_order(&files);
-    let stored_test_subjects = stored.test_subjects.iter().cloned().collect::<Vec<_>>();
+    let stored_test_subjects = stored.test_subjects.iter().flat_map(TestSubjectBlock::rows);
+    let stored_test_subjects = stored_test_subjects.collect::<Vec<_>>();
     add_groups_that_differ(
         [&stored_test_subjects, &test_subjects],
         |link| &link.test_path,
@@ -357,30 +375,6 @@ fn build_file_links(paths: &[String], stored: &StoredLinks) -> FileLinks {
         relations: Arc::new(with_relations_from(&stored.relations, &sources, relations)),
         coverage: Arc::new(build_subtree_coverage_projection_records(&files).into()),
         test_subjects: Arc::new(test_subjects.into()),
-    }
-}
-
-/// Anchors by path, those of changed files as they are now.
-#[derive(Clone)]
-pub(in crate::searcher) struct AnchorsByPath {
-    changed: Arc<ChangedFiles>,
-    stored: Arc<ProjectionRows<Vec<PathAnchorSketchProjection>>>,
-}
-
-impl AnchorsByPath {
-    pub(super) fn new(
-        changed: Arc<ChangedFiles>,
-        stored: Arc<ProjectionRows<Vec<PathAnchorSketchProjection>>>,
-    ) -> Self {
-        Self { changed, stored }
-    }
-
-    /// Reads a changed file on first use.
-    pub(in crate::searcher) fn get(&self, path: &str) -> Option<&Vec<PathAnchorSketchProjection>> {
-        match self.changed.rows_of(path) {
-            Some(rows) => Some(&rows.anchors),
-            None => self.stored.of_file(path),
-        }
     }
 }
 

@@ -398,7 +398,7 @@ fn hybrid_search_reads_changed_files_once_per_change() -> FriggResult<()> {
             .get("src/Handlers/OrderHandler.php")
             .into_iter()
             .flatten()
-            .map(|anchor| anchor.excerpt.as_str())
+            .map(|anchor| anchor.excerpt())
             .collect::<Vec<_>>()
             .join("\n");
         Ok((repository.changed_files, excerpts))

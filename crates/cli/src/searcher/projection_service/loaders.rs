@@ -5,14 +5,15 @@
 
 use std::sync::Arc;
 
+use super::anchors::AnchorBlock;
 use super::relations::{PathRelations, RelationBlock, RelationRow};
 use super::surface_terms::{TermBlock, TermRow};
+use super::test_subjects::{TestSubjectBlock, TestSubjects};
 use super::{FamilyCache, ProjectionStoreService};
 use crate::domain::FriggResult;
 use crate::searcher::RepositoryCandidateUniverse;
 use crate::searcher::overlay_projection::{
-    StoredEntrypointSurfaceProjection, StoredTestSubjectProjection,
-    build_entrypoint_surface_projection_records_from_paths,
+    StoredEntrypointSurfaceProjection, build_entrypoint_surface_projection_records_from_paths,
     build_test_subject_projection_records as build_test_subject_projection_records_from_paths,
     decode_entrypoint_surface_projection_records, decode_test_subject_projection_records,
 };
@@ -105,7 +106,7 @@ impl ProjectionStoreService {
         &self,
         repository: &RepositoryCandidateUniverse,
         snapshot_id: &str,
-    ) -> Option<Arc<ProjectionRows<StoredTestSubjectProjection>>> {
+    ) -> Option<Arc<TestSubjects>> {
         self.family_rows::<TestSubjectProjection, _>(
             &self.test_subject_cache,
             TEST_SUBJECT_PROJECTION_HEURISTIC_VERSION,
@@ -113,12 +114,14 @@ impl ProjectionStoreService {
             snapshot_id,
             |block| {
                 let rows = rows_of_block(block)?;
-                Ok((rows.len(), decode_test_subject_projection_records(&rows)?))
+                let links = decode_test_subject_projection_records(&rows)?;
+                Ok((rows.len(), vec![TestSubjectBlock::from(links)]))
             },
             || {
                 let paths = candidate_paths(repository)?;
                 let rows = build_test_subject_projection_records_from_paths(&paths);
-                decode_test_subject_projection_records(&rows).ok()
+                let rows = decode_test_subject_projection_records(&rows).ok()?;
+                Some(vec![TestSubjectBlock::from(rows)])
             },
         )
     }
@@ -166,7 +169,12 @@ impl ProjectionStoreService {
                 let path_witness = self.path_witness_rows(repository, snapshot_id)?;
                 let test_subject = self
                     .load_read_only_test_subject_projections_for_repository(repository, snapshot_id)
-                    .map(|rows| rows.iter().cloned().collect::<Vec<_>>())
+                    .map(|blocks| {
+                        blocks
+                            .iter()
+                            .flat_map(TestSubjectBlock::rows)
+                            .collect::<Vec<_>>()
+                    })
                     .unwrap_or_default();
                 let mut rows = build_path_relation_projection_records(
                     Sources::All,
@@ -231,20 +239,19 @@ impl ProjectionStoreService {
         )
     }
 
-    /// Anchors of each file, sorted by path.
     pub(crate) fn load_read_only_path_anchor_sketches_for_repository(
         &self,
         repository: &RepositoryCandidateUniverse,
         snapshot_id: &str,
-    ) -> Option<Arc<ProjectionRows<Vec<PathAnchorSketchProjection>>>> {
+    ) -> Option<Arc<ProjectionRows<AnchorBlock>>> {
         self.family_rows::<PathAnchorSketchProjection, _>(
             &self.path_anchor_sketch_cache,
             PATH_ANCHOR_SKETCH_PROJECTION_HEURISTIC_VERSION,
             repository,
             snapshot_id,
             |block| {
-                let rows = rows_of_block(block)?;
-                Ok((rows.len(), anchors_by_file(rows)))
+                let rows = rows_of_block::<PathAnchorSketchProjection>(block)?;
+                Ok((rows.len(), vec![AnchorBlock::from(rows)]))
             },
             || {
                 let mut rows = build_path_anchor_sketch_projection_records(
@@ -259,7 +266,7 @@ impl ProjectionStoreService {
                         right.line,
                     ))
                 });
-                Some(anchors_by_file(rows))
+                Some(vec![AnchorBlock::from(rows)])
             },
         )
     }
@@ -303,16 +310,4 @@ fn candidate_paths(repository: &RepositoryCandidateUniverse) -> Option<Vec<Strin
         .map(|candidate| candidate.relative_path.clone())
         .collect::<Vec<_>>();
     (!paths.is_empty()).then_some(paths)
-}
-
-/// Splits rows that are sorted by path and rank.
-fn anchors_by_file(rows: Vec<PathAnchorSketchProjection>) -> Vec<Vec<PathAnchorSketchProjection>> {
-    let mut files = Vec::<Vec<PathAnchorSketchProjection>>::new();
-    for row in rows {
-        match files.last_mut() {
-            Some(anchors) if anchors[0].path == row.path => anchors.push(row),
-            _ => files.push(vec![row]),
-        }
-    }
-    files
 }

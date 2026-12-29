@@ -10,9 +10,7 @@ use rayon::iter::{IndexedParallelIterator, IntoParallelRefIterator, ParallelIter
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::domain::EvidenceDocumentRef;
-use crate::storage::{
-    PathAnchorSketchProjection, ProjectionRows, RowsInOrder, SubtreeCoverageProjection,
-};
+use crate::storage::{ProjectionRows, RowsInOrder, SubtreeCoverageProjection};
 
 use super::super::intent::HybridRankingIntent;
 use super::super::lexical_channel::{
@@ -20,7 +18,7 @@ use super::super::lexical_channel::{
     hybrid_path_witness_recall_score_for_projection,
 };
 use super::super::overlay_projection::{
-    PathOverlayBoost, StoredEntrypointSurfaceProjection, StoredTestSubjectProjection,
+    PathOverlayBoost, StoredEntrypointSurfaceProjection,
     accumulate_companion_surface_overlay_boosts, accumulate_relation_overlay_boosts,
     accumulate_test_subject_overlay_boosts, entrypoint_surface_overlay_boost,
 };
@@ -34,8 +32,10 @@ use super::super::path_witness_search::{
 use super::super::surfaces::coverage_subtree_root;
 use super::super::types::RepositoryCandidateUniverse;
 
-use super::changed_files::{AnchorsByPath, FileLinks, StoredLinks};
+use super::anchors::{Anchor, AnchorsByPath};
+use super::changed_files::{FileLinks, StoredLinks};
 use super::surface_terms::{QuestionTerms, SurfaceTerms, TermMatch};
+use super::test_subjects::TestSubjects;
 use super::{PathRelations, ProjectedGraphContext, ProjectionStoreService};
 
 impl ProjectionStoreService {
@@ -94,7 +94,7 @@ impl ProjectionStoreService {
         &self,
         repository: &RepositoryCandidateUniverse,
         snapshot_id: &str,
-    ) -> Option<Arc<ProjectionRows<StoredTestSubjectProjection>>> {
+    ) -> Option<Arc<TestSubjects>> {
         match self.file_links(repository, snapshot_id) {
             Some(links) => Some(Arc::clone(&links.test_subjects)),
             None => {
@@ -503,21 +503,21 @@ impl ProjectionStoreService {
     }
 
     /// Line and excerpt of the anchor that fits the query best.
-    pub(crate) fn best_path_witness_anchor(
-        anchors: &[PathAnchorSketchProjection],
+    pub(in crate::searcher) fn best_path_witness_anchor<'a>(
+        anchors: impl Iterator<Item = Anchor<'a>>,
         query_context: &HybridPathWitnessQueryContext,
     ) -> Option<(usize, String)> {
         let mut lowercase_excerpt = String::new();
         anchors
-            .iter()
             .filter_map(|anchor| {
-                let overlap = anchor
-                    .terms
-                    .iter()
-                    .filter(|term| query_context.query_overlap_terms.contains(term))
-                    .count() as u32;
+                let is_in_query = |term: &&str| {
+                    let mut query_terms = query_context.query_overlap_terms.iter();
+                    query_terms.any(|query_term| query_term == term)
+                };
+                let overlap = anchor.terms().filter(is_in_query).count() as u32;
                 let exact = !query_context.exact_terms.is_empty() && {
-                    lowercase_excerpt.clone_from(&anchor.excerpt);
+                    lowercase_excerpt.clear();
+                    lowercase_excerpt.push_str(anchor.excerpt());
                     lowercase_excerpt.make_ascii_lowercase();
                     let mut exact_terms = query_context.exact_terms.iter();
                     exact_terms.any(|term| lowercase_excerpt.contains(term.as_str()))
@@ -525,16 +525,16 @@ impl ProjectionStoreService {
                 let score = overlap
                     .saturating_mul(6)
                     .saturating_add(u32::from(exact).saturating_mul(8))
-                    .saturating_add(anchor.score_hint.min(64) as u32);
+                    .saturating_add(anchor.score_hint().min(64) as u32);
                 (score > 0).then_some((score, anchor))
             })
             .max_by(|(left_score, left), (right_score, right)| {
                 left_score
                     .cmp(right_score)
-                    .then_with(|| right.line.cmp(&left.line))
-                    .then_with(|| right.anchor_rank.cmp(&left.anchor_rank))
+                    .then_with(|| right.line().cmp(&left.line()))
+                    .then_with(|| right.rank().cmp(&left.rank()))
             })
-            .map(|(_, anchor)| (anchor.line, anchor.excerpt.clone()))
+            .map(|(_, anchor)| (anchor.line(), anchor.excerpt().to_owned()))
     }
 }
 

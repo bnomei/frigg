@@ -7,8 +7,6 @@ use std::sync::{Arc, OnceLock};
 
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
-use crate::storage::PathAnchorSketchProjection;
-
 /// Rows of one family of a snapshot, in the order they were stored.
 ///
 /// They stay in the blocks that they were stored in, so the rows of the next snapshot can take over
@@ -35,13 +33,6 @@ pub(super) struct RowBlock<T> {
 /// A row that describes one file.
 pub(crate) trait FileRow {
     fn path(&self) -> &str;
-}
-
-/// All anchors of a file.
-impl FileRow for Vec<PathAnchorSketchProjection> {
-    fn path(&self) -> &str {
-        self.first().map_or("", |anchor| &anchor.path)
-    }
 }
 
 impl<T> ProjectionRows<T> {
@@ -74,6 +65,15 @@ impl<T> ProjectionRows<T> {
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = &T> + Clone {
         self.blocks.iter().flat_map(|block| &block.rows)
+    }
+
+    /// Finds the first row that is not `before` something. All rows that are must come first.
+    pub(crate) fn first_not(&self, before: impl Fn(&T) -> bool) -> Option<&T> {
+        let block = self
+            .blocks
+            .partition_point(|block| block.rows.last().is_some_and(&before));
+        let rows = &self.blocks.get(block)?.rows;
+        rows.get(rows.partition_point(before))
     }
 
     #[cfg(test)]

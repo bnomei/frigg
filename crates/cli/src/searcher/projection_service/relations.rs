@@ -4,14 +4,14 @@
 //! stored block keeps every text once, and its relations hold the number of the text. So a question
 //! has to look at each text of a block only once.
 
-use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use rustc_hash::FxHashMap;
 use serde::Deserialize;
 
 use crate::storage::{PathRelationProjection, ProjectionRows, Text};
+
+use super::texts::Numbers;
 
 /// One element per stored block.
 pub(crate) type PathRelations = ProjectionRows<Arc<RelationBlock>>;
@@ -246,17 +246,6 @@ impl<'a> From<&'a PathRelationProjection> for RelationRow<'a> {
     }
 }
 
-/// Texts by the order of their first appearance.
-#[derive(Default)]
-struct Numbers<'a>(FxHashMap<Cow<'a, str>, u32>);
-
-impl<'a> Numbers<'a> {
-    fn of(&mut self, text: Text<'a>) -> u32 {
-        let next = self.0.len() as u32;
-        *self.0.entry(text.0).or_insert(next)
-    }
-}
-
 impl From<&[PathRelationProjection]> for RelationBlock {
     fn from(rows: &[PathRelationProjection]) -> Self {
         rows.iter()
@@ -274,12 +263,12 @@ impl From<Vec<RelationRow<'_>>> for RelationBlock {
         let mut relations = Vec::with_capacity(rows.len());
         for row in rows {
             let first_term = shared_terms.len() as u32;
-            shared_terms.extend(row.shared_terms.into_iter().map(|term| names.of(term)));
+            shared_terms.extend(row.shared_terms.into_iter().map(|term| names.of(term.0)));
             relations.push(PathRelation {
-                src: paths.of(row.src),
-                dst: paths.of(row.dst),
-                kind: names.of(row.kind),
-                evidence_source: names.of(row.evidence_source),
+                src: paths.of(row.src.0),
+                dst: paths.of(row.dst.0),
+                kind: names.of(row.kind.0),
+                evidence_source: names.of(row.evidence_source.0),
                 src_family_bits: row.src_family_bits,
                 dst_family_bits: row.dst_family_bits,
                 score_hint: row.score_hint,

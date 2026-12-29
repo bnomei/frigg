@@ -10,26 +10,29 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
 use crate::indexer::FileMetadataDigest;
-use crate::storage::{PathAnchorSketchProjection, ProjectionRows, SubtreeCoverageProjection};
+use crate::storage::{ProjectionRows, SubtreeCoverageProjection};
 
 use super::candidates::ListedFiles;
 use super::graph_channel::HybridGraphStore;
 use super::overlay_projection::StoredEntrypointSurfaceProjection;
-use super::overlay_projection::StoredTestSubjectProjection;
 use super::path_witness_projection::StoredPathWitnessProjection;
 
+mod anchors;
 mod changed_files;
 mod loaders;
 mod query;
 mod relations;
 mod surface_terms;
+mod test_subjects;
+mod texts;
 
-pub(super) use changed_files::AnchorsByPath;
+pub(super) use anchors::{AnchorBlock, AnchorsByPath};
 pub(crate) use changed_files::{ChangedFiles, FileChanges};
 pub(super) use relations::{
     AdjacentRelation, PathRelation, PathRelations, RelationBlock, adjacent_relations,
 };
 pub(super) use surface_terms::{QuestionTerms, SurfaceTerms, TermMatch};
+pub(super) use test_subjects::{TestSubjectBlock, TestSubjectLink, TestSubjects};
 
 const PROJECTION_SERVICE_CACHE_MAX_ENTRIES: usize = 16;
 
@@ -61,12 +64,12 @@ struct CachedRows<T> {
 #[derive(Clone, Default)]
 pub(crate) struct ProjectionStoreService {
     path_witness_cache: FamilyCache<StoredPathWitnessProjection>,
-    test_subject_cache: FamilyCache<StoredTestSubjectProjection>,
+    test_subject_cache: FamilyCache<TestSubjectBlock>,
     entrypoint_surface_cache: FamilyCache<StoredEntrypointSurfaceProjection>,
     path_relation_cache: FamilyCache<Arc<RelationBlock>>,
     subtree_coverage_cache: FamilyCache<SubtreeCoverageProjection>,
     path_surface_term_cache: FamilyCache<surface_terms::TermBlock>,
-    path_anchor_sketch_cache: FamilyCache<Vec<PathAnchorSketchProjection>>,
+    path_anchor_sketch_cache: FamilyCache<AnchorBlock>,
     /// Changed files per repository, as the last question found them.
     changed_files: Arc<Mutex<BTreeMap<String, Arc<ChangedFiles>>>>,
     /// Files per repository, and the list of them that was seen last.

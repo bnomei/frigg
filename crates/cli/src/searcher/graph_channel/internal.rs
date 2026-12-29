@@ -516,9 +516,9 @@ fn projected_anchor_excerpt_for_path(
     if let Some(anchor) = projected
         .anchors_by_path
         .get(path)
-        .and_then(|anchors| anchors.first())
+        .and_then(|mut anchors| anchors.next())
     {
-        return (anchor.line.max(1), anchor.excerpt.clone());
+        return (anchor.line().max(1), anchor.excerpt().to_owned());
     }
 
     let fallback = Path::new(path)
