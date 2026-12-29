@@ -642,7 +642,11 @@ impl FriggMcpServer {
         let outdated = outdated.filter(|(path, hash)| document_hashes.get(*path) != Some(hash));
         let outdated = outdated.map(|(path, _)| path.clone()).collect();
         let bytes = index.bytes();
+        // Strings that nothing uses any more stay in memory. The index was written anew if its file is
+        // smaller now, so to load all of it then keeps them below the size of what is outdated there.
+        let size = |files: &ScipFileSet| files.discovery.artifact_digests[0].size_bytes;
         if last.ingest_stats.artifacts_ingested == 0
+            || size(files) < size(&last.files)
             || index.bytes_of(changed.iter().copied()) > bytes / 4
             || bytes > Self::usize_to_u64(budgets.scip_max_artifact_bytes)
             || document_hashes.len() > budgets.scip_max_documents_per_artifact

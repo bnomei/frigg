@@ -1390,6 +1390,22 @@ mod tests {
             assert_eq!(answers(&loaded), answers(&load()), "{path}");
         }
 
+        // Names that nothing uses any more take memory only until the index is written anew.
+        let mut loads = 0;
+        for edit in 0..400 {
+            let text = format!("type Renamed{edit}\n  member{edit} : Renamed{edit}\n");
+            repository.write("shapes/t30.toy", &text);
+            repository.run();
+            let last = Arc::new(loaded);
+            let own = repository.own();
+            let updated = FriggMcpServer::update_own_index(id, &own, &files(), last, budgets);
+            loads += usize::from(updated.is_none());
+            loaded = updated.unwrap_or_else(load);
+        }
+        let bytes = [&loaded, &load()].map(|loaded| loaded.graph.estimated_heap_bytes());
+        assert!(bytes[0] < bytes[1] * 2, "{bytes:?} after {loads} loads");
+        assert!((1..100).contains(&loads), "{loads} of 400");
+
         // A large part of the index is loaded with the rest.
         for number in 0..20 {
             repository.write(&format!("shapes/t{number}.toy"), "type Other\n");
