@@ -900,6 +900,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "frigg-scip-nim"
+version = "0.11.0"
+dependencies = [
+ "frigg-grammar-nim",
+ "frigg-scip",
+ "frigg-syntax",
+ "rustc-hash",
+]
+
+[[package]]
 name = "frigg-scip-php"
 version = "0.11.0"
 dependencies = [

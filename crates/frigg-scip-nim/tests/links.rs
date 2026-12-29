@@ -1,0 +1,808 @@
+use std::collections::BTreeMap;
+use std::fmt::Write;
+
+use frigg_scip::check::{self, Run, Texts, run};
+use frigg_scip::{File, OUTSIDE_PREFIX, Summary, update};
+use frigg_scip_nim::Nim;
+
+fn texts(files: &[(&str, &str)]) -> Texts {
+    let files = files.iter();
+    files
+        .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+        .collect()
+}
+
+fn resolve(files: &[(&str, &str)]) -> Run {
+    let run = run(&Nim, &texts(files), None);
+    assert_eq!(run.summary.unfinished, 0);
+    run
+}
+
+/// Every name in some lines of a file that refers to something, by line. An open name has a
+/// question mark, and one that the repository does not declare is left out. A local variable is
+/// written as the line and column of its declaration.
+fn names(run: &Run, path: &str, lines: impl std::ops::RangeBounds<u32>) -> String {
+    let document = &run.documents[path];
+    let mut out = String::new();
+    let mut last = 0;
+    for occurrence in document.occurrences.iter().skip(1) {
+        let line = occurrence.place.start_line + 1;
+        let symbol = document.symbols[occurrence.symbol as usize].as_str();
+        let is_outside = symbol.starts_with(OUTSIDE_PREFIX);
+        if occurrence.is_definition || is_outside || !lines.contains(&line) {
+            continue;
+        }
+        if line != last {
+            let _ = write!(out, "\n{line}:");
+            last = line;
+        }
+        let symbol = if symbol.starts_with("local ") {
+            let mut all = document.occurrences.iter();
+            let declared =
+                all.find(|other| other.is_definition && other.symbol == occurrence.symbol);
+            let place = declared.expect("a declaration").place;
+            format!("{}:{}", place.start_line + 1, place.start_column)
+        } else {
+            match symbol.strip_prefix("frigg open nim . ") {
+                Some(name) => format!("?{}", name.trim_end_matches('.')),
+                None => symbol.trim_start_matches("frigg nim . . ").replace('`', ""),
+            }
+        };
+        let _ = write!(out, " {symbol}");
+    }
+    out.trim().to_owned()
+}
+
+#[test]
+fn imports_lead_to_their_modules() {
+    let run = resolve(&[
+        ("app.nimble", "version = \"1.0\"\nsrcDir = \"src\"\n"),
+        (
+            "src/app/shapes.nim",
+            "import colors\nexport colors\ntype Shape* = object\nproc area*(s: Shape): int = 1\nproc hidden() = discard\n",
+        ),
+        (
+            "src/app/colors.nim",
+            "proc red*(): int = 1\nproc blue*(): int = 2\n",
+        ),
+        (
+            "src/app/more.nim",
+            "proc extra() = discard\nextra()\ninner()\n",
+        ),
+        (
+            "src/app/both.nim",
+            "import shapes, ../other\nfrom colors import blue\nproc inner() = discard\ninclude more\nextra()\nother.run()\nred()\nblue()\nhidden()\n",
+        ),
+        ("src/other.nim", "proc run*() = discard\n"),
+        (
+            "tests/t1.nim",
+            "import app/[shapes as sh, colors]\nimport app/both except inner\nimport other {.all.}\nvar s: sh.Shape\necho area(s), s.area\ncolors.red()\nrun()\n",
+        ),
+    ]);
+    assert_eq!(
+        names(&run, "src/app/both.nim", ..),
+        "\
+1: src/app/shapes.nim/ src/other.nim/
+2: src/app/colors.nim/ src/app/colors.nim/blue().
+4: src/app/more.nim/
+5: src/app/more.nim/extra().
+6: src/other.nim/ src/other.nim/run().
+7: src/app/colors.nim/red().
+8: src/app/colors.nim/blue().
+9: ?hidden"
+    );
+    // The names of an included file are those of the module around it.
+    assert_eq!(
+        names(&run, "src/app/more.nim", ..),
+        "2: src/app/more.nim/extra().\n3: src/app/both.nim/inner()."
+    );
+    assert_eq!(
+        names(&run, "tests/t1.nim", ..),
+        "\
+1: src/app/shapes.nim/ src/app/shapes.nim/ src/app/colors.nim/
+2: src/app/both.nim/ ?inner
+3: src/other.nim/
+4: src/app/shapes.nim/ src/app/shapes.nim/Shape#
+5: src/app/shapes.nim/area(). tests/t1.nim/s. tests/t1.nim/s. src/app/shapes.nim/area().
+6: src/app/colors.nim/ src/app/colors.nim/red().
+7: src/other.nim/run()."
+    );
+}
+
+const SHAPES: &str = "\
+type
+  Color* = enum red, green
+  Mood {.pure.} = enum calm, red
+  Shape* = ref object of RootObj
+    color*: Color
+    size: int
+  Circle = ref object of Shape
+    radius*: float
+  Box[T] = object
+    inner: T
+proc draw(s: Shape) = discard
+proc draw(b: Box[int]) = discard
+proc draw(n: int, times = 1) = discard
+proc draw(n: string) = discard
+proc make[T](inner: T): Box[T] = Box[T](inner: inner)
+proc grow(s: var int) = discard
+proc grow(s: string) = discard
+method name(s: Shape): string {.base.} = \"\"
+method name(c: Circle): string = \"\"
+";
+
+#[test]
+fn calls_choose_by_the_types_of_the_arguments() {
+    let code = "\
+let circle = Circle(color: red, radius: 1.0)
+draw(circle)
+circle.draw
+draw make(3)
+draw make(circle).inner
+draw 3, times = 2
+draw \"a\"
+var number = 4
+grow(number)
+number.grow()
+grow($number)
+circle.color = green
+if circle.color == red: discard
+echo Mood.red, circle.size, circle.name
+for i, shape in [circle, circle]: shape.draw()
+let f = proc(it: Circle): float = it.radius
+echo f(circle)
+draw(unknown)
+";
+    let run = resolve(&[("a.nim", &format!("{SHAPES}{code}"))]);
+    assert_eq!(
+        names(&run, "a.nim", 20..).replace("a.nim/", ""),
+        "\
+20: Circle# Shape#color. Color#red. Circle#radius.
+21: draw(). circle.
+22: circle. draw().
+23: draw(+1). make().
+24: draw(). make(). circle. Box#inner.
+25: draw(+2). draw(+2).(times)
+26: draw(+3).
+28: grow(). number.
+29: number. grow().
+30: grow(+1). number.
+31: circle. Shape#color. Color#green.
+32: circle. Shape#color. Color#red.
+33: Mood# Mood#red. circle. Shape#size. circle. name(+1).
+34: circle. circle. 34:7 draw().
+35: Circle# 35:13 Circle#radius.
+36: f. circle.
+37: ?draw"
+    );
+    let document = &run.documents["a.nim"];
+    let symbol = |number: u32| document.symbols[number as usize].as_str();
+    let mut declared = document.declarations.iter();
+    let method = declared.find(|declared| symbol(declared.symbol).ends_with("name(+1)."));
+    let base = method
+        .and_then(|method| method.implements.first())
+        .map(|base| symbol(*base));
+    assert_eq!(base, Some("frigg nim . . `a.nim`/name()."));
+}
+
+/// Two routines for each call. Nim 2.4.4 runs the first one.
+#[test]
+fn a_call_means_the_routine_that_fits_better() {
+    let cases = [
+        ("[T](x: T)", "(x: int8)", "1"),
+        ("(x: int8)", "(x: Natural)", "1"),
+        ("(x: Natural)", "(x: int8)", "300"),
+        ("(x: int32)", "(x: float)", "size"),
+        ("(x: int)", "(x: int64)", "small"),
+        ("(x: int|string)", "(x: int)", "small"),
+        ("(x: int64)", "(x: int|string)", "large"),
+        ("(x: Natural)", "(x: int64)", "small"),
+        ("(x: int64)", "(x: Natural)", "number"),
+        ("[T](x: T)", "[T: Ordinal](x: T)", "number"),
+        ("[T: SomeInteger](x: T)", "[T](x: T)", "number"),
+        ("(x: SomeInteger)", "(x: SomeNumber)", "number"),
+        ("(x: int)", "(x: varargs[int])", "number"),
+        ("(x: varargs[int])", "[T](x: openArray[T])", "@[1]"),
+        ("[T](x: openArray[T])", "[T](x: array[3, T])", "[1, 2]"),
+        ("[T](x: array[2, T])", "[T](x: openArray[T])", "[1, 2]"),
+        ("(x: Base)", "(x: RootObj)", "child"),
+        ("[T: Base](x: T)", "(x: Base)", "child"),
+        ("(x: var Base)", "(x: Base)", "child"),
+        ("(x: Node)", "(x: var Node)", "leaf"),
+        ("(x: ref object)", "[T](x: T)", "leaf"),
+        ("(x: var int)", "[T](x: T)", "number"),
+        ("[T](x: T)", "(x: var int)", "small"),
+    ];
+    let mut code = "\
+type Base = object of RootObj
+type Child = object of Base
+type Node = ref object of RootObj
+type Leaf = ref object of Node
+const size = 5
+var number: int; var small: int8; var large: int64
+var child: Child; var leaf: Leaf
+"
+    .to_owned();
+    let first = code.lines().count() + 1;
+    for (number, (better, worse, argument)) in cases.iter().enumerate() {
+        code += &format!("proc p{number}{worse} = discard\nproc p{number}{better} = discard\n");
+        code += &format!("p{number}({argument})\n");
+    }
+    let run = resolve(&[("a.nim", &code)]);
+    for (number, case) in cases.iter().enumerate() {
+        let line = (first + 3 * number + 2) as u32;
+        let found = names(&run, "a.nim", line..=line);
+        assert!(
+            found.contains(&format!("p{number}(+1).")),
+            "{case:?} {found}"
+        );
+    }
+}
+
+/// Small projects in which the compiler says where the last name on a line leads that has the name
+/// after `#=` or `#?`. After `#?` it can also be open.
+#[test]
+fn a_name_means_what_the_compiler_takes_it_for() {
+    let empty = run(&Nim, &Texts::new(), None);
+    for project in include_str!("meanings.txt").split("=== ").skip(1) {
+        let (title, files) = project.split_once('\n').expect("a title");
+        let files = files.split("==> ").skip(1);
+        let files = files.map(|file| file.split_once('\n').expect("a path"));
+        let texts = texts(&files.collect::<Vec<_>>());
+        let run = run(&Nim, &texts, Some(&empty));
+        let mut declared = BTreeMap::new();
+        for (path, document) in &run.documents {
+            for occurrence in document.occurrences.iter().filter(|one| one.is_definition) {
+                let symbol = &document.symbols[occurrence.symbol as usize];
+                let line = occurrence.place.start_line + 1;
+                declared.insert((path, symbol), format!("{path}:{line}"));
+            }
+        }
+        for (path, text) in &texts {
+            for (line, code) in text.lines().enumerate() {
+                let Some((code, mark)) = code.split_once(" #") else {
+                    continue;
+                };
+                let (is_certain, mark) = (mark.starts_with('='), &mark[2..]);
+                let (name, place) = mark.split_once(' ').expect("a name and a place");
+                let column = code.rfind(name).expect("the name");
+                let document = &run.documents[path];
+                let mut all = document.occurrences.iter();
+                let found = all.find(|one| {
+                    (one.place.start_line, one.place.start_column) == (line as u32, column as u32)
+                });
+                let symbol = &document.symbols[found.expect("a link").symbol as usize];
+                if symbol.starts_with("frigg open ") {
+                    assert!(!is_certain, "{title}, {path}: {code} is open");
+                    continue;
+                }
+                // Others know a symbol by where it is declared, and a file its own variables.
+                let mut paths = std::iter::once(path).chain(texts.keys());
+                let found = paths.find_map(|path| declared.get(&(path, symbol)));
+                assert_eq!(
+                    found.map(String::as_str),
+                    Some(place),
+                    "{title}, {path}: {code}"
+                );
+            }
+        }
+    }
+}
+
+/// Resolves a project in which some files cannot be read.
+fn resolve_without(files: &[(&str, &str)], unreadable: &[&str]) -> Run {
+    let texts = texts(files);
+    let files = texts.iter().map(|(path, text)| File {
+        path: path.clone(),
+        bytes: text.len() as u64,
+        signature: 0,
+    });
+    let files = files.collect::<Vec<_>>();
+    let mut documents = BTreeMap::new();
+    let read = |path: &str| {
+        texts
+            .get(path)
+            .filter(|_| !unreadable.contains(&path))
+            .cloned()
+    };
+    let updated = update(
+        &Nim,
+        1,
+        &files,
+        read,
+        None,
+        |document| document,
+        |path, document| {
+            documents.extend(document.map(|document| (path.to_owned(), document)));
+            Ok(())
+        },
+    );
+    let (state, summary): (_, Summary) = updated.expect("nothing here can fail");
+    Run {
+        documents,
+        state,
+        summary,
+    }
+}
+
+#[test]
+fn a_file_that_nobody_can_read_could_declare_anything() {
+    let shapes = "\
+type Box* = object
+  size*: int
+proc one*(x: int): int = 1
+proc two*(x: int): int = 1
+proc two*(x: string): int = 1
+proc each*[T](x: T) = discard two(x)
+";
+    let code = "\
+import std/strutils
+import hidden, shapes
+discard one(1)
+only(2)
+hidden.other()
+var it: Thing
+var box: Box
+box.size = 2
+box.draw()
+";
+    let files = [
+        ("hidden.nim", ""),
+        ("shapes.nim", shapes),
+        ("a.nim", code),
+        ("sub/nim.cfg", ""),
+        (
+            "sub/vendor/strutils.nim",
+            "proc strip*(s: string): string = s\n",
+        ),
+        ("sub/b.nim", "import strutils\ndiscard \"a\".strip()\n"),
+    ];
+    let run = resolve_without(&files, &["hidden.nim", "sub/nim.cfg"]);
+    assert_eq!(
+        names(&run, "shapes.nim", 6..).replace("shapes.nim/", ""),
+        "6: each().[T] ?two each().(x)"
+    );
+    assert_eq!(
+        names(&run, "a.nim", ..),
+        "\
+1: ?std ?`/` ?strutils
+2: hidden.nim/ shapes.nim/
+3: shapes.nim/one().
+4: ?only
+5: hidden.nim/ ?other
+6: ?Thing
+7: shapes.nim/Box#
+8: a.nim/box. shapes.nim/Box#size.
+9: a.nim/box. ?draw"
+    );
+    assert_eq!(names(&run, "sub/b.nim", ..), "1: ?strutils\n2: ?strip");
+}
+
+#[test]
+fn what_the_code_does_not_settle_stays_open() {
+    let other = "\
+type Tree* = object
+  leaf*: int
+proc open*(t: Tree) = discard
+proc size*(t: Tree): int = 1
+template around*(code: untyped) =
+  let inner {.inject.} = 1
+  code
+macro build*(code: untyped): untyped = code
+macro made*(name: untyped): untyped = name
+converter toTree*(n: int): Tree = Tree(leaf: n)
+";
+    let code = "\
+import other, pkg/unknown
+var tree: Tree
+tree.leaf.size.echo
+around:
+  let mine = inner
+  tree.open()
+build:
+  leaf tree
+  mine other
+made(created)
+created.run()
+tree.missing()
+let what = anything()
+what.leaf = 1
+open(what)
+proc generic[T](it: T) = it.leaf.run
+when defined(windows):
+  proc place(): Tree = discard
+  type Handle = int
+else:
+  proc place(): int = 1
+  type Handle = Tree
+place().leaf
+var handle: Handle
+handle.leaf = 3
+";
+    let run = resolve(&[("other.nim", other), ("a.nim", code)]);
+    assert_eq!(
+        names(&run, "a.nim", ..)
+            .replace("other.nim/", "o/")
+            .replace("a.nim/", ""),
+        "\
+1: o/
+2: o/Tree#
+3: tree. o/Tree#leaf. ?size
+4: o/around!
+5: ?inner
+6: tree. o/open().
+7: o/build!
+8: ?leaf tree.
+9: ?mine
+10: o/made! ?created
+11: ?created
+12: tree.
+14: what. ?leaf
+15: ?open what.
+16: generic().[T] generic().(it) ?leaf
+18: o/Tree#
+22: o/Tree#
+23: place(). ?leaf
+24: Handle#
+25: handle. ?leaf"
+    );
+}
+
+#[test]
+fn a_module_knows_its_own_name() {
+    let vals = "\
+type Conf* = object
+  port*: string
+const config* = Conf(port: \"b\")
+proc show(a: int): int = a
+proc show*(a: string): int = 1
+";
+    let config = "\
+import vals
+const port = \"a\"
+type Here = object
+  size: int
+proc run(a: int): int = a
+proc run*(a: string): int = 1
+var x: config.Here
+echo config.port, config.run(1), config.run(\"a\")
+";
+    let own = "\
+import vals {.all.}
+let own = Conf(port: \"c\")
+const port = 1
+echo own.port, vals.show(2), vals.show(\"b\")
+";
+    let run = resolve(&[("vals.nim", vals), ("config.nim", config), ("own.nim", own)]);
+    // The name of an imported value does not hide that of the module, but one of its own does.
+    assert_eq!(
+        names(&run, "config.nim", 7..).replace("config.nim/", "c/"),
+        "7: c/ c/Here#\n8: c/ c/port. c/ c/run(). c/ c/run(+1)."
+    );
+    assert_eq!(
+        names(&run, "own.nim", 4..).replace("vals.nim/", "v/"),
+        "4: own.nim/own. v/Conf#port. v/ v/show(). v/ v/show(+1)."
+    );
+}
+
+#[test]
+fn default_values_are_part_of_what_a_routine_takes() {
+    let code = "\
+type Mode = enum fast, slow
+type size = int
+const usual = slow
+const a = \"text\"
+proc go(n: string, mode = usual) = discard
+proc go(n: string, count: int) = discard
+template at(mode = usual) = discard
+template at(name: string) = discard
+go(\"x\", fast)
+go(\"x\", 1)
+at(slow)
+at(\"x\")
+proc one(a: int, b = a) = discard
+template two(a: int, b = a) = discard
+proc three(a, b = a) = discard
+proc four(size: string, other: size): size = other
+proc five[usual](x: usual, y = usual) = discard
+";
+    let run = resolve(&[("a.nim", code)]);
+    assert_eq!(
+        names(&run, "a.nim", 9..).replace("a.nim/", ""),
+        "\
+9: go(). Mode#fast.
+10: go(+1).
+11: at! Mode#slow.
+12: at[1]!
+13: one().(a)
+14: two!(a)
+15: a.
+16: size# size# four().(other)
+17: five().[usual] five().[usual]"
+    );
+}
+
+/// Another package could have a routine that fits better, and either alternative can be compiled.
+#[test]
+fn what_other_modules_could_have_stays_open() {
+    let place = "type Place* = object\n  port*: int\n";
+    let code = "\
+import pkg/unknown
+when defined(windows):
+  import windows
+else:
+  import posix
+type Own = object
+proc value(n: typeof(nil)) = discard
+proc value(n: Own) = discard
+proc value(n: bool) = discard
+value(\"text\")
+value(Own())
+var place: Place
+echo Place(port: 1), place.port
+";
+    let files = [
+        ("windows.nim", place),
+        ("posix.nim", place),
+        ("a.nim", code),
+    ];
+    let run = resolve(&files);
+    assert_eq!(
+        names(&run, "a.nim", 10..).replace("a.nim/", ""),
+        "10: ?value\n11: value(+1). Own#\n12: ?Place\n13: ?Place ?port place. ?port"
+    );
+}
+
+/// Everything that a file can learn from another one.
+const PARTS: &[(&str, &[&[&str]])] = &[
+    (
+        "app.nimble",
+        &[&["srcDir = \"src\"\n", "srcDir = \"lib\"\n"]],
+    ),
+    ("nim.cfg", &[&["--path:\"lib\"\n", "--path:\"src\"\n"]]),
+    (
+        "lib/shapes.nim",
+        &[&[
+            "type Shape* = object\n  size*: string\n",
+            "proc draw*() = discard\n",
+        ]],
+    ),
+    (
+        "src/shapes.nim",
+        &[
+            &[
+                "import colors\n",
+                "import colors, pkg/unknown\n",
+                "from colors import Color\n",
+            ],
+            &[
+                "export colors\n",
+                "export Color\n",
+                "export colors except red\n",
+            ],
+            &["include parts\n"],
+            &[
+                "type Shape* = ref object of RootObj\n  color*: Color\n  size*: int\n",
+                "type Shape* = object\n  size*: Color\n",
+                "type\n  Real = object\n    size*: int\n  Shape* = Real\n",
+                "type Shape*[T] = object\n  color*: T\n  size: T\n",
+            ],
+            &[
+                "type Mood* = enum calm, wild\n",
+                "type Mood* {.pure.} = enum calm, red\n",
+            ],
+            &[
+                "proc draw*(s: Shape): Shape = s\n",
+                "template draw*(s: untyped): untyped = s\n",
+                "macro draw*(s: untyped): untyped = s\n",
+            ],
+            &[
+                "proc draw*(n: int): Color = red\n",
+                "proc draw*(n: string, m = 1): string = n\n",
+            ],
+            &["converter toShape*(n: int): Shape = Shape(size: n)\n"],
+            &[
+                "const best* = draw(1)\n",
+                "let best* = Shape()\n",
+                "var best*: Mood\n",
+            ],
+            &[
+                "when defined(js):\n  proc pick*(): Color = red\nelse:\n  proc pick*(): Shape = Shape()\n",
+            ],
+            &[
+                "iterator all*(s: Shape): Color = yield red\n",
+                "iterator all*(s: Shape): Shape = yield s\n",
+            ],
+            &["template within*(code: untyped) =\n  let given {.inject.} = Shape()\n  code\n"],
+            &[
+                "proc tint*(it = best): Color = red\nproc tint*(it: string): Shape = Shape()\n",
+                "proc tint*(it = shapes.draw(1)): Color = red\nproc tint*(it: Color): Shape = Shape()\n",
+            ],
+        ],
+    ),
+    (
+        "src/parts.nim",
+        &[
+            &[
+                "proc hidden(s: int): int = s\n",
+                "proc hidden*(): Color = red\n",
+            ],
+            &["type Part* = object\n  inside*: Shape\n"],
+        ],
+    ),
+    (
+        "src/colors.nim",
+        &[
+            &[
+                "type Color* = enum red, green\n",
+                "type Color* = object\n  red*: int\n",
+                "type Color* = distinct int\nconst red* = Color(1)\n",
+            ],
+            &[
+                "proc mix*(a, b: Color): Color = a\n",
+                "proc mix*[T](a, b: T): T = a\n",
+            ],
+            &[
+                "proc size*(c: Color): int = 1\n",
+                "import shapes\nproc size*(c: Shape): int = 1\n",
+            ],
+        ],
+    ),
+    (
+        "src/main.nim",
+        &[
+            &[
+                "import shapes\n",
+                "import shapes except draw\n",
+                "import shapes as s\n",
+                "import shapes {.all.}\n",
+            ],
+            &["import colors\n", "import ./colors\nimport pkg/other\n"],
+            &[
+                "let one = best\necho one.size, one.color\n",
+                "var one: Shape\none.size = 1\n",
+                "let one = draw(1)\n",
+            ],
+            &["discard draw(one).size\ndraw(3).mix(red).size.echo\n"],
+            &[
+                "for it in one.all: echo it.size, it.color\n",
+                "for it in all(best): it.draw\n",
+            ],
+            &[
+                "pick().size.echo\npick().draw\n",
+                "tint(best).size.echo\ntint(red).draw\n",
+            ],
+            &["within:\n  echo given.size\n"],
+            &[
+                "type Mine = ref object of Shape\n  own: Part\nvar mine: Mine\nmine.own.inside.size = 1\nmine.color.size\n",
+            ],
+            &["echo hidden(), calm, Mood.red, Mood.calm, red\n"],
+            &["proc run[T: Shape](it: T): auto = it.draw\nrun(one).size.echo\n"],
+        ],
+    ),
+];
+
+fn project() -> Texts {
+    let files = PARTS.iter().map(|(path, parts)| {
+        let text = parts.iter().map(|variants| variants[0]).collect::<String>();
+        ((*path).to_owned(), text)
+    });
+    files.collect()
+}
+
+#[test]
+fn an_edit_leads_to_the_same_as_a_fresh_run() {
+    check::edits(&Nim, PARTS, 3);
+}
+
+#[test]
+fn code_that_only_moves_changes_nothing_elsewhere() {
+    let mut texts = project();
+    texts.retain(|path, _| path.ends_with(".nim"));
+    check::moves(&Nim, &texts);
+}
+
+#[test]
+fn an_unreadable_file_could_contain_anything() {
+    check::unreadable_files(&Nim, &project(), &[]);
+}
+
+#[test]
+fn broken_code_and_states_are_survived() {
+    check::broken_code(&Nim, &project(), 15);
+    check::broken_states(&Nim, &project(), 8);
+}
+
+/// Something is nested `depth` times between a start and an end.
+fn nested(before: &str, open: &str, inner: &str, close: &str, after: &str, depth: usize) -> Texts {
+    let code = format!(
+        "{before}{}{inner}{}{after}",
+        open.repeat(depth),
+        close.repeat(depth)
+    );
+    texts(&[("other.nim", OTHER), ("nested.nim", &code)])
+}
+
+/// What a wrong link could lead to.
+const OTHER: &str = "\
+type Point* = object
+  x*: ref Point
+  y*: seq[Point]
+proc id*(it: Point): Point = it
+proc id*(it: string): string = it
+proc w*(it: Point): ref Point = it.x
+proc w*(it: string): int = 1
+template same*(it: untyped): untyped = it
+";
+
+const START: &str = "\
+import other
+type Mine = object
+  x: ref Mine
+  y: int
+proc id(it: Mine): Mine = it
+proc w(it: Mine): Mine = it
+proc `&`(one, other: Mine): Mine = one
+var a: Mine
+var b: Point
+";
+
+#[test]
+fn what_is_nested_too_deep_stays_open() {
+    let check = |before: &str, open: &str, inner: &str, close: &str, after: &str| {
+        let before = format!("{START}{before}");
+        check::nesting(&Nim, |depth| {
+            nested(&before, open, inner, close, after, depth)
+        });
+    };
+    // Expressions, where every level takes its type from the one inside.
+    check("discard w(", "id(", "a", ")", ").y\n");
+    check("discard a", ".x[]", "", "", ".y\n");
+    check("discard ", "w a.", "id", "", "\n");
+    check("let c =\n  ", "same(", "b", ").x[]", "\nc.y.add b\n");
+    check("let c =\n  ", "(b, ", "a", ")", "\nc[1].y\n");
+    check("let c =\n  ", "a & ", "a", "", "\nc.y\n");
+    check("let c =\n  ", "(if true: ", "a", " else: a)", "\nc.y\n");
+    // Types.
+    check("var c:\n  ", "seq[", "Point", "]", "\nc.id\n");
+    check("var c:\n  ", "tuple[a: ", "Point", "]", "\nc.id\n");
+    // Code that a macro of the library or a pragma gets.
+    let head = "import std/[sugar, with]\nvar c = a\n";
+    check(&format!("{head}discard "), "dup(c, ", "id", ")", "\n");
+    check(head, "with(c, ", "id", ")", "\n");
+    check("proc late() {.", "id(", "a", ")", ".} = discard\n");
+}
+
+/// What macros of the library and pragmas get is code too, and can be nested as deep. Types can
+/// lead back to themselves.
+#[test]
+fn no_recursion_ends_the_process() {
+    let depth = 150_000;
+    let cases = [
+        ("discard ", "dup(a, ", "a", ")", "\n"),
+        ("", "with(a, ", "a", ")", "\n"),
+        ("proc f() {.a", "()", "", "", ".} = discard\n"),
+        ("{.push", "(push", "", ")", ".}\n"),
+    ];
+    for (before, open, inner, close, after) in cases {
+        let before = format!("import std/[sugar, with]\n{START}{before}");
+        let texts = nested(&before, open, inner, close, after, depth);
+        assert!(run(&Nim, &texts, None).documents.contains_key("nested.nim"));
+    }
+    let own = "\
+type
+  A = ref A
+  B = ptr C
+  C = seq[B]
+  D[T] = ref D[D[T]]
+  E = E | int
+  F = object of F
+proc f(a: A, b: B): int = 1
+proc f(c: C, e: E): int = 1
+proc f[T](d: D[T], f: F): int = 1
+proc g(a: A, b: B, c: C, d: D, e: E, f: F) =
+  discard f(a, b) + f(c, e) + f(d, f)
+  a[].x = b[0].y + f.z
+";
+    resolve(&[("a.nim", own)]);
+}

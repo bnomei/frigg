@@ -1,0 +1,1575 @@
+=== the name of a block is not a routine
+==> a.nim
+proc foo(): string = ""
+block foo:
+  echo foo() #= foo a.nim:1
+=== a number that does not fit into int32 is an int64
+==> a.nim
+proc f(x: int): string = ""
+proc f(x: int64): string = ""
+echo f(3_000_000_000) #= f a.nim:2
+echo f(3) #= f a.nim:1
+=== an element of a tuple that a call returns
+==> a.nim
+proc two[A, B](x: A, y: B): (A, B) = (x, y)
+proc pair(x: int): (int, string) = (x, "")
+proc f(x: (int, string)): string = ""
+proc f(x: int): string = ""
+echo f(two(1, "a")[0]) #= f a.nim:4
+echo f(pair(1)[0]) #= f a.nim:4
+let t = two(1, "a")
+echo f(t[0]) #= f a.nim:4
+=== the last index of an array has the range as its type
+==> a.nim
+proc f(x: int): string = ""
+proc f[T](x: T): string = ""
+let ar = [1, 2]
+echo f(high(ar)) #= f a.nim:2
+echo f(ar.len) #= f a.nim:1
+for i in low(ar)..high(ar): (echo f(i); break) #= f a.nim:2
+for i, x in ar: (echo f(i); break) #= f a.nim:2
+=== an element of a collection of the library
+==> a.nim
+import deques, tables
+proc f[T](x: Deque[T]): string = ""
+proc f(x: int): string = ""
+proc g(x: Deque[int]): string = ""
+proc g(x: int): string = ""
+var d = [1].toDeque
+echo f(d[0]) #= f a.nim:3
+echo g(d[0]) #= g a.nim:5
+echo g(d.peekFirst) #= g a.nim:5
+=== a template of the library that makes a sequence
+==> a.nim
+import sequtils
+proc f(x: seq[string]): string = ""
+proc f[T](x: T): string = ""
+let s = @[1, 2]
+echo f(s.mapIt($it)) #= f a.nim:2
+=== a field whose type is computed
+==> a.nim
+type A = object
+  f: typeof(1 + 1)
+proc f(a: A, n: int): string = ""
+var a: A
+echo a.f(3) #? f a.nim:3
+=== a routine that is declared later is not seen
+==> other.nim
+type X* = object
+proc make*(): X = X()
+proc draw*(x: X): string = ""
+==> a.nim
+import other
+type Y = object
+let v = make()
+proc make(): Y = Y()
+proc draw(y: Y): string = ""
+echo v.draw() #= draw other.nim:3
+=== a routine without arguments is not the value that is wanted
+==> a.nim
+proc say(s: string) = echo s
+let x = ""
+proc main() =
+  proc x(a: int): string = ""
+  say(x) #? x a.nim:2
+main()
+=== the object behind a reference that inherits
+==> a.nim
+type
+  O = object of RootObj
+  Q = ref object of O
+proc f(x: O): string = ""
+proc f(x: ref O): string = ""
+echo f(Q()[]) #? f a.nim:4
+echo f(Q()) #= f a.nim:5
+=== a template puts a name into the scope of the call
+==> a.nim
+let x = ""
+template decl() =
+  let x {.inject.} = ""
+proc main() =
+  decl()
+  echo x #? x a.nim:3
+main()
+=== a template puts a block into the scope of the call
+==> a.nim
+template run(body: untyped) = body
+proc main() =
+  let x = ""
+  if true:
+    run:
+      let x = ""
+    echo x #? x a.nim:6
+main()
+=== a literal with a suffix of the project
+==> a.nim
+type Big = object
+proc `'big`(s: string): Big = Big()
+proc f(x: Big): string = ""
+proc f[T](x: T): string = ""
+echo f(12'big) #? f a.nim:3
+=== a parameter whose type is computed
+==> lib.nim
+proc f*(x: int): string = ""
+==> a.nim
+import lib
+type T = typeof(1)
+proc f(x: T): string = ""
+echo f(1) #? f a.nim:3
+=== an included file that is also a module of its own
+==> inc.nim
+proc one*(x: int): string = ""
+==> b.nim
+proc g*(x: int): string = ""
+include inc
+==> c.nim
+proc g*(x: SomeInteger): string = ""
+==> a.nim
+import inc, c
+echo g(1) #= g c.nim:1
+=== a file that two modules include
+==> a.nim
+proc g(x: int): string = ""
+include i
+==> b.nim
+proc g(x: SomeInteger): string = ""
+include i
+==> i.nim
+include x
+==> x.nim
+proc g(x: int8|string): string = ""
+echo g(1) #? g a.nim:1
+=== an import that a condition can leave out
+==> one.nim
+proc g*(x: SomeInteger): string = ""
+==> two.nim
+proc g*(x: int): string = ""
+==> a.nim
+import one
+when defined(js):
+  import two
+echo g(1) #? g one.nim:1
+=== a routine of another module that a condition can leave out
+==> one.nim
+proc g*(x: SomeInteger): string = ""
+==> two.nim
+when defined(js):
+  proc g*(x: int): string = ""
+==> a.nim
+import one, two
+echo g(1) #? g one.nim:1
+=== a type that a condition can leave out
+==> one.nim
+type T* = object
+proc name*(t: typedesc[T]): string = ""
+==> a.nim
+import one
+when false:
+  type T = object
+  proc name(t: typedesc[T]): string = ""
+echo T.name #? name one.nim:2
+=== a generic routine looks for a name where it is used
+==> a.nim
+type A = object
+type B = object
+proc show(x: A): string = ""
+proc g[T](x: T): string =
+  mixin show
+  show(x) #? show a.nim:7
+proc show(x: B): string = ""
+echo g(B())
+=== a generic routine sees later routines if several have the name
+==> a.nim
+type A = object
+type B = object
+proc show(x: A): string = ""
+proc show(x: A, y: int): string = ""
+proc g[T](x: T): string =
+  show(x) #? show a.nim:7
+proc show(x: B): string = ""
+echo g(B())
+=== also those of modules that it does not import
+==> t.nim
+type
+  A* = object
+  B* = object
+==> m.nim
+import t
+proc show*(x: A): string = ""
+proc show*(x: A, y: int): string = ""
+proc g*[T](x: T): string =
+  show(x) #? show s.nim:2
+==> s.nim
+import t
+proc show*(x: B): string = ""
+==> a.nim
+import t, m, s
+echo g(B())
+=== a template does so for every call after a dot
+==> a.nim
+type A = object
+type B = object
+proc show(x: A): string = ""
+template g(x: untyped): string =
+  x.show #? show a.nim:6
+proc show(x: B): string = ""
+echo g(B())
+=== a later routine that cannot be meant changes nothing
+==> a.nim
+type A = object
+type B = object
+proc show(x: A): string = ""
+proc show(x: A, y: int): string = ""
+proc g[T](x: T): string =
+  show(x) #= show a.nim:3
+proc show(x: B, y, z: int): string = ""
+echo g(A())
+=== a local value that two of three alternatives declare
+==> a.nim
+let x = ""
+proc main() =
+  when defined(never1):
+    let x = ""
+  elif defined(never2):
+    let x = ""
+  echo x #? x a.nim:1
+main()
+=== a routine of the module in two of three alternatives
+==> one.nim
+proc g*(x: SomeInteger): string = ""
+==> a.nim
+import one
+when defined(never1):
+  proc g(x: int): string = ""
+elif defined(never2):
+  proc g(x: int): string = ""
+echo g(1) #? g one.nim:1
+=== a routine of another module in two of three alternatives
+==> one.nim
+proc g*(x: SomeInteger): string = ""
+==> two.nim
+when defined(never1):
+  proc g*(x: int): string = ""
+elif defined(never2):
+  proc g*(x: int): string = ""
+==> a.nim
+import one, two
+echo g(1) #? g one.nim:1
+=== a local routine in two of three alternatives
+==> a.nim
+proc g(x: SomeInteger): string = ""
+proc main() =
+  when defined(never1):
+    proc g(x: int): string = ""
+  elif defined(never2):
+    proc g(x: int): string = ""
+  echo g(1) #? g a.nim:1
+main()
+=== alternatives inside of one that can be left out
+==> a.nim
+let x = ""
+proc main() =
+  when defined(never1):
+    when defined(never2):
+      let x = ""
+    else:
+      let x = ""
+  echo x #? x a.nim:1
+main()
+=== what every alternative declares is there
+==> one.nim
+proc g*(x: SomeInteger): string = ""
+==> a.nim
+import one
+when defined(never1):
+  proc g(x: int): string = ""
+else:
+  proc g(x: int): string = ""
+echo g(1) #= g a.nim:5
+=== a routine that is announced and written in different conditions
+==> one.nim
+proc g*(x: SomeInteger): string = ""
+==> a.nim
+import one
+when defined(never1):
+  proc g(x: int): string
+when defined(never1):
+  proc g(x: int): string = ""
+echo g(1) #? g one.nim:1
+=== a type in two alternatives
+==> one.nim
+type T* = object
+proc name*(t: T): string = ""
+==> two.nim
+when defined(js):
+  type T* = object
+elif defined(never1):
+  type T* = object
+proc name*(t: int): string = ""
+==> a.nim
+import one, two
+var t: T
+echo name(t) #? name one.nim:2
+=== a local type in two alternatives
+==> a.nim
+type T = object
+proc name(t: typedesc[T]): string = ""
+proc main() =
+  when defined(never1):
+    type T = object
+    proc name(t: typedesc[T]): string = ""
+  elif defined(never2):
+    type T = object
+    proc name(t: typedesc[T]): string = ""
+  echo name(T) #? name a.nim:2
+main()
+=== an enumeration that a condition can leave out
+==> one.nim
+template red*(): string = ""
+==> a.nim
+import one
+when defined(js):
+  type Color = enum red
+echo red #? red one.nim:1
+=== a later enumeration that a condition can leave out
+==> a.nim
+type A = enum red = ""
+when defined(never1):
+  type B = enum red
+echo red #? red a.nim:1
+=== a field that a condition can leave out hides no routine for certain
+==> a.nim
+type A = object
+  when defined(never1):
+    title: string
+proc title(a: A): string = ""
+var a: A
+echo a.title #? title a.nim:4
+=== an include that a condition can leave out
+==> one.nim
+proc g*(x: SomeInteger): string = ""
+==> web.nim
+proc g(x: int): string = ""
+==> a.nim
+import one
+when defined(js):
+  include web
+echo g(1) #? g one.nim:1
+=== an include of another module that a condition can leave out
+==> one.nim
+proc g*(x: SomeInteger): string = ""
+==> web.nim
+proc g*(x: int): string = ""
+==> impl.nim
+when defined(js):
+  include web
+==> a.nim
+import one, impl
+echo g(1) #? g one.nim:1
+=== each alternative includes another file
+==> native.nim
+proc g(x: SomeInteger): string = ""
+==> web.nim
+proc g(x: int8|int): string = ""
+==> a.nim
+when defined(js):
+  include web
+else:
+  include native
+echo g(1) #? g native.nim:1
+=== each alternative includes another file, and one fits better
+==> native.nim
+proc g(x: SomeInteger): string = ""
+==> web.nim
+proc g(x: int): string = ""
+==> a.nim
+when defined(js):
+  include web
+else:
+  include native
+echo g(1) #? g native.nim:1
+=== an export that a condition can leave out
+==> deep.nim
+proc g*(x: int): string = ""
+==> one.nim
+proc g*(x: SomeInteger): string = ""
+==> two.nim
+import deep
+when defined(never1):
+  export deep
+==> a.nim
+import one, two
+echo g(1) #? g one.nim:1
+=== an export of one name that a condition can leave out
+==> deep.nim
+proc g*(x: int): string = ""
+==> one.nim
+proc g*(x: SomeInteger): string = ""
+==> two.nim
+import deep
+when defined(never1):
+  export g
+==> a.nim
+import one, two
+echo g(1) #? g one.nim:1
+=== each alternative exports another module
+==> native.nim
+proc g*(x: SomeInteger): string = ""
+==> web.nim
+proc g*(x: int): string = ""
+==> impl.nim
+when defined(js):
+  import web
+  export web
+else:
+  import native
+  export native
+==> a.nim
+import impl
+echo g(1) #? g native.nim:1
+=== a value that a condition exports
+==> one.nim
+let limit* = ""
+==> web.nim
+let limit* = ""
+==> impl.nim
+when defined(js):
+  import web
+  export web.limit
+==> a.nim
+import one, impl
+echo limit #? limit one.nim:1
+=== a module that only JavaScript gets
+==> common.nim
+proc now*(x: SomeInteger): string = ""
+==> jstime.nim
+proc now*(x: int): string = ""
+==> time.nim
+when defined(js):
+  import jstime
+  export jstime
+==> a.nim
+import common, time
+echo now(5) #? now common.nim:1
+=== a condition in a module that is named
+==> two.nim
+proc g*(x: SomeInteger): string = ""
+when defined(js):
+  proc g*(x: int): string = ""
+==> a.nim
+import two
+echo two.g(1) #? g two.nim:1
+=== an export of a named module that a condition can leave out
+==> deep.nim
+proc g*(x: int): string = ""
+==> two.nim
+import deep
+proc g*(x: SomeInteger): string = ""
+when defined(never1):
+  export deep
+==> a.nim
+import two
+echo two.g(1) #? g two.nim:2
+=== an included file sees what each module around it has
+==> i.nim
+proc show(): string = g(1) #? g a.nim:1
+==> b.nim
+proc g(x: int): string = ""
+include i
+==> a.nim
+proc g(x: SomeInteger): string = ""
+include i
+echo show()
+=== a path without two dashes in a configuration
+==> lib/x.nim
+let v* = ""
+==> nim.cfg
+path="lib"
+==> a.nim
+import x
+echo v #= v lib/x.nim:1
+=== a value that a condition can leave out, and one of a template behind it
+==> a.nim
+template decl() =
+  let x {.inject.} = ""
+proc main() =
+  decl()
+  block:
+    when defined(never1):
+      let x = ""
+    echo x #? x a.nim:2
+main()
+=== a routine that a condition can leave out, and one of a template behind it
+==> a.nim
+proc x(): string = ""
+template decl() =
+  proc x(): string = ""
+proc main() =
+  decl()
+  block:
+    when defined(never1):
+      proc x(): string = ""
+    echo x() #? x a.nim:3
+main()
+=== a value that a condition can leave out, and one that a block gets
+==> a.nim
+template each(body: untyped) =
+  let it {.inject.} = ""
+  body
+proc main() =
+  each:
+    when defined(never1):
+      let it = ""
+    echo it #? it a.nim:2
+main()
+=== a value that a condition can leave out, and the result of a routine
+==> a.nim
+proc main(): string =
+  result = ""
+  when defined(never1):
+    let result = ""
+  echo result #? result a.nim:2
+discard main()
+=== a template that is called without parentheses
+==> a.nim
+let x = ""
+template decl =
+  let x {.inject.} = ""
+proc main() =
+  decl
+  echo x #? x a.nim:3
+main()
+=== a template that is called with its module and without parentheses
+==> m.nim
+template decl* =
+  let x {.inject.} = ""
+==> a.nim
+import m
+let x = ""
+proc main() =
+  m.decl
+  echo x #? x m.nim:2
+main()
+=== a template that is called after a dot without parentheses
+==> a.nim
+let x = ""
+template decl(a: int) =
+  let x {.inject.} = ""
+proc main() =
+  1.decl
+  echo x #? x a.nim:3
+main()
+=== a routine of a template that is called without parentheses
+==> a.nim
+proc f(): string = ""
+template decl =
+  proc f(): string = ""
+proc main() =
+  decl
+  echo f() #? f a.nim:3
+main()
+=== a template that uses one with a value for the call
+==> a.nim
+let x = ""
+template decl() =
+  let x {.inject.} = ""
+template outer() =
+  decl()
+proc main() =
+  outer()
+  echo x #? x a.nim:3
+main()
+=== a template that uses one with a routine for the call
+==> a.nim
+proc f(): string = ""
+template decl() =
+  proc f(): string = ""
+template outer() = decl()
+proc main() =
+  outer()
+  echo f() #? f a.nim:3
+main()
+=== a template that hands on the name to declare
+==> a.nim
+let x = ""
+template def(name: untyped) =
+  let name {.inject.} = ""
+template through(name: untyped) =
+  def(name)
+proc main() =
+  through(x)
+  echo x #? x a.nim:3
+main()
+=== a template that uses one of another module
+==> m.nim
+let x* = ""
+template decl*() =
+  let x {.inject.} = ""
+==> n.nim
+import m
+template use*() = decl()
+==> a.nim
+import m, n
+proc main() =
+  use()
+  echo x #? x m.nim:3
+main()
+=== a template in a block that another one puts into the scope
+==> a.nim
+let x = ""
+template decl() =
+  let x {.inject.} = ""
+template inline(body: untyped) = body
+proc main() =
+  inline:
+    decl()
+  echo x #? x a.nim:3
+main()
+=== the pragma for dirty templates in other letters
+==> a.nim
+let x = ""
+template decl() {.dirtY.} =
+  let x = ""
+proc main() =
+  decl()
+  echo x #? x a.nim:3
+main()
+=== the pragma for values of the call in other letters
+==> a.nim
+let x = ""
+template decl() =
+  let x {.inJect.} = ""
+proc main() =
+  decl()
+  echo x #? x a.nim:3
+main()
+=== a loop of a template around the block of a call
+==> a.nim
+let x = ""
+template each(body: untyped) =
+  for x {.inject.} in [""]:
+    body
+proc main() =
+  each:
+    echo x #? x a.nim:3
+main()
+=== several values of a template at once
+==> a.nim
+let x = ""
+template decl() =
+  let (x {.inject.}, y {.inject.}) = ("", 1)
+proc main() =
+  decl()
+  echo x #? x a.nim:3
+main()
+=== a template that gives a value has others for the call
+==> a.nim
+let x = ""
+template tryGet(ok: bool): bool =
+  let x {.inject.} = ""
+  ok
+proc main() =
+  if tryGet(true):
+    echo x #? x a.nim:3
+main()
+=== a template inside of an operator has values for the call
+==> a.nim
+let x = ""
+template tryGet(ok: bool): bool =
+  let x {.inject.} = ""
+  ok
+proc main() =
+  let y = tryGet(true) and true
+  echo x #? x a.nim:3
+main()
+=== a template in a condition
+==> a.nim
+let x = ""
+template decl() =
+  let x {.inject.} = ""
+proc main() =
+  when not defined(js):
+    decl()
+  echo x #? x a.nim:3
+main()
+=== a condition in a template
+==> a.nim
+let x = ""
+template decl() =
+  when defined(never1):
+    let x {.inject.} = ""
+proc main() =
+  decl()
+  echo x #? x a.nim:1
+main()
+=== a template does not see the values around its call
+==> a.nim
+let x = ""
+template t(): string =
+  x #= x a.nim:1
+proc main() =
+  let x = ""
+  echo t()
+main()
+=== a dirty template sees the values around its call
+==> a.nim
+let x = ""
+template t(): string {.dirty.} =
+  x #? x a.nim:5
+proc main() =
+  let x = ""
+  echo t()
+main()
+=== a template that uses a routine before it is declared
+==> a.nim
+template t(): string =
+  f() #? f a.nim:5
+proc f(): string = ""
+proc main() =
+  proc f(): string = ""
+  echo t()
+main()
+=== a template that uses a routine for a type before it is declared
+==> a.nim
+template t(): string =
+  T.name #? name a.nim:6
+type T = object
+proc name(t: typedesc[T]): string = ""
+proc main() =
+  proc name(t: typedesc[T]): string = ""
+  echo t()
+main()
+=== a template sees the local routines around its call if several have the name
+==> a.nim
+proc f(x: SomeInteger): string = ""
+proc f(x: string): string = ""
+template t(): string =
+  f(1) #? f a.nim:6
+proc main() =
+  proc f(x: int): string = ""
+  echo t()
+main()
+=== a template of another module sees the local routines around its call
+==> m.nim
+proc f*(x: SomeInteger): string = ""
+proc f*(x: string): string = ""
+template t*(): string =
+  f(1) #? f a.nim:3
+==> a.nim
+import m
+proc run(): string =
+  proc f(x: int): string = ""
+  t()
+echo run()
+=== a dirty template sees the local routines around its call
+==> a.nim
+proc f(): string = ""
+template t(): string {.dirty.} =
+  f() #? f a.nim:5
+proc main() =
+  proc f(): string = ""
+  echo t()
+main()
+=== a dirty template sees routines that are declared later
+==> a.nim
+proc f(): string = ""
+template t(): string {.dirty.} =
+  f(1) #? f a.nim:6
+proc f(x: SomeInteger): string = ""
+proc main() =
+  proc f(x: int): string = ""
+  echo t()
+main()
+=== a generic routine sees all routines that are there when it is used
+==> a.nim
+proc g[T](x: T): string =
+  mixin f
+  f(x) #? f a.nim:5
+proc f(x: SomeInteger): string = ""
+proc f(x: int): string = ""
+echo g(1)
+=== a generic routine sees the routines of the module that uses it
+==> m.nim
+proc f*(x: SomeInteger): string = ""
+proc f*(x: string): string = ""
+proc g*[T](x: T): string =
+  f(1) #? f a.nim:2
+==> a.nim
+import m
+proc f*(x: int): string = ""
+echo g(1)
+=== a local routine that takes everything, and a value of a template behind it
+==> a.nim
+proc x(a: string): string = ""
+template decl() =
+  let x {.inject.} = ""
+proc main() =
+  decl()
+  block:
+    proc x[T](a: T): string = ""
+    echo x("a") #? x a.nim:1
+main()
+=== a local routine that takes everything, and one of a template behind it
+==> a.nim
+template decl() =
+  proc x(a: string): string = ""
+proc main() =
+  decl()
+  block:
+    proc x[T](a: T): string = ""
+    echo x("a") #? x a.nim:2
+main()
+=== a local routine that takes exactly this, and one of a template behind it
+==> a.nim
+template decl() =
+  proc x(a: string): string = ""
+proc main() =
+  decl()
+  block:
+    proc x(a: string): string = ""
+    echo x("a") #= x a.nim:6
+main()
+=== a local routine that takes everything, and a value that a block gets behind it
+==> a.nim
+proc x(a: string): string = ""
+template each(body: untyped) =
+  for x {.inject.} in 0..0: body
+proc main() =
+  each:
+    proc x[T](a: T): string = ""
+    echo x("a") #? x a.nim:1
+main()
+=== a local routine that takes everything, and one behind a local value that fits better
+==> a.nim
+proc x(a: string): string = ""
+proc main() =
+  let x = ""
+  block:
+    proc x[T](a: T): string = ""
+    echo x("a") #= x a.nim:1
+main()
+=== an operator of a template fits better than a local one
+==> a.nim
+type A = object
+proc `+`(a: A, b: int): string = ""
+template decl() =
+  proc `+`(a: A, b: string): string = ""
+proc main() =
+  decl()
+  block:
+    proc `+`[T](a: A, b: T): string = ""
+    echo A() + 1 #? + a.nim:2
+main()
+=== a value of an own enumeration as an argument, and an imported value
+==> one.nim
+let red* = 1
+==> a.nim
+import one
+type Color = enum red = "", blue
+proc show(c: Color): string = $c
+proc main() =
+  echo show(red) #= red a.nim:2
+main()
+=== a value of an own enumeration in a `case`, and an imported value
+==> one.nim
+let red* = ""
+==> a.nim
+import one
+type Color = enum red = "", blue
+proc show(c: Color): string =
+  case c
+  of red: $c #= red a.nim:2
+  else: $c
+echo show(red)
+=== a value of an own enumeration as text, and an imported value
+==> one.nim
+let red* = ""
+==> a.nim
+import one
+type Color = enum red = "", blue
+echo $red #? red a.nim:2
+=== a value of a local enumeration, and a value further outside
+==> a.nim
+let red = ""
+proc main() =
+  type Color = enum red = "", blue
+  echo red #? red a.nim:3
+main()
+=== a field that only one alternative of a type has, and a routine
+==> a.nim
+when defined(never1):
+  type A = object
+    title: string
+else:
+  type A = object
+proc title(a: A): string = ""
+var a: A
+echo a.title #? title a.nim:6
+=== a field that only one alternative of an object with cases has
+==> a.nim
+when defined(windows):
+  type Handle = object
+    name: string
+    fd: int
+else:
+  type Handle = object
+    fd: int
+proc name(h: Handle): string = ""
+proc main() =
+  let h = Handle(fd: 1)
+  echo h.name #? name a.nim:8
+main()
+=== an assignment to a field that depends on a `when`, and a routine that does the same
+==> a.nim
+type C = object
+  when defined(never1):
+    f: string
+proc `f=`(c: C, s: string) = echo ""
+proc main() =
+  var c: C
+  c.f = "x" #? f a.nim:4
+main()
+=== only one alternative of a template declares what it gets
+==> a.nim
+let x = ""
+when not defined(never1):
+  template def(name: untyped) =
+    let name {.inject.} = ""
+else:
+  template def(name: untyped) = discard
+proc main() =
+  def(x)
+  echo x #? x a.nim:4
+main()
+=== only one alternative of a routine is exported
+==> one.nim
+proc g*(x: SomeInteger): string = ""
+==> two.nim
+when defined(never1):
+  proc g*(x: int): string = ""
+else:
+  proc g(x: int): string = ""
+==> a.nim
+import one, two
+echo g(1) #? g one.nim:1
+=== only one alternative of a routine has a default value
+==> a.nim
+proc f(x: SomeInteger): string = ""
+when defined(never1):
+  proc f(x: int, y = 1): string = ""
+else:
+  proc f(x: int, y: int): string = ""
+echo f(1) #? f a.nim:1
+=== only one alternative of an enumeration has the value
+==> one.nim
+let red* = ""
+==> a.nim
+import one
+when defined(never1):
+  type Color = enum green, blue
+else:
+  type Color = enum red = "", blue2
+echo $red #? red a.nim:5
+=== a template that uses another one as `name.def`
+==> a.nim
+let x = ""
+template def(name: untyped) =
+  let name {.inject.} = ""
+template through(n: untyped) =
+  n.def
+proc main() =
+  x.through
+  echo x #? x a.nim:3
+main()
+=== a template that uses another one as `name.def(value)`
+==> a.nim
+let x = ""
+template def(name: untyped, v: string) =
+  let name {.inject.} = v
+template through(n: untyped) =
+  n.def("")
+proc main() =
+  x.through()
+  echo x #? x a.nim:5
+main()
+=== a template that names the argument of another one
+==> a.nim
+let x = ""
+template def(v: string, name: untyped) =
+  let name {.inject.} = v
+template through(n: untyped) =
+  def(name = n, v = "")
+proc main() =
+  through(x)
+  echo x #? x a.nim:5
+main()
+=== a template that uses another one with a type
+==> a.nim
+let x = ""
+template def[T](name: untyped, v: T) =
+  let name {.inject.} = v
+template through(n: untyped) =
+  def[string](n, "")
+proc main() =
+  through(x)
+  echo x #? x a.nim:5
+main()
+=== a template that uses another one as an operator
+==> a.nim
+let x = ""
+template `:=`(name, v: untyped) =
+  let name {.inject.} = v
+template through(n: untyped) =
+  n := ""
+proc main() =
+  through(x)
+  echo x #? x a.nim:5
+main()
+=== a template that uses another one as a prefix
+==> a.nim
+let x = ""
+template `+-`(name: untyped) =
+  let name {.inject.} = ""
+template through(n: untyped) =
+  +-n
+proc main() =
+  through(x)
+  echo x #? x a.nim:3
+main()
+=== a template that uses an operator that declares something
+==> a.nim
+let x = ""
+template `=~~`(a, b: string): bool =
+  let x {.inject.} = ""
+  a == b
+template check(a: string): bool =
+  a =~~ "a"
+proc main() =
+  if check("a"):
+    echo x #? x a.nim:3
+main()
+=== a local template that uses another one
+==> a.nim
+let x = ""
+template outer(n: untyped) =
+  template inner(m: untyped) =
+    let m {.inject.} = ""
+  inner(n)
+proc main() =
+  outer(x)
+  echo x #? x a.nim:4
+main()
+=== a template that gives another one a call
+==> a.nim
+let x = ""
+template def(name: untyped) =
+  let name {.inject.} = ""
+template apply(t: untyped, n: untyped) =
+  t(n)
+proc main() =
+  apply(def, x)
+  echo x #? x a.nim:3
+main()
+=== a template that uses one of another module with its name
+==> m.nim
+template def*(name, v: untyped) =
+  let name {.inject.} = v
+==> a.nim
+from m import nil
+let x = ""
+template through(n: untyped) =
+  m.def(n, "")
+proc main() =
+  through(x)
+  echo x #? x a.nim:4
+main()
+=== only one of two templates that fit declares what it gets
+==> a.nim
+import std/macros
+let x = ""
+macro word(): untyped = newLit("b")
+template def(name: untyped, v: string) =
+  let name {.inject.} = ""
+template def(name: untyped, v: int) = discard
+proc main() =
+  def(x, word())
+  echo x #? x a.nim:5
+main()
+=== a template without parentheses that depends on a `when`
+==> one.nim
+template decl* = discard
+==> a.nim
+import one
+let x = ""
+when not defined(never1):
+  template decl =
+    let x {.inject.} = ""
+proc main() =
+  decl
+  echo x #? x a.nim:5
+main()
+=== a dirty template, and a value of the module that uses it
+==> m.nim
+let x* = ""
+template t*(): string {.dirty.} =
+  x #? x a.nim:2
+==> a.nim
+import m
+let x = ""
+echo t()
+=== a dirty template in a short lambda
+==> a.nim
+import std/sugar
+let x = ""
+template t(): string {.dirty.} =
+  x #? x a.nim:5
+proc go(f: string -> string) = echo f("")
+go(x => t())
+=== a dirty template, and the name of an exception
+==> a.nim
+let x = (msg: "")
+template t(): string {.dirty.} =
+  x.msg #? x a.nim:5
+proc main() =
+  try: raise newException(ValueError, "")
+  except ValueError as x: echo t()
+main()
+=== a dirty template, and a routine around its call that fits as well
+==> m.nim
+proc f*(x: int): string = ""
+template t*(): string {.dirty.} =
+  f(1) #? f a.nim:2
+==> a.nim
+import m
+proc f(x: int): string = ""
+echo t()
+=== a dirty template, and a type of the module that uses it
+==> m.nim
+type Foo* = distinct int
+template t*(): string {.dirty.} =
+  (when sizeof(Foo) == 8: "" else: "") #? Foo a.nim:2
+==> a.nim
+import m
+type Foo = distinct int8
+echo t()
+=== a template before what it uses, and a value of the module that uses it
+==> m.nim
+template t*(): string =
+  x #? x a.nim:2
+let x* = ""
+==> a.nim
+import m
+let x = ""
+echo t()
+=== a template before a type that it makes, and a local routine
+==> a.nim
+template t(): string =
+  $Foo(1) #? Foo a.nim:7
+type Foo = object
+  x: int
+proc Foo2(x: int): string = ""
+proc main() =
+  proc Foo(x: int): string = ""
+  echo t()
+main()
+=== a template that another one hands on, and a local routine that fits better
+==> m.nim
+proc f*(x: SomeInteger): string = ""
+proc f*(x: string): string = ""
+template t*(): string =
+  f(1) #? f a.nim:3
+==> mid.nim
+import m
+template u*(): string = t()
+==> a.nim
+import mid
+proc main() =
+  proc f(x: int): string = ""
+  echo u()
+main()
+=== a template, and a routine that another template declares
+==> m.nim
+proc f*(x: SomeInteger): string = ""
+proc f*(x: string): string = ""
+template t*(): string =
+  f(1) #? f d.nim:2
+==> d.nim
+template decl*() =
+  proc f(x: int): string = ""
+==> a.nim
+import m, d
+proc main() =
+  decl()
+  echo t()
+main()
+=== a template, and a routine of the module that uses it that fits as well
+==> m.nim
+proc f*(x: int): string = ""
+proc f*(x: string): string = ""
+template t*(): string =
+  f(1) #? f a.nim:2
+==> a.nim
+import m
+proc f(x: int): string = ""
+echo t()
+=== an argument that can have several types
+==> a.nim
+template f(x: uint): string = ""
+template f(x: uint8|uint16|uint32): string = ""
+proc g(x: SomeUnsignedInt) =
+  echo f(x) #? f a.nim:2
+g(1'u32)
+=== a number for two choices of types
+==> a.nim
+proc f(x: SomeInteger): string = ""
+proc f(x: SomeSignedInt): string = ""
+proc g(x: string|int): string = ""
+proc g(x: SomeSignedInt|float): string = ""
+let v = 1
+echo f(1) #= f a.nim:2
+echo f(v) #= f a.nim:2
+echo g("a") #= g a.nim:3
+=== a choice of types with a name for it, and an imported choice
+==> m.nim
+proc f*(x: SomeNumber): string = ""
+proc g*[T: SomeInteger](x: T): string = ""
+==> a.nim
+import m
+proc f[T: SomeInteger](x: T): string = ""
+proc g(x: SomeNumber): string = ""
+let v = 1
+echo f(v) #= f a.nim:2
+echo f(1) #= f a.nim:2
+echo g(v) #= g a.nim:3
+=== everything but one type against a choice, and against anything
+==> m.nim
+proc f*(x: not string): string = ""
+proc g*(x: not string): string = ""
+template h*[T: not string](x: T): string = ""
+==> a.nim
+import m
+proc f[T: int|float](x: T): string = ""
+proc g[T](x: T): string = ""
+template h(x: untyped): string = ""
+let v = 1
+echo f(v) #= f a.nim:2
+echo g(v) #= g a.nim:3
+echo h(v) #= h m.nim:3
+=== a small number for a type parameter that has to be an int
+==> m.nim
+proc f*(x: string|int): string = ""
+==> a.nim
+import m
+proc f[T: int](x: T): string = ""
+let v = 1'i8
+echo f(v) #= f a.nim:2
+echo f(1'i8) #= f a.nim:2
+=== a list of numbers for a list of one type, and of a choice
+==> a.nim
+proc f(x: openArray[int]): string = ""
+proc f[T: SomeInteger](x: openArray[T]): string = ""
+let s = @[1]
+echo f(s) #= f a.nim:1
+echo f([1, 2]) #= f a.nim:1
+echo f(@[1'i8]) #= f a.nim:2
+=== converters for other types than that of the argument
+==> a.nim
+type A = object
+type B = object
+converter c(x: ptr A): string = ""
+converter d(x: ptr B): seq[int] = @[]
+proc f(x: string): string = ""
+proc f(x: seq[int]): string = ""
+var a: A
+var b: B
+echo f(addr a) #= f a.nim:5
+echo f(addr b) #= f a.nim:6
+=== a converter for what a type inherits from
+==> a.nim
+type A = ref object of RootObj
+type B = ref object of A
+type C = ref object of B
+converter c(x: A): string = ""
+proc f(x: seq[int]): string = ""
+proc f(x: string): string = ""
+echo f(C()) #= f a.nim:6
+=== converters for several types
+==> a.nim
+type E = enum a, b
+type A = object
+converter c[T: enum](x: T): string = ""
+converter d(x: ptr object): string = ""
+proc f(x: seq[int]): string = ""
+proc f(x: string): string = ""
+var v: A
+echo f(a) #= f a.nim:6
+echo f(addr v) #= f a.nim:6
+=== a variable goes to `var T`, also if both have the same constraint
+==> a.nim
+proc f[T: SomeInteger](x: T): string = ""
+proc f[T: SomeInteger](x: var T): string = ""
+template g[T: int|string](x: var T): string = ""
+template g[T: int|string](x: T): string = ""
+var number = 1
+echo f(number) #= f a.nim:2
+echo f(1) #= f a.nim:1
+echo g(number) #= g a.nim:3
+echo g("") #= g a.nim:4
+=== a `var` does not decide between different constraints
+==> a.nim
+type A = object
+type C = ref object
+proc f[T: A](x: T): string = ""
+proc f[T: A|C](x: var T): string = ""
+var a = A()
+echo f(a) #? f a.nim:3
+=== a template that declares an argument only inside of a routine or an object
+==> a.nim
+let x = ""
+let y = ""
+let z = ""
+template parameter(n: untyped) =
+  proc p(n: int) = discard
+template local(n: untyped) =
+  proc p() =
+    let n = 1
+    discard n
+template field(n: untyped) =
+  type O = object
+    n: int
+proc main() =
+  parameter(x)
+  local(y)
+  field(z)
+  echo x #? x a.nim:1
+  echo y #? y a.nim:2
+  echo z #? z a.nim:3
+main()
+=== a template that maybe declares an argument, or for itself alone
+==> a.nim
+let x = ""
+let y = ""
+template never(n: untyped) =
+  when defined(never1):
+    let n = 1
+template own(n: untyped) =
+  let n {.gensym.} = ""
+  discard n
+proc main() =
+  never(x)
+  own(y)
+  echo x #? x a.nim:1
+  echo y #? y a.nim:7
+main()
+=== a template that uses an argument as a type parameter
+==> a.nim
+type X = object
+template def(name, G: untyped) =
+  proc name[G](a: G): string = $a
+def(foo, X)
+discard foo(1)
+echo (when X is object: "" else: "") #? X a.nim:1
+=== code that a template puts where it does not see what it declares
+==> a.nim
+let x = ""
+let y = ""
+template before(n, body: untyped) =
+  body
+  let n = ""
+  discard n
+template beside(n, body: untyped) =
+  block:
+    let n = 1
+    discard n
+  body
+proc main() =
+  before(x):
+    echo x #? x a.nim:1
+  beside(y):
+    echo y #? y a.nim:2
+main()
+=== the value of a variable that a template declares does not see it
+==> a.nim
+let x = ""
+template with(n, v, body: untyped) =
+  block:
+    let n = v
+    body
+template `:=`(n, v: untyped) =
+  let n = v
+proc main() =
+  with(x, x): #? x a.nim:1
+    echo x
+  y := ""
+  echo y #= y a.nim:11
+main()
+=== an exception that a template names, seen by one of its two blocks
+==> a.nim
+let e = (msg: "")
+template attempt(n, body, other: untyped) =
+  try: body
+  except CatchableError as n: other
+attempt(e) do: raise newException(ValueError, "")
+do: echo e.msg #? e a.nim:5
+=== a parameter that a template declares with an arrow
+==> a.nim
+import std/sugar
+let x = ""
+proc run(f: string -> string): string = f("")
+template mk(arg, body: untyped): string =
+  run((arg) => body)
+echo mk(x, x) #= x a.nim:6
+=== a template of a module, given to another template
+==> a.nim
+import m
+let x = ""
+template apply(t: untyped, n: untyped) =
+  t(n)
+proc main() =
+  apply(m.def, x)
+  echo x #? x a.nim:6
+main()
+==> m.nim
+template def*(name: untyped) =
+  let name {.inject.} = ""
+=== code that `getAst` and `compiles` get declares nothing
+==> a.nim
+import std/macros
+let x = ""
+template def(name: untyped) =
+  let name {.inject.} = "no"
+macro m(): untyped =
+  let start = newLit("")
+  discard getAst(def(start))
+  result = newCall(ident"echo", start) #= start a.nim:6
+proc main() =
+  when compiles(def(x)): discard
+  echo x #= x a.nim:2
+m()
+main()
+=== a `sink` parameter is a variable
+==> a.nim
+type A = object
+  text: string
+type B = ref object
+proc `[]`(a: var A, i: int): var string = a.text
+proc `[]`(a: A, i: int): string = a.text
+proc f(x: var (A|B|string|seq[int])): string = ""
+proc f(x: A|B|string|seq[int]): string = ""
+proc g(x: sink A) =
+  echo f(x) #= f a.nim:6
+  echo x.f #= f a.nim:6
+  echo f(x[0]) #= f a.nim:6
+proc h(x: sink B) =
+  echo f(x) #= f a.nim:6
+proc k[T](x: sink seq[T]) =
+  echo f(x) #? f a.nim:6
+let l = proc (x: sink A) =
+  echo f(x) #= f a.nim:6
+let a = A()
+g(A())
+h(B())
+k(@[1])
+l(A())
+echo f(a) #= f a.nim:7
+=== `var A|B` is a variable of the one, or a value of the other
+==> a.nim
+type A = object
+type B = object
+proc f(x: var A|B): string = ""
+proc f(x: A|B): string = ""
+proc g(x: var string|seq[int]): string = ""
+proc g[T](x: T): string = ""
+let a = A()
+var b = B()
+var s = @[1]
+echo f(a) #? f a.nim:3
+echo f(b) #? f a.nim:3
+echo g("") #= g a.nim:5
+echo g(s) #= g a.nim:5
+=== a converted variable is one, and the result of an `if` is not
+==> a.nim
+type D = distinct int
+type S = distinct seq[int]
+proc take(x: var int): string = ""
+proc take(x: int): string = ""
+proc g(x: var seq[int]): string = ""
+proc g(x: seq[int]): string = ""
+var i = 1
+var d = D(1)
+var s = S(@[1])
+echo take(int(i)) #= take a.nim:3
+echo take(int(d)) #= take a.nim:3
+echo g(seq[int](s)) #= g a.nim:5
+echo take((if true: i else: i)) #= take a.nim:4
+echo take((block: i)) #= take a.nim:4
+=== subtractions without spaces that have another type
+==> a.nim
+type V = distinct int
+proc `-`(a: V, b: int): string = ""
+proc f(x: int): string = ""
+proc f(x: int64): string = ""
+proc f(x: V): string = ""
+proc f(x: string): string = ""
+proc g(x: int): string = ""
+proc g(x: Natural): string = ""
+const last = 5
+let own = V(1)
+let natural: Natural = 5
+echo f(last-1'i64) #? f a.nim:4
+echo f(own-1) #? f a.nim:6
+echo g(natural-1) #? g a.nim:7
+=== the values of an enumeration are not known before it
+==> one.nim
+type Shade* = enum red = "", blue
+proc closed*(): string = ""
+template half*(): string = ""
+==> a.nim
+import one
+const c = $red #? red one.nim:1
+proc run(f: proc (): string {.nimcall.}): string = f()
+proc g(): string = run(closed) #? closed one.nim:2
+proc h(): string = half #? half one.nim:3
+type Color = enum red = "", green
+type State = enum closed = "", half = "", open
+echo c
+echo g()
+echo h()
+=== a field that an object has only sometimes
+==> a.nim
+when defined(never1):
+  type H = object
+    name: string
+else:
+  type H = object
+    when defined(never1): name: string
+    b: int
+proc name(h: H): string = ""
+var h: H
+echo h.name #? name a.nim:8
+=== a routine that fits worse than one that a template declares
+==> a.nim
+template mk(name: untyped) =
+  proc name(x: int): string = ""
+proc main() =
+  mk(f)
+  block:
+    proc f(x: SomeInteger): string = ""
+    echo f(1) #? f a.nim:4
+main()
+=== a choice with `var` takes nothing that has to be converted
+==> a.nim
+type R = ref object of RootObj
+type Q = ref object of R
+proc f(x: int): string = ""
+proc f(x: var int|string): string = ""
+proc g(x: RootRef): string = ""
+proc g(x: var R|string): string = ""
+var small = 1'i8
+var number = 1
+var q = Q()
+echo f(small) #= f a.nim:3
+echo f(1'i8) #= f a.nim:3
+echo f("") #= f a.nim:4
+echo g(q) #= g a.nim:5
+echo g("") #= g a.nim:6
