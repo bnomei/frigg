@@ -3386,7 +3386,12 @@ const FILES_WITH_OPEN_NAMES: [(&str, &str); 6] = [
         "pub struct Reel { pub size: u8 }\npub fn run() {\nlet _ = missing().size;\n}\n\
          impl Reel {\npub fn empty() -> Self { missing() }\n}\n\
          impl Small for (Reel, u8) {\nfn small() -> Self { missing() }\n}\n\
-         pub trait Small {\nfn small() -> Self;\n}\n",
+         pub trait Small {\nfn small() -> Self;\n}\n\
+         macro_rules! keep { ($($item:item)*) => { $($item)* } }\n\
+         keep! { impl Reel {\npub fn kept() -> Self { missing() }\n} }\n\
+         pub struct Case<T>(T);\n\
+         macro_rules! wrap { (impl $t:ident $body:tt) => { impl Case<$t> $body } }\n\
+         wrap! { impl Reel {\npub fn wrapped() -> Self { missing() }\n} }\n",
     ),
     (
         "main.goose",
@@ -3468,6 +3473,7 @@ fn an_open_name_is_not_answered_with_the_function_around_it() {
         ("src/lib.rs", 3, Some("let")),
         ("src/lib.rs", 3, None),
         ("src/lib.rs", 9, Some("Self")),
+        ("src/lib.rs", 21, Some("Self")),
         ("main.goose", 3, Some("Pixel")),
         ("main.goose", 3, Some("fn")),
         ("resources/views/cart.blade.php", 1, Some("price.missing")),
@@ -3500,10 +3506,11 @@ fn self_means_its_type_and_is_no_reference_to_it() {
     let questions = [
         ("src/lib.rs", 6, Some("Self")),
         ("src/lib.rs", 12, Some("Self")),
+        ("src/lib.rs", 16, Some("Self")),
     ];
     ask_beside_open_names(&questions, |(_, line, _), tool, answer| {
         let (name, lines) = match line {
-            6 => ("Reel", vec![1, 5, 8]),
+            6 | 16 => ("Reel", vec![1, 5, 8, 15, 20]),
             _ => ("Small", vec![8, 11]),
         };
         let matches = answer["matches"].as_array().expect("matches are a list");

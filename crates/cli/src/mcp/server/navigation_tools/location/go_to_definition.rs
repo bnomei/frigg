@@ -503,7 +503,7 @@ impl FriggMcpServer {
                         .iter()
                         .map(|corpus| corpus.repository_id.clone())
                         .collect::<Vec<_>>();
-                    let (symbol, line, column) = Self::symbol_or_place(
+                    let (symbol, line, column) = server.symbol_or_place(
                         &corpora,
                         params_for_blocking.symbol.as_deref(),
                         (
@@ -1666,7 +1666,7 @@ impl FriggMcpServer {
                         .map(|corpus| corpus.repository_id.clone())
                         .collect::<Vec<_>>();
 
-                    let (symbol, line, column) = Self::symbol_or_place(
+                    let (symbol, line, column) = server.symbol_or_place(
                         &corpora,
                         params_for_blocking.symbol.as_deref(),
                         (

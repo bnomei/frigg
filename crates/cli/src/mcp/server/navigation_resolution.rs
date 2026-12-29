@@ -7,7 +7,8 @@ use super::*;
 use crate::indexer::StoredSourceFacts;
 use crate::languages::{
     BloodNameMatch, RustSelf, blood_namespace_at, blood_path_at, blood_path_prefix,
-    blood_receiver_type, blood_symbols_named, goose_symbol_at, goose_symbols_named, rust_self_at,
+    blood_receiver_type, blood_symbols_named, goose_symbol_at, goose_symbols_named,
+    is_member_of_rust_type, rust_self_at,
 };
 use crate::mcp::server::precise_graph::read_text;
 use crate::mcp::server::presentation::SessionResultHandleLookup;
@@ -54,7 +55,7 @@ impl FriggMcpServer {
             };
         }
         let (symbol, line, column) =
-            Self::symbol_or_place(corpora, symbol, (path, line, column), repository_id_hint);
+            self.symbol_or_place(corpora, symbol, (path, line, column), repository_id_hint);
         let mut precise_graph = None;
         if let (None, Some(path), Some(line), Some(column)) = (symbol, path, line, column) {
             let (loaded, found) = self.precise_target_at(corpora, path, line, column);
@@ -1181,6 +1182,7 @@ impl FriggMcpServer {
     /// answer as they do for the place alone. For `Self` in Rust it is the name of the type or trait
     /// that it stands for.
     pub(in crate::mcp::server) fn symbol_or_place<'a>(
+        &self,
         corpora: &[Arc<RepositorySymbolCorpus>],
         symbol: Option<&'a str>,
         (path, line, column): (Option<&str>, Option<usize>, Option<usize>),
@@ -1205,8 +1207,47 @@ impl FriggMcpServer {
         });
         match own_type {
             Some(RustSelf::Named { line, column }) => (symbol, Some(line), Some(column)),
-            Some(RustSelf::Unclear) | None => (symbol, line, column),
+            Some(RustSelf::InMacro {
+                line,
+                column,
+                name,
+                member,
+            }) if self.is_made_by_macro(corpora, file, (&name, (line, column)), member) => {
+                (symbol, Some(line), Some(column))
+            }
+            _ => (symbol, line, column),
         }
+    }
+
+    /// Whether an index knows that a macro makes the same of a block as if there was no macro. Then
+    /// the member that it defines at a place belongs to the type with the name in the head of the
+    /// block, or it defines the type or trait itself there.
+    fn is_made_by_macro(
+        &self,
+        corpora: &[Arc<RepositorySymbolCorpus>],
+        path: &str,
+        (name, head): (&str, (usize, usize)),
+        member: (usize, usize),
+    ) -> bool {
+        let [corpus] = corpora else {
+            return false;
+        };
+        let budgets = self.find_references_resource_budgets();
+        let Ok(precise_graph) = self.precise_graph_for_corpus(corpus, budgets) else {
+            return false;
+        };
+        let path = Self::canonicalize_navigation_path(&corpus.root, path);
+        let (line, column) = member;
+        let mut made = precise_graph
+            .graph
+            .precise_definitions_in_line(&corpus.repository_id, &path, line)
+            .filter(|made| made.range.start_column == column)
+            .map(|made| match member == head {
+                true => made.symbol.ends_with('#'),
+                false => is_member_of_rust_type(&made.symbol, name),
+            })
+            .peekable();
+        made.peek().is_some() && made.all(|is_same| is_same)
     }
 
     /// What `Self` at a place in a Rust file stands for, if that is what is there.

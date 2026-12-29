@@ -522,7 +522,7 @@ impl FriggMcpServer {
                     + manifest_read_diagnostics_count
                     + symbol_extraction_diagnostics_count;
 
-                let (symbol, line, column) = Self::symbol_or_place(
+                let (symbol, line, column) = server.symbol_or_place(
                     &corpora,
                     params_for_blocking.symbol.as_deref(),
                     (

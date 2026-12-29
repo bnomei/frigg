@@ -69,6 +69,7 @@ pub(crate) use rust::{
     enclosing_symbol_context as rust_enclosing_symbol_context,
     heuristic_implementation_candidates as heuristic_rust_implementation_candidates,
     implementation_candidates_from_facts as rust_implementation_candidates_from_facts,
+    is_member_of_type as is_member_of_rust_type,
     navigation_query_hint_from_source as rust_navigation_query_hint_from_source,
     parse_impl_signature as parse_rust_impl_signature,
     relative_path_module_segments as rust_relative_path_module_segments, self_at as rust_self_at,
