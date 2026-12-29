@@ -466,6 +466,10 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   show text from there in searches, and bring it into the index and to an embedding provider. Links to
   a place inside work as before. This holds on Linux and macOS, and not for the `ripgrep` backend,
   external generators and hard links. `list_files` leaves out such files too.
+- `search_text`, `search_batch`, `search_symbol`, `search_structural` and `list_files` no longer say
+  that an answer is complete while a file or folder in their scope cannot be read. They did so for a
+  new file, after an index run also for a known one, and `search_structural` and `list_files` for
+  folders. `list_files` still lists an unreadable file, so there only a folder counts.
 - Added `scripts/proving_ground`, which compares the answers of two Frigg builds row by row on
   pinned repositories and times them.
 

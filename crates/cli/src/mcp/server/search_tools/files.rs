@@ -4,10 +4,11 @@
 //! discovery.
 
 use super::*;
+use crate::indexer::ManifestDiagnosticKind;
 use crate::mcp::server_cache::ContinuationBinding;
 use crate::mcp::types::{
-    ContinuationValidationError, ListFilesEntry, ResultCompleteness, ResultTruncationReason,
-    ResultUnit,
+    ContinuationValidationError, ListFilesEntry, ResultCompleteness, ResultIncompleteReason,
+    ResultTruncationReason, ResultUnit,
 };
 use crate::workspace_file;
 use rayon::prelude::*;
@@ -109,6 +110,7 @@ impl FriggMcpServer {
                     // must use that same live-manifest source on both issuance and replay.
                     let mut snapshot_fingerprints = Vec::with_capacity(scoped_workspaces.len());
                     let mut manifest_outputs = Vec::with_capacity(scoped_workspaces.len());
+                    let mut incomplete_reasons = Vec::new();
                     for workspace in &scoped_workspaces {
                         let output = crate::manifest_validation::live_files(&workspace.root)
                             .map_err(Self::map_frigg_error)?;
@@ -119,6 +121,15 @@ impl FriggMcpServer {
                         ));
                         diagnostics_count =
                             diagnostics_count.saturating_add(output.diagnostics.len());
+                        for diagnostic in &output.diagnostics {
+                            incomplete_reasons.push(ResultIncompleteReason::DiagnosticCoverage);
+                            incomplete_reasons.push(match diagnostic.kind {
+                                ManifestDiagnosticKind::Walk => ResultIncompleteReason::WalkFailure,
+                                ManifestDiagnosticKind::Read | ManifestDiagnosticKind::Parse => {
+                                    ResultIncompleteReason::UnreadableCandidate
+                                }
+                            });
+                        }
                         manifest_outputs.push((workspace, output));
                     }
                     let cursor_scope =
@@ -228,11 +239,11 @@ impl FriggMcpServer {
                     let completeness = ResultCompleteness::try_new(
                         ResultUnit::File,
                         page.len(),
-                        Some(total_files),
-                        !truncated,
+                        incomplete_reasons.is_empty().then_some(total_files),
+                        incomplete_reasons.is_empty() && !truncated,
                         truncated,
                         truncated.then_some(ResultTruncationReason::PageLimit).into_iter().collect(),
-                        Vec::new(),
+                        incomplete_reasons,
                         continuation,
                     ).map_err(|error| Self::internal(format!("invalid list_files completeness state: {error}"), None))?;
 

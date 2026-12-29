@@ -355,14 +355,18 @@ impl TextSearcher {
                         .into_iter()
                         .map(|(path, hash)| (relative(&path), hash))
                         .collect(),
-                    all_paths: since_index
-                        .other_files
-                        .then(|| files.iter().map(|file| relative(&file.path)).collect()),
+                    all_paths: since_index.other_files.then(|| {
+                        let files = files.iter().enumerate();
+                        files
+                            .filter(|(place, _)| !since_index.not_readable.contains(place))
+                            .map(|(_, file)| relative(&file.path))
+                            .collect()
+                    }),
                 };
                 (snapshot_id, listed, Some(changes))
             } else if let Some(snapshot) = validated {
                 let (mut files, are_confirmed) =
-                    self.shared_candidate_files(repository_id, root, &snapshot.digests);
+                    self.shared_candidate_files(repository_id, root, &snapshot.files);
                 let root_is_dirty = self
                     .validated_manifest_candidate_cache
                     .read()

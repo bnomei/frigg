@@ -204,9 +204,7 @@ pub(crate) fn live_files_in_request(
     in_request(root, |checks| {
         let live = checks.files.as_ref()?;
         let mut checked = checks.checked.values().flatten();
-        // A checked snapshot can lack files that nobody can read.
-        let is_checked = live.entries.len() == files.len()
-            && checked.any(|checked| Arc::ptr_eq(&checked.digests, files));
+        let is_checked = checked.any(|checked| Arc::ptr_eq(&checked.files, files));
         (is_checked || Arc::ptr_eq(&live.entries, files)).then(|| Arc::clone(live))
     })
     .flatten()
@@ -282,6 +280,8 @@ fn normalized_manifest_digests_for_root(
     Some(normalized)
 }
 
+type SharedFiles = Arc<Vec<FileMetadataDigest>>;
+
 /// A manifest snapshot whose files have the recorded names, sizes, dates and contents.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct CheckedManifest {
@@ -289,6 +289,9 @@ pub(crate) struct CheckedManifest {
     digests: Arc<Vec<FileMetadataDigest>>,
     /// Content hash of each file of `digests`, and the state in which it was read.
     contents: Vec<(String, Option<FileState>)>,
+    /// The files of `digests` and those that nobody can read. An index run leaves the latter out, but
+    /// whoever searches has to know that they are there.
+    files: SharedFiles,
 }
 
 impl CheckedManifest {
@@ -305,9 +308,9 @@ impl CheckedManifest {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        let mut not_listed = run.diagnostics.entries.clone();
-        not_listed.retain(|diagnostic| diagnostic.kind != ManifestDiagnosticKind::Parse);
-        if manifest_diagnostics_invalidate_snapshot(root, &digests, &not_listed) {
+        // The run does not have all files then, so the next question has to list them.
+        let mut diagnostics = run.diagnostics.entries.iter();
+        if diagnostics.any(|diagnostic| diagnostic.kind != ManifestDiagnosticKind::Parse) {
             return None;
         }
         let contents = digests
@@ -320,9 +323,11 @@ impl CheckedManifest {
                     .unwrap_or_else(|| (file.hash_blake3_hex.clone(), None))
             })
             .collect();
+        let digests = Arc::new(digests);
         Some(Self {
             snapshot_id: run.snapshot_id.clone(),
-            digests: Arc::new(digests),
+            files: Arc::clone(&digests),
+            digests,
             contents,
         })
     }
@@ -382,9 +387,10 @@ fn check_manifest_snapshot(
         .collect::<Option<Vec<_>>>()?;
     stored.sort_by(|left, right| file_metadata_digest_order(&left.0, &right.0));
     let (digests, hashes): (Vec<_>, Vec<_>) = stored.into_iter().unzip();
+    let digests = Arc::new(digests);
 
     // Looked up before the contents, so a later write always shows up as another state.
-    let states = settled_states_of_live_files(root, &digests)?;
+    let (states, files) = settled_states_of_live_files(root, &digests)?;
     let contents = digests
         .par_iter()
         .zip(hashes)
@@ -402,26 +408,30 @@ fn check_manifest_snapshot(
         .collect::<Option<Vec<_>>>()?;
     Some(CheckedManifest {
         snapshot_id: snapshot.snapshot_id.clone(),
-        digests: Arc::new(digests),
+        digests,
         contents,
+        files,
     })
 }
 
 /// Checks the live files of `root` against the snapshot that `last` has checked. Returns `last` itself
-/// if no file has changed since.
+/// if no file has changed since, and the same files cannot be read.
 fn check_manifest_again(root: &Path, last: &Arc<CheckedManifest>) -> Option<Arc<CheckedManifest>> {
     // Looked up before the contents, so a later write always shows up as another state.
-    let states = settled_states_of_live_files(root, &last.digests)?;
-    let files = last.digests.par_iter().zip(&last.contents);
-    let is_current = files.zip(&states).all(|((digest, (hash, known)), state)| {
-        (state.is_some() && state == known)
-            || stream_file_blake3_digest(root, &digest.path).is_ok_and(|(_, found)| found == *hash)
-    });
+    let (states, files) = settled_states_of_live_files(root, &last.digests)?;
+    let checked = last.digests.par_iter().zip(&last.contents);
+    let is_current = checked
+        .zip(&states)
+        .all(|((digest, (hash, known)), state)| {
+            (state.is_some() && state == known)
+                || stream_file_blake3_digest(root, &digest.path)
+                    .is_ok_and(|(_, found)| found == *hash)
+        });
     if !is_current {
         return None;
     }
     let contents = last.contents.iter().zip(states);
-    if contents.clone().all(|((_, known), state)| *known == state) {
+    if last.files == files && contents.clone().all(|((_, known), state)| *known == state) {
         return Some(Arc::clone(last));
     }
     Some(Arc::new(CheckedManifest {
@@ -430,19 +440,25 @@ fn check_manifest_again(root: &Path, last: &Arc<CheckedManifest>) -> Option<Arc<
         contents: contents
             .map(|((hash, _), state)| (hash.clone(), state))
             .collect(),
+        files,
     }))
 }
 
-/// The state of each file of `digests`, or `None` if the live files of `root` have other names, sizes
-/// or dates.
+/// The state of each file of `digests`, and the files together with those that nobody can read. Index
+/// runs skip the latter, so a snapshot can lack them.
+///
+/// Returns `None` if the other live files of `root` have other names, sizes or dates than `digests`.
 fn settled_states_of_live_files(
     root: &Path,
-    digests: &[FileMetadataDigest],
-) -> Option<Vec<Option<FileState>>> {
+    digests: &SharedFiles,
+) -> Option<(Vec<Option<FileState>>, SharedFiles)> {
     let live = live_files(root).ok()?;
     let places = places_in_live_files(root, digests, &live)?;
+    let has_all = places.len() == live.entries.len();
+    let files = if has_all { digests } else { &live.entries };
     let state_of = |place| live.settled_state_of(place);
-    Some(places.into_par_iter().map(state_of).collect())
+    let states = places.into_par_iter().map(state_of).collect();
+    Some((states, Arc::clone(files)))
 }
 
 /// Where each file of `digests` is in the list of `live` files, or `None` if those have other names,
@@ -746,14 +762,15 @@ impl ValidatedManifestCandidateCache {
 #[derive(Debug, Clone)]
 pub(crate) struct ValidatedManifestSnapshot {
     pub snapshot_id: String,
-    pub digests: Arc<Vec<FileMetadataDigest>>,
+    /// Also has the files that nobody can read, which the snapshot lacks.
+    pub files: SharedFiles,
 }
 
 impl From<&CheckedManifest> for ValidatedManifestSnapshot {
     fn from(checked: &CheckedManifest) -> Self {
         Self {
             snapshot_id: checked.snapshot_id.clone(),
-            digests: Arc::clone(&checked.digests),
+            files: Arc::clone(&checked.files),
         }
     }
 }
@@ -857,11 +874,13 @@ fn check_latest_manifest(
 /// The files of a repository as they are now and how they differ from a snapshot.
 pub(crate) struct ChangesSinceSnapshot {
     /// Every file of the repository as it is now.
-    pub files: Arc<Vec<FileMetadataDigest>>,
+    pub files: SharedFiles,
+    /// Which of `files` are new and cannot be read, by their place. Indexing leaves those out.
+    pub not_readable: BTreeSet<usize>,
     /// New files and files with other content, with the hash of what they contain now. A file with
     /// a new date but the same bytes is not one.
     pub changed: Vec<(PathBuf, String)>,
-    /// Whether files were added or removed.
+    /// Whether files were added or removed, apart from those that are `not_readable`.
     pub other_files: bool,
 }
 
@@ -988,29 +1007,22 @@ fn changes_since<'a>(
             .unwrap_or_else(PoisonError::into_inner)
             .store_read_files(root, to_keep.collect());
     }
-    // Indexing leaves out new files that it cannot read.
     let not_readable = read
         .iter()
         .filter(|(place, hash, _)| hash.is_empty() && stored[*place].is_none())
         .map(|(place, ..)| *place)
         .collect::<BTreeSet<_>>();
-    let files = if not_readable.is_empty() {
-        Arc::clone(&live.entries)
-    } else {
-        let files = live.entries.iter().enumerate();
-        let files = files.filter(|(place, _)| !not_readable.contains(place));
-        Arc::new(files.map(|(_, file)| file.clone()).collect())
-    };
     let new_files = stored.iter().filter(|stored| stored.is_none()).count() - not_readable.len();
     let changed = read.into_iter().filter(|(place, hash, _)| {
         !not_readable.contains(place) && stored[*place].map(|(_, hash, _)| hash) != Some(&**hash)
     });
     Ok(Some(ChangesSinceSnapshot {
-        other_files: new_files > 0 || files.len() != stored_count,
-        files,
+        other_files: new_files > 0 || live.entries.len() - not_readable.len() != stored_count,
+        files: Arc::clone(&live.entries),
         changed: changed
             .map(|(place, hash, _)| (live.entries[place].path.clone(), hash.into_owned()))
             .collect(),
+        not_readable,
     }))
 }
 
@@ -1529,7 +1541,7 @@ mod tests {
             latest_validated_manifest_snapshot(&storage, "repo-001", &workspace_root, &cache)?
                 .expect("second shared manifest validation should hit cache");
 
-        assert_eq!(first.digests, second.digests);
+        assert_eq!(first.files, second.files);
         let stats = cache
             .read()
             .expect("validated manifest candidate cache should not be poisoned")
@@ -1584,7 +1596,7 @@ mod tests {
             latest_validated_manifest_snapshot(&storage, "repo-001", &workspace_root, &cache)?
                 .expect("initial shared manifest validation should populate cache");
         assert_eq!(first.snapshot_id, "snapshot-001");
-        assert_eq!(first.digests.len(), 1);
+        assert_eq!(first.files.len(), 1);
 
         fs::write(workspace_root.join("new_file.rs"), "fn refreshed() {}\n")
             .expect("new fixture file should be writable");
@@ -1607,8 +1619,8 @@ mod tests {
                 .expect("refreshed storage snapshot should validate and replace cache");
 
         assert_eq!(second.snapshot_id, "snapshot-002");
-        assert_eq!(second.digests.len(), 2);
-        assert!(second.digests.iter().any(|digest| {
+        assert_eq!(second.files.len(), 2);
+        assert!(second.files.iter().any(|digest| {
             digest
                 .path
                 .file_name()
@@ -2077,6 +2089,7 @@ mod tests {
                 snapshot_id: "snapshot-001".to_owned(),
                 digests: Arc::default(),
                 contents: Vec::new(),
+                files: Arc::default(),
             }),
         );
         cache.trust_checked(&workspace_root);

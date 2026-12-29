@@ -941,7 +941,7 @@ impl FriggMcpServer {
         let mut states_hash = None;
         let mut unsettled = Vec::new();
         let file_digests = match validated_snapshot {
-            Some(snapshot) => snapshot.digests,
+            Some(snapshot) => snapshot.files,
             None => {
                 let live = live_files(root).map_err(Self::map_frigg_error)?;
                 if !watched {

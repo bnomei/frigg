@@ -549,6 +549,11 @@ impl FriggMcpServer {
                     .iter()
                     .map(|corpus| corpus.repository_id.clone())
                     .collect::<Vec<_>>();
+                diagnostics_count = corpora
+                    .iter()
+                    .map(|corpus| &corpus.diagnostics)
+                    .map(|found| found.manifest_walk_count + found.manifest_read_count)
+                    .sum();
 
                 let stop = crate::mcp::search_work_cancellation_token().unwrap_or_default();
                 let structural_query = StructuralQuery::new(&query).stop_with(Arc::clone(&stop));

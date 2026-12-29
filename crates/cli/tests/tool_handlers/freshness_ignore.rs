@@ -206,3 +206,107 @@ async fn search_symbol_and_hybrid_emit_latency_class() {
 
     cleanup_workspace_root(&workspace_root);
 }
+
+/// Whether each tool that looks at all files calls its answer complete.
+#[cfg(unix)]
+async fn tools_with_complete_answers(server: &FriggMcpServer) -> Vec<&'static str> {
+    fn parameters<T: DeserializeOwned>(json: serde_json::Value) -> Parameters<T> {
+        Parameters(serde_json::from_value(json).expect("the parameters are valid"))
+    }
+    let query = "(function_item) @function";
+    let probes = serde_json::json!([
+        {"id": "text", "kind": "text", "query": "greeting"},
+        {"id": "other", "kind": "text", "query": "hello"},
+    ]);
+    let text = server.search_text(parameters(serde_json::json!({"query": "greeting"})));
+    let text = text.await.expect("search_text").0;
+    let count = serde_json::json!({"query": "greeting", "count_only": true});
+    let count = server.search_text(parameters(count)).await;
+    let count = count.expect("search_text with count_only").0;
+    let batch = server.search_batch(parameters(serde_json::json!({"probes": probes})));
+    let batch = batch.await.expect("search_batch").0;
+    let symbols = server.search_symbol(parameters(serde_json::json!({"query": "greeting"})));
+    let symbols = symbols.await.expect("search_symbol").0;
+    let structure = serde_json::json!({"query": query, "language": "rust"});
+    let structure = server.search_structural(parameters(structure)).await;
+    let structure = structure.expect("search_structural").0;
+    let files = server.list_files(parameters(serde_json::json!({}))).await;
+    let files = files.expect("list_files").0;
+    let answers = [
+        ("search_text", text.completeness),
+        ("count_only", count.completeness),
+        ("search_batch", batch.completeness),
+        ("search_symbol", symbols.completeness),
+        ("search_structural", structure.completeness),
+        ("list_files", files.completeness),
+    ];
+    let complete = answers.iter().filter(|(_, found)| found.complete);
+    complete.map(|(tool, _)| *tool).collect()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn answers_are_not_complete_while_something_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = fresh_fixture_root("tool-handlers-unreadable");
+    let (file, folder) = (root.join("src/new.rs"), root.join("src/closed"));
+    let index = || {
+        let db_path = ensure_provenance_db_parent_dir(&root).expect("storage path");
+        let mode = frigg::indexer::IndexMode::Full;
+        frigg::indexer::index_repository("repo-001", &root, &db_path, mode).expect("index run");
+    };
+    let close = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("rights");
+    };
+    // The names in an unreadable folder are not known, but the one of an unreadable file is.
+    for (closed, mode, complete) in [(&file, 0o644, &["list_files"][..]), (&folder, 0o755, &[])] {
+        index();
+        let server = server_for_workspace_root(&root).await;
+        let all = tools_with_complete_answers(&server).await;
+        assert_eq!(all.len(), 6, "{all:?}");
+        if closed == &folder {
+            fs::create_dir(&folder).expect("new folder");
+            fs::write(folder.join("inner.rs"), "pub fn greeting() {}\n").expect("new file");
+        } else {
+            fs::write(&file, "pub fn greeting() {}\n").expect("new file");
+        }
+        close(closed, 0);
+        // Root can read everything.
+        let is_closed = fs::read_dir(closed).is_err() && fs::read(closed).is_err();
+        for state in [
+            "not indexed",
+            "left out by an index run",
+            "asked again",
+            "next to an edited file",
+        ] {
+            if state == "next to an edited file" {
+                fs::write(
+                    root.join("README.md"),
+                    format!("# Edited\n{}\n", closed.display()),
+                )
+                .expect("edit");
+            }
+            if is_closed {
+                let found = tools_with_complete_answers(&server).await;
+                assert_eq!(found, complete, "{} {state}", closed.display());
+                let ranked = serde_json::json!({"query": "greeting", "response_mode": "full"});
+                let ranked = serde_json::from_value(ranked).expect("valid parameters");
+                let ranked = server.search_hybrid(Parameters(ranked)).await;
+                let ranked = ranked.expect("search_hybrid").0.metadata.expect("metadata");
+                assert!(ranked.diagnostics.total > 0, "{} {state}", closed.display());
+                let elsewhere = serde_json::json!({"query": "Fixture", "path_regex": "^README"});
+                let elsewhere = serde_json::from_value(elsewhere).expect("valid parameters");
+                let elsewhere = server.search_text(Parameters(elsewhere)).await;
+                let elsewhere = elsewhere.expect("search_text in another file").0;
+                assert_eq!(elsewhere.completeness.complete, closed == &file, "{state}");
+            }
+            if state == "not indexed" {
+                index();
+            }
+        }
+        close(closed, mode);
+        let all = tools_with_complete_answers(&server).await;
+        assert_eq!(all.len(), 6, "{} {all:?}", closed.display());
+    }
+    cleanup_workspace_root(&root);
+}
