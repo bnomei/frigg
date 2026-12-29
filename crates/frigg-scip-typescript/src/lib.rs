@@ -53,7 +53,7 @@ const LIBRARY: &[(&str, &str)] = &[
 
 impl Language for TypeScript {
     const NAME: &'static str = "typescript";
-    const VERSION: u64 = 1;
+    const VERSION: u64 = 2;
 
     type Facts = Facts;
     type Project = Project;

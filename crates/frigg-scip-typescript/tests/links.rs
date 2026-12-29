@@ -142,6 +142,60 @@ from.id; // from = -, id = -
 }
 
 #[test]
+fn a_leading_slash_needs_a_matching_path_mapping() {
+    let input = "frontend/src/input.ts";
+    let source = "import { toggle } from '/src/store';\ntoggle();";
+    let mut files = texts(&[
+        ("src/store.ts", "export function toggle() {}"),
+        ("frontend/package.json", r#"{"name":"frontend"}"#),
+        (
+            "frontend/src/store.ts",
+            "function web() {} export { web as toggle };",
+        ),
+        (
+            "other/src/store.ts",
+            "function other() {} export { other as toggle };",
+        ),
+        (
+            "other/tsconfig.json",
+            r#"{"compilerOptions":{"paths":{"/*":["./*"]}}}"#,
+        ),
+        ("other/src/input.ts", source),
+        (input, source),
+    ]);
+    let mut last = None;
+    for (settings, target) in [
+        ("{}", "?"),
+        (r#"{"paths":{"/*":["./*"]}}"#, "web()."),
+        (
+            r#"{"paths":{"/*":["./*"],"/src/store":["../other/src/store"]}}"#,
+            "other().",
+        ),
+        (r#"{"baseUrl":".","paths":{"@/*":["./*"]}}"#, "?"),
+        (r#"{"paths":{"*":["./*"]}}"#, "web()."),
+        (r#"{"baseUrl":".","paths":{"*":["*"]}}"#, "?"),
+        (r#"{"baseUrl":"/host","paths":{"/*":["./*"]}}"#, "?"),
+        (r#"{"paths":{"/*":["../../*","./*"]}}"#, "?"),
+        (r#"{"paths":{"/*":["./missing/*","./*"]}}"#, "web()."),
+        (r#"{"paths":{"/src/*":["./lib/*"]}}"#, "?"),
+    ] {
+        files.insert(
+            "frontend/tsconfig.json".into(),
+            format!(r#"{{"compilerOptions":{settings}}}"#),
+        );
+        let run = check::run(&TypeScript, &files, last.as_ref());
+        let expected = BTreeSet::from([target.to_owned()]);
+        assert_eq!(said(&run, input, 0, 9), expected, "import with {settings}");
+        assert_eq!(said(&run, input, 1, 0), expected, "call with {settings}");
+        assert_eq!(
+            said(&run, "other/src/input.ts", 1, 0),
+            BTreeSet::from(["other().".to_owned()])
+        );
+        last = Some(run);
+    }
+}
+
+#[test]
 fn conditions_and_settings_of_an_import_count() {
     let one = "export const which = { x: 1 };\n";
     let bundler = r#"{ "compilerOptions": { "module": "esnext", "moduleResolution": "bundler" } }"#;

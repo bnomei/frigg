@@ -148,8 +148,10 @@ fn matches_part(pattern: &str, name: &str, budget: &Budget) -> bool {
 /// Puts a path behind a directory and resolves `.` and `..`. `None` leads out of the repository.
 pub(crate) fn join(directory: &str, path: &str) -> Option<String> {
     let mut parts = Vec::new();
-    let is_absolute = path.starts_with('/');
-    if is_absolute {
+    if path.starts_with(['/', '\\'])
+        || path.as_bytes().get(1) == Some(&b':')
+        || path.contains("://")
+    {
         return None;
     }
     for part in directory.split('/').chain(path.split(['/', '\\'])) {
@@ -199,7 +201,10 @@ struct Config {
     directory: String,
     /// Patterns and what they stand for, the best ones first.
     paths: Vec<(String, Vec<String>)>,
-    base: Option<String>,
+    /// `baseUrl` (possibly outside the repository), or the directory that declared `paths`.
+    paths_base: Option<String>,
+    /// Only an explicit `baseUrl` also applies to names that no pattern matched.
+    has_base_url: bool,
     root_directories: Vec<String>,
     root: Option<String>,
     /// `outDir` and `declarationDir`.
@@ -510,7 +515,8 @@ impl<'p> Resolver<'p> {
             // It could replace all that the others say about where modules are.
             config.is_incomplete = true;
             config.paths.clear();
-            config.base = None;
+            config.paths_base = None;
+            config.has_base_url = false;
             config.root_directories.clear();
             (config.search, config.default_search) = (None, None);
             (config.strict, config.strict_null_checks) = (None, None);
@@ -545,10 +551,11 @@ impl<'p> Resolver<'p> {
                             // earlier one in the list says about where modules are.
                             config.has_unseen_conditions = true;
                             config.is_incomplete |= !config.paths.is_empty()
-                                || config.base.is_some()
+                                || config.has_base_url
                                 || !config.root_directories.is_empty();
                             config.paths.clear();
-                            config.base = None;
+                            config.paths_base = None;
+                            config.has_base_url = false;
                             config.root_directories.clear();
                         }
                     }
@@ -571,20 +578,16 @@ impl<'p> Resolver<'p> {
         };
         if let Some(options) = json.get("compilerOptions") {
             if let Some(base) = options.get("baseUrl").and_then(Json::text) {
-                config.base = place(base);
+                config.paths_base = place(base);
+                config.has_base_url = true;
             }
             if let Some(paths) = options.get("paths") {
-                let base = config.base.clone();
+                if !config.has_base_url {
+                    config.paths_base = Some(directory.to_owned());
+                }
                 config.paths.clear();
                 for (pattern, targets) in paths.entries() {
-                    let targets = targets
-                        .texts()
-                        .into_iter()
-                        .filter_map(|target| match &base {
-                            Some(base) if !target.starts_with("${") => join(base, target),
-                            _ => place(target),
-                        });
-                    let targets = targets.collect::<Vec<_>>();
+                    let targets = targets.texts().into_iter().map(str::to_owned).collect();
                     config.paths.push((pattern.clone(), targets));
                 }
                 config.paths.sort_by_key(|(pattern, _)| {
@@ -818,7 +821,7 @@ impl<'p> Resolver<'p> {
         {
             return self.resolve_relative(from, config, specifier);
         }
-        if specifier.starts_with('/') || specifier.is_empty() {
+        if specifier.is_empty() {
             return Found::Unknown;
         }
         if let Some(config) = config {
@@ -834,14 +837,40 @@ impl<'p> Resolver<'p> {
                     continue;
                 };
                 for target in targets {
-                    if !self.budget.spend(target.len() / 16 + 1) {
+                    let from_config = target.strip_prefix("${configDir}");
+                    let (base, template) = match (from_config, &config.paths_base) {
+                        (Some(rest), _) => (&config.directory, rest),
+                        (None, Some(base)) => (base, target.as_str()),
+                        (None, None) => return Found::Unknown,
+                    };
+                    if !self
+                        .budget
+                        .spend((base.len() + target.len() + star.len()) / 16 + 1)
+                    {
                         return Found::Unknown;
                     }
-                    let path = target.replacen('*', star, 1);
-                    if let Some(file) = self.file_or_directory(&path) {
+                    // Substitute before normalizing: `*` can stand for `/src/a`, so `./*` and
+                    // `*` need not lead to the same file.
+                    let expanded = template.replacen('*', star, 1);
+                    let relative = if from_config.is_some() {
+                        expanded.trim_start_matches(['/', '\\'])
+                    } else {
+                        &expanded
+                    };
+                    let Some(path) = join(base, relative) else {
+                        // A target outside the repository could win over any later one.
+                        return Found::Unknown;
+                    };
+                    let file = if expanded.ends_with(['/', '\\']) {
+                        self.directory(&path)
+                    } else {
+                        self.file_or_directory(&path)
+                    };
+                    if let Some(file) = file {
                         return Found::File(file);
                     }
-                    if let Some(package) = self.output_owner(&path)
+                    if !specifier.starts_with('/')
+                        && let Some(package) = self.output_owner(&path)
                         && let Some(file) = self.source_of(package, &path)
                     {
                         return Found::File(file);
@@ -857,7 +886,8 @@ impl<'p> Resolver<'p> {
                 }
                 break;
             }
-            if let Some(base) = &config.base
+            if config.has_base_url
+                && let Some(base) = &config.paths_base
                 && let Some(path) = join(base, specifier)
             {
                 if let Some(file) = self.file_or_directory(&path) {
@@ -1121,6 +1151,11 @@ impl<'p> Resolver<'p> {
     }
 
     fn resolve_package(&self, from: &str, config: Option<&Config>, specifier: &str) -> Found {
+        // `paths` can map `/src/a` to a file. Otherwise it is neither a package nor a path
+        // relative to the repository.
+        if specifier.starts_with('/') {
+            return Found::Unknown;
+        }
         let Some((package, rest)) = self.package_for(from, specifier) else {
             return Found::Outside;
         };
