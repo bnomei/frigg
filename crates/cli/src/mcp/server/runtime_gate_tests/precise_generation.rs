@@ -2291,8 +2291,11 @@ printf '\172\002%02d' "$(($(wc -c < "$0.runs")))"
                 .load_read_only_path_relation_projections_for_repository(&repository, &snapshot_id)
                 .expect("relations should load")
                 .iter()
-                .filter(|relation| relation.evidence_source == "scip")
-                .map(|relation| (relation.src_path.clone(), relation.dst_path.clone()))
+                .flat_map(|block| block.iter().map(move |relation| (block, relation)))
+                .filter(|(block, relation)| block.name(relation.evidence_source) == "scip")
+                .map(|(block, relation)| {
+                    [relation.src, relation.dst].map(|path| block.path(path).to_owned())
+                })
                 .collect::<Vec<_>>()
         };
         assert!(scip_relations().is_empty());
@@ -2318,10 +2321,7 @@ printf '\172\002%02d' "$(($(wc -c < "$0.runs")))"
                 drop(registry);
                 std::thread::sleep(Duration::from_millis(25));
             }
-            assert_eq!(
-                scip_relations(),
-                [("src/lib.rs".to_owned(), "src/order.rs".to_owned())]
-            );
+            assert_eq!(scip_relations(), [["src/lib.rs", "src/order.rs"]]);
             let runs = fs::read(bin_dir.join("rust-analyzer.runs")).expect("generator should run");
             assert_eq!(
                 runs.len(),

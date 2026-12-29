@@ -5,6 +5,8 @@
 
 use std::sync::Arc;
 
+use super::relations::{PathRelations, RelationBlock};
+use super::surface_terms::TermBlock;
 use super::{FamilyCache, ProjectionStoreService};
 use crate::domain::FriggResult;
 use crate::searcher::RepositoryCandidateUniverse;
@@ -29,8 +31,8 @@ use crate::searcher::retrieval_projection::{
     normalize_path_relation_projection_records,
 };
 use crate::storage::{
-    PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection, ProjectionRow,
-    ProjectionRows, Storage, SubtreeCoverageProjection, resolve_provenance_db_path,
+    PathAnchorSketchProjection, PathSurfaceTermProjection, ProjectionRow, ProjectionRows, Storage,
+    SubtreeCoverageProjection, resolve_provenance_db_path,
 };
 
 impl ProjectionStoreService {
@@ -137,13 +139,13 @@ impl ProjectionStoreService {
         &self,
         repository: &RepositoryCandidateUniverse,
         snapshot_id: &str,
-    ) -> Option<Arc<ProjectionRows<PathRelationProjection>>> {
+    ) -> Option<Arc<PathRelations>> {
         self.family_rows(
             &self.path_relation_cache,
             PATH_RELATION_PROJECTION_HEURISTIC_VERSION,
             repository,
             snapshot_id,
-            Ok,
+            |rows| Ok(vec![RelationBlock::from(rows)]),
             || {
                 let path_witness = self.path_witness_rows(repository, snapshot_id)?;
                 let test_subject = self
@@ -162,7 +164,7 @@ impl ProjectionStoreService {
                     &mut rows,
                 );
                 normalize_path_relation_projection_records(&mut rows);
-                Some(rows)
+                Some(vec![RelationBlock::from(rows)])
             },
         )
     }
@@ -185,25 +187,20 @@ impl ProjectionStoreService {
         )
     }
 
-    /// Terms of each file, sorted by path.
     pub(crate) fn load_read_only_path_surface_term_projections_for_repository(
         &self,
         repository: &RepositoryCandidateUniverse,
         snapshot_id: &str,
-    ) -> Option<Arc<ProjectionRows<PathSurfaceTermProjection>>> {
+    ) -> Option<Arc<ProjectionRows<TermBlock>>> {
         self.family_rows(
             &self.path_surface_term_cache,
             PATH_SURFACE_TERM_PROJECTION_HEURISTIC_VERSION,
             repository,
             snapshot_id,
-            Ok,
+            |rows| Ok(vec![TermBlock::from(rows)]),
             || {
-                let mut rows = build_path_surface_term_projection_records(
-                    &self.path_witness_rows(repository, snapshot_id)?,
-                    &self.entrypoint_surface_rows(repository, snapshot_id),
-                );
-                rows.sort_by(|left, right| left.path.cmp(&right.path));
-                Some(rows)
+                let rows = self.build_surface_terms(repository, snapshot_id)?;
+                Some(vec![TermBlock::from(rows)])
             },
         )
     }
@@ -221,15 +218,10 @@ impl ProjectionStoreService {
             snapshot_id,
             |rows| Ok(anchors_by_file(rows)),
             || {
-                let surface_terms = self
-                    .load_read_only_path_surface_term_projections_for_repository(
-                        repository,
-                        snapshot_id,
-                    )?;
                 let mut rows = build_path_anchor_sketch_projection_records(
                     &repository.root,
                     &self.path_witness_rows(repository, snapshot_id)?,
-                    &surface_terms.iter().cloned().collect::<Vec<_>>(),
+                    &self.build_surface_terms(repository, snapshot_id)?,
                 );
                 rows.sort_by(|left, right| {
                     (&left.path, left.anchor_rank, left.line).cmp(&(
@@ -241,6 +233,17 @@ impl ProjectionStoreService {
                 Some(anchors_by_file(rows))
             },
         )
+    }
+
+    fn build_surface_terms(
+        &self,
+        repository: &RepositoryCandidateUniverse,
+        snapshot_id: &str,
+    ) -> Option<Vec<PathSurfaceTermProjection>> {
+        Some(build_path_surface_term_projection_records(
+            &self.path_witness_rows(repository, snapshot_id)?,
+            &self.entrypoint_surface_rows(repository, snapshot_id),
+        ))
     }
 
     fn path_witness_rows(

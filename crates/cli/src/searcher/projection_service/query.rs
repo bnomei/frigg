@@ -10,8 +10,8 @@ use rayon::iter::{IndexedParallelIterator, IntoParallelRefIterator, ParallelIter
 
 use crate::domain::EvidenceDocumentRef;
 use crate::storage::{
-    PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection, ProjectionRows,
-    RowsInOrder, Storage, SubtreeCoverageProjection, resolve_provenance_db_path,
+    PathAnchorSketchProjection, ProjectionRows, RowsInOrder, Storage, SubtreeCoverageProjection,
+    resolve_provenance_db_path,
 };
 
 use super::super::intent::HybridRankingIntent;
@@ -34,8 +34,9 @@ use super::super::path_witness_search::{
 use super::super::surfaces::coverage_subtree_root;
 use super::super::types::RepositoryCandidateUniverse;
 
-use super::changed_files::{FileLinks, QuestionTerms, RowsByPath};
-use super::{ProjectedGraphAdjacentRelation, ProjectedGraphContext, ProjectionStoreService};
+use super::changed_files::{AnchorsByPath, FileLinks};
+use super::surface_terms::{QuestionTerms, SurfaceTerms, TermMatch};
+use super::{PathRelations, ProjectedGraphContext, ProjectionStoreService};
 
 impl ProjectionStoreService {
     pub(in crate::searcher) fn load_projected_graph_context_for_repository(
@@ -45,7 +46,7 @@ impl ProjectionStoreService {
         let snapshot_id = repository.snapshot_id.as_deref()?;
         Some(ProjectedGraphContext {
             relations: self.path_relations(repository, snapshot_id)?,
-            surface_terms_by_path: self.surface_terms_by_path(repository, snapshot_id)?,
+            surface_terms: self.surface_terms(repository, snapshot_id)?,
             anchors_by_path: self.anchors_by_path(repository)?,
         })
     }
@@ -99,7 +100,7 @@ impl ProjectionStoreService {
         &self,
         repository: &RepositoryCandidateUniverse,
         snapshot_id: &str,
-    ) -> Option<Arc<ProjectionRows<PathRelationProjection>>> {
+    ) -> Option<Arc<PathRelations>> {
         match self.file_links(repository, snapshot_id) {
             Some(links) => Some(Arc::clone(&links.relations)),
             None => self
@@ -121,14 +122,14 @@ impl ProjectionStoreService {
         }
     }
 
-    fn surface_terms_by_path(
+    fn surface_terms(
         &self,
         repository: &RepositoryCandidateUniverse,
         snapshot_id: &str,
-    ) -> Option<RowsByPath<PathSurfaceTermProjection>> {
+    ) -> Option<SurfaceTerms> {
         let stored = self
             .load_read_only_path_surface_term_projections_for_repository(repository, snapshot_id)?;
-        Some(RowsByPath::surface_terms(
+        Some(SurfaceTerms::new(
             Arc::clone(&repository.changed_files),
             stored,
         ))
@@ -137,11 +138,11 @@ impl ProjectionStoreService {
     pub(in crate::searcher) fn anchors_by_path(
         &self,
         repository: &RepositoryCandidateUniverse,
-    ) -> Option<RowsByPath<Vec<PathAnchorSketchProjection>>> {
+    ) -> Option<AnchorsByPath> {
         let snapshot_id = repository.snapshot_id.as_deref()?;
         let stored =
             self.load_read_only_path_anchor_sketches_for_repository(repository, snapshot_id)?;
-        Some(RowsByPath::anchors(
+        Some(AnchorsByPath::new(
             Arc::clone(&repository.changed_files),
             stored,
         ))
@@ -209,8 +210,16 @@ impl ProjectionStoreService {
         let surface_terms = base_repository
             .snapshot_id
             .as_deref()
-            .and_then(|snapshot_id| self.surface_terms_by_path(base_repository, snapshot_id))
+            .and_then(|snapshot_id| self.surface_terms(base_repository, snapshot_id));
+        let surface_terms = surface_terms
+            .as_ref()
             .map(|terms| terms.for_question(query_context));
+        let term_match_of = |path| surface_terms.as_ref()?.get(path);
+        let term_matches = repository
+            .candidates
+            .iter()
+            .map(|candidate| term_match_of(&candidate.relative_path).unwrap_or_default())
+            .collect();
         let (overlay_boosts, relations) = self.overlay_boosts_for_repository(
             repository,
             base_repository,
@@ -222,7 +231,7 @@ impl ProjectionStoreService {
             base,
             overlay_boosts,
             relations,
-            surface_terms,
+            term_matches,
         }
     }
 
@@ -231,7 +240,6 @@ impl ProjectionStoreService {
         repository: &'a RepositoryCandidateUniverse,
         base_repository: &RepositoryCandidateUniverse,
         scores: &'a PathWitnessScores,
-        query_context: &HybridPathWitnessQueryContext,
     ) -> Option<Vec<PathWitnessCandidate<'a>>> {
         if let Some(snapshot_id) = base_repository.snapshot_id.as_deref() {
             let projections = self.load_read_only_path_witness_projections_for_repository(
@@ -252,19 +260,14 @@ impl ProjectionStoreService {
         }
 
         let mut scored = Vec::new();
-        for ((candidate, base_score), overlay_boost) in repository
+        for (((candidate, base_score), overlay_boost), term_match) in repository
             .candidates
             .iter()
             .zip(&scores.base)
             .zip(&scores.overlay_boosts)
+            .zip(&scores.term_matches)
         {
-            let (surface_term_bonus, exact_surface_term) = path_surface_term_bonus(
-                scores
-                    .surface_terms
-                    .as_ref()
-                    .and_then(|surface_terms| surface_terms.get(&candidate.relative_path)),
-                query_context,
-            );
+            let surface_term_bonus = surface_term_bonus(*term_match);
             let Some(score) = base_score
                 .map(|score| score + surface_term_bonus + overlay_boost.bonus_score())
                 .or_else(|| {
@@ -281,7 +284,7 @@ impl ProjectionStoreService {
                 path: &candidate.absolute_path,
                 provenance: PathWitnessProvenance {
                     surface_term: surface_term_bonus > 0.0,
-                    exact_surface_term,
+                    exact_surface_term: term_match.is_exact,
                     overlay: Some((overlay_boost, &scores.relations)),
                 },
             });
@@ -295,13 +298,10 @@ impl ProjectionStoreService {
         &self,
         repository: &RepositoryCandidateUniverse,
         base_repository: &RepositoryCandidateUniverse,
-        surface_terms: Option<&QuestionTerms>,
+        surface_terms: Option<&QuestionTerms<'_>>,
         intent: &HybridRankingIntent,
         query_context: &HybridPathWitnessQueryContext,
-    ) -> (
-        Vec<PathOverlayBoost>,
-        Arc<ProjectionRows<PathRelationProjection>>,
-    ) {
+    ) -> (Vec<PathOverlayBoost>, Arc<PathRelations>) {
         let positions = repository
             .candidates
             .iter()
@@ -454,18 +454,23 @@ impl ProjectionStoreService {
             }
 
             if let Some(rows) = self.path_relations(repository, snapshot_id) {
-                for row in rows.iter() {
-                    if !coverage_row_relevant_relation_kind(&row.relation_kind) {
+                for block in rows.iter() {
+                    let mut names = block.names();
+                    let Some(kind) = names.position(coverage_row_relevant_relation_kind) else {
                         continue;
+                    };
+                    let mut family_bits_by_path = vec![0; block.path_count()];
+                    let relations = block.iter();
+                    for relation in relations.filter(|relation| relation.kind as usize == kind) {
+                        // Each end of a relation gets the families of the other end.
+                        family_bits_by_path[relation.src as usize] |= relation.dst_family_bits;
+                        family_bits_by_path[relation.dst as usize] |= relation.src_family_bits;
                     }
-
-                    // Each end of a relation gets the families of the other end.
-                    for (path, other_family_bits) in [
-                        (&row.src_path, row.dst_family_bits),
-                        (&row.dst_path, row.src_family_bits),
-                    ] {
-                        if let Some(family_bits) = found_paths.get_mut(path.as_str()) {
-                            *family_bits |= other_family_bits;
+                    for (path, family_bits) in block.paths().zip(family_bits_by_path) {
+                        if family_bits != 0
+                            && let Some(known) = found_paths.get_mut(path)
+                        {
+                            *known |= family_bits;
                         }
                     }
                 }
@@ -533,70 +538,9 @@ impl ProjectionStoreService {
     }
 }
 
-impl ProjectedGraphContext {
-    /// Relations of a file, strongest first. A question asks for a handful of files, so it looks
-    /// through all relations rather than keeping an index of them.
-    pub(in crate::searcher) fn adjacent_relations(
-        &self,
-        path: &str,
-    ) -> Vec<ProjectedGraphAdjacentRelation<'_>> {
-        let mut adjacent = Vec::new();
-        for relation in self.relations.iter() {
-            for (direction_rank, own_path, target_path) in [
-                (0, &relation.src_path, &relation.dst_path),
-                (1, &relation.dst_path, &relation.src_path),
-            ] {
-                if own_path == path {
-                    adjacent.push(ProjectedGraphAdjacentRelation {
-                        direction_rank,
-                        target_path,
-                        relation,
-                    });
-                }
-            }
-        }
-        adjacent.sort_by(|left, right| {
-            projected_graph_relation_order_key(left.relation)
-                .cmp(&projected_graph_relation_order_key(right.relation))
-                .reverse()
-                .then(left.direction_rank.cmp(&right.direction_rank))
-                .then(left.target_path.cmp(right.target_path))
-        });
-        adjacent
-    }
-}
-
-fn projected_graph_relation_order_key(relation: &PathRelationProjection) -> (usize, &str, &str) {
-    (
-        relation.score_hint,
-        relation.relation_kind.as_str(),
-        relation.evidence_source.as_str(),
-    )
-}
-
-/// The bonus of a file for its surface terms, and whether one of them is an exact query term.
-fn path_surface_term_bonus(
-    projection: Option<&PathSurfaceTermProjection>,
-    query_context: &HybridPathWitnessQueryContext,
-) -> (f32, bool) {
-    let Some(projection) = projection else {
-        return (0.0, false);
-    };
-    let weighted_overlap = query_context
-        .query_overlap_terms
-        .iter()
-        .filter_map(|term| projection.term_weights.get(term))
-        .map(|weight| *weight as u32)
-        .sum::<u32>()
-        .min(20);
-    let exact_term_match = query_context.exact_terms.iter().any(|term| {
-        projection
-            .exact_terms
-            .iter()
-            .any(|candidate| candidate == term)
-    });
-    let bonus = weighted_overlap as f32 * 0.01 + if exact_term_match { 0.08 } else { 0.0 };
-    (bonus, exact_term_match)
+/// The bonus of a file for its surface terms.
+fn surface_term_bonus(found: TermMatch) -> f32 {
+    found.weight as f32 * 0.01 + if found.is_exact { 0.08 } else { 0.0 }
 }
 
 fn coverage_row_relevant_relation_kind(relation_kind: &str) -> bool {

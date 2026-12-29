@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::ops::Index;
 use std::sync::Arc;
 
-use crate::storage::{PathAnchorSketchProjection, PathSurfaceTermProjection};
+use crate::storage::PathAnchorSketchProjection;
 
 /// Rows of one family of a snapshot, in the order they were stored.
 ///
@@ -29,12 +29,6 @@ pub(super) struct RowBlock<T> {
 /// A row that describes one file.
 pub(crate) trait FileRow {
     fn path(&self) -> &str;
-}
-
-impl FileRow for PathSurfaceTermProjection {
-    fn path(&self) -> &str {
-        &self.path
-    }
 }
 
 /// All anchors of a file.

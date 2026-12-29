@@ -10,10 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
 use crate::indexer::FileMetadataDigest;
-use crate::storage::{
-    PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection, ProjectionRows,
-    SubtreeCoverageProjection,
-};
+use crate::storage::{PathAnchorSketchProjection, ProjectionRows, SubtreeCoverageProjection};
 
 use super::candidates::ListedFiles;
 use super::graph_channel::HybridGraphStore;
@@ -24,9 +21,15 @@ use super::path_witness_projection::StoredPathWitnessProjection;
 mod changed_files;
 mod loaders;
 mod query;
+mod relations;
+mod surface_terms;
 
+pub(super) use changed_files::AnchorsByPath;
 pub(crate) use changed_files::{ChangedFiles, FileChanges};
-pub(super) use changed_files::{QuestionTerms, RowsByPath};
+pub(super) use relations::{
+    AdjacentRelation, PathRelation, PathRelations, RelationBlock, adjacent_relations,
+};
+pub(super) use surface_terms::{QuestionTerms, SurfaceTerms, TermMatch};
 
 const PROJECTION_SERVICE_CACHE_MAX_ENTRIES: usize = 16;
 
@@ -60,9 +63,9 @@ pub(crate) struct ProjectionStoreService {
     path_witness_cache: FamilyCache<StoredPathWitnessProjection>,
     test_subject_cache: FamilyCache<StoredTestSubjectProjection>,
     entrypoint_surface_cache: FamilyCache<StoredEntrypointSurfaceProjection>,
-    path_relation_cache: FamilyCache<PathRelationProjection>,
+    path_relation_cache: FamilyCache<RelationBlock>,
     subtree_coverage_cache: FamilyCache<SubtreeCoverageProjection>,
-    path_surface_term_cache: FamilyCache<PathSurfaceTermProjection>,
+    path_surface_term_cache: FamilyCache<surface_terms::TermBlock>,
     path_anchor_sketch_cache: FamilyCache<Vec<PathAnchorSketchProjection>>,
     /// Changed files per repository, as the last question found them.
     changed_files: Arc<Mutex<BTreeMap<String, Arc<ChangedFiles>>>>,
@@ -75,20 +78,12 @@ pub(crate) struct ProjectionStoreService {
     observed_scip_keys: Arc<Mutex<BTreeMap<String, String>>>,
 }
 
-/// A relation as seen from the file at one of its ends.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct ProjectedGraphAdjacentRelation<'a> {
-    pub direction_rank: u8,
-    pub target_path: &'a str,
-    pub relation: &'a PathRelationProjection,
-}
-
 #[derive(Clone)]
 /// Read-only projected graph view assembled from snapshot-scoped relation and surface families.
 pub(super) struct ProjectedGraphContext {
-    pub relations: Arc<ProjectionRows<PathRelationProjection>>,
-    pub surface_terms_by_path: RowsByPath<PathSurfaceTermProjection>,
-    pub anchors_by_path: RowsByPath<Vec<PathAnchorSketchProjection>>,
+    pub relations: Arc<PathRelations>,
+    pub surface_terms: SurfaceTerms,
+    pub anchors_by_path: AnchorsByPath,
 }
 
 impl ProjectionStoreService {
@@ -218,7 +213,7 @@ impl ProjectionStoreService {
         &self,
         repository_id: &str,
         snapshot_id: &str,
-        relations: Vec<PathRelationProjection>,
+        relations: Vec<crate::storage::PathRelationProjection>,
         load_epoch: u64,
     ) {
         self.cache_rows(

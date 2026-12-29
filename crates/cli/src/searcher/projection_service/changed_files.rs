@@ -16,13 +16,11 @@ use rayon::prelude::*;
 use crate::domain::FriggResult;
 use crate::indexer::FileMetadataDigest;
 use crate::storage::{
-    FileRow, PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection,
-    ProjectionRows, SubtreeCoverageProjection,
+    PathAnchorSketchProjection, PathRelationProjection, ProjectionRows, SubtreeCoverageProjection,
 };
 
 use super::super::candidates::ListedFiles;
 use super::super::file_pieces::FilePiecesStore;
-use super::super::lexical_channel::HybridPathWitnessQueryContext;
 use super::super::overlay_projection::{
     StoredTestSubjectProjection, build_entrypoint_surface_projection_records_from_paths,
     decode_entrypoint_surface_projection_records, link_tests_to_subjects,
@@ -37,6 +35,7 @@ use super::super::retrieval_projection::{
 };
 use super::super::types::SearchCandidateFiles;
 use super::ProjectionStoreService;
+use super::relations::PathRelations;
 
 /// A syntax tree takes many times the memory of its file. When every thread parses a large file, the
 /// trees add up to hundreds of megabytes, so only a few threads do.
@@ -81,7 +80,7 @@ impl Eq for ChangedFiles {}
 pub(super) struct FileLinks {
     pub(super) test_subjects: Arc<ProjectionRows<StoredTestSubjectProjection>>,
     pub(super) coverage: Arc<ProjectionRows<SubtreeCoverageProjection>>,
-    pub(super) relations: Arc<ProjectionRows<PathRelationProjection>>,
+    pub(super) relations: Arc<PathRelations>,
 }
 
 impl ChangedFiles {
@@ -121,7 +120,7 @@ impl ChangedFiles {
 
     /// Reads the changed files whose terms can match one of `words`, on all threads, and returns the
     /// others that nobody has read yet.
-    fn read_matching(&self, words: &[&str]) -> HashSet<String> {
+    pub(super) fn read_matching(&self, words: &[&str]) -> HashSet<String> {
         let unread = self.files.iter().filter(|(_, rows)| rows.get().is_none());
         let unread = unread.collect::<Vec<_>>();
         if words.is_empty() {
@@ -213,6 +212,11 @@ impl ChangedFiles {
 
     pub(super) fn paths(&self) -> impl Iterator<Item = &str> {
         self.files.keys().map(String::as_str)
+    }
+
+    /// Reads the file on first use. Returns `None` for a file that did not change.
+    pub(super) fn rows_of(&self, path: &str) -> Option<&FileRows> {
+        Some(self.read(path, self.files.get(path)?))
     }
 
     fn read<'a>(&self, path: &str, rows: &'a OnceLock<FileRows>) -> &'a FileRows {
@@ -331,83 +335,26 @@ fn build_file_links(
     })
 }
 
-/// Stored rows by path, with those of changed files in front.
+/// Anchors by path, those of changed files as they are now.
 #[derive(Clone)]
-pub(in crate::searcher) struct RowsByPath<T> {
+pub(in crate::searcher) struct AnchorsByPath {
     changed: Arc<ChangedFiles>,
-    row_of_file: fn(&FileRows) -> &T,
-    stored: Arc<ProjectionRows<T>>,
+    stored: Arc<ProjectionRows<Vec<PathAnchorSketchProjection>>>,
 }
 
-impl<T: FileRow> RowsByPath<T> {
-    /// Reads a changed file on first use.
-    pub(in crate::searcher) fn get(&self, path: &str) -> Option<&T> {
-        match self.changed.files.get(path) {
-            Some(rows) => Some((self.row_of_file)(self.changed.read(path, rows))),
-            None => self.stored.of_file(path),
-        }
-    }
-}
-
-impl RowsByPath<PathSurfaceTermProjection> {
-    pub(in crate::searcher) fn surface_terms(
-        changed: Arc<ChangedFiles>,
-        stored: Arc<ProjectionRows<PathSurfaceTermProjection>>,
-    ) -> Self {
-        Self {
-            changed,
-            row_of_file: |rows| &rows.surface_terms,
-            stored,
-        }
-    }
-
-    pub(in crate::searcher) fn for_question(
-        self,
-        query_context: &HybridPathWitnessQueryContext,
-    ) -> QuestionTerms {
-        let words = query_context.query_overlap_terms.iter();
-        let words = words.chain(&query_context.exact_terms).map(String::as_str);
-        QuestionTerms {
-            without_match: self.changed.read_matching(&words.collect::<Vec<_>>()),
-            rows: self,
-        }
-    }
-}
-
-static NO_TERMS: PathSurfaceTermProjection = PathSurfaceTermProjection {
-    path: String::new(),
-    term_weights: BTreeMap::new(),
-    exact_terms: Vec::new(),
-};
-
-/// Surface terms by path, for one question.
-///
-/// A branch switch can change thousands of files, and parsing them takes seconds. A file whose text
-/// has no word of the question cannot match it, so it is not parsed and seems to have no terms.
-pub(in crate::searcher) struct QuestionTerms {
-    rows: RowsByPath<PathSurfaceTermProjection>,
-    without_match: HashSet<String>,
-}
-
-impl QuestionTerms {
-    pub(in crate::searcher) fn get(&self, path: &str) -> Option<&PathSurfaceTermProjection> {
-        if self.without_match.contains(path) {
-            Some(&NO_TERMS)
-        } else {
-            self.rows.get(path)
-        }
-    }
-}
-
-impl RowsByPath<Vec<PathAnchorSketchProjection>> {
-    pub(super) fn anchors(
+impl AnchorsByPath {
+    pub(super) fn new(
         changed: Arc<ChangedFiles>,
         stored: Arc<ProjectionRows<Vec<PathAnchorSketchProjection>>>,
     ) -> Self {
-        Self {
-            changed,
-            row_of_file: |rows| &rows.anchors,
-            stored,
+        Self { changed, stored }
+    }
+
+    /// Reads a changed file on first use.
+    pub(in crate::searcher) fn get(&self, path: &str) -> Option<&Vec<PathAnchorSketchProjection>> {
+        match self.changed.rows_of(path) {
+            Some(rows) => Some(&rows.anchors),
+            None => self.stored.of_file(path),
         }
     }
 }

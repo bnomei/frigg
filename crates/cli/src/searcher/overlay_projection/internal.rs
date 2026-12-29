@@ -12,13 +12,12 @@ use crate::domain::{FriggError, FriggResult, PathClass, SourceClass};
 use crate::languages::SymbolLanguage;
 use crate::path_class::classify_repository_path;
 use crate::searcher::lexical_channel::HybridPathWitnessQueryContext;
-use crate::searcher::projection_service::QuestionTerms;
+use crate::searcher::projection_service::{PathRelation, PathRelations, QuestionTerms, TermMatch};
+use crate::searcher::query_terms::hybrid_term_overlaps_any;
 use crate::searcher::retrieval_projection::{RETRIEVAL_PROJECTION_INPUT_MODE_SCIP, insert_bounded};
-use crate::storage::{
-    EntrypointSurfaceProjection, PathRelationProjection, PathSurfaceTermProjection, ProjectionRows,
-    TestSubjectProjection,
-};
+use crate::storage::{EntrypointSurfaceProjection, ProjectionRows, TestSubjectProjection};
 use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 
 use super::{
     GenericWitnessSurfaceFamily, HybridRankingIntent, StoredPathWitnessProjection,
@@ -49,10 +48,11 @@ pub(in crate::searcher) struct PathOverlayBoost {
     relations: Vec<LiftingRelation>,
 }
 
-/// One relation that lifts a file, by its number among the relations of the repository.
+/// One relation that lifts a file, by its block and its place there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LiftingRelation {
-    index: usize,
+    block: u32,
+    index: u32,
     lifts_source: bool,
     exact_term_match: bool,
     shares_terms: bool,
@@ -74,22 +74,24 @@ impl PathOverlayBoost {
     /// Where the bonus comes from. `relations` are those that the boosts were built from.
     pub(in crate::searcher) fn provenance_ids(
         &self,
-        relations: &ProjectionRows<PathRelationProjection>,
+        relations: &PathRelations,
     ) -> BTreeSet<String> {
         let mut ids = self.provenance_ids.clone();
         let mut kinds = BTreeSet::new();
         for lifting in &self.relations {
-            let relation = &relations[lifting.index];
-            kinds.insert((relation.relation_kind.as_str(), lifting.lifts_source));
+            let block = &relations[lifting.block as usize];
+            let kind = block.name(block.relation(lifting.index).kind);
+            kinds.insert((kind, lifting.lifts_source));
         }
         if let Some(lifting) = self.relations.first() {
             // Every relation here lifts the same file.
-            let relation = &relations[lifting.index];
-            let path = if lifting.lifts_source {
-                &relation.src_path
+            let block = &relations[lifting.block as usize];
+            let relation = block.relation(lifting.index);
+            let path = block.path(if lifting.lifts_source {
+                relation.src
             } else {
-                &relation.dst_path
-            };
+                relation.dst
+            });
             for (kind, lifts_source) in kinds {
                 let direction = if lifts_source { "src" } else { "dst" };
                 ids.insert(format!("overlay:path_relation:{kind}:{direction}:{path}"));
@@ -104,13 +106,11 @@ impl PathOverlayBoost {
             .iter()
             .filter(|lifting| !lifting.exact_term_match && lifting.shares_terms);
         for lifting in exact.chain(shared).take(NAMED_RELATIONS) {
-            let relation = &relations[lifting.index];
-            let mut name = |what: &str| {
-                ids.insert(format!(
-                    "overlay:path_relation:{what}:{}:{}",
-                    relation.src_path, relation.dst_path
-                ))
-            };
+            let block = &relations[lifting.block as usize];
+            let relation = block.relation(lifting.index);
+            let [src, dst] = [relation.src, relation.dst].map(|path| block.path(path));
+            let mut name =
+                |what: &str| ids.insert(format!("overlay:path_relation:{what}:{src}:{dst}"));
             if lifting.exact_term_match {
                 name("exact");
             }
@@ -751,8 +751,8 @@ struct RelatedFile<'r> {
 }
 
 pub(in crate::searcher) fn accumulate_relation_overlay_boosts<'r>(
-    relations: &'r ProjectionRows<PathRelationProjection>,
-    surface_terms_by_path: &QuestionTerms,
+    relations: &'r PathRelations,
+    surface_terms: &QuestionTerms<'_>,
     intent: &HybridRankingIntent,
     query_context: &HybridPathWitnessQueryContext,
 ) -> Vec<(&'r str, PathOverlayBoost)> {
@@ -760,73 +760,89 @@ pub(in crate::searcher) fn accumulate_relation_overlay_boosts<'r>(
         return Vec::new();
     }
 
-    // A repository has many more relations than files.
     let mut files = Vec::<RelatedFile<'r>>::new();
-    let mut positions = HashMap::<&'r str, usize>::new();
-    let mut previous_src = None::<(&str, usize)>;
-    for (index, relation) in relations.iter().enumerate() {
-        let relation_bonus = relation_kind_bonus(relation, intent);
-        if relation_bonus == 0 {
-            continue;
-        }
-
-        let shared_overlap =
-            hybrid_overlap_count(&relation.shared_terms, &query_context.query_overlap_terms).min(4)
-                as u32;
-        let mut position_of = |path: &'r str| {
-            *positions.entry(path).or_insert_with(|| {
-                files.push(RelatedFile {
-                    path,
-                    own_match: surface_terms_by_path
-                        .get(path)
-                        .map(|projection| surface_term_match_score(projection, query_context)),
-                    boost: PathOverlayBoost::default(),
-                    strongest_scip: None,
+    let mut positions = FxHashMap::<&'r str, usize>::default();
+    let mut family_bonuses = FxHashMap::default();
+    for (block, place) in relations.iter().zip(0..) {
+        // A block has many more relations than paths, kinds and terms.
+        let mut kind_bonuses = vec![None; block.name_count()];
+        let mut overlapping_terms = vec![None; block.name_count()];
+        let mut own_positions = vec![None; block.path_count()];
+        for (relation, index) in block.iter().zip(0..) {
+            let relation_bonus = kind_bonuses[relation.kind as usize]
+                .get_or_insert_with(|| relation_kind_bonus(block.name(relation.kind), intent))
+                .unwrap_or_else(|| {
+                    let families = [relation.src_family_bits, relation.dst_family_bits];
+                    *family_bonuses.entry(families).or_insert_with(|| {
+                        let [left, right] = families.map(generic_surface_families_from_bits);
+                        companion_surface_family_bonus(&left, &right, intent)
+                    })
                 });
-                files.len() - 1
-            })
-        };
-        // Relations are sorted by their source.
-        let src = match previous_src {
-            Some((path, position)) if path == relation.src_path => position,
-            _ => position_of(&relation.src_path),
-        };
-        previous_src = Some((relation.src_path.as_str(), src));
-        let dst = position_of(&relation.dst_path);
-        let [src_match, dst_match] = [src, dst].map(|position| {
-            files[position]
-                .own_match
-                .map(|own_match| own_match.with_shared_overlap(shared_overlap))
-                .unwrap_or_default()
-        });
-        if src_match.total == 0 && dst_match.total == 0 {
-            continue;
-        }
-
-        let is_scip = relation.evidence_source == RETRIEVAL_PROJECTION_INPUT_MODE_SCIP;
-        let mut lift = |target: usize, lifts_source: bool, surface_match: SurfaceTermMatch| {
-            let bonus_millis = relation_overlay_bonus(relation, surface_match, relation_bonus);
-            let lifting = LiftingRelation {
-                index,
-                lifts_source,
-                exact_term_match: surface_match.exact_term_match,
-                shares_terms: surface_match.shared_overlap > 0,
-            };
-            let file = &mut files[target];
-            if !is_scip {
-                file.boost.add_relation(bonus_millis, lifting);
-            } else if file
-                .strongest_scip
-                .is_none_or(|(strongest, _)| bonus_millis > strongest)
-            {
-                file.strongest_scip = Some((bonus_millis, lifting));
+            if relation_bonus == 0 {
+                continue;
             }
-        };
-        if src_match.total >= dst_match.total && src_match.total > 0 {
-            lift(dst, false, src_match);
-        }
-        if dst_match.total >= src_match.total && dst_match.total > 0 {
-            lift(src, true, dst_match);
+
+            let shared_terms = block.shared_terms(relation).iter();
+            let shared_overlap = shared_terms
+                .filter(|&&term| {
+                    *overlapping_terms[term as usize].get_or_insert_with(|| {
+                        let query_terms = &query_context.query_overlap_terms;
+                        hybrid_term_overlaps_any(block.name(term), query_terms)
+                    })
+                })
+                .count()
+                .min(4) as u32;
+            let [src, dst] = [relation.src, relation.dst].map(|path| {
+                *own_positions[path as usize].get_or_insert_with(|| {
+                    let path = block.path(path);
+                    *positions.entry(path).or_insert_with(|| {
+                        files.push(RelatedFile {
+                            path,
+                            own_match: surface_terms.get(path).map(SurfaceTermMatch::from),
+                            boost: PathOverlayBoost::default(),
+                            strongest_scip: None,
+                        });
+                        files.len() - 1
+                    })
+                })
+            });
+            let [src_match, dst_match] = [src, dst].map(|position| {
+                files[position]
+                    .own_match
+                    .map(|own_match| own_match.with_shared_overlap(shared_overlap))
+                    .unwrap_or_default()
+            });
+            if src_match.total == 0 && dst_match.total == 0 {
+                continue;
+            }
+
+            let evidence_source = block.name(relation.evidence_source);
+            let is_scip = evidence_source == RETRIEVAL_PROJECTION_INPUT_MODE_SCIP;
+            let mut lift = |target: usize, lifts_source: bool, surface_match: SurfaceTermMatch| {
+                let bonus_millis = relation_overlay_bonus(relation, surface_match, relation_bonus);
+                let lifting = LiftingRelation {
+                    block: place,
+                    index,
+                    lifts_source,
+                    exact_term_match: surface_match.exact_term_match,
+                    shares_terms: surface_match.shared_overlap > 0,
+                };
+                let file = &mut files[target];
+                if !is_scip {
+                    file.boost.add_relation(bonus_millis, lifting);
+                } else if file
+                    .strongest_scip
+                    .is_none_or(|(strongest, _)| bonus_millis > strongest)
+                {
+                    file.strongest_scip = Some((bonus_millis, lifting));
+                }
+            };
+            if src_match.total >= dst_match.total && src_match.total > 0 {
+                lift(dst, false, src_match);
+            }
+            if dst_match.total >= src_match.total && dst_match.total > 0 {
+                lift(src, true, dst_match);
+            }
         }
     }
 
@@ -1002,61 +1018,44 @@ impl SurfaceTermMatch {
 }
 
 /// How well the own terms of a file match, before the terms that a relation shares.
-fn surface_term_match_score(
-    projection: &PathSurfaceTermProjection,
-    query_context: &HybridPathWitnessQueryContext,
-) -> SurfaceTermMatch {
-    let weighted_overlap = query_context
-        .query_overlap_terms
-        .iter()
-        .filter_map(|term| projection.term_weights.get(term))
-        .map(|weight| *weight as u32)
-        .sum::<u32>()
-        .min(20);
-    let exact_term_match = query_context.exact_terms.iter().any(|term| {
-        projection
-            .exact_terms
-            .iter()
-            .any(|candidate| candidate == term)
-    });
-    SurfaceTermMatch {
-        total: weighted_overlap.saturating_add(u32::from(exact_term_match).saturating_mul(6)),
-        weighted_overlap,
-        shared_overlap: 0,
-        exact_term_match,
+impl From<TermMatch> for SurfaceTermMatch {
+    fn from(found: TermMatch) -> Self {
+        Self {
+            total: found.weight + if found.is_exact { 6 } else { 0 },
+            weighted_overlap: found.weight,
+            shared_overlap: 0,
+            exact_term_match: found.is_exact,
+        }
     }
 }
 
-fn relation_kind_bonus(relation: &PathRelationProjection, intent: &HybridRankingIntent) -> u32 {
-    match relation.relation_kind.as_str() {
-        "companion_surface" if wants_companion_surface_overlay(intent) => 220,
-        "entrypoint_workflow" if intent.wants_entrypoint_build_flow => 240,
+/// The bonus of a kind of relation. Without one, the families of the two files decide.
+fn relation_kind_bonus(kind: &str, intent: &HybridRankingIntent) -> Option<u32> {
+    match kind {
+        "companion_surface" if wants_companion_surface_overlay(intent) => Some(220),
+        "entrypoint_workflow" if intent.wants_entrypoint_build_flow => Some(240),
         "entrypoint_config"
             if intent.wants_runtime_config_artifacts || intent.wants_entrypoint_build_flow =>
         {
-            230
+            Some(230)
         }
         "entrypoint_package"
             if intent.wants_runtime_config_artifacts || intent.wants_runtime_witnesses =>
         {
-            215
+            Some(215)
         }
         "entrypoint_workspace"
             if intent.wants_runtime_config_artifacts || intent.wants_entrypoint_build_flow =>
         {
-            205
+            Some(205)
         }
-        "test_subject" if intent.wants_tests || intent.wants_test_witness_recall => 200,
-        _ => {
-            let left = generic_surface_families_from_bits(relation.src_family_bits);
-            let right = generic_surface_families_from_bits(relation.dst_family_bits);
-            companion_surface_family_bonus(&left, &right, intent)
-        }
+        "test_subject" if intent.wants_tests || intent.wants_test_witness_recall => Some(200),
+        _ => None,
     }
 }
 
 fn relation_overlay_bonus(
-    relation: &PathRelationProjection,
+    relation: &PathRelation,
     surface_match: SurfaceTermMatch,
     relation_bonus: u32,
 ) -> u32 {
@@ -1408,7 +1407,8 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::searcher::projection_service::RowsByPath;
+    use crate::searcher::projection_service::SurfaceTerms;
+    use crate::storage::{PathRelationProjection, PathSurfaceTermProjection};
 
     #[test]
     fn test_subject_projection_pairs_generic_test_and_runtime_subject_paths() {
@@ -1573,18 +1573,15 @@ mod tests {
     #[test]
     fn relation_overlay_boosts_add_up_except_for_scip() {
         let query = "editor ui runtime config main";
-        let surface_terms =
-            Vec::from(
-                ["src/a.rs", "src/b.rs"].map(|path| PathSurfaceTermProjection {
-                    path: path.to_owned(),
-                    term_weights: BTreeMap::from([("config".to_owned(), 3)]),
-                    exact_terms: Vec::new(),
-                }),
-            );
+        let surface_terms = ["src/a.rs", "src/b.rs"].map(|path| PathSurfaceTermProjection {
+            path: path.to_owned(),
+            term_weights: BTreeMap::from([("config".to_owned(), 3)]),
+            exact_terms: Vec::new(),
+        });
         let query_context = HybridPathWitnessQueryContext::from_query_text(query);
-        let surface_terms =
-            RowsByPath::surface_terms(Arc::default(), Arc::new(surface_terms.into()))
-                .for_question(&query_context);
+        let stored = vec![Vec::from(surface_terms).into()];
+        let surface_terms = SurfaceTerms::new(Arc::default(), Arc::new(stored.into()));
+        let surface_terms = surface_terms.for_question(&query_context);
         let bonus = |evidence_source: &str, sources: &[(&str, usize)]| {
             let relations = sources
                 .iter()

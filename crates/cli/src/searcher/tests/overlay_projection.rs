@@ -9,6 +9,7 @@ use crate::searcher::TEST_SUBJECT_PROJECTION_HEURISTIC_VERSION;
 use crate::searcher::build_path_witness_projection_records_from_paths;
 use crate::searcher::path_witness_projection::family_bits_for_projection;
 use crate::searcher::policy;
+use crate::searcher::projection_service::RelationBlock;
 
 fn base_path_witness_seed_paths(
     repository: &RepositoryCandidateUniverse,
@@ -379,12 +380,7 @@ fn projected_path_witness_candidates_treat_partial_test_subject_rows_as_read_onl
         &query_context,
     );
     let candidates = searcher
-        .projected_path_witness_candidates_for_repository(
-            repository,
-            repository,
-            &scores,
-            &query_context,
-        )
+        .projected_path_witness_candidates_for_repository(repository, repository, &scores)
         .expect("projected path witness candidates should load");
 
     let test_candidate = candidates
@@ -458,12 +454,7 @@ fn projected_path_witness_candidates_apply_test_subject_overlay_boosts() -> Frig
         &query_context,
     );
     let candidates = searcher
-        .projected_path_witness_candidates_for_repository(
-            repository,
-            repository,
-            &scores,
-            &query_context,
-        )
+        .projected_path_witness_candidates_for_repository(repository, repository, &scores)
         .expect("projected path witness candidates should load");
 
     let test_candidate = candidates
@@ -551,12 +542,7 @@ fn projected_path_witness_candidates_apply_entrypoint_surface_overlay_boosts() -
         &query_context,
     );
     let candidates = searcher
-        .projected_path_witness_candidates_for_repository(
-            repository,
-            repository,
-            &scores,
-            &query_context,
-        )
+        .projected_path_witness_candidates_for_repository(repository, repository, &scores)
         .expect("projected path witness candidates should load");
 
     let cargo_candidate = candidates
@@ -718,12 +704,7 @@ fn projected_path_witness_candidates_apply_relation_overlay_boosts_from_snapshot
         &query_context,
     );
     let candidates = searcher
-        .projected_path_witness_candidates_for_repository(
-            repository,
-            repository,
-            &scores,
-            &query_context,
-        )
+        .projected_path_witness_candidates_for_repository(repository, repository, &scores)
         .expect("projected path witness candidates should load");
 
     let package_candidate = candidates
@@ -1274,7 +1255,7 @@ fn path_relations_include_scip_rows_whether_stored_or_rebuilt() -> FriggResult<(
             "snapshot-001",
         )
         .expect("path relations should be rebuilt");
-    assert!(rebuilt.iter().eq(&stored));
+    assert!(rebuilt.iter().eq(&[RelationBlock::from(stored)]));
 
     cleanup_workspace(&root);
     Ok(())

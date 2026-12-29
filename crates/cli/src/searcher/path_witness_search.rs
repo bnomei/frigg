@@ -9,13 +9,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::domain::{FriggResult, model::TextMatch};
-use crate::storage::{PathRelationProjection, ProjectionRows};
 
 use super::intent::HybridRankingIntent;
 use super::lexical_channel::{HybridPathWitnessQueryContext, best_path_witness_anchor_in_file};
 use super::overlay_projection::PathOverlayBoost;
 use super::policy;
-use super::projection_service::QuestionTerms;
+use super::projection_service::{PathRelations, TermMatch};
 use super::query_terms::{hybrid_excerpt_has_build_flow_anchor, hybrid_query_overlap_terms};
 use super::types::{
     NormalizedSearchFilters, RepositoryCandidateUniverse, SearchCandidateFile,
@@ -41,10 +40,7 @@ pub(super) struct PathWitnessCandidate<'a> {
 pub(super) struct PathWitnessProvenance<'a> {
     pub(super) surface_term: bool,
     pub(super) exact_surface_term: bool,
-    pub(super) overlay: Option<(
-        &'a PathOverlayBoost,
-        &'a ProjectionRows<PathRelationProjection>,
-    )>,
+    pub(super) overlay: Option<(&'a PathOverlayBoost, &'a PathRelations)>,
 }
 
 impl PathWitnessCandidate<'_> {
@@ -117,8 +113,9 @@ pub(super) struct PathWitnessScores {
     /// Boost of each candidate, in candidate order.
     pub(super) overlay_boosts: Vec<PathOverlayBoost>,
     /// The relations that some of the boosts come from.
-    pub(super) relations: Arc<ProjectionRows<PathRelationProjection>>,
-    pub(super) surface_terms: Option<QuestionTerms>,
+    pub(super) relations: Arc<PathRelations>,
+    /// How the terms of each candidate match, in candidate order.
+    pub(super) term_matches: Vec<TermMatch>,
 }
 
 impl TextSearcher {
@@ -214,7 +211,6 @@ impl TextSearcher {
                     repository,
                     base_repository,
                     scores,
-                    &query_context,
                 )
                 .unwrap_or_else(|| {
                     repository
@@ -311,15 +307,9 @@ impl TextSearcher {
         repository: &'a RepositoryCandidateUniverse,
         base_repository: &RepositoryCandidateUniverse,
         scores: &'a PathWitnessScores,
-        query_context: &HybridPathWitnessQueryContext,
     ) -> Option<Vec<PathWitnessCandidate<'a>>> {
         self.projection_store_service
-            .projected_path_witness_candidates_for_repository(
-                repository,
-                base_repository,
-                scores,
-                query_context,
-            )
+            .projected_path_witness_candidates_for_repository(repository, base_repository, scores)
     }
 
     pub(super) fn build_overlay_aware_path_witness_seed_universe(

@@ -25,9 +25,9 @@ use crate::languages::{
     BladeSourceEvidence, PhpSourceEvidence, SymbolLanguage, resolve_blade_relation_evidence_edges,
 };
 use crate::mcp::{ByteLruCache, search_work_should_stop, string_vec_map_bytes, symbol_vec_bytes};
-use crate::storage::PathRelationProjection;
 use blake3::Hasher as SignatureHasher;
 
+use super::super::projection_service::{AdjacentRelation, adjacent_relations};
 use super::ProjectedGraphContext;
 use super::{
     HYBRID_GRAPH_CACHE_MAX_BYTES, HYBRID_GRAPH_CANDIDATE_POOL_MIN,
@@ -338,7 +338,7 @@ fn search_projected_graph_channel_hits(
     }
     let adjacency = anchors
         .par_iter()
-        .map(|anchor| projected.adjacent_relations(&anchor.path))
+        .map(|anchor| adjacent_relations(&projected.relations, &anchor.path))
         .collect::<Vec<_>>();
     let adjacent_paths = adjacency
         .iter()
@@ -379,7 +379,7 @@ fn search_projected_graph_channel_hits(
             if !emittable_paths.contains(adjacent.target_path) {
                 continue;
             }
-            let (relation, target_path) = (adjacent.relation, adjacent.target_path);
+            let target_path = adjacent.target_path;
             let (line, excerpt) = projected_anchor_excerpt_for_path(&projected, target_path);
             hits.push(HybridChannelHit {
                 channel: EvidenceChannel::GraphPrecise,
@@ -392,16 +392,12 @@ fn search_projected_graph_channel_hits(
                 anchor: EvidenceAnchor::new(EvidenceAnchorKind::Symbol, line, 1, line, 1)
                     .with_detail(excerpt.clone()),
                 raw_score: hybrid_graph_anchor_kind_score(anchor.kind)
-                    * projected_graph_relation_score(relation)
-                    * if adjacent.direction_rank == 0 {
-                        1.0
-                    } else {
-                        0.95
-                    },
+                    * projected_graph_relation_score(adjacent)
+                    * if adjacent.target_is_source { 0.95 } else { 1.0 },
                 excerpt: excerpt.into(),
                 provenance_ids: vec![format!(
                     "graph_projection:{}:{}:{}:{}",
-                    anchor.term, relation.relation_kind, target_path, line
+                    anchor.term, adjacent.kind, target_path, line
                 )],
             });
             emitted_neighbor = true;
@@ -434,21 +430,12 @@ fn select_projected_graph_anchors(
     exact_terms: &[String],
     non_exact_seed_paths: &[String],
 ) -> Vec<ProjectedGraphAnchor> {
-    let mut anchors = allowed_paths
-        .iter()
-        .filter_map(|path| {
-            let surface_terms = projected.surface_terms_by_path.get(path)?;
-            let exact_term = exact_terms
-                .iter()
-                .find(|term| {
-                    surface_terms
-                        .exact_terms
-                        .iter()
-                        .any(|candidate| candidate == *term)
-                })
-                .cloned();
+    let mut anchors = projected
+        .surface_terms
+        .first_exact_terms(allowed_paths.iter().map(String::as_str), exact_terms)
+        .filter_map(|(path, exact_term)| {
             let (kind, term) = if let Some(term) = exact_term {
-                (HybridGraphAnchorKind::SymbolNameExact, term)
+                (HybridGraphAnchorKind::SymbolNameExact, term.clone())
             } else if hybrid_path_has_exact_stem_match(path, exact_terms) {
                 let term = Path::new(path)
                     .file_stem()
@@ -462,7 +449,7 @@ fn select_projected_graph_anchors(
             };
             let (line, excerpt) = projected_anchor_excerpt_for_path(projected, path);
             Some(ProjectedGraphAnchor {
-                path: path.clone(),
+                path: path.to_owned(),
                 line,
                 excerpt,
                 kind,
@@ -541,14 +528,14 @@ fn projected_anchor_excerpt_for_path(
     (1, fallback)
 }
 
-fn projected_graph_relation_score(relation: &PathRelationProjection) -> f32 {
-    let evidence = match relation.evidence_source.as_str() {
+fn projected_graph_relation_score(relation: &AdjacentRelation<'_>) -> f32 {
+    let evidence = match relation.evidence_source {
         "scip" => 1.0,
         "ast" => 0.88,
         _ => 0.74,
     };
     evidence
-        * match relation.relation_kind.as_str() {
+        * match relation.kind {
             "symbol_implementation" => 1.0,
             "symbol_reference" | "symbol_definition" | "symbol_type_definition" => 0.94,
             "test_subject" | "entrypoint_workflow" | "entrypoint_config" => 0.9,
