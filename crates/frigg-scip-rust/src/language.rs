@@ -83,7 +83,7 @@ impl Language for Rust {
 
     /// rust-analyzer finds the declaration in the repository for 13 of 185,198 of these names in bat,
     /// ripgrep, tokio, ruff and Frigg, counting only names that something there has too.
-    fn is_sure_of_outside(&self) -> bool {
+    fn is_sure_of_outside(&self, _written: &str) -> bool {
         true
     }
 

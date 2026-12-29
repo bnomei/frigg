@@ -215,7 +215,7 @@ impl Language for Go {
 
     /// scip-go agrees at all 3,111 of these names in frp that it knows and that something there has
     /// too.
-    fn is_sure_of_outside(&self) -> bool {
+    fn is_sure_of_outside(&self, _written: &str) -> bool {
         true
     }
 

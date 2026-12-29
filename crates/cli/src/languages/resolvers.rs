@@ -59,7 +59,7 @@ pub(crate) trait Resolver: Sync {
     /// See [`Language::can_guess`].
     fn can_guess(&self, guess: &Guess<'_>) -> bool;
     /// See [`Language::is_sure_of_outside`].
-    fn is_sure_of_outside(&self) -> bool;
+    fn is_sure_of_outside(&self, written: &str) -> bool;
     /// Does what [`frigg_scip::update`] does, with documents as a SCIP file has them.
     fn update(
         &self,
@@ -96,8 +96,8 @@ impl<L: Language> Resolver for L {
         Language::can_guess(self, guess)
     }
 
-    fn is_sure_of_outside(&self) -> bool {
-        Language::is_sure_of_outside(self)
+    fn is_sure_of_outside(&self, written: &str) -> bool {
+        Language::is_sure_of_outside(self, written)
     }
 
     fn update(

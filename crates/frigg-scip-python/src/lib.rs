@@ -121,7 +121,7 @@ impl Language for Python {
     /// Measured in twelve repositories such as Django and ComfyUI, at names that they declare too, with
     /// Pyright and the installed packages, and by reading where that says nothing. Of 1,000 random
     /// names none was wrong, and of 60 from each repository 2 of 720.
-    fn is_sure_of_outside(&self) -> bool {
+    fn is_sure_of_outside(&self, _written: &str) -> bool {
         true
     }
 

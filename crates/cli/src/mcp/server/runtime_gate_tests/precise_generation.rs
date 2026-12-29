@@ -3968,6 +3968,7 @@ const RUST_WITH_NAMES_FROM_OUTSIDE: &str = "use std::collections::HashMap;\npub 
     map.insert(1, 2);\nsender.insert();\nmap.insert(3, 4); map.insert(5, 6);\nmap.insert(7, 8); sender.insert();\nmissing().clear(); missing().insert();\n}\n";
 const GO_WITH_NAMES_FROM_OUTSIDE: &str = "package wire\ntype Wire struct { Conn }\n\
     func (w *Wire) Send() { w.Write(1); Printf(2); lost(); Println(3) }\nfunc Printf() {}\n";
+const BLADE_WITH_NAMES_FROM_OUTSIDE: &str = "{{ route('cart') }}\n{{ $price }}\n";
 
 /// Each of these names also belongs to something in the repository, which is not meant.
 #[test]
@@ -4017,6 +4018,14 @@ fn a_name_from_outside_is_not_answered_with_a_namesake() {
                 "local text = {}\nfunction text.format() end\nstring.format('')\nreturn text\n",
             ),
             ("write.ts", "function Write() {}\nfunction lost() {}\n"),
+            (
+                "app/Cart.php",
+                "<?php\nclass Cart {\n    public $price;\n    function route() {}\n}\n",
+            ),
+            (
+                "resources/views/cart.blade.php",
+                BLADE_WITH_NAMES_FROM_OUTSIDE,
+            ),
         ] {
             let path = workspace_root.join(path);
             fs::create_dir_all(path.parent().expect("a file is in a directory"))
@@ -4036,6 +4045,10 @@ fn a_name_from_outside_is_not_answered_with_a_namesake() {
         let place = |path: &str, source: &str, line: usize, text: &str| json!({"path": path, "line": line, "column": column_of(source, line, text)});
         let rust = |line, text| place("src/lib.rs", RUST_WITH_NAMES_FROM_OUTSIDE, line, text);
         let go = |line, text| place("wire.go", GO_WITH_NAMES_FROM_OUTSIDE, line, text);
+        let blade = |line, text| {
+            let path = "resources/views/cart.blade.php";
+            place(path, BLADE_WITH_NAMES_FROM_OUTSIDE, line, text)
+        };
         // The lines of all uses, and how many of them are calls. Without a package they are not known.
         let inserts = Some((vec![5, 7, 7, 8], 4));
         for (question, name, is_sure, uses) in [
@@ -4056,6 +4069,9 @@ fn a_name_from_outside_is_not_answered_with_a_namesake() {
             (rust(9, "clear"), "clear", true, None),
             (go(3, "Write"), "Write", true, Some((vec![3], 1))),
             (go(3, "Printf"), "Printf", true, Some((vec![3], 1))),
+            (blade(1, "route"), "route", true, None),
+            // A view component can give its property to the template.
+            (blade(2, "$price"), "$price", false, None),
             (
                 json!({"path": "app.py", "line": 6, "column": 6}),
                 "dumps",

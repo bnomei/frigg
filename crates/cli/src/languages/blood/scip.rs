@@ -92,7 +92,7 @@ impl Resolver for Blood {
         false
     }
 
-    fn is_sure_of_outside(&self) -> bool {
+    fn is_sure_of_outside(&self, _written: &str) -> bool {
         false
     }
 

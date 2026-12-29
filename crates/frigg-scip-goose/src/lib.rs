@@ -55,7 +55,7 @@ impl Language for Goose {
     /// In 20 repositories, `goose lsp` agrees at 5,006 of the 5,018 of these names that it knows and
     /// that something there has too. At the others it is wrong: it leads from the `clear` of a list to
     /// a function for a struct.
-    fn is_sure_of_outside(&self) -> bool {
+    fn is_sure_of_outside(&self, _written: &str) -> bool {
         true
     }
 

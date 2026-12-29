@@ -131,11 +131,12 @@ pub trait Language: Sync + Sized {
     }
 
     /// Whether names that are said to be from [outside](Writer::outside) can be relied on, so that
-    /// "nothing in the repository declares this `push`" is a complete answer.
+    /// "nothing in the repository declares this `push`" is a complete answer. The name is as the file
+    /// writes it.
     ///
     /// Measure this first, at 200 or more of these names that the project also declares somewhere.
     /// Fewer than one in 200 may be wrong.
-    fn is_sure_of_outside(&self) -> bool {
+    fn is_sure_of_outside(&self, _written: &str) -> bool {
         false
     }
 

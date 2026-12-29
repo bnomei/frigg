@@ -560,7 +560,7 @@ impl FriggMcpServer {
         let name = source.word_at(&found.range)?;
         let resolver = resolver_of_outside_name(&found.symbol);
         let is_sure = match resolver {
-            Some(resolver) => resolver.is_sure_of_outside(),
+            Some(resolver) => resolver.is_sure_of_outside(name),
             None => {
                 let own_name = crate::graph::precise_navigation_identifier(&found.symbol);
                 let names = [own_name.unwrap_or_default().to_owned()];
