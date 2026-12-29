@@ -11,7 +11,7 @@ use rustc_hash::FxHashMap;
 
 use crate::asked::{Asked, Known, Packed, Part};
 use crate::budget::{own_steps, shared_steps};
-use crate::stored::{Mixer, hash_bytes};
+use crate::stored::{Mixer, hash_bytes, number_bytes};
 use crate::view::Ground;
 use crate::{
     Budget, Document, In, Language, Out, Role, Source, Stored, Symbols, View, Writer, Written,
@@ -160,9 +160,7 @@ fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
 }
 
 fn put_number(out: &mut Vec<u8>, number: u64) {
-    let mut bytes = Out::new(usize::MAX);
-    bytes.number(number);
-    out.extend_from_slice(&bytes.bytes);
+    out.extend_from_slice(number_bytes(number, &mut [0; 10]));
 }
 
 /// `None` as an empty slice, and others after a byte.
@@ -554,7 +552,7 @@ where
             scope.spawn(|_| drop(symbols));
             drop(project);
         });
-        Ok((self.state(&library, &files, &resolved, asked), summary))
+        Ok((self.state(&library, &files, &mut resolved, asked), summary))
     }
 
     /// Writes down what the next run needs. The result does not depend on the order in which the
@@ -563,7 +561,7 @@ where
         &self,
         library: &[Bytes<'_>],
         files: &[Current<'_>],
-        resolved: &[Resolved],
+        resolved: &mut [Resolved],
         asked: Asked,
     ) -> Vec<u8> {
         let asked = asked.into_parts();
@@ -591,31 +589,38 @@ where
             state.extend(known.print.to_le_bytes());
             put_number(&mut state, known.cost);
         }
+        // Only the positions in the sorted table matter from here on. Reuse each file's list.
+        resolved.par_iter_mut().for_each(|resolved| {
+            if let Some(asked) = &mut resolved.asked {
+                for number in &mut *asked {
+                    *number = positions[*number as usize];
+                }
+                asked.sort_unstable();
+            }
+        });
         put_number(&mut state, files.len() as u64);
         // The next run treats the others as new files.
-        let files = files.iter().zip(resolved);
+        let files = files.iter().zip(resolved.iter());
         let files = files.filter(|(_, resolved)| resolved.is_current);
         let files =
             files.filter_map(|(current, resolved)| Some((current, current.text?, resolved)));
         put_number(&mut state, files.clone().count() as u64);
+        let mut distances = Vec::new();
         for (current, text, resolved) in files {
             put_bytes(&mut state, current.file.path.as_bytes());
             state.extend(current.file.signature.to_le_bytes());
             state.extend(text.to_le_bytes());
             put_option(&mut state, current.facts.as_deref());
             let asked = resolved.asked.as_ref().map(|asked| {
-                let asked = asked.iter().map(|number| positions[*number as usize]);
-                let mut asked = asked.collect::<Vec<_>>();
-                asked.sort_unstable();
-                let mut distances = Vec::new();
+                distances.clear();
                 let mut last = 0;
-                for position in asked {
+                for &position in asked {
                     put_number(&mut distances, u64::from(position - last));
                     last = position;
                 }
-                distances
+                distances.as_slice()
             });
-            put_option(&mut state, asked.as_deref());
+            put_option(&mut state, asked);
             put_number(&mut state, resolved.shared);
         }
         let sum = hash_bytes(&state);

@@ -78,6 +78,18 @@ pub struct Out {
     depth: u32,
 }
 
+/// The state and individual values use the same variable-length integers.
+pub(crate) fn number_bytes(mut value: u64, bytes: &mut [u8; 10]) -> &[u8] {
+    let mut length = 0;
+    while value >= 0x80 {
+        bytes[length] = value as u8 | 0x80;
+        length += 1;
+        value >>= 7;
+    }
+    bytes[length] = value as u8;
+    &bytes[..=length]
+}
+
 impl Out {
     pub(crate) fn new(limit: usize) -> Self {
         Self {
@@ -102,16 +114,8 @@ impl Out {
     }
 
     #[doc(hidden)]
-    pub fn number(&mut self, mut value: u64) {
-        let mut bytes = [0; 10];
-        let mut length = 0;
-        while value >= 0x80 {
-            bytes[length] = value as u8 | 0x80;
-            length += 1;
-            value >>= 7;
-        }
-        bytes[length] = value as u8;
-        self.put(&bytes[..=length]);
+    pub fn number(&mut self, value: u64) {
+        self.put(number_bytes(value, &mut [0; 10]));
     }
 
     /// Writes something that can contain itself. Nothing more is looked at after the limit.
