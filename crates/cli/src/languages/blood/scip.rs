@@ -65,7 +65,7 @@ impl Resolver for Blood {
     /// Raise this when a change to the resolver, the grammar or the state gives other results for the
     /// same sources. A new version of Frigg does the same.
     fn version(&self) -> u64 {
-        10
+        11
     }
 
     fn role_of(&self, path: &str) -> Option<Role> {
@@ -92,8 +92,11 @@ impl Resolver for Blood {
         false
     }
 
+    /// Nine projects have 59,192 of these names that something there has too. When everything there
+    /// that has such a name gets another one, with all references that Frigg knows, the compiler
+    /// still accepts each of these places that it checks.
     fn is_sure_of_outside(&self, _written: &str) -> bool {
-        false
+        true
     }
 
     /// Files that cannot be read, or that declare too much, have no document, and names that no other
@@ -1248,6 +1251,61 @@ fn main() {
         }
     }
 
+    #[test]
+    fn names_from_outside_are_those_that_the_project_cannot_declare() {
+        // Like in the repository of Blood itself, a derive makes `Wire_for_Line`.
+        let codec = "namespace shop.codec\n\npub trait Wire { }\npub struct Tag { }\n";
+        let main = "namespace shop
+
+fn main(n: u64, tag: image.Tag) {
+    let _ = codec.Wire_for_Line(n)
+    let _ = shop.codec.Wire_for_Tag(n)
+    let _ = u64.MAX + u64.wrapping_add(n, 1)
+    let _ = str.len(\"a\")
+}
+";
+        let standard = "namespace std.u64\npub const MAX: u64 = 9\n\nnamespace std.text\npub fn len(s: str) -> u64 { 0 }\n";
+        // The name of this struct is too long for the index.
+        let long = format!("namespace {}\nstruct Tag {{ }}\n", "n".repeat(300));
+        let places = [
+            ("image.Tag", "Tag"),
+            ("codec.Wire_for_Line", "Wire_for_Line"),
+            ("shop.codec.Wire_for_Tag", "codec"),
+            ("u64.MAX", "MAX"),
+            ("u64.wrapping_add", "wrapping_add"),
+            ("str.len", "len"),
+        ];
+        let targets = |third: (&'static str, &'static str)| {
+            let index = Indexed::new(&[("codec.blood", codec), ("main.blood", main), third]);
+            places.map(|(code, name)| index.target(code, name))
+        };
+        let (out, open) = ("outside", "unsettled");
+        assert_eq!(
+            targets(("other.blood", "")),
+            [out, open, open, out, out, out]
+        );
+        let (max, len) = ("std.blood:2", "std.blood:5");
+        assert_eq!(
+            targets(("std.blood", standard)),
+            [out, open, open, max, out, len]
+        );
+        let long = &*long.leak();
+        assert_eq!(
+            targets(("long.blood", long)),
+            [open, open, open, out, out, out]
+        );
+
+        // The same comes out if the other file is new, although `main.blood` did not change.
+        let main = ("main.blood", Some(main));
+        let (alone, _) = run(&[main], None);
+        for other in ["namespace shop.codec\nfn load() { }\n", standard, long] {
+            let files = [main, ("other.blood", Some(other))];
+            let (expected, _) = run(&files, None);
+            assert!(expected.documents["main.blood"] != alone.documents["main.blood"]);
+            assert!(run(&files, Some(&alone)).0 == expected, "{other}");
+        }
+    }
+
     // `blood check` accepts these files too. Its language server gives the same definitions, and none
     // for a member of a value that comes out of a `match` or another string.
     #[test]
@@ -1603,18 +1661,22 @@ type Alias0<T> = Vec<[T]>
 
     #[test]
     fn a_file_that_cannot_be_read_could_declare_every_other_name() {
-        let main = ("main.blood", Some("fn main() { helper() }\n"));
+        let main = "fn main(e: image.Error) { helper() }\n";
+        let main = ("main.blood", Some(main));
         let helper = ("helper.blood", Some("fn helper() { }\n"));
         let [alone, both] = [&[main][..], &[main, helper]].map(|files| run(files, None).0);
         let files = [main, ("helper.blood", None)];
         let (unread, summary) = run(&files, None);
         assert_eq!((summary.files, summary.unfinished), (2, 1));
-        let is_open = |run: &Run| {
-            let open = Blood.open_symbol("helper");
-            let mut places = run.documents["main.blood"].windows(open.len());
-            places.any(|place| place == open.as_bytes())
-        };
-        assert_eq!([&alone, &both, &unread].map(is_open), [false, false, true]);
+        for name in ["helper", "Error"] {
+            let is_open = |run: &Run| {
+                let open = Blood.open_symbol(name);
+                let mut places = run.documents["main.blood"].windows(open.len());
+                places.any(|place| place == open.as_bytes())
+            };
+            let open = [&alone, &both, &unread].map(is_open);
+            assert_eq!(open, [false, false, true], "{name}");
+        }
 
         for earlier in [&alone, &both] {
             assert!(run(&files, Some(earlier)).0 == unread);

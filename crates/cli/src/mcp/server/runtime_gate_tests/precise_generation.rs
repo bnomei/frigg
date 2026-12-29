@@ -4055,6 +4055,10 @@ fn a_name_from_outside_is_not_answered_with_a_namesake() {
                 "resources/views/cart.blade.php",
                 BLADE_WITH_NAMES_FROM_OUTSIDE,
             ),
+            (
+                "stack.blood",
+                "fn push() { }\nfn add(mut stack: Vec<u64>) { stack.push(1) }\n",
+            ),
         ] {
             let path = workspace_root.join(path);
             fs::create_dir_all(path.parent().expect("a file is in a directory"))
@@ -4101,6 +4105,12 @@ fn a_name_from_outside_is_not_answered_with_a_namesake() {
             (blade(1, "route"), "route", true, None),
             // A view component can give its property to the template.
             (blade(2, "$price"), "$price", false, None),
+            (
+                json!({"path": "stack.blood", "line": 2, "column": 37}),
+                "push",
+                true,
+                None,
+            ),
             (
                 json!({"path": "app.py", "line": 6, "column": 6}),
                 "dumps",

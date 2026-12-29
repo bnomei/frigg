@@ -789,9 +789,18 @@ impl<'a> Resolver<'a> {
         if self.project.item(owner).file != OUTSIDE {
             self.names.sites.push(Site { position, target });
         } else {
-            let name = &self.source[start..start + position.length as usize];
-            self.names.outside.push((position, name.into()));
+            let source = self.source;
+            self.add_outside(position, &source[start..start + position.length as usize]);
         }
+    }
+
+    fn add_outside(&mut self, position: Position, name: &str) {
+        let names = if self.project.can_miss(name) {
+            &mut self.names.unsettled
+        } else {
+            &mut self.names.outside
+        };
+        names.push((position, name.into()));
     }
 
     /// Records the item that a path names, and the types that the path goes through.
@@ -844,12 +853,18 @@ impl<'a> Resolver<'a> {
                 Found::Nothing => {}
             }
         }
-        // `image.Error` is in a package outside the project.
-        if self.has_capitalized_member(names) && !self.is_declared(&starts) {
+        // `image.Error` is in a package outside the project. `codec.Wire_for_Tag` stays open if the
+        // project has the namespace `codec`: a derive makes such functions, and no file declares them.
+        if self.has_capitalized_member(names) {
+            let can_be_inside = self.is_declared(&starts);
             for name in names {
                 self.settle(*name);
-                let text = name_text(*name, self.source);
-                self.names.outside.push((Position::of(*name), text.into()));
+                let (position, name) = (Position::of(*name), name_text(*name, self.source));
+                if can_be_inside {
+                    self.names.unsettled.push((position, name.into()));
+                } else {
+                    self.add_outside(position, name);
+                }
             }
         }
         None

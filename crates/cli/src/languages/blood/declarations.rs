@@ -356,6 +356,9 @@ pub(super) struct Project {
     impls_by_type: FxHashMap<TypeHead, Vec<u32>>,
     /// Last names of the items and variants of the project.
     declared_names: HashSet<Box<str>>,
+    /// Those of the declarations that a file has and `items` lacks.
+    left_out: HashSet<Box<str>>,
+    namespaces: HashSet<Arc<str>>,
     /// Whether there is a file that nobody could read. It can declare every name that nothing else
     /// declares.
     has_unread_file: bool,
@@ -528,10 +531,21 @@ fn resolve(scope: Scope<'_>, path: &str, find: impl Fn(&str) -> Found) -> Found 
         found.or_else(|| find(path))
     };
     let found = find_declared(path);
-    if found != Found::Nothing || !starts_uppercase(path) {
+    if found != Found::Nothing {
         return found;
     }
-    let first = path.split('.').next().unwrap_or(path);
+    let (first, member) = path.split_once('.').unwrap_or((path, ""));
+    // `u64.MAX` is `std.u64.MAX`, and `str.len` is `std.text.len`.
+    if SCALARS.contains(&first) && !member.is_empty() {
+        let of_text = match first {
+            "str" => find(&format!("std.text.{member}")),
+            _ => Found::Nothing,
+        };
+        return of_text.or_else(|| find(&format!("std.{path}")));
+    }
+    if !starts_uppercase(path) {
+        return Found::Nothing;
+    }
     // `Vec.sum` is nothing in `std` where the project has its own `Vec`.
     if first != path && find_declared(first) != Found::Nothing {
         return Found::Nothing;
@@ -560,12 +574,18 @@ impl Project {
         has_unread_file: bool,
     ) -> Self {
         let mut names = Names::default();
-        let mut declared_names = HashSet::new();
+        let (mut declared_names, mut left_out) = (HashSet::new(), HashSet::new());
+        let mut namespaces = HashSet::new();
         let mut parts = Vec::with_capacity(files.len() + standard_library.len());
         let (mut items_by_file, mut impls_by_file) = (Vec::new(), Vec::new());
         let mut before = Before::default();
         for (number, (file, mut declarations)) in (0..).zip(files) {
-            declared_names.extend(std::mem::take(&mut declarations.left_out));
+            left_out.extend(std::mem::take(&mut declarations.left_out));
+            for item in &declarations.items {
+                if !namespaces.contains(&item.namespace) {
+                    namespaces.insert(item.namespace.clone());
+                }
+            }
             for name in declarations.items.iter().flat_map(Item::last_names) {
                 if !declared_names.contains(name) {
                     declared_names.insert(name.into());
@@ -599,6 +619,8 @@ impl Project {
             impls_by_file,
             impls_by_type: FxHashMap::default(),
             declared_names,
+            left_out,
+            namespaces,
             has_unread_file,
             answers: FxHashMap::default(),
         };
@@ -651,15 +673,16 @@ impl Project {
     }
 }
 
-/// Something that a file can ask a project: what a name declares, whether a last name occurs, which
-/// impls a type has or which ones a file holds. Two questions that share a number share the
-/// fingerprint of their answers too, so the worst that comes of it is resolving a file in vain.
+/// Something that a file can ask a project: what a name declares, whether a last name or a namespace
+/// occurs, which impls a type has or which ones a file holds. Two questions that share a number share
+/// the fingerprint of their answers too, so the worst that comes of it is resolving a file in vain.
 pub(super) type Question = u32;
 
 #[derive(Clone, Copy)]
 enum Topic {
     Name,
     LastName,
+    Namespace,
     ImplsForType,
     ImplsInFile,
 }
@@ -695,6 +718,10 @@ impl Project {
         let items = items.collect::<Vec<_>>();
         let last_names = self.declared_names.iter();
         let last_names = last_names.map(|name| (question(Topic::LastName, name), 1));
+        let left_out = self.left_out.iter();
+        let left_out = left_out.map(|name| (question(Topic::LastName, name), 2));
+        let namespaces = self.namespaces.iter();
+        let namespaces = namespaces.map(|name| (question(Topic::Namespace, name), 1));
         let impls = self.impls.iter().flat_map(|declared| {
             let answer = fingerprint(&|hasher| {
                 self.hash_file(declared.file, hasher);
@@ -713,7 +740,8 @@ impl Project {
         });
         let mut answers = FxHashMap::<Question, u64>::default();
         answers.reserve(items.len() + self.declared_names.len());
-        for (question, fingerprint) in items.into_iter().chain(last_names).chain(impls) {
+        let names = last_names.chain(left_out).chain(namespaces);
+        for (question, fingerprint) in items.into_iter().chain(names).chain(impls) {
             let answer = answers.entry(question).or_default();
             // The first of several impls can win, so their order counts.
             *answer = answer.rotate_left(5).wrapping_add(fingerprint);
@@ -913,11 +941,12 @@ impl<'a> ProjectView<'a> {
             .is_some()
     }
 
-    /// Whether any declaration could be what `path` means in `scope`.
+    /// Whether any declaration or namespace could be what `path` means in `scope`.
     pub(super) fn has_path(&self, scope: Scope<'_>, path: &str) -> bool {
         let is_declared = |name: &str| {
             self.ask(Topic::Name, name);
-            self.project.names.items.contains_key(name)
+            self.ask(Topic::Namespace, name);
+            self.project.names.items.contains_key(name) || self.project.namespaces.contains(name)
         };
         let around = [scope.namespace, scope.owner].into_iter();
         let mut around = around.filter(|around| !around.is_empty());
@@ -926,8 +955,13 @@ impl<'a> ProjectView<'a> {
 
     /// Whether an item or variant of the project has this name, or could have it.
     pub(super) fn declares(&self, name: &str) -> bool {
+        self.can_miss(name) || self.project.declared_names.contains(name)
+    }
+
+    /// Whether the project can declare this name somewhere without the resolver knowing about it.
+    pub(super) fn can_miss(&self, name: &str) -> bool {
         self.ask(Topic::LastName, name);
-        self.project.has_unread_file || self.project.declared_names.contains(name)
+        self.project.has_unread_file || self.project.left_out.contains(name)
     }
 
     /// Handwritten impls for a type.
