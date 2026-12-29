@@ -1,11 +1,10 @@
 //! Shared language registry and parser pooling for Tree-sitter-backed features.
 //!
-//! Parsers are reused per thread and language key to reduce repeated setup cost on indexing and
-//! structural navigation hot paths, while the pool stays bounded so long-lived servers do not
-//! retain unbounded idle parser state.
+//! Each thread keeps the parser that it used last, because growing the buffers of a new one can take
+//! longer than parsing a file. It keeps no parser per language: their buffers added up to hundreds
+//! of megabytes in a long-lived server.
 
-use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::cell::Cell;
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -157,12 +156,10 @@ const CANONICAL_LANGUAGE_NAMES: &[&str] = &[
 ];
 
 thread_local! {
-    static PARSER_POOL: RefCell<BTreeMap<ParserPoolKey, Vec<Parser>>> = const { RefCell::new(BTreeMap::new()) };
+    static LAST_PARSER: Cell<Option<(ParserPoolKey, Parser)>> = const { Cell::new(None) };
 }
 
-const PARSER_POOL_MAX_IDLE_PER_KEY: usize = 8;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ParserPoolKey {
     Rust,
     Php,
@@ -232,7 +229,7 @@ impl ParserPoolKey {
     }
 }
 
-/// Thread-local tree-sitter parser lease that returns the parser to the idle pool on drop.
+/// Tree-sitter parser lease that leaves the parser to its thread on drop.
 pub(crate) struct PooledParser {
     key: ParserPoolKey,
     parser: Option<Parser>,
@@ -258,16 +255,9 @@ impl DerefMut for PooledParser {
 
 impl Drop for PooledParser {
     fn drop(&mut self) {
-        let Some(parser) = self.parser.take() else {
-            return;
-        };
-        PARSER_POOL.with(|pool| {
-            let mut pool = pool.borrow_mut();
-            let entry = pool.entry(self.key).or_default();
-            if entry.len() < PARSER_POOL_MAX_IDLE_PER_KEY {
-                entry.push(parser);
-            }
-        });
+        if let Some(parser) = self.parser.take() {
+            LAST_PARSER.set(Some((self.key, parser)));
+        }
     }
 }
 
@@ -703,8 +693,10 @@ pub(crate) fn parser_for_path(language: SymbolLanguage, path: &Path) -> FriggRes
 }
 
 fn pooled_parser(key: ParserPoolKey) -> PooledParser {
-    let idle = PARSER_POOL.with(|pool| pool.borrow_mut().get_mut(&key).and_then(Vec::pop));
-    let parser = idle.unwrap_or_else(|| Parser::new(key.tree_sitter_language()));
+    let parser = match LAST_PARSER.take() {
+        Some((of, parser)) if of == key => parser,
+        _ => Parser::new(key.tree_sitter_language()),
+    };
     PooledParser {
         key,
         parser: Some(parser),
@@ -784,14 +776,15 @@ mod tests {
 
     #[test]
     fn pooled_parser_handles_tsx_path_sensitive_grammar() {
-        let path = Path::new("component.tsx");
         let source = "export const Button = () => <button>ok</button>;";
-        let mut parser = parser_for_path(SymbolLanguage::TypeScript, path)
-            .expect("tsx pooled parser should resolve");
-        let tree = parser
-            .parse(source)
-            .expect("tsx pooled parser should parse jsx");
-        assert_eq!(tree.root_node().kind(), "program");
+        // One thread parses them all and still has the parser of the file before.
+        for path in ["component.tsx", "module.ts", "component.tsx"] {
+            let mut parser = parser_for_path(SymbolLanguage::TypeScript, Path::new(path))
+                .expect("pooled parser should resolve");
+            let tree = parser.parse(source).expect("pooled parser should parse");
+            let reads_jsx = path.ends_with(".tsx");
+            assert_eq!(tree.root_node().has_error(), !reads_jsx, "{path}");
+        }
     }
 
     #[test]

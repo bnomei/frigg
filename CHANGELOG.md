@@ -48,8 +48,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   changed too. Files in the older syntax, with functions like `\x -> x`, can lose symbols.
 - `frigg serve` uses far less memory under searches and edits. Requests share one symbol corpus and
   one PHP and Blade graph per repository, matched lines are copied only for the rows that are
-  returned, file-open events stay out of the watch queue, and on Linux with glibc freed memory goes
-  back to the system, also during `frigg index`.
+  returned, file-open events stay out of the watch queue, each thread keeps one parser instead of one
+  per language, and on Linux with glibc freed memory goes back to the system, also during
+  `frigg index`.
 - The symbols that `frigg serve` keeps for `search_symbol` and navigation take about half the memory:
   118 instead of 264 MB for Symfony, 69 instead of 125 MB for VS Code. The first such call on a new
   server takes a fifth to a third less time.
