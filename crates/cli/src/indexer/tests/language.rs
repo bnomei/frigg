@@ -453,6 +453,27 @@ fn symbols_blood_extracts_definition_metadata() -> FriggResult<()> {
     Ok(())
 }
 
+/// Neither of them occurs in a real project, and their symbols can fill the memory of a server.
+#[test]
+fn symbols_blood_leaves_out_what_no_project_contains() -> FriggResult<()> {
+    let count = |source: &str| -> FriggResult<usize> {
+        let path = Path::new("generated.blood");
+        Ok(extract_symbols_from_source(SymbolLanguage::Blood, path, source)?.len())
+    };
+    assert_eq!(
+        count(&format!("enum E {{ {}B }}", "A,".repeat(65_534)))?,
+        65_536
+    );
+    assert_eq!(
+        count(&format!("enum E {{ {}B }}", "A,".repeat(65_535)))?,
+        65_536
+    );
+    // The parser reads no file that is larger than what Frigg indexes.
+    let larger = "fn f() {}\n".repeat(crate::settings::DEFAULT_MAX_FILE_BYTES / 10 + 1);
+    assert_eq!(count(&larger)?, 0);
+    Ok(())
+}
+
 #[test]
 fn symbols_goose_extracts_definition_metadata() -> FriggResult<()> {
     let path = Path::new("fixtures/goose_symbols.goose");

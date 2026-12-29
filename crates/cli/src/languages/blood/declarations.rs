@@ -20,7 +20,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use smallvec::SmallVec;
 
 use super::super::registry::node_field_text;
-use super::{MAX_NAME_BYTES, last_segment, path_prefix, starts_uppercase};
+use super::{MAX_DECLARATIONS, MAX_NAME_BYTES, last_segment, path_prefix, starts_uppercase};
 
 pub(super) type ItemId = u32;
 
@@ -1097,6 +1097,19 @@ impl FileDeclarations {
         read.is_sound().then_some(read)
     }
 
+    /// Whether there are more declarations than the resolver takes from a file.
+    pub(super) fn are_too_many(&self) -> bool {
+        let parts = self.items.iter().map(|item| match &item.shape {
+            Shape::Fields(fields) => fields.len(),
+            Shape::Variants(variants) => {
+                let fields = variants.iter().map(|variant| variant.fields.len());
+                variants.len() + fields.sum::<usize>()
+            }
+            Shape::Function(_) | Shape::Type(_) | Shape::Nothing => 0,
+        });
+        self.items.len() + self.impls.len() + parts.sum::<usize>() > MAX_DECLARATIONS
+    }
+
     /// Whether [`Self::collect`] can have made it. Only what would cost time, memory or a panic is
     /// checked.
     fn is_sound(&self) -> bool {
@@ -1113,7 +1126,8 @@ impl FileDeclarations {
             _ => true,
         };
         let functions = self.impls.iter().map(|declared| declared.functions.len());
-        self.shared.iter().all(|parameters| are_few(parameters))
+        !self.are_too_many()
+            && self.shared.iter().all(|parameters| are_few(parameters))
             && self.items.iter().all(|item| {
                 is_shared(item.shared)
                     && are_few(&item.type_parameters)

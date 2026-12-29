@@ -92,8 +92,8 @@ impl Resolver for Blood {
         false
     }
 
-    /// Files that cannot be read have no document, and names that no other file declares stay
-    /// unsettled. A file with syntax errors keeps everything that the parser recovers.
+    /// Files that cannot be read, or that declare too much, have no document, and names that no other
+    /// file declares stay unsettled. A file with syntax errors keeps everything that the parser recovers.
     fn update(
         &self,
         threads: usize,
@@ -426,6 +426,9 @@ fn read_declarations<'e>(
     }
     let tree = parse_blood_declarations(&text)?;
     let declarations = FileDeclarations::collect(&text, tree.root_node());
+    if declarations.are_too_many() {
+        return Ok(None);
+    }
     let written = serde_json::to_string(&declarations).map_err(io::Error::from)?;
     let source = Source {
         file,
@@ -872,6 +875,7 @@ impl<'a> SymbolStrings<'a> {
 mod tests {
     use std::collections::BTreeMap;
 
+    use super::super::MAX_DECLARATIONS;
     use super::*;
     use crate::graph::scip::{ScipMetadata, ScipWriter};
     use crate::graph::{ScipEncoding, ScipResourceBudgets, SymbolGraph};
@@ -1459,6 +1463,33 @@ type Alias0<T> = Vec<[T]>
         for code in ["{ total() }", "{ total() +"] {
             assert_eq!(index.target(code, "total"), "main.blood:6", "`{code}`");
         }
+    }
+
+    #[test]
+    fn a_file_with_too_many_declarations_is_like_one_that_nobody_can_read() {
+        let main = "fn main(e: E) { helper() e.f() start() }\nfn helper() { }\n";
+        let resolved = |variants: usize| {
+            let large = format!("fn start() {{ }}\nenum E {{ {} }}\n", "A,".repeat(variants));
+            let files = [("large.blood", Some(&*large)), ("main.blood", Some(main))];
+            let (first, summary) = run(&files, None);
+            assert_eq!(run(&files, Some(&first)).0, first);
+            (
+                first.documents.keys().cloned().collect(),
+                summary.unfinished,
+            )
+        };
+        let both = ["large.blood", "main.blood"].map(str::to_owned);
+        // The function and the enum count too.
+        assert_eq!(resolved(MAX_DECLARATIONS - 2), (both.to_vec(), 0));
+        assert_eq!(resolved(MAX_DECLARATIONS - 1), (both[1..].to_vec(), 1));
+
+        let large = format!(
+            "fn start() {{ }}\nstruct S {{ {} }}\n",
+            "a:E,".repeat(MAX_DECLARATIONS)
+        );
+        let index = Indexed::new(&[("large.blood", large.leak()), ("main.blood", main)]);
+        assert_eq!(index.target("{ helper()", "helper"), "main.blood:2");
+        assert_eq!(index.target("e.f() start()", "start"), "unsettled");
     }
 
     #[test]

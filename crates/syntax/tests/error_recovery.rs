@@ -57,6 +57,11 @@ fn a_parse_without_an_end_gives_one_error() {
     assert!(tree.root_node().has_error() && tree.parser_gave_up());
     let empty = parser.parse("").unwrap();
     assert!(!empty.root_node().has_error() && !empty.parser_gave_up());
+
+    let mut parser = parser.with_longest_source(8);
+    assert!(!parser.parse("class A{").unwrap().parser_gave_up());
+    let longer = parser.parse("class A{}").unwrap();
+    assert!(longer.parser_gave_up() && longer.root_node().byte_range() == (0..9));
 }
 
 /// The parser copies the start of these lists again and again. The first one needs 6 KB of memory

@@ -28,7 +28,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   that uses it ends. They used to stay until the server stopped. Edits do not count as use, and while
   a session is open they still reach the index. The next call loads the caches again.
 - Added Blood: symbols, dotted names, navigation, structural search, and ranking of entry points
-  and tests.
+  and tests. Files above 2 MB, and declarations of a file after the first 65,536, get no symbols. No
+  project that we know has either.
 - Added Goose: symbols, full names such as `image::blur`, navigation that follows imports, scopes and
   overloads, structural search, and ranking of entry points and tests.
 - Navigation in Rust, Go, PHP, Python, Lua, Roc, Goose and Blood code is precise without an

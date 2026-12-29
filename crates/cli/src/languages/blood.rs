@@ -35,6 +35,11 @@ const MAX_NAME_BYTES: usize = 256;
 const MAX_CONTEXT_BYTES: usize = 64 << 10;
 const MAX_LINE_BYTES: usize = 4 << 10;
 
+/// Declarations of one file that become symbols. A symbol takes hundreds of bytes in a server, and
+/// `A,` in an enum already declares one. The resolver counts fields too, and takes a file with more
+/// for one that nobody can read. Of 8,159 real files none has more than 1,816, or 2,506 with fields.
+const MAX_DECLARATIONS: usize = 1 << 16;
+
 /// `package.blood` and `workspace.blood` hold package metadata, not program source.
 pub(crate) fn is_blood_manifest_path(path: &Path) -> bool {
     matches!(
@@ -74,6 +79,9 @@ fn collect_declarations(
     declarations: &mut Vec<(SymbolKind, String, SourceSpan)>,
 ) {
     for node in parent.children() {
+        if declarations.len() == MAX_DECLARATIONS {
+            return;
+        }
         if node.is_error() {
             collect_declarations(source, node, is_member, declarations);
             continue;

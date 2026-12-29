@@ -86,6 +86,7 @@ pub struct Parser {
     stack: Stack,
     builder: Builder,
     scratch: Scratch,
+    longest_source: usize,
 }
 
 struct Scratch {
@@ -186,7 +187,15 @@ impl Parser {
                 tokens: Vec::new(),
                 serialized: [0; SERIALIZATION_BUFFER_SIZE],
             },
+            longest_source: MAX_SOURCE_LENGTH,
         }
+    }
+
+    /// Makes the parser give up on files of more than `bytes`.
+    #[must_use]
+    pub fn with_longest_source(mut self, bytes: usize) -> Self {
+        self.longest_source = bytes;
+        self
     }
 
     #[must_use]
@@ -233,7 +242,11 @@ impl Parser {
             next_check: MIN_BYTES_TO_CHECK,
             work: 0,
         };
-        let root = parse.run();
+        let root = if source.len() <= self.longest_source {
+            parse.run()
+        } else {
+            None
+        };
         let gave_up = root.is_none();
         let root = root.unwrap_or_else(|| parse.push_error_for_file());
         let lines = parse.lines.finish();
