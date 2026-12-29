@@ -187,11 +187,11 @@ pub(crate) fn encode_test_subject_projection_records(
 
 /// Finds the files that each test is probably about.
 pub(crate) fn link_tests_to_subjects(
-    files: &[StoredPathWitnessProjection],
+    files: &[&StoredPathWitnessProjection],
 ) -> Vec<StoredTestSubjectProjection> {
     let candidates = files
         .par_iter()
-        .map(TestSubjectCandidate::from_witness)
+        .map(|file| TestSubjectCandidate::from_witness(file))
         .collect::<Vec<_>>();
     link_test_subject_candidates(&candidates)
 }

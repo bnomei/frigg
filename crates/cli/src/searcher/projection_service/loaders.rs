@@ -145,7 +145,7 @@ impl ProjectionStoreService {
             PATH_RELATION_PROJECTION_HEURISTIC_VERSION,
             repository,
             snapshot_id,
-            |rows| Ok(vec![RelationBlock::from(rows)]),
+            |rows| Ok(vec![Arc::new(RelationBlock::from(rows))]),
             || {
                 let path_witness = self.path_witness_rows(repository, snapshot_id)?;
                 let test_subject = self
@@ -154,7 +154,7 @@ impl ProjectionStoreService {
                     .unwrap_or_default();
                 let mut rows = build_path_relation_projection_records(
                     Sources::All,
-                    &path_witness,
+                    &path_witness.iter().collect::<Vec<_>>(),
                     &test_subject,
                 );
                 augment_path_relation_projection_records_with_scip_evidence(
@@ -164,7 +164,7 @@ impl ProjectionStoreService {
                     &mut rows,
                 );
                 normalize_path_relation_projection_records(&mut rows);
-                Some(vec![RelationBlock::from(rows)])
+                Some(vec![Arc::new(RelationBlock::from(rows))])
             },
         )
     }
@@ -181,7 +181,11 @@ impl ProjectionStoreService {
             snapshot_id,
             Ok,
             || {
-                let path_witness = self.path_witness_rows(repository, snapshot_id)?;
+                let path_witness = self.load_read_only_path_witness_projections_for_repository(
+                    repository,
+                    snapshot_id,
+                )?;
+                let path_witness = path_witness.iter().collect::<Vec<_>>();
                 Some(build_subtree_coverage_projection_records(&path_witness))
             },
         )

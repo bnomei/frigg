@@ -37,12 +37,12 @@ const FILE_STEM_SCORE: usize = 10;
 /// of them that are tests.
 pub(crate) fn build_path_relation_projection_records(
     sources: Sources<'_>,
-    path_witness: &[StoredPathWitnessProjection],
+    path_witness: &[&StoredPathWitnessProjection],
     test_subject: &[StoredTestSubjectProjection],
 ) -> Vec<PathRelationProjection> {
     let witness_by_path = path_witness
         .iter()
-        .map(|projection| (projection.path.as_str(), projection))
+        .map(|projection| (projection.path.as_str(), *projection))
         .collect::<HashMap<_, _>>();
     let mut rows = Vec::new();
 
@@ -108,10 +108,10 @@ pub(crate) fn build_path_relation_projection_records(
 
 /// Finds the files that paths relate to other files after some were added or removed. The links of
 /// tests do not count.
-pub(super) fn sources_with_other_path_relations(
-    others: &[StoredPathWitnessProjection],
-    removed: &[StoredPathWitnessProjection],
-    added: &[StoredPathWitnessProjection],
+pub(crate) fn sources_with_other_path_relations(
+    others: &[&StoredPathWitnessProjection],
+    removed: &[&StoredPathWitnessProjection],
+    added: &[&StoredPathWitnessProjection],
 ) -> BTreeSet<String> {
     // Paths relate only files of the same subtree.
     let subtrees = removed
@@ -154,16 +154,14 @@ pub(super) fn sources_with_other_path_relations(
 }
 
 fn files_in_subtrees<'a>(
-    files: &'a [StoredPathWitnessProjection],
+    files: &[&'a StoredPathWitnessProjection],
     subtrees: &HashSet<&str>,
 ) -> Vec<&'a StoredPathWitnessProjection> {
-    files
-        .iter()
-        .filter(|file| {
-            let root = file.subtree_root.as_deref();
-            root.is_some_and(|root| subtrees.contains(root))
-        })
-        .collect()
+    let is_in_subtrees = |file: &&&StoredPathWitnessProjection| {
+        let root = file.subtree_root.as_deref();
+        root.is_some_and(|root| subtrees.contains(root))
+    };
+    files.iter().filter(is_in_subtrees).copied().collect()
 }
 
 /// A relation that follows from the paths of two files: their positions in a list, its kind and its
@@ -267,7 +265,7 @@ fn pairs_by_path(
 }
 
 pub(crate) fn build_subtree_coverage_projection_records(
-    path_witness: &[StoredPathWitnessProjection],
+    path_witness: &[&StoredPathWitnessProjection],
 ) -> Vec<SubtreeCoverageProjection> {
     let mut grouped = BTreeMap::<(String, String), Vec<&StoredPathWitnessProjection>>::new();
     for projection in path_witness {

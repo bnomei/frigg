@@ -167,6 +167,92 @@ fn hybrid_search_answers_like_the_finished_index_before_changes_are_indexed() ->
 }
 
 #[test]
+fn new_and_removed_files_relate_the_others_like_the_finished_index() -> FriggResult<()> {
+    let root = temp_workspace_root("changed-files-relations");
+    // Enough tests that their relations fill several stored blocks.
+    let parts = (100..400).flat_map(|part| {
+        let folder = part / 10;
+        [
+            format!("src/area{folder}/part{part}.rs"),
+            format!("tests/area{folder}/part{part}_test.rs"),
+        ]
+    });
+    let parts = parts.collect::<Vec<_>>();
+    let files = parts.iter().map(|path| (path.as_str(), "// Part\n"));
+    let order = "<?php\nclass Order { function cart() { return Cart::class; } }\n";
+    let linked = [
+        ("lib/Cart.php", "<?php\nclass Cart {}\n"),
+        ("lib/Order.php", order),
+        ("packages/shop/src/main.rs", "fn main() {}\n"),
+        ("packages/shop/src/package.json", "{}\n"),
+    ];
+    prepare_workspace(&root, &files.chain(linked).collect::<Vec<_>>())?;
+    index(&root, IndexMode::Full)?;
+    let config = FriggConfig::from_workspace_roots(vec![root.clone()])?;
+    let searcher = TextSearcher::new(config.clone());
+
+    let remove = |path: &str| fs::remove_file(root.join(path)).map_err(FriggError::Io);
+    let write = |path: &str| {
+        let file = root.join(path);
+        fs::create_dir_all(file.parent().expect("folder of the file"))
+            .and_then(|()| fs::write(file, "// Part\n"))
+            .map_err(FriggError::Io)
+    };
+    let before = relations(&searcher)?;
+    remove("lib/Cart.php")?;
+    for number in [100, 217, 399] {
+        remove(&format!("src/area{}/part{number}.rs", number / 10))?;
+    }
+    remove("tests/area25/part255_test.rs")?;
+    write("a/first_test.rs")?;
+    write("packages/shop/src/cart.rs")?;
+    write("src/area30/part305_other.rs")?;
+    write("tests/area99/part255_test.rs")?;
+    write("zoo/part399_test.rs")?;
+
+    let before_indexing = relations(&searcher)?;
+    index(&root, IndexMode::ChangedOnly)?;
+    let indexed = relations(&TextSearcher::new(config))?;
+    assert_ne!(before, indexed);
+    assert_eq!(before_indexing, indexed);
+    cleanup_workspace(&root);
+    Ok(())
+}
+
+/// What relates the files of the only repository, in the order that ranking reads it.
+fn relations(searcher: &TextSearcher) -> FriggResult<Vec<String>> {
+    let every_file = SearchTextQuery {
+        query: String::new(),
+        path_regex: None,
+        limit: 1,
+    };
+    let filters = normalize_search_filters(SearchFilters::default())?;
+    let universe = searcher.build_candidate_universe_with_attribution(&every_file, &filters);
+    let repository = &universe.universe.repositories[0];
+    let service = &searcher.projection_store_service;
+    let context = service
+        .load_projected_graph_context_for_repository(repository)
+        .expect("the repository is indexed");
+    let snapshot_id = repository.snapshot_id.as_deref();
+    let coverage = snapshot_id.and_then(|id| service.subtree_coverage(repository, id));
+    let coverage = coverage.expect("the repository is indexed");
+    let blocks = context.relations.iter();
+    let rows = blocks.flat_map(|block| {
+        block.iter().map(|relation| {
+            let ends = [block.path(relation.src), block.path(relation.dst)];
+            format!(
+                "{ends:?} {} {}",
+                block.name(relation.kind),
+                relation.score_hint
+            )
+        })
+    });
+    Ok(rows
+        .chain(coverage.iter().map(|row| format!("{row:?}")))
+        .collect())
+}
+
+#[test]
 fn embeddings_answer_for_the_text_that_an_edit_left_in_place() -> FriggResult<()> {
     const PASSAGE: &str = "fn again() {}\n";
     let root = temp_workspace_root("changed-files-embeddings");

@@ -63,7 +63,7 @@ pub(crate) struct ProjectionStoreService {
     path_witness_cache: FamilyCache<StoredPathWitnessProjection>,
     test_subject_cache: FamilyCache<StoredTestSubjectProjection>,
     entrypoint_surface_cache: FamilyCache<StoredEntrypointSurfaceProjection>,
-    path_relation_cache: FamilyCache<RelationBlock>,
+    path_relation_cache: FamilyCache<Arc<RelationBlock>>,
     subtree_coverage_cache: FamilyCache<SubtreeCoverageProjection>,
     path_surface_term_cache: FamilyCache<surface_terms::TermBlock>,
     path_anchor_sketch_cache: FamilyCache<Vec<PathAnchorSketchProjection>>,
@@ -137,19 +137,14 @@ impl ProjectionStoreService {
         }
     }
 
-    /// Frees the stored rows about links between files. They are loaded again if a question needs them.
-    fn forget_stored_links(&self, repository_id: &str) {
-        forget_rows(&self.test_subject_cache, repository_id);
-        forget_rows(&self.path_relation_cache, repository_id);
-        forget_rows(&self.subtree_coverage_cache, repository_id);
-    }
-
     /// Frees everything about a repository that no session uses any more.
     pub(crate) fn forget_repository(&self, repository_id: &str) {
         // Raises the epoch first, so a question that is still loading rows does not cache them.
         self.invalidate_repository(repository_id);
         self.forget_listed_files(repository_id);
-        self.forget_stored_links(repository_id);
+        forget_rows(&self.test_subject_cache, repository_id);
+        forget_rows(&self.path_relation_cache, repository_id);
+        forget_rows(&self.subtree_coverage_cache, repository_id);
         forget_rows(&self.path_witness_cache, repository_id);
         forget_rows(&self.entrypoint_surface_cache, repository_id);
         forget_rows(&self.path_surface_term_cache, repository_id);

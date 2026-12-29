@@ -67,7 +67,7 @@ impl PathRows {
         let changed = ChangedPathRows {
             changed_paths: BTreeSet::new(),
             sources: BTreeSet::new(),
-            test_links: test_links_in_order(&path_witness),
+            test_links: test_links_in_order(&refs(&path_witness)),
             entrypoint_surface: build_entrypoint_surface_projection_records_from_paths(paths),
             path_witness,
             new_path_witness,
@@ -85,7 +85,7 @@ impl PathRows {
         let path_witness = decode_path_witness_projection_records(path_witness);
         let relations = build_path_relation_projection_records(
             sources,
-            &path_witness,
+            &refs(&path_witness),
             &decode_test_subject_projection_records(test_subjects)?,
         );
         Ok(Self {
@@ -129,10 +129,13 @@ impl ChangedPathRows {
             .into_iter()
             .partition::<Vec<_>, _>(|row| changed_paths.contains(&row.path));
 
-        let mut sources =
-            sources_with_other_path_relations(&path_witness, &removed_rows, &new_rows);
+        let mut sources = sources_with_other_path_relations(
+            &refs(&path_witness),
+            &refs(&removed_rows),
+            &refs(&new_rows),
+        );
         path_witness.extend(new_rows);
-        let test_links = test_links_in_order(&path_witness);
+        let test_links = test_links_in_order(&refs(&path_witness));
         add_groups_that_differ(
             [
                 test_subjects,
@@ -154,29 +157,30 @@ impl ChangedPathRows {
     /// Builds the relations from `sources`, which have at least all files with other relations than
     /// before.
     pub(crate) fn into_path_rows(mut self, sources: Sources<'_>) -> PathRows {
+        let files = refs(&self.path_witness);
         self.test_links
             .retain(|link| sources.contains(&link.test_path));
         PathRows {
-            relations: build_path_relation_projection_records(
-                sources,
-                &self.path_witness,
-                &self.test_links,
-            ),
+            relations: build_path_relation_projection_records(sources, &files, &self.test_links),
             families: Some(PathFamilies {
                 changed_paths: self.changed_paths,
                 path_witness: self.new_path_witness,
                 test_subject: encode_test_subject_projection_records(&self.test_links),
                 entrypoint_surface: self.entrypoint_surface,
-                subtree_coverage: build_subtree_coverage_projection_records(&self.path_witness),
+                subtree_coverage: build_subtree_coverage_projection_records(&files),
             }),
             path_witness: self.path_witness,
         }
     }
 }
 
+fn refs(rows: &[StoredPathWitnessProjection]) -> Vec<&StoredPathWitnessProjection> {
+    rows.iter().collect()
+}
+
 /// Finds the files that each test is probably about, in the order that the links are stored in.
-fn test_links_in_order(
-    path_witness: &[StoredPathWitnessProjection],
+pub(crate) fn test_links_in_order(
+    path_witness: &[&StoredPathWitnessProjection],
 ) -> Vec<StoredTestSubjectProjection> {
     let mut links = link_tests_to_subjects(path_witness);
     links.par_sort_by(|left, right| {
@@ -186,7 +190,7 @@ fn test_links_in_order(
 }
 
 /// Adds the files that do not have the same rows on both sides. The rows of a file stand together.
-fn add_groups_that_differ<R: PartialEq>(
+pub(crate) fn add_groups_that_differ<R: PartialEq>(
     sides: [&[R]; 2],
     file: impl Fn(&R) -> &String,
     files: &mut BTreeSet<String>,

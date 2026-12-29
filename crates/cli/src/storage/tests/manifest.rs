@@ -194,10 +194,7 @@ fn damaged_projection_rows_count_as_missing_until_they_are_stored_again() -> Fri
             &ProjectionRows::default(),
             Ok::<Vec<PathRelationProjection>, _>,
         )?;
-        let rows = rows.map(|rows| rows.iter().cloned().collect::<Vec<_>>());
-        let from_content = storage.load_path_relations_from_content("repo-1", "snapshot-001")?;
-        assert_eq!(rows, from_content);
-        FriggResult::Ok(rows)
+        FriggResult::Ok(rows.map(|rows| rows.iter().cloned().collect::<Vec<_>>()))
     };
     let is_stale = || {
         let families = [("path_relation", 1)];

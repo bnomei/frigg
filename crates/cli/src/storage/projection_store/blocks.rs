@@ -493,22 +493,6 @@ impl Storage {
         self.load_projection_rows(repository_id, snapshot_id)
     }
 
-    /// Loads the relations that do not follow from file names alone.
-    ///
-    /// Returns `None` when the snapshot has no relations, as after another process deleted it, or
-    /// they are damaged.
-    pub(crate) fn load_path_relations_from_content(
-        &self,
-        repository_id: &str,
-        snapshot_id: &str,
-    ) -> FriggResult<Option<Vec<PathRelationProjection>>> {
-        self.load_projection_rows_where(
-            repository_id,
-            snapshot_id,
-            |relation: &PathRelationProjection| relation.evidence_source != "path",
-        )
-    }
-
     /// Loads subtree coverage summaries used to rank repository areas.
     pub fn load_subtree_coverage_projections_for_repository_snapshot(
         &self,
@@ -624,16 +608,6 @@ impl Storage {
         repository_id: &str,
         snapshot_id: &str,
     ) -> FriggResult<Vec<R>> {
-        let rows = self.load_projection_rows_where(repository_id, snapshot_id, |_| true)?;
-        Ok(rows.unwrap_or_default())
-    }
-
-    fn load_projection_rows_where<R: ProjectionRow>(
-        &self,
-        repository_id: &str,
-        snapshot_id: &str,
-        is_wanted: impl Fn(&R) -> bool + Sync,
-    ) -> FriggResult<Option<Vec<R>>> {
         let (repository_id, snapshot_id) =
             normalize_repository_snapshot_ids(repository_id, snapshot_id)?;
         let conn = self.open_current_schema_connection()?;
@@ -642,9 +616,9 @@ impl Storage {
             &ROWS_OF_HEAD,
             "owner.repository_id = ?1 AND owner.snapshot_id = ?2 AND owner.family = ?3",
             (&repository_id, &snapshot_id, R::FAMILY),
-            is_wanted,
+            |_| true,
         )?;
-        Ok(rows.map(|(_, rows)| rows))
+        Ok(rows.map(|(_, rows)| rows).unwrap_or_default())
     }
 }
 

@@ -1242,7 +1242,7 @@ fn path_relations_include_scip_rows_whether_stored_or_rebuilt() -> FriggResult<(
             "snapshot-001",
         )
         .expect("path relations should be rebuilt");
-    assert!(rebuilt.iter().eq(&[RelationBlock::from(stored)]));
+    assert!(rebuilt.iter().eq(&[Arc::new(RelationBlock::from(stored))]));
 
     cleanup_workspace(&root);
     Ok(())

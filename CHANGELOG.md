@@ -199,7 +199,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   that use these names are built again. A renamed class in Symfony takes 0.3 seconds instead of 1.9.
 - After a file was added or removed, only it and the files that it can be related to get new search
   rows, in all languages. That takes 0.4 seconds in Symfony instead of 1.9, and 0.6 in Kubernetes.
-  In repositories with SCIP files all relations between files are still built again.
+  In repositories with SCIP files all relations between files are still built again. A question that
+  comes before the index run is done takes 0.5 seconds in Kubernetes instead of 0.9.
 - `frigg cache make` and `frigg cache load` take about a third of the time, and loading over an
   existing index a fifth: 1.2 seconds instead of 5.2 for Symfony. They slept while they copied the
   database.

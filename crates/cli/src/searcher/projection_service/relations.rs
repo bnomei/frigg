@@ -4,12 +4,15 @@
 //! stored block keeps every text once, and its relations hold the number of the text. So a question
 //! has to look at each text of a block only once.
 
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
 use rustc_hash::FxHashMap;
 
 use crate::storage::{PathRelationProjection, ProjectionRows};
 
 /// One element per stored block.
-pub(crate) type PathRelations = ProjectionRows<RelationBlock>;
+pub(crate) type PathRelations = ProjectionRows<Arc<RelationBlock>>;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct RelationBlock {
@@ -87,6 +90,46 @@ impl RelationBlock {
         &self.shared_terms[first..first + relation.term_count as usize]
     }
 
+    /// The sources of all relations with an end for which `is_wanted` holds.
+    pub(super) fn sources_with_an_end(
+        &self,
+        is_wanted: impl Fn(&str) -> bool,
+    ) -> impl Iterator<Item = &str> {
+        let wanted = self.paths().map(is_wanted).collect::<Vec<_>>();
+        let relations = self
+            .iter()
+            .filter(move |relation| wanted[relation.src as usize] || wanted[relation.dst as usize]);
+        relations.map(|relation| self.path(relation.src))
+    }
+
+    /// The relations from some files as they were stored.
+    pub(super) fn rows_from(
+        &self,
+        sources: &BTreeSet<String>,
+    ) -> impl Iterator<Item = PathRelationProjection> {
+        self.rows_where(self.paths().map(|path| sources.contains(path)).collect())
+    }
+
+    /// `is_wanted` tells for the number of each path whether the relations from it are wanted.
+    fn rows_where(&self, is_wanted: Vec<bool>) -> impl Iterator<Item = PathRelationProjection> {
+        let relations = self.iter();
+        let relations = relations.filter(move |relation| is_wanted[relation.src as usize]);
+        relations.map(|relation| PathRelationProjection {
+            src_path: self.path(relation.src).to_owned(),
+            dst_path: self.path(relation.dst).to_owned(),
+            relation_kind: self.name(relation.kind).to_owned(),
+            evidence_source: self.name(relation.evidence_source).to_owned(),
+            src_family_bits: relation.src_family_bits,
+            dst_family_bits: relation.dst_family_bits,
+            shared_terms: self
+                .shared_terms(relation)
+                .iter()
+                .map(|term| self.name(*term).to_owned())
+                .collect(),
+            score_hint: relation.score_hint,
+        })
+    }
+
     fn adjacent_relations(&self, path: &str) -> impl Iterator<Item = AdjacentRelation<'_>> {
         let own = self.paths.binary_search_by(|known| (**known).cmp(path));
         let relations = own.map_or(&[][..], |_| &self.relations);
@@ -103,6 +146,39 @@ impl RelationBlock {
             })
         })
     }
+}
+
+/// These relations with `rows` in place of those from `sources`. `rows` are in the order of stored
+/// relations. A block without a relation from `sources` is shared.
+pub(super) fn with_relations_from(
+    stored: &PathRelations,
+    sources: &BTreeSet<String>,
+    rows: Vec<PathRelationProjection>,
+) -> PathRelations {
+    let first_source = |block: &'_ Arc<RelationBlock>| {
+        let first = block.relations.first()?;
+        Some(block.path(first.src).to_owned())
+    };
+    let next_sources = stored.iter().skip(1).map(first_source);
+    let mut rows = rows.into_iter().peekable();
+    let blocks = stored.iter().zip(next_sources.chain([None]));
+    let blocks = blocks.map(|(block, next_source)| {
+        let is_replaced = block.paths().map(|path| sources.contains(path));
+        let is_replaced = is_replaced.collect::<Vec<_>>();
+        let is_before_next = |row: &PathRelationProjection| {
+            next_source.as_ref().is_none_or(|next| row.src_path < *next)
+        };
+        let mut new_rows = Vec::from_iter(std::iter::from_fn(|| rows.next_if(is_before_next)));
+        let mut relations = block.iter();
+        if new_rows.is_empty() && !relations.any(|relation| is_replaced[relation.src as usize]) {
+            return Arc::clone(block);
+        }
+        new_rows.extend(block.rows_where(is_replaced.iter().map(|replaced| !replaced).collect()));
+        // Keeps the order of the relations from one file.
+        new_rows.sort_by(|left, right| left.src_path.cmp(&right.src_path));
+        Arc::new(new_rows.into())
+    });
+    blocks.collect::<Vec<_>>().into()
 }
 
 /// Relations of a file, strongest first.
@@ -190,6 +266,6 @@ impl From<Vec<PathRelationProjection>> for RelationBlock {
 /// Relations that were not stored, as a single block.
 impl From<Vec<PathRelationProjection>> for PathRelations {
     fn from(rows: Vec<PathRelationProjection>) -> Self {
-        vec![RelationBlock::from(rows)].into()
+        vec![Arc::new(RelationBlock::from(rows))].into()
     }
 }

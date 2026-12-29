@@ -11,8 +11,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::domain::EvidenceDocumentRef;
 use crate::storage::{
-    PathAnchorSketchProjection, ProjectionRows, RowsInOrder, Storage, SubtreeCoverageProjection,
-    resolve_provenance_db_path,
+    PathAnchorSketchProjection, ProjectionRows, RowsInOrder, SubtreeCoverageProjection,
 };
 
 use super::super::intent::HybridRankingIntent;
@@ -35,7 +34,7 @@ use super::super::path_witness_search::{
 use super::super::surfaces::coverage_subtree_root;
 use super::super::types::RepositoryCandidateUniverse;
 
-use super::changed_files::{AnchorsByPath, FileLinks};
+use super::changed_files::{AnchorsByPath, FileLinks, StoredLinks};
 use super::surface_terms::{QuestionTerms, SurfaceTerms, TermMatch};
 use super::{PathRelations, ProjectedGraphContext, ProjectionStoreService};
 
@@ -74,13 +73,20 @@ impl ProjectionStoreService {
         snapshot_id: &str,
     ) -> Option<&'a FileLinks> {
         repository.changed_files.links(|| {
-            let storage = Storage::new(resolve_provenance_db_path(&repository.root).ok()?);
-            let relations = storage
-                .load_path_relations_from_content(&repository.storage_repository_id, snapshot_id)
-                .ok()??;
-            // The rebuilt links take the place of the stored ones and are as large.
-            self.forget_stored_links(&repository.repository_id);
-            Some(relations)
+            Some(StoredLinks {
+                path_witness: self.load_read_only_path_witness_projections_for_repository(
+                    repository,
+                    snapshot_id,
+                )?,
+                test_subjects: self.load_read_only_test_subject_projections_for_repository(
+                    repository,
+                    snapshot_id,
+                )?,
+                relations: self.load_read_only_path_relation_projections_for_repository(
+                    repository,
+                    snapshot_id,
+                )?,
+            })
         })
     }
 
@@ -109,7 +115,7 @@ impl ProjectionStoreService {
         }
     }
 
-    fn subtree_coverage(
+    pub(in crate::searcher) fn subtree_coverage(
         &self,
         repository: &RepositoryCandidateUniverse,
         snapshot_id: &str,
