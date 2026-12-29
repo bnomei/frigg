@@ -45,18 +45,18 @@ impl<'a> Resolver<'a, '_> {
                 self.link(ident, imported.target());
             }
         }
-        for (decl, info) in file.decls.iter().zip(&self.own.decls) {
+        for (decl, info) in self.own.decls(file) {
             self.env.decl = info.keys.iter().flatten().next().copied();
-            self.env.literals = &info.literals;
+            self.env.literals = info.literals;
             self.env.params = Tys::NONE;
             self.env.scope = Scope::default();
             self.decl(decl, info);
         }
     }
 
-    fn decl(&mut self, decl: &'a Decl, info: &DeclInfo) {
+    fn decl(&mut self, decl: &'a Decl, info: DeclInfo<'_>) {
         let kind = Kind::of(decl);
-        for (name, key) in decl.names.iter().zip(&info.keys) {
+        for (name, key) in decl.names.iter().zip(info.keys) {
             let Some(key) = *key else { continue };
             // Only values have a type of their own.
             let ty = matches!(kind, Kind::Var | Kind::Const).then(|| {
@@ -146,12 +146,12 @@ impl<'a> Resolver<'a, '_> {
         self.sees_tests = true;
         let mut all = FxHashMap::<Key, Vec<Key>>::default();
         let mut with_methods = BTreeMap::<Name, Vec<(Name, Key)>>::new();
-        for (decl, info) in file.decls.iter().zip(&self.own.decls) {
-            if let (Some(receiver), [Some(key)]) = (info.receiver, &info.keys[..]) {
+        for (decl, info) in self.own.decls(file) {
+            if let (Some(receiver), [Some(key)]) = (info.receiver, info.keys) {
                 let method = (decl.names[0].ident.name, *key);
                 with_methods.entry(receiver).or_default().push(method);
             }
-            if let ([Some(key)], DeclData::Type { .. }) = (&info.keys[..], &decl.data) {
+            if let ([Some(key)], DeclData::Type { .. }) = (info.keys, &decl.data) {
                 let ty = decl.names[0].ident.name;
                 if let Some(Picked::One(found)) = self.in_package(self.own.package, ty) {
                     let implemented = self.implements(found);
@@ -213,7 +213,7 @@ pub(crate) fn write(
         return idents.for_each(|place| out.open(place));
     };
     let file = &parser::parse(text, tokens, false);
-    if own.decls.len() != file.decls.len() {
+    if !own.is_of(file) {
         return idents.for_each(|place| out.open(place));
     }
     let mut resolver = Resolver::new(view, path, file, own);

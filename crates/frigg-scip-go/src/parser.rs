@@ -741,10 +741,10 @@ impl Parser<'_> {
         Some(Decl {
             names: vec![name],
             data: DeclData::Function {
-                receiver,
+                receiver: receiver.map(Box::new),
                 type_params,
                 signature,
-                body,
+                body: body.map(Box::new),
             },
             is_long: false,
         })

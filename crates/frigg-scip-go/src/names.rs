@@ -1,16 +1,18 @@
 //! Names as numbers.
 
-use frigg_scip::stored;
+use frigg_scip::{Mixer, stored};
 
 stored! {
     /// A name by its hash. The text is only kept where something is declared.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
     pub struct Name {
-        hash: frigg_scip::Name,
-        /// A [`Word`].
-        word: u8,
+        /// The upper 58 bits are the hash, and the others a [`Word`]. A project keeps millions.
+        number: u64,
     }
 }
+
+const WORD_BITS: u32 = 6;
+const _: () = assert!(WORDS.len() <= 1 << WORD_BITS);
 
 macro_rules! words {
     ($($(#[$meta:meta])* $word:ident = $text:literal,)+) => {
@@ -93,9 +95,10 @@ impl Name {
             true => Word::Exported,
             false => Word::Plain,
         });
+        let mut hash = Mixer::new(0);
+        hash.bytes(text.as_bytes());
         Self {
-            hash: frigg_scip::Name::of(text),
-            word: word as u8,
+            number: hash.finish() << WORD_BITS | word as u64,
         }
     }
 
@@ -106,7 +109,7 @@ impl Name {
     pub(crate) fn word(self) -> Word {
         // The number can come from a forged state.
         WORDS
-            .get(usize::from(self.word))
+            .get((self.number & ((1 << WORD_BITS) - 1)) as usize)
             .copied()
             .unwrap_or(Word::Plain)
     }

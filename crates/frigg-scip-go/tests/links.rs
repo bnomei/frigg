@@ -826,6 +826,23 @@ fn a_name_that_could_mean_several_things_stays_open() {
     assert_eq!(found, expected);
 }
 
+/// The test cannot know which of the two its directory stands for, or what the other one declares.
+/// Nothing has a member `Paint`, so only the package can leave the name open.
+#[test]
+fn a_test_beside_two_packages_leaves_open_what_it_imports() {
+    let found = links(&[
+        ("lib/a.go", "package lib\nfunc Paint() {}\n"),
+        (
+            "lib/a_test.go",
+            "package lib_test\n\
+             import \"example.com/app/lib\"\n\
+             func f() { <<lib>>.<<Paint>>() }\n",
+        ),
+        ("lib/b.go", "package other\nfunc New() {}\n"),
+    ]);
+    assert_eq!(found, ["open"; 2]);
+}
+
 #[test]
 fn a_module_that_could_be_in_several_places_stays_open() {
     let a = "package a\nimport (\n\t\"example.com/lib\"\n\t\"example.com/more\"\n)\n\

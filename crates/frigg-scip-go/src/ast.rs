@@ -263,11 +263,12 @@ stored! {
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum DeclData {
+        // What only some have is in a box. A project keeps the declarations of all files.
         Function {
-            receiver: Option<Receiver>,
+            receiver: Option<Box<Receiver>>,
             type_params: Vec<Params>,
             signature: Signature,
-            body: Option<Block>,
+            body: Option<Box<Block>>,
         },
         Type { params: Vec<Params>, ty: Expr, is_alias: bool },
         Var { ty: Option<Expr>, values: Vec<Expr> },

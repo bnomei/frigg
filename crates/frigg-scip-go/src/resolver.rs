@@ -277,12 +277,12 @@ impl<'a, 'p> Resolver<'a, 'p> {
     /// `path` and `file` are those of the file, and `own` is what the project says about it.
     pub(crate) fn new(view: &'a View<'p>, path: &str, file: &'a File, own: &'a FileInfo) -> Self {
         let mut own_names = FxHashMap::default();
-        for (decl, info) in file.decls.iter().zip(&own.decls) {
+        for (decl, info) in own.decls(file) {
             let kind = Kind::of(decl);
             if kind == Kind::Method {
                 continue;
             }
-            for (name, key) in decl.names.iter().zip(&info.keys) {
+            for (name, key) in decl.names.iter().zip(info.keys) {
                 let Some(key) = *key else { continue };
                 let found = Some(Found {
                     key,
@@ -1279,12 +1279,14 @@ impl<'a, 'p> Resolver<'a, 'p> {
                 word => Value::of_kind(ValueKind::Builtin(word), Ty::UNKNOWN),
             };
         }
+        if let Some(Import::Likely(imported)) = import
+            && (!is_elsewhere || imported == Imported::Unclear)
+        {
+            return self.package(ident, imported);
+        }
         if is_elsewhere {
             self.link(ident, Target::Open);
             return Value::UNKNOWN;
-        }
-        if let Some(Import::Likely(imported)) = import {
-            return self.package(ident, imported);
         }
         self.link(ident, Target::Outside);
         Value::of(other)

@@ -197,18 +197,60 @@ written! {
         pub(crate) shared: Vec<Name>,
         /// What the imports mean, as they are written.
         pub(crate) imports: Vec<Imported>,
-        pub(crate) decls: Vec<DeclInfo>,
+        /// For all names of all declarations in a row, and nothing for a `_`.
+        keys: Vec<Option<Key>>,
+        /// The struct and interface types in a declaration, by their number. Most have none.
+        literals: Vec<(u32, Vec<Members>)>,
+        /// The type that a method belongs to, also if the code has another name for it.
+        receivers: Vec<(u32, Name)>,
+    }
+}
+
+/// What the project says about a declaration.
+#[derive(Debug, Clone, Copy)]
+pub struct DeclInfo<'p> {
+    pub(crate) keys: &'p [Option<Key>],
+    pub(crate) literals: &'p [Members],
+    pub(crate) receiver: Option<Name>,
+}
+
+impl FileInfo {
+    /// Whether the project knows as many names as the file declares.
+    pub(crate) fn is_of(&self, file: &File) -> bool {
+        self.keys.len() == count_names(file)
     }
 
-    #[derive(Debug)]
-    pub struct DeclInfo {
-        /// Nothing for a `_`.
-        pub(crate) keys: Vec<Option<Key>>,
-        /// The struct and interface types in it, by their number.
-        pub(crate) literals: Vec<Members>,
-        /// The type that a method belongs to, also if the code has another name for it.
-        pub(crate) receiver: Option<Name>,
+    /// The declarations of the file with what the project says about them.
+    pub(crate) fn decls<'p>(
+        &'p self,
+        file: &'p File,
+    ) -> impl Iterator<Item = (&'p Decl, DeclInfo<'p>)> {
+        let mut rest = &self.keys[..];
+        file.decls.iter().enumerate().map_while(move |(at, decl)| {
+            let keys;
+            (keys, rest) = rest.split_at_checked(decl.names.len())?;
+            let info = DeclInfo {
+                keys,
+                literals: self.literals_of(at as u32),
+                receiver: of_decl(&self.receivers, at as u32).copied(),
+            };
+            Some((decl, info))
+        })
     }
+
+    fn literals_of(&self, decl: u32) -> &[Members] {
+        of_decl(&self.literals, decl).map_or(&[], |literals| literals)
+    }
+}
+
+fn count_names(file: &File) -> usize {
+    file.decls.iter().map(|decl| decl.names.len()).sum()
+}
+
+/// What a list that is sorted by declaration has for one.
+fn of_decl<T>(list: &[(u32, T)], decl: u32) -> Option<&T> {
+    let found = list.binary_search_by_key(&decl, |(decl, _)| *decl);
+    found.ok().map(|found| &list[found].1)
 }
 
 impl Kind {
@@ -770,12 +812,19 @@ impl Literals<'_> {
     }
 
     /// The place for the members of a literal, and its key, if it has the number that it says.
-    fn start(&mut self, literal: Option<u32>, around: &mut Around) -> Option<(usize, Key)> {
+    fn start(
+        &mut self,
+        literal: Option<u32>,
+        members: usize,
+        around: &mut Around,
+    ) -> Option<(usize, Key)> {
         let number = self.found.len();
         if literal? as usize != number || !self.budget.spend(1) {
             return None;
         }
-        self.found.push(Members::default());
+        self.found.push(Members {
+            keys: Vec::with_capacity(members),
+        });
         let count = around.count;
         around.count += 1;
         let key = match count {
@@ -789,7 +838,8 @@ impl Literals<'_> {
     }
 
     fn struct_type(&mut self, ty: &Struct, around: &mut Around) {
-        let Some((number, own)) = self.start(ty.literal, around) else {
+        let count = ty.fields.iter().map(|fields| fields.names.len()).sum();
+        let Some((number, own)) = self.start(ty.literal, count, around) else {
             return;
         };
         for fields in &ty.fields {
@@ -814,7 +864,7 @@ impl Literals<'_> {
     }
 
     fn interface(&mut self, ty: &Interface, around: &mut Around) {
-        let Some((number, own)) = self.start(ty.literal, around) else {
+        let Some((number, own)) = self.start(ty.literal, ty.methods.len(), around) else {
             return;
         };
         for method in &ty.methods {
@@ -986,7 +1036,9 @@ impl Project {
                 constraint,
                 shared: Vec::new(),
                 imports: all,
-                decls: Vec::with_capacity(file.decls.len()),
+                keys: Vec::with_capacity(count_names(file)),
+                literals: Vec::new(),
+                receivers: Vec::new(),
             });
         }
         project.code = code;
@@ -1021,11 +1073,6 @@ impl Project {
                 if !matches!(decl.data, DeclData::Const { repeats: true, .. }) {
                     source = at as u32;
                 }
-                let mut info = DeclInfo {
-                    keys: Vec::new(),
-                    literals: Vec::new(),
-                    receiver: None,
-                };
                 let receiver = match &decl.data {
                     DeclData::Function { receiver, .. } => receiver.as_ref(),
                     _ => None,
@@ -1060,9 +1107,8 @@ impl Project {
                         places.insert(key, place);
                         key
                     });
-                    info.keys.push(key);
+                    files[number].keys.push(key);
                 }
-                files[number].decls.push(info);
             }
         }
         for ((_, name), candidates) in scopes.iter().filter(|(_, all)| all.len() > 1) {
@@ -1074,9 +1120,12 @@ impl Project {
             file.shared.sort_unstable();
         }
         for (number, (_, file)) in code.iter().enumerate() {
-            let package = files[number].package.key;
+            let info = &mut files[number];
+            let package = info.package.key;
+            let mut end = 0;
             for (at, decl) in file.decls.iter().enumerate() {
-                let info = &mut files[number].decls[at];
+                let start = end;
+                end += decl.names.len();
                 if let DeclData::Function {
                     receiver: Some(receiver),
                     ..
@@ -1100,7 +1149,7 @@ impl Project {
                     if fields.contains(&ident) {
                         repeated.insert((package, ty, ident));
                     }
-                    info.receiver = Some(ty);
+                    info.receivers.push((at as u32, ty));
                     let around = symbols.share(package, Suffix::Type, &base.text);
                     let key = symbols.add(around, Suffix::Method, &name.text);
                     let all = methods.entry((package, ty, ident)).or_default();
@@ -1119,7 +1168,7 @@ impl Project {
                         source: at as u32,
                     };
                     places.insert(key, place);
-                    info.keys = vec![Some(key)];
+                    info.keys[start] = Some(key);
                 }
                 let mut literals = Literals {
                     symbols: &mut *symbols,
@@ -1128,15 +1177,16 @@ impl Project {
                     required: &mut *required,
                     found: Vec::new(),
                 };
-                let own = info.keys.iter().flatten().next().copied();
-                let start = || match own {
-                    Some(key) => key,
-                    // Something for the literals in `var _ = …`.
-                    None => package,
-                };
-                literals.decl(decl, start());
-                info.literals = literals.found;
+                let own = info.keys[start..end].iter().flatten().next();
+                // Something for the literals in `var _ = …`.
+                literals.decl(decl, *own.unwrap_or(&package));
+                if !literals.found.is_empty() {
+                    literals.found.shrink_to_fit();
+                    info.literals.push((at as u32, literals.found));
+                }
             }
+            info.literals.shrink_to_fit();
+            info.receivers.shrink_to_fit();
         }
         method_names
             .values_mut()
@@ -1388,7 +1438,7 @@ impl Project {
                 _ => 0,
             },
             decl: &file.decls[source],
-            literals: &info.decls[source].literals,
+            literals: info.literals_of(place.source),
         })
     }
 
