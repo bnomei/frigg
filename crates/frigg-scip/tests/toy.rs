@@ -263,6 +263,48 @@ fn a_spent_budget_leaves_names_open() {
     assert_eq!(links(&run, "app.toy"), "toy One start start size? start?");
 }
 
+/// Thousands of small files could each do a lot. Those that come first can, and the others only have
+/// what every file can take. That does not depend on what an earlier run knew.
+#[test]
+fn files_share_what_they_take_beyond_their_text() {
+    let project = |heavy: std::ops::Range<usize>| {
+        let mut texts = texts(&[("other.toy", "type Circle\n  size : Circle\n")]);
+        for number in 0..200 {
+            let waste = match heavy.contains(&number) {
+                true => "waste resolve 1900000\n",
+                false => "",
+            };
+            let text = format!("use other\nstart() : Circle\n{waste}  do start().size\n");
+            texts.insert(format!("app{number:03}.toy"), text);
+        }
+        texts
+    };
+    let is_linked = |run: &Run, number: usize| {
+        let links = links(run, &format!("app{number:03}.toy"));
+        assert!(["toy Circle start size", "toy Circle start? size?"].contains(&&links[..]));
+        !links.contains('?')
+    };
+    let all = run(&Toy, &project(0..200), None);
+    let count = (0..200)
+        .take_while(|number| is_linked(&all, *number))
+        .count();
+    assert!((100..110).contains(&count), "{count}");
+    assert!((count..200).all(|number| !is_linked(&all, number)));
+    assert_eq!(all.summary.unfinished, 200 - count);
+
+    let mut last = all;
+    for heavy in [50..200, 0..150, 0..20, 0..200, 100..200] {
+        let texts = project(heavy.clone());
+        let fresh = run(&Toy, &texts, None);
+        let next = run(&Toy, &texts, Some(&last));
+        assert!(next.documents == fresh.documents, "{heavy:?}");
+        assert!(next.state == fresh.state, "{heavy:?}");
+        // The others need no more than every file can take.
+        assert!((0..200).all(|number| heavy.contains(&number) || is_linked(&next, number)));
+        last = next;
+    }
+}
+
 /// A run in which `read` says what is in a file. The signatures say that nothing ever changes.
 fn run_reading(
     texts: &Texts,

@@ -46,7 +46,9 @@
 //! - The budget of `declare`: the facts of the file are not known ([`Source::facts`] is `None`).
 //! - The budget of `project`: no name of any file is linked.
 //! - The budget of `resolve`, which its answers count against too: every further name is open. Go
-//!   through the rest of the file without asking, so that none is missing.
+//!   through the rest of the file without asking, so that none is missing. All files together share
+//!   what they take beyond 100 steps for each byte, and the last ones can find that nothing of it is
+//!   left. Real projects do not come near that.
 //!
 //! Code that is nested too deep for [`Budget::deeper`] is not known either, but only the language
 //! can tell which names depend on it. Leave them open, and go through what is inside without

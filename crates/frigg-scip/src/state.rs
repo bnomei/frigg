@@ -3,12 +3,14 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
 use crate::asked::{Asked, Known, Packed, Part};
+use crate::budget::{own_steps, shared_steps};
 use crate::stored::{Mixer, hash_bytes};
 use crate::view::Ground;
 use crate::{
@@ -16,7 +18,7 @@ use crate::{
 };
 
 /// Raise this when the layout of the state or of documents changes.
-const VERSION: u64 = 3;
+const VERSION: u64 = 4;
 
 /// Resolving follows the nesting of the code. Only what is used of a stack takes memory.
 const STACK_BYTES: usize = 32 << 20;
@@ -59,6 +61,8 @@ struct Record<'a> {
     facts: Option<&'a [u8]>,
     /// The positions of its questions, or `None` if the file has to be resolved again anyway.
     asked: Option<&'a [u8]>,
+    /// How much it took of what the files share.
+    shared: u64,
 }
 
 struct Earlier<'a, L: Language> {
@@ -99,6 +103,8 @@ struct Resolved {
     /// The numbers of its questions, or `None` if a budget was spent. Then the next run tries
     /// again, because nothing says whether it would end the same.
     asked: Option<Vec<u32>>,
+    /// How much it took of what the files share.
+    shared: u64,
     /// False if the file changed after its facts were read.
     is_current: bool,
     is_unfinished: bool,
@@ -192,6 +198,7 @@ impl<'a, L: Language> Earlier<'a, L> {
                 text: from.word()?,
                 facts: from.option()?,
                 asked: from.option()?,
+                shared: from.number()?,
             };
             files.insert(path, record);
         }
@@ -484,6 +491,7 @@ where
             symbols: &symbols,
             can_link: !budget.is_spent(),
             is_same_project,
+            has_shared: AtomicBool::new(true),
             known: self.earlier.map_or_else(Vec::new, |earlier| {
                 let known = std::iter::repeat_with(OnceLock::new);
                 known.take(earlier.questions.len()).collect()
@@ -499,11 +507,23 @@ where
             ..Summary::default()
         };
         let mut resolved = Vec::with_capacity(files.len());
+        let mut shared = shared_steps(files.iter().map(|current| current.file.bytes).sum());
         let collect = Mutex::new(InOrder {
             next: 0,
             waiting: BTreeMap::new(),
             take: |number: usize, (value, state): (Option<T>, Resolved)| {
                 let current: &Current<'_> = &files[number];
+                // Other threads could have begun with it before the files in front of it had taken
+                // everything.
+                let has_shared = resolver.has_shared.load(Ordering::Relaxed);
+                let (value, state) = match has_shared || state.shared == 0 {
+                    true => (value, state),
+                    false => resolver.resolve(number),
+                };
+                match shared.checked_sub(state.shared) {
+                    Some(left) => shared = left,
+                    None => resolver.has_shared.store(false, Ordering::Relaxed),
+                }
                 summary.resolved += usize::from(value.is_some());
                 let is_unknown = match current.role {
                     Role::Consumer => current.text.is_none(),
@@ -596,6 +616,7 @@ where
                 distances
             });
             put_option(&mut state, asked.as_deref());
+            put_number(&mut state, resolved.shared);
         }
         let sum = hash_bytes(&state);
         state.extend(sum.to_le_bytes());
@@ -610,6 +631,8 @@ struct Resolver<'a, L: Language, R, E> {
     symbols: &'a Symbols,
     can_link: bool,
     is_same_project: bool,
+    /// Whether the files in front did not take everything that all of them share.
+    has_shared: AtomicBool,
     /// What the answers to the earlier questions are now, as far as somebody looked.
     known: Vec<OnceLock<Known>>,
 }
@@ -659,21 +682,33 @@ where
         let current = &self.files[number];
         let mut leaves = Resolved {
             asked: Some(Vec::new()),
+            shared: 0,
             is_current: true,
             is_unfinished: false,
         };
         if !current.has_document() {
             return (None, leaves);
         }
-        if let Some(asked) = self.settled(current) {
+        let has_shared = self.has_shared.load(Ordering::Relaxed);
+        let record = self.run.record(&current.file.path);
+        let shared = record.map_or(0, |record| record.shared);
+        if (has_shared || shared == 0)
+            && let Some(asked) = self.settled(current)
+        {
             leaves.asked = Some(asked);
+            leaves.shared = shared;
             return (None, leaves);
         }
         let path = &current.file.path;
         let text = (self.run.read)(path).unwrap_or_default();
         let language = self.run.language;
         let can_link = self.can_link;
-        let budget = Budget::for_text(text.len() as u64);
+        let length = text.len() as u64;
+        let budget = match has_shared {
+            true => Budget::for_text(length),
+            false => Budget::for_text_alone(length),
+        };
+        let all = budget.left();
         let file = (path.as_str(), current.role);
         let mut out = Writer::new(language, self.symbols, &budget, can_link, file, &text);
         if Some(hash_bytes(text.as_bytes())) != current.text {
@@ -686,6 +721,9 @@ where
         let is_certain = can_link && !budget.is_spent();
         leaves.is_unfinished = !is_certain || out.is_full();
         leaves.asked = is_certain.then(|| view.into_asked());
+        if has_shared {
+            leaves.shared = (all - budget.left()).saturating_sub(own_steps(length));
+        }
         (Some((self.run.encode)(out.finish())), leaves)
     }
 }
@@ -708,6 +746,7 @@ mod tests {
             state.extend(hash_bytes(text.as_bytes()).to_le_bytes());
             put_option(&mut state, facts);
             put_option(&mut state, None);
+            put_number(&mut state, 0);
             let sum = hash_bytes(&state);
             state.extend(sum.to_le_bytes());
             let file = File {

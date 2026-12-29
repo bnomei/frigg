@@ -15,6 +15,8 @@ pub(crate) const MAX_DEPTH: u32 = 400;
 #[derive(Debug)]
 pub struct Budget {
     left: Cell<u64>,
+    /// It ends when this much is left.
+    reserve: u64,
     is_spent: Cell<bool>,
     depth: Cell<u32>,
 }
@@ -23,6 +25,7 @@ impl Budget {
     pub(crate) fn new(steps: u64) -> Self {
         Self {
             left: Cell::new(steps),
+            reserve: 0,
             is_spent: Cell::new(false),
             depth: Cell::new(0),
         }
@@ -33,13 +36,18 @@ impl Budget {
         Self::new(bytes.saturating_mul(100).saturating_add(2_000_000))
     }
 
+    /// Like [`Self::for_text`], but it ends when a file took as much as every file can. Until then
+    /// everything has the same result, also what depends on how much is left.
+    pub(crate) fn for_text_alone(bytes: u64) -> Self {
+        let whole = Self::for_text(bytes);
+        let reserve = whole.left().saturating_sub(own_steps(bytes));
+        Self { reserve, ..whole }
+    }
+
     /// Counts steps, best before doing them. False says to stop: nothing is left.
     #[must_use = "without steps the work has to stop"]
     pub fn spend(&self, steps: usize) -> bool {
-        match self.left.get().checked_sub(steps as u64) {
-            Some(left) if !self.is_spent.get() => self.left.set(left),
-            _ => self.exhaust(),
-        }
+        self.set(self.left.get().checked_sub(steps as u64));
         !self.is_spent.get()
     }
 
@@ -86,11 +94,26 @@ impl Budget {
 
     /// Makes everything since `before` cost exactly this much.
     pub(crate) fn charge(&self, before: u64, steps: u64) {
-        match before.checked_sub(steps) {
-            Some(left) if !self.is_spent.get() => self.left.set(left),
+        self.set(before.checked_sub(steps));
+    }
+
+    fn set(&self, left: Option<u64>) {
+        match left {
+            Some(left) if left >= self.reserve && !self.is_spent.get() => self.left.set(left),
             _ => self.exhaust(),
         }
     }
+}
+
+/// What every file can take, however much the others do.
+pub(crate) fn own_steps(bytes: u64) -> u64 {
+    bytes.saturating_mul(100).saturating_add(10_000)
+}
+
+/// What all files of a project can take together beyond that. Without a limit, thousands of small
+/// files could each look at the same large types.
+pub(crate) fn shared_steps(bytes: u64) -> u64 {
+    bytes.saturating_mul(20).saturating_add(200_000_000)
 }
 
 #[cfg(test)]
