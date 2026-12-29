@@ -1236,18 +1236,30 @@ impl FriggMcpServer {
         let Ok(precise_graph) = self.precise_graph_for_corpus(corpus, budgets) else {
             return false;
         };
+        Self::macro_definitions_match(corpus, &precise_graph, path, member, |symbol| {
+            if member == head {
+                symbol.ends_with('#')
+            } else {
+                is_member_of_rust_type(symbol, name)
+            }
+        })
+    }
+
+    /// A macro can omit an item, or expand it more than once with different types.
+    pub(in crate::mcp::server) fn macro_definitions_match(
+        corpus: &RepositorySymbolCorpus,
+        precise_graph: &CachedPreciseGraph,
+        path: &str,
+        (line, column): (usize, usize),
+        matches: impl Fn(&str) -> bool,
+    ) -> bool {
         let path = Self::canonicalize_navigation_path(&corpus.root, path);
-        let (line, column) = member;
         let mut made = precise_graph
             .graph
             .precise_definitions_in_line(&corpus.repository_id, &path, line)
             .filter(|made| made.range.start_column == column)
-            .map(|made| match member == head {
-                true => made.symbol.ends_with('#'),
-                false => is_member_of_rust_type(&made.symbol, name),
-            })
             .peekable();
-        made.peek().is_some() && made.all(|is_same| is_same)
+        made.peek().is_some() && made.all(|made| matches(&made.symbol))
     }
 
     /// What `Self` at a place in a Rust file stands for, if that is what is there.

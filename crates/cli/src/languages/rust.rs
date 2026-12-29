@@ -73,9 +73,17 @@ pub(crate) enum RustSelf {
     Undeclared {
         text: String,
         parts: Vec<(usize, usize)>,
+        expansion: Option<MacroImpl>,
     },
     /// A type that depends on a macro.
     Unclear,
+}
+
+/// The index must know the macros around the `impl` and agree with the type of this member.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MacroImpl {
+    pub(crate) member: (usize, usize),
+    pub(crate) calls: Vec<(usize, usize, String)>,
 }
 
 /// Kind of Rust implementation relation inferred from an `impl` block signature.
@@ -482,21 +490,78 @@ pub(crate) fn self_at(path: &Path, source: &str, line: usize, column: usize) -> 
     if !is_name || word.utf8_text(source.as_bytes()) != Ok(WORD) {
         return None;
     }
-    let found = rust_self_in_items(&mut parser, word, source, MAX_MACROS_AROUND_SELF);
+    let found = rust_self_in_items(&mut parser, word, source, &mut Vec::new());
     Some(found.unwrap_or(RustSelf::Unclear))
 }
 
-/// Whether a symbol of an index is a member in an `impl` for the type with this name. Frigg writes it
-/// like ``impl#[`Play for Dot<T>`]play().``, and rust-analyzer like ``impl#[`Dot<T>`][Play]play().``.
-pub(crate) fn is_member_of_type(symbol: &str, name: &str) -> bool {
-    let Some((_, head)) = symbol.rsplit_once("impl#[") else {
-        return false;
-    };
+/// Name of a macro that passes on `$i:item` or `$($i:item)*`. The rule cannot split an
+/// item into its type and method. A member symbol alone would miss a change
+/// such as `(Dot, u8)` to `(other::Dot, u8)`, because the index shortens paths.
+pub(crate) fn whole_item_macro<'a>(
+    path: &Path,
+    source: &'a str,
+    line: usize,
+    column: usize,
+) -> Option<&'a str> {
+    let offset = byte_offset_for_line_column(source, line, column)?;
+    let tree = parser_for_path(SymbolLanguage::Rust, path)
+        .ok()?
+        .parse(source)?;
+    let name = rust_focus_node_for_offset(tree.root_node(), offset);
+    let definition = name.parent()?;
+    if definition.kind() != "macro_definition"
+        || definition.has_error()
+        || definition.child_by_field_name("name")?.start_byte() != offset
+    {
+        return None;
+    }
+    let mut rules = definition
+        .named_children()
+        .filter(|node| node.kind() == "macro_rule");
+    let rule = rules.next()?;
+    let pattern = rule.child_by_field_name("left")?;
+    let mut output = rule.child_by_field_name("right")?;
+    if rules.next().is_some() || pattern.children().count() != 3 {
+        return None;
+    }
+    let mut binding = pattern.named_children().next()?;
+    if binding.kind() == "token_repetition_pattern" && binding.children().count() == 5 {
+        binding = binding.named_children().next()?;
+        output = output
+            .named_children()
+            .find(|child| child.kind() == "token_repetition")?;
+    }
+    if binding.kind() != "token_binding_pattern"
+        || node_field_text(binding, source, "type")? != "item"
+    {
+        return None;
+    }
+    // Attributes such as `#[cfg(...)]` may precede the item. A use inside another
+    // macro call or `stringify!` does not count.
+    let item = binding
+        .child_by_field_name("name")?
+        .utf8_text(source.as_bytes())
+        .ok()?;
+    output.named_children().find(|child| {
+        child.kind() == "metavariable" && child.utf8_text(source.as_bytes()) == Ok(item)
+    })?;
+    name.utf8_text(source.as_bytes()).ok()
+}
+
+/// The type in a member symbol. Frigg writes ``impl#[`Play for Dot<T>`]play().``,
+/// rust-analyzer writes ``impl#[`Dot<T>`][Play]play().``.
+pub(crate) fn impl_type_of_member(symbol: &str) -> Option<&str> {
+    let (_, head) = symbol.rsplit_once("impl#[")?;
     let head = match head.strip_prefix('`') {
-        Some(quoted) => quoted.split('`').next(),
-        None => head.split(']').next(),
+        Some(quoted) => quoted.split_once("`]")?.0,
+        None => head.split_once(']')?.0,
     };
-    let own_type = head.and_then(|head| head.rsplit(" for ").next());
+    head.rsplit(" for ").next()
+}
+
+/// Whether the outer type in an `impl` has this name.
+pub(crate) fn is_member_of_type(symbol: &str, name: &str) -> bool {
+    let own_type = impl_type_of_member(symbol);
     // What follows are its parameters, or the number of a further `impl` with the same head.
     let path = own_type.and_then(|own_type| own_type.split(['<', '[']).next());
     path.and_then(|path| path.rsplit("::").next()) == Some(name)
@@ -513,14 +578,18 @@ fn rust_self_in_items(
     parser: &mut Parser,
     word: Node<'_>,
     source: &str,
-    macros_left: usize,
+    calls: &mut Vec<(usize, usize, String)>,
 ) -> Option<RustSelf> {
     let mut around = word;
     // The text from here to the word was searched for items.
     let mut seen = word.start_byte();
     let mut is_after_item = false;
-    let mut is_in_macro = macros_left < MAX_MACROS_AROUND_SELF;
+    let mut is_in_macro = !calls.is_empty();
     let mut member = None;
+    let place_of = |name: Node<'_>| {
+        let start = name.start_position();
+        (start.row + 1, start.column + 1)
+    };
     let head = loop {
         let inside = around;
         around = around.parent()?;
@@ -541,13 +610,15 @@ fn rust_self_in_items(
                     .any(|word| matches!(word, "impl" | "trait" | "struct" | "enum" | "union"));
             }
             "macro_invocation" if is_after_item => {
-                let name = node_field_text(around, source, "macro")?;
-                if name.ends_with("bitflags") {
+                let path = around.child_by_field_name("macro")?;
+                let name = path.child_by_field_name("name").unwrap_or(path);
+                let called = name.utf8_text(source.as_bytes()).ok()?;
+                if called.ends_with("bitflags") {
                     is_in_macro = true;
                     member = bitflags_around(inside, word);
                     break member;
                 }
-                if macros_left == 0 {
+                if calls.len() == MAX_MACROS_AROUND_SELF {
                     return Some(RustSelf::Unclear);
                 }
                 // Macros such as `cfg_rt!` pass on the items that they get. One with a syntax of its
@@ -558,7 +629,10 @@ fn rust_self_in_items(
                     return Some(RustSelf::Unclear);
                 }
                 let word = rust_focus_node_for_offset(tree.root_node(), word.start_byte() + 1);
-                let found = rust_self_in_items(parser, word, &items, macros_left - 1);
+                let (line, column) = place_of(name);
+                calls.push((line, column, called.to_owned()));
+                let found = rust_self_in_items(parser, word, &items, calls);
+                calls.pop();
                 if found.is_some() {
                     return found;
                 }
@@ -582,24 +656,27 @@ fn rust_self_in_items(
     if let Some(path) = name.filter(|name| name.kind() == "scoped_type_identifier") {
         name = path.child_by_field_name("name");
     }
-    let place_of = |name: Node<'_>| {
-        let start = name.start_position();
-        (start.row + 1, start.column + 1)
-    };
     let found = name.and_then(|name| {
         let (line, column) = place_of(name);
         match name.kind() {
             "type_identifier" | "primitive_type" | "identifier" => {}
             "array_type" | "bounded_type" | "dynamic_type" | "function_type" | "never_type"
-            | "pointer_type" | "reference_type" | "tuple_type" | "unit_type"
-                if !is_in_macro =>
-            {
+            | "pointer_type" | "reference_type" | "tuple_type" | "unit_type" => {
+                let expansion = if is_in_macro {
+                    Some(MacroImpl {
+                        member: place_of(member?),
+                        calls: calls.clone(),
+                    })
+                } else {
+                    None
+                };
                 let names = name
                     .descendants()
                     .filter(|part| part.kind() == "type_identifier");
                 return Some(RustSelf::Undeclared {
                     text: name.utf8_text(source.as_bytes()).ok()?.to_owned(),
                     parts: names.take(MAX_PARTS_OF_TYPE).map(place_of).collect(),
+                    expansion,
                 });
             }
             _ => return None,
@@ -1280,7 +1357,6 @@ mod tests {
             "impl Play for («Dot»<u8>) { fn play(&self) -> Self { todo!() } }",
             "impl Play for &Self { fn play(&self) {} }",
             "impl Play for sound!(Dot) { fn play(&self) -> Self { todo!() } }",
-            "items! { impl Play for &Dot { fn play(&self) -> Self { self } } }",
             "macro_rules! new { ($t:ident) => { impl $t { fn new() -> Self { $t } } }; }",
             "impl «Dot» { fn new() { items! { struct Pair; Self::pair(); } } }",
             "impl From<Dot> for «u8» { fn from(dot: Dot) -> Self { 0 } }",
@@ -1331,6 +1407,7 @@ mod tests {
             let expected = RustSelf::Undeclared {
                 text: own_type.to_owned(),
                 parts: parts.collect(),
+                expansion: None,
             };
             let source = marked.replace(['‹', '›'], "");
             let column = source.find("Self").expect("it has `Self`") + 1;

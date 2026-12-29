@@ -3650,6 +3650,49 @@ fn self_means_its_type_and_is_no_reference_to_it() {
 }
 
 #[test]
+fn self_in_a_macro_needs_the_same_type_in_the_expanded_impl() {
+    let source = "pub struct Reel; mod other { pub struct Reel; }\n\
+                  pub trait Small { fn small() -> Self; }\n\
+                  macro_rules! keep { ($($item:item)*) => { $($item)* } }\n\
+                  macro_rules! change { (impl Small for $t:tt $body:tt) => { impl Small for (other::Reel, u32) $body } }\n\
+                  keep! { impl Small for (Reel, u16) { fn small() -> Self { todo!() } } }\n\
+                  change! { impl Small for (Reel, u32) { fn small() -> Self { todo!() } } }\n\
+                  unknown! { impl Small for (&str, u16) { fn small() -> Self { todo!() } } }\n\
+                  macro_rules! omit { ($item:item) => {} }\n\
+                  omit! { impl Small for (u8, u16) { fn small() -> Self { todo!() } } }\n";
+    let files = [
+        ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+        ("src/lib.rs", source),
+    ];
+    with_indexed_files(&files, |server| {
+        for line in [5, 6, 7, 9] {
+            let column = column_of(source, line, "Self");
+            let question = json!({"path": "src/lib.rs", "line": line, "column": column});
+            for (tool, answer) in navigation_answers(server, &question) {
+                let message = answer["message"].as_str().expect("an explanation");
+                let expected = if line == 5 {
+                    "`(Reel, u16)`"
+                } else {
+                    "cannot tell"
+                };
+                assert!(message.contains(expected), "{tool} at {line}: {message}");
+                assert_eq!(answer["matches"], json!([]), "{tool} at {line}");
+                assert_eq!(
+                    answer["completeness"]["complete"], false,
+                    "{tool} at {line}"
+                );
+                let next = &answer["next_actions"][0]["arguments"];
+                assert_eq!(
+                    next["line"].as_u64(),
+                    (line == 5).then_some(5),
+                    "{tool} at {line}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
 fn self_can_stand_for_a_type_without_a_declaration() {
     let long = format!("({})", vec!["u8"; 5_000].join(", "));
     let types = [

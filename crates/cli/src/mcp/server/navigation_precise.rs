@@ -11,6 +11,7 @@ use crate::graph::{PreciseRange, is_symbol_of_own_index};
 use crate::indexer::SymbolKind;
 use crate::languages::{
     Resolver, RustSelf, lua_is_called, resolver_of_outside_name, resolver_of_symbol,
+    rust_impl_type_of_member, rust_whole_item_macro,
 };
 use crate::mcp::types::{PRECISE_DATA_HINT, ResultUnit, UndeclaredType};
 
@@ -670,9 +671,49 @@ impl FriggMcpServer {
         precise_graph: Option<&CachedPreciseGraph>,
         path: &str,
     ) -> Option<UndeclaredType> {
-        let RustSelf::Undeclared { text, parts } = own_type else {
+        let RustSelf::Undeclared {
+            text,
+            parts,
+            expansion,
+        } = own_type
+        else {
             return None;
         };
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if let Some(expansion) = expansion {
+            let index = precise_graph?;
+            let same_type = |symbol: &str| rust_impl_type_of_member(symbol) == Some(&text);
+            if !Self::macro_definitions_match(corpus, index, path, expansion.member, same_type) {
+                return None;
+            }
+            // Frigg also reads the arguments of an unknown macro as items. Check the rule itself.
+            let mut sources = OccurrenceSources::default();
+            let path = Self::canonicalize_navigation_path(&corpus.root, path);
+            let id = &corpus.repository_id;
+            let graph = &index.graph;
+            for (line, column, called) in expansion.calls {
+                let symbols = graph.precise_symbols_at_location(id, &path, line, Some(column));
+                let [found] = &symbols[..] else { return None };
+                let definitions = graph.precise_definitions_for_symbol(id, &found.symbol);
+                let [def] = &definitions[..] else { return None };
+                let source = sources.of(&corpus.root, def)?;
+                let range = &def.range;
+                let name = rust_whole_item_macro(
+                    Path::new(&def.path),
+                    &source.text,
+                    range.start_line,
+                    range.start_column,
+                )?;
+                // An external index can predate a change to either end of the call. An alias
+                // is indistinguishable from an edit in that case.
+                if !graph.is_file_of_own_index(id, &path) {
+                    let indexed = crate::graph::precise_navigation_identifier(&found.symbol)?;
+                    if called != name || indexed.strip_suffix('!')? != name {
+                        return None;
+                    }
+                }
+            }
+        }
         let part = parts.into_iter().find_map(|(line, column)| {
             let found = Self::target_in_precise_index(corpus, precise_graph?, path, line, column);
             // A type parameter of the block is in no outline.
@@ -686,7 +727,6 @@ impl FriggMcpServer {
             };
             Some((Self::bounded_text(&declared.symbol_query), question))
         });
-        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         Some(UndeclaredType {
             text: Self::bounded_text(&text),
             part,

@@ -68,12 +68,14 @@ pub(crate) use rust::{
     analyze_indexed_source as analyze_rust_indexed_source,
     enclosing_symbol_context as rust_enclosing_symbol_context,
     heuristic_implementation_candidates as heuristic_rust_implementation_candidates,
+    impl_type_of_member as rust_impl_type_of_member,
     implementation_candidates_from_facts as rust_implementation_candidates_from_facts,
     is_member_of_type as is_member_of_rust_type,
     navigation_query_hint_from_source as rust_navigation_query_hint_from_source,
     parse_impl_signature as parse_rust_impl_signature,
     relative_path_module_segments as rust_relative_path_module_segments, self_at as rust_self_at,
     source_suffix_looks_like_call as rust_source_suffix_looks_like_call,
+    whole_item_macro as rust_whole_item_macro,
 };
 
 #[cfg(test)]
