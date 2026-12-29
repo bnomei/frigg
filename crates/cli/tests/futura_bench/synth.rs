@@ -239,6 +239,11 @@ async fn run_handle_path(report: &Mutex<harness::BenchReport>, fixture: &std::pa
 async fn run_post_edit_dirty_gate(report: &Mutex<harness::BenchReport>, fixture: &std::path::Path) {
     let started = Instant::now();
     let root = materialize_fixture_workspace(fixture, "synth-post-edit-dirty");
+    // A run that writes precise data takes the recorded paths when it ends.
+    let config = root.join(".frigg/precise.json");
+    fs::create_dir_all(root.join(".frigg")).expect("create .frigg directory");
+    fs::write(config, r#"{"precise": {"disabled_generators": ["rust"]}}"#)
+        .expect("write precise configuration");
     let outcome = async {
         let server = server_for_root(&root).await;
         let before = server
