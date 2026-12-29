@@ -3221,8 +3221,8 @@
   {
     "corpus": "BookStackApp/BookStack",
     "answer": "search_hybrid/entrypoint:typescript",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "60761d8e0a13ab87"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files with a name from the question come before all others in search_hybrid, also when no file defines the name and at most three files per row have it. bnomei approved this on December 29, 2026.",
+    "differences": "fed786a5031f60dd"
   },
   {
     "corpus": "BookStackApp/BookStack",
@@ -3635,8 +3635,8 @@
   {
     "corpus": "BookStackApp/BookStack",
     "answer": "semantic-edited:search_hybrid/entrypoint:typescript",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "60761d8e0a13ab87"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files with a name from the question come before all others in search_hybrid, also when no file defines the name and at most three files per row have it. bnomei approved this on December 29, 2026.",
+    "differences": "fed786a5031f60dd"
   },
   {
     "corpus": "BookStackApp/BookStack",
@@ -3755,8 +3755,8 @@
   {
     "corpus": "BookStackApp/BookStack",
     "answer": "semantic-restored:search_hybrid/entrypoint:typescript",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "60761d8e0a13ab87"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files with a name from the question come before all others in search_hybrid, also when no file defines the name and at most three files per row have it. bnomei approved this on December 29, 2026.",
+    "differences": "fed786a5031f60dd"
   },
   {
     "corpus": "BookStackApp/BookStack",
@@ -3875,8 +3875,8 @@
   {
     "corpus": "BookStackApp/BookStack",
     "answer": "semantic:search_hybrid/entrypoint:typescript",
-    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026.",
-    "differences": "60761d8e0a13ab87"
+    "reason": "search_hybrid sorts its rows again around an exact word only when the question is code-shaped. bnomei approved this on December 28, 2026. Files with a name from the question come before all others in search_hybrid, also when no file defines the name and at most three files per row have it. bnomei approved this on December 29, 2026.",
+    "differences": "fed786a5031f60dd"
   },
   {
     "corpus": "BookStackApp/BookStack",
@@ -8105,8 +8105,8 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "search_hybrid/named:python:runtime:Hailuo03RegenerationRequest",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "a1beff9e8f20f728"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "1fd5c7b5932c458b"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
@@ -8117,80 +8117,80 @@
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "edited:search_hybrid/named:php:runtime:currentlyActive",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "a068112cae785278"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "888f53eab08ff303"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "native:search_hybrid/named:php:runtime:currentlyActive",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "a068112cae785278"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "888f53eab08ff303"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "restored:search_hybrid/named:php:runtime:currentlyActive",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "a068112cae785278"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "888f53eab08ff303"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "search_hybrid/named:php:runtime:currentlyActive",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "a068112cae785278"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "888f53eab08ff303"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "search_hybrid/named:php:tests:withOfferings",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "152267003b521995"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "69dee796d21120d8"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "edited:search_hybrid/named:kotlin:runtime:getActiveTaskFromRepositoryAndLoadIntoView",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "a4c5a6d72c8c4048"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "17a7a77e35606268"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "edited:search_hybrid/named:kotlin:tests:navigateToTaskDetail",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "d7f6c389987a0419"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "44427d81cf97a7bd"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "native:search_hybrid/named:kotlin:runtime:getActiveTaskFromRepositoryAndLoadIntoView",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "a4c5a6d72c8c4048"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "17a7a77e35606268"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "native:search_hybrid/named:kotlin:tests:navigateToTaskDetail",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "d7f6c389987a0419"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "44427d81cf97a7bd"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "restored:search_hybrid/named:kotlin:runtime:getActiveTaskFromRepositoryAndLoadIntoView",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "a4c5a6d72c8c4048"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "17a7a77e35606268"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "restored:search_hybrid/named:kotlin:tests:navigateToTaskDetail",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "d7f6c389987a0419"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "44427d81cf97a7bd"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "search_hybrid/named:kotlin:runtime:getActiveTaskFromRepositoryAndLoadIntoView",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "a4c5a6d72c8c4048"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "17a7a77e35606268"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "search_hybrid/named:kotlin:tests:navigateToTaskDetail",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "d7f6c389987a0419"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "44427d81cf97a7bd"
   },
   {
     "corpus": "c-blake/cligen",
@@ -8213,80 +8213,80 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "edited:search_hybrid/named:nim:runtime:requireSep",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "8312234d5a0efeb9"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "ec8bd2cb8c507ace"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "edited:search_hybrid/named:nim:tests:toHashSet",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "26d1605c5677cc92"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "154ebc09914eeeec"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "native:search_hybrid/named:nim:runtime:requireSep",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "8312234d5a0efeb9"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "ec8bd2cb8c507ace"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "native:search_hybrid/named:nim:tests:toHashSet",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "26d1605c5677cc92"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "154ebc09914eeeec"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "restored:search_hybrid/named:nim:runtime:requireSep",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "8312234d5a0efeb9"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "ec8bd2cb8c507ace"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "restored:search_hybrid/named:nim:tests:toHashSet",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "26d1605c5677cc92"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "154ebc09914eeeec"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "search_hybrid/named:nim:runtime:requireSep",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "8312234d5a0efeb9"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "ec8bd2cb8c507ace"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "search_hybrid/named:nim:tests:toHashSet",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "26d1605c5677cc92"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "154ebc09914eeeec"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "edited:search_hybrid/named:go:tests:GetProxiesByTypeAndName",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "5ee70fdb87e11a3a"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "6c7c04b79583979f"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "native:search_hybrid/named:go:tests:GetProxiesByTypeAndName",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "5ee70fdb87e11a3a"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "6c7c04b79583979f"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:search_hybrid/named:go:runtime:startCommonTCPListenersHandler",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "3fb3a1c7f6684528"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Files with a name from the question come before all others in search_hybrid, also when no file defines the name and at most three files per row have it. bnomei approved this on December 29, 2026.",
+    "differences": "2ab57629dc9cde29"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:search_hybrid/named:go:tests:GetProxiesByTypeAndName",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "5ee70fdb87e11a3a"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "6c7c04b79583979f"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:search_hybrid/named:typescript:runtime:TrafficPoint",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "d85601a1e1b54361"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "89b6ae0e7fa71c22"
   },
   {
     "corpus": "fatedier/frp",
@@ -8297,26 +8297,26 @@
   {
     "corpus": "fatedier/frp",
     "answer": "restored:search_hybrid/named:go:tests:GetProxiesByTypeAndName",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "5ee70fdb87e11a3a"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "6c7c04b79583979f"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "search_hybrid/named:go:runtime:startCommonTCPListenersHandler",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "3fb3a1c7f6684528"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Files with a name from the question come before all others in search_hybrid, also when no file defines the name and at most three files per row have it. bnomei approved this on December 29, 2026.",
+    "differences": "2ab57629dc9cde29"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "search_hybrid/named:go:tests:GetProxiesByTypeAndName",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "5ee70fdb87e11a3a"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "6c7c04b79583979f"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "search_hybrid/named:typescript:runtime:TrafficPoint",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "d85601a1e1b54361"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "89b6ae0e7fa71c22"
   },
   {
     "corpus": "fatedier/frp",
@@ -8327,56 +8327,56 @@
   {
     "corpus": "google/gson",
     "answer": "search_hybrid/named:java:runtime:isExcludedByStrategy",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "c267822f22a5850a"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "1271675c785442bb"
   },
   {
     "corpus": "google/gson",
     "answer": "search_hybrid/named:java:tests:MyEnum",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "636860722c93eb86"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Files with a name from the question come before all others in search_hybrid, also when no file defines the name and at most three files per row have it. bnomei approved this on December 29, 2026.",
+    "differences": "cdbd416342c7c250"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "edited:search_hybrid/named:rust:runtime:to_ansi_color",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "0d491d2488e02fc6"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "b0437881505da157"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "native:search_hybrid/named:rust:runtime:to_ansi_color",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "0d491d2488e02fc6"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "b0437881505da157"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "precise:search_hybrid/named:rust:runtime:to_ansi_color",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "fa814192a02b341d"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "398aa616bbbc7ee1"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "precise:search_hybrid/named:rust:tests:OutputType",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "12e51acafec2a747"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Files with a name from the question come before all others in search_hybrid, also when no file defines the name and at most three files per row have it. bnomei approved this on December 29, 2026.",
+    "differences": "5afcbeffe174e1bd"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "restored:search_hybrid/named:rust:runtime:to_ansi_color",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "0d491d2488e02fc6"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "b0437881505da157"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "search_hybrid/named:rust:runtime:to_ansi_color",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "0d491d2488e02fc6"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "b0437881505da157"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "search_hybrid/named:rust:tests:OutputType",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026.",
-    "differences": "3947f85b7e4469ce"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Files with a name from the question come before all others in search_hybrid, also when no file defines the name and at most three files per row have it. bnomei approved this on December 29, 2026.",
+    "differences": "c151b4f32cfa8ab1"
   },
   {
     "corpus": "c-blake/cligen",
@@ -8417,8 +8417,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-edited:search_hybrid/named:go:runtime:startCommonTCPListenersHandler",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
-    "differences": "2065d3eeae6e2398"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first. Files with a name from the question come before all others in search_hybrid, also when no file defines the name and at most three files per row have it. bnomei approved this on December 29, 2026.",
+    "differences": "dc459313f8e36e6a"
   },
   {
     "corpus": "fatedier/frp",
@@ -8441,8 +8441,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "semantic-restored:search_hybrid/named:go:runtime:startCommonTCPListenersHandler",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
-    "differences": "2065d3eeae6e2398"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first. Files with a name from the question come before all others in search_hybrid, also when no file defines the name and at most three files per row have it. bnomei approved this on December 29, 2026.",
+    "differences": "dc459313f8e36e6a"
   },
   {
     "corpus": "fatedier/frp",
@@ -8465,8 +8465,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "semantic:search_hybrid/named:go:runtime:startCommonTCPListenersHandler",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
-    "differences": "2065d3eeae6e2398"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first. Files with a name from the question come before all others in search_hybrid, also when no file defines the name and at most three files per row have it. bnomei approved this on December 29, 2026.",
+    "differences": "dc459313f8e36e6a"
   },
   {
     "corpus": "fatedier/frp",
@@ -8495,8 +8495,8 @@
   {
     "corpus": "google/gson",
     "answer": "semantic-edited:search_hybrid/named:java:tests:MyEnum",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
-    "differences": "819a3b131c6e8cdb"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first. Files with a name from the question come before all others in search_hybrid, also when no file defines the name and at most three files per row have it. bnomei approved this on December 29, 2026.",
+    "differences": "254a1179bf807d31"
   },
   {
     "corpus": "google/gson",
@@ -8507,8 +8507,8 @@
   {
     "corpus": "google/gson",
     "answer": "semantic-restored:search_hybrid/named:java:tests:MyEnum",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
-    "differences": "819a3b131c6e8cdb"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first. Files with a name from the question come before all others in search_hybrid, also when no file defines the name and at most three files per row have it. bnomei approved this on December 29, 2026.",
+    "differences": "254a1179bf807d31"
   },
   {
     "corpus": "google/gson",
@@ -8519,8 +8519,8 @@
   {
     "corpus": "google/gson",
     "answer": "semantic:search_hybrid/named:java:tests:MyEnum",
-    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first.",
-    "differences": "819a3b131c6e8cdb"
+    "reason": "The question is new in the plan. A symbol that a question names comes first, search_hybrid sorts around an exact word only when the question is code-shaped and fills empty rows with other found files, and Nim symbols are named without the export marker. bnomei approved these on December 28, 2026. Ids of passages no longer contain the repository. Among passages with the same text, another one can come first. Files with a name from the question come before all others in search_hybrid, also when no file defines the name and at most three files per row have it. bnomei approved this on December 29, 2026.",
+    "differences": "254a1179bf807d31"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
@@ -11305,5 +11305,365 @@
     "answer": "precise:go_to_definition/rust:location:to_ansi_color",
     "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
     "differences": "31d1415987c7f32c"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "edited:search_hybrid/named:php:runtime:ApplySecurityHeaders",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "0dbf389f2e2dcce8"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "edited:search_hybrid/named:typescript:runtime:RawString",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "c0d63365855631b3"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "native:search_hybrid/named:php:runtime:ApplySecurityHeaders",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "0dbf389f2e2dcce8"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "native:search_hybrid/named:typescript:runtime:RawString",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "c0d63365855631b3"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "restored:search_hybrid/named:php:runtime:ApplySecurityHeaders",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "0dbf389f2e2dcce8"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "restored:search_hybrid/named:typescript:runtime:RawString",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "c0d63365855631b3"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "search_hybrid/named:php:runtime:ApplySecurityHeaders",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "0dbf389f2e2dcce8"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "search_hybrid/named:typescript:runtime:RawString",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "c0d63365855631b3"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "search_hybrid/named:typescript:tests:LexicalNodeReplacement",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "a5c80f19b8fcd7ec"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-edited:search_hybrid/named:typescript:tests:LexicalNodeReplacement",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. Files with a name from the question come before all others in search_hybrid, also when no file defines the name and at most three files per row have it. bnomei approved this on December 29, 2026.",
+    "differences": "fcb90e195960dceb"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic-restored:search_hybrid/named:typescript:tests:LexicalNodeReplacement",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. Files with a name from the question come before all others in search_hybrid, also when no file defines the name and at most three files per row have it. bnomei approved this on December 29, 2026.",
+    "differences": "fcb90e195960dceb"
+  },
+  {
+    "corpus": "BookStackApp/BookStack",
+    "answer": "semantic:search_hybrid/named:typescript:tests:LexicalNodeReplacement",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. Files with a name from the question come before all others in search_hybrid, also when no file defines the name and at most three files per row have it. bnomei approved this on December 29, 2026.",
+    "differences": "fcb90e195960dceb"
+  },
+  {
+    "corpus": "caddyserver/caddy",
+    "answer": "edited:search_hybrid/named:go:runtime:cmdAddPackage",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "3f20399311b1897c"
+  },
+  {
+    "corpus": "caddyserver/caddy",
+    "answer": "native:search_hybrid/named:go:runtime:cmdAddPackage",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "3f20399311b1897c"
+  },
+  {
+    "corpus": "caddyserver/caddy",
+    "answer": "restored:search_hybrid/named:go:runtime:cmdAddPackage",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "3f20399311b1897c"
+  },
+  {
+    "corpus": "caddyserver/caddy",
+    "answer": "search_hybrid/named:go:runtime:cmdAddPackage",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "3f20399311b1897c"
+  },
+  {
+    "corpus": "caddyserver/caddy",
+    "answer": "search_hybrid/named:go:tests:echConfigList",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "ddca713dbb05c8dd"
+  },
+  {
+    "corpus": "django/django",
+    "answer": "search_hybrid/named:python:runtime:_get_user_session_key",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "86ebd95ae35a982c"
+  },
+  {
+    "corpus": "django/django",
+    "answer": "search_hybrid/named:python:tests:handle_starttag",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "2e2f57c82c044b61"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "edited:search_hybrid/named:java:tests:interceptBeforeAllMethod",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "3cca896a1d590fbb"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "edited:search_hybrid/named:kotlin:tests:compareTo",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. Files with a name from the question come before all others in search_hybrid, also when no file defines the name and at most three files per row have it. bnomei approved this on December 29, 2026.",
+    "differences": "6fd8fd7d57187baf"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "native:search_hybrid/named:java:tests:interceptBeforeAllMethod",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "3cca896a1d590fbb"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "native:search_hybrid/named:kotlin:tests:compareTo",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. Files with a name from the question come before all others in search_hybrid, also when no file defines the name and at most three files per row have it. bnomei approved this on December 29, 2026.",
+    "differences": "6fd8fd7d57187baf"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "restored:search_hybrid/named:java:tests:interceptBeforeAllMethod",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "3cca896a1d590fbb"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "restored:search_hybrid/named:kotlin:tests:compareTo",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. Files with a name from the question come before all others in search_hybrid, also when no file defines the name and at most three files per row have it. bnomei approved this on December 29, 2026.",
+    "differences": "6fd8fd7d57187baf"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "search_hybrid/named:java:runtime:toClassSelectors",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "59dbf97c2c8c5dbc"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "search_hybrid/named:java:tests:interceptBeforeAllMethod",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "3cca896a1d590fbb"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "search_hybrid/named:kotlin:runtime:setCliArgs",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "5ac5ed44d7f38709"
+  },
+  {
+    "corpus": "junit-team/junit-framework",
+    "answer": "search_hybrid/named:kotlin:tests:compareTo",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. Files with a name from the question come before all others in search_hybrid, also when no file defines the name and at most three files per row have it. bnomei approved this on December 29, 2026.",
+    "differences": "6fd8fd7d57187baf"
+  },
+  {
+    "corpus": "microsoft/vscode",
+    "answer": "search_hybrid/named:rust:runtime:GetEnvResponse",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "83c0a9beda7e068d"
+  },
+  {
+    "corpus": "microsoft/vscode",
+    "answer": "search_hybrid/named:typescript:runtime:IZipValidationOptions",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. In search_hybrid the file that defines the named symbol keeps its place and shows the score from all ways of searching. bnomei approved this on December 29, 2026.",
+    "differences": "5e2b801a362d3293"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic-edited:search_hybrid/named:lua:tests:split_base",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. Files with a name from the question come before all others in search_hybrid, also when no file defines the name and at most three files per row have it. bnomei approved this on December 29, 2026.",
+    "differences": "9085a3ddc47a2c43"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic-restored:search_hybrid/named:lua:tests:split_base",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. Files with a name from the question come before all others in search_hybrid, also when no file defines the name and at most three files per row have it. bnomei approved this on December 29, 2026.",
+    "differences": "242b9d0b9b0d1f2b"
+  },
+  {
+    "corpus": "mpeterv/luacheck",
+    "answer": "semantic:search_hybrid/named:lua:tests:split_base",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. Files with a name from the question come before all others in search_hybrid, also when no file defines the name and at most three files per row have it. bnomei approved this on December 29, 2026.",
+    "differences": "242b9d0b9b0d1f2b"
+  },
+  {
+    "corpus": "roc-lang/basic-cli",
+    "answer": "edited:search_hybrid/named:python:runtime:live_control",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "0588d619edbb06b9"
+  },
+  {
+    "corpus": "roc-lang/basic-cli",
+    "answer": "native:search_hybrid/named:python:runtime:live_control",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "0588d619edbb06b9"
+  },
+  {
+    "corpus": "roc-lang/basic-cli",
+    "answer": "restored:search_hybrid/named:python:runtime:live_control",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "0588d619edbb06b9"
+  },
+  {
+    "corpus": "roc-lang/basic-cli",
+    "answer": "search_hybrid/named:python:runtime:live_control",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "0588d619edbb06b9"
+  },
+  {
+    "corpus": "roc-lang/basic-cli",
+    "answer": "search_hybrid/named:python:tests:wait_quiet",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "ffbacba3a29be04d"
+  },
+  {
+    "corpus": "roc-lang/basic-cli",
+    "answer": "search_hybrid/named:roc:runtime:widen_interrupted",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "551f64e133147f73"
+  },
+  {
+    "corpus": "roc-lang/basic-cli",
+    "answer": "search_hybrid/named:rust:runtime:tls_connect_trusts_added_roots_and_exchanges_data",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "59ca85f8c71e0ef0"
+  },
+  {
+    "corpus": "symfony/symfony",
+    "answer": "search_hybrid/named:php:tests:TableCell",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. Files with a name from the question come before all others in search_hybrid, also when no file defines the name and at most three files per row have it. bnomei approved this on December 29, 2026.",
+    "differences": "dc3ae90823a48d50"
+  },
+  {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "edited:search_hybrid/named:typescript:runtime:mergeThemeExtension",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "240b7a2e2319a24c"
+  },
+  {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "edited:search_hybrid/named:typescript:tests:bigSign",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "0b1559935f9c8414"
+  },
+  {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "native:search_hybrid/named:typescript:runtime:mergeThemeExtension",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "240b7a2e2319a24c"
+  },
+  {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "native:search_hybrid/named:typescript:tests:bigSign",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "0b1559935f9c8414"
+  },
+  {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "precise:search_hybrid/named:rust:runtime:test_arbitrary_variable_machine_performance",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. In search_hybrid the file that defines the named symbol keeps its place and shows the score from all ways of searching. bnomei approved this on December 29, 2026.",
+    "differences": "84edcf43c6b260f3"
+  },
+  {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "precise:search_hybrid/named:typescript:runtime:mergeThemeExtension",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "dcebf6a14ad257f4"
+  },
+  {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "precise:search_hybrid/named:typescript:tests:bigSign",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "0b1559935f9c8414"
+  },
+  {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "restored:search_hybrid/named:typescript:runtime:mergeThemeExtension",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "240b7a2e2319a24c"
+  },
+  {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "restored:search_hybrid/named:typescript:tests:bigSign",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "0b1559935f9c8414"
+  },
+  {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "search_hybrid/named:rust:runtime:test_arbitrary_variable_machine_performance",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. In search_hybrid the file that defines the named symbol keeps its place and shows the score from all ways of searching. bnomei approved this on December 29, 2026.",
+    "differences": "1d64b52df9a5dfd1"
+  },
+  {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "search_hybrid/named:typescript:runtime:mergeThemeExtension",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "240b7a2e2319a24c"
+  },
+  {
+    "corpus": "tailwindlabs/tailwindcss",
+    "answer": "search_hybrid/named:typescript:tests:bigSign",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "0b1559935f9c8414"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "edited:search_hybrid/named:go:runtime:hasContent",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "f25f69357464c3eb"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "native:search_hybrid/named:go:runtime:hasContent",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "f25f69357464c3eb"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "precise:search_hybrid/named:go:runtime:hasContent",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "4af827d168cd4f56"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "restored:search_hybrid/named:go:runtime:hasContent",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "f25f69357464c3eb"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "search_hybrid/named:go:runtime:hasContent",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "f25f69357464c3eb"
+  },
+  {
+    "corpus": "wagoodman/dive",
+    "answer": "search_hybrid/named:go:tests:fileExists",
+    "reason": "search_hybrid puts the file that defines a named symbol first (165166f). bnomei approved this on December 28, 2026. search_hybrid says that its answer is truncated when it leaves out files that a higher limit can show.",
+    "differences": "13ce67cade52879c"
   }
 ]
