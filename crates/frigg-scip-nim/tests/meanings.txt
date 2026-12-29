@@ -1642,3 +1642,13 @@ var b = A()
 two(a)
 three(b)
 four(a, b)
+=== an unknown value that `varargs` could convert
+==> m.nim
+proc log*(args: varargs[string, `$`]): string = ""
+==> a.nim
+import m
+proc log(x: string): string = ""
+var depth = 1
+echo log(depth-1-1) #? log m.nim:1
+echo log(if true: depth else: 1) #= log m.nim:1
+echo log("") #= log a.nim:2

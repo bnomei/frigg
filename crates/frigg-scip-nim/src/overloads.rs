@@ -1172,6 +1172,8 @@ impl<'p> Engine<'_, 'p> {
             let ty = &routine.parameters[chosen.places[number]].ty;
             match chosen.fits[number] {
                 Fit::List | Fit::Generic | Fit::Exact => ty.clone(),
+                // `varargs[string, `$`]` takes more than a `string`.
+                Fit::Unknown if ty.arguments().len() > 1 => ty.clone(),
                 _ => wanted(ty).clone(),
             }
         };
