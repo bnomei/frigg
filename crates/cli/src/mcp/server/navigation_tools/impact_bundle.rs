@@ -640,7 +640,7 @@ impl FriggMcpServer {
                               handle: Option<&String>,
                               rows: Vec<(Option<String>, Option<crate::mcp::types::TargetRef>)>,
                               label: &str| {
-            let mut proofs = Vec::new();
+            let mut proofs: Vec<ImpactProofTarget> = Vec::new();
             for (index, (match_id, target_ref)) in rows.into_iter().enumerate() {
                 let (
                     Some(result_handle),
@@ -655,6 +655,14 @@ impl FriggMcpServer {
                     continue;
                 };
                 if result_handle != &target_handle || match_id != target_match_id {
+                    continue;
+                }
+                // One action reads all rows with the same id. The answer would drop a second one.
+                if let Some(proof) = proofs
+                    .iter()
+                    .find(|proof| proof.target.match_id == match_id)
+                {
+                    proofs.push(proof.clone());
                     continue;
                 }
                 let action = canonical_next_action(

@@ -824,14 +824,14 @@ impl ImpactSectionResult {
                 {
                     return false;
                 }
+                // Without a session, rows about the same place have the same match id, such as two
+                // calls from one function.
                 let bound_targets = self.rows.bound_row_targets();
                 bound_targets.len() == self.proof_targets.len()
                     && bound_targets.iter().all(|target| {
-                        self.proof_targets
-                            .iter()
-                            .filter(|proof| proof.target == *target)
-                            .count()
-                            == 1
+                        let rows = bound_targets.iter().filter(|row| *row == target);
+                        let proofs = self.proof_targets.iter();
+                        proofs.filter(|proof| proof.target == *target).count() == rows.count()
                     })
                     && self.proof_targets.iter().all(|proof| {
                         proof.section == self.section

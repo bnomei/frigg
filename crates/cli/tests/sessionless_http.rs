@@ -523,6 +523,55 @@ async fn a_handle_outlives_other_requests_and_never_leads_to_another_result() {
     assert_eq!(error["data"]["error_code"], "STALE_HANDLE", "{error}");
 }
 
+/// Match ids say where a row is, so two calls from one function have the same one.
+#[tokio::test]
+async fn impact_lists_every_call_of_a_function_that_calls_the_target_twice() {
+    let fixture = Fixture::new();
+    let root = fixture.repository("library");
+    let source = "pub fn target() {}\n\npub fn caller() {\n    target();\n    target();\n}\n";
+    write(&root, "src/lib.rs", source);
+    let server = Server::start(&[]).await;
+    server.open(&root).await;
+
+    // Both calls are known once Frigg has written its own index of the Rust code.
+    let query = json!({"symbol": "target"});
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let calls = server.call("incoming_calls", query.clone()).await;
+        let calls = calls.expect("incoming calls");
+        if calls["matches"].as_array().map(Vec::len) == Some(2) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "calls are missing: {calls}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let impact = server.call("impact_bundle", query).await.expect("impact");
+    let sections = impact["sections"].as_array().expect("sections");
+    let calls = sections
+        .iter()
+        .find(|section| section["section"] == "incoming_call")
+        .expect("section of the calls");
+    let rows = impact["incoming_calls"].as_array().expect("calls");
+    let lines: Vec<_> = rows.iter().map(|row| row["call_line"].as_u64()).collect();
+    assert_eq!(lines, [Some(4), Some(5)], "{impact}");
+
+    let proofs = calls["proof_targets"].as_array().expect("proofs");
+    assert_eq!(proofs.len(), 2, "{calls}");
+    let actions = impact["next_actions"].as_array().expect("actions");
+    for proof in proofs {
+        let action = actions
+            .iter()
+            .find(|action| action["id"] == proof["action_id"])
+            .unwrap_or_else(|| panic!("no action for {proof} in {actions:?}"));
+        let read = server
+            .call(&text(&action["tool"]), action["arguments"].clone())
+            .await
+            .expect("proof can be read");
+        assert!(read.to_string().contains("pub fn caller"), "{read}");
+    }
+}
+
 #[tokio::test]
 async fn a_continuation_returns_the_next_page_until_a_file_changes() {
     let fixture = Fixture::new();
