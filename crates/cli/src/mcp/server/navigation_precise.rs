@@ -576,23 +576,27 @@ impl FriggMcpServer {
         definition: &crate::graph::PreciseOccurrenceRecord,
     ) -> Option<&'c SymbolDefinition> {
         let name = Self::precise_symbol_label(precise_target);
-        let symbols = corpus.symbols_by_relative_path.get(&definition.path);
-        let symbol = symbols.into_iter().flatten().rev().find_map(|index| {
-            let symbol = &corpus.symbols[*index];
-            (symbol.line == definition.range.start_line && symbol.name == name).then_some(symbol)
-        });
+        let line = definition.range.start_line;
+        let symbols = corpus.symbols_by_relative_path.get(&definition.path)?;
+        let line_of = |position: &usize| corpus.symbols[*position].line;
+        let start = symbols.partition_point(|position| line_of(position) < line);
+        let end = symbols.partition_point(|position| line_of(position) <= line);
+        let in_line = symbols[start..end].iter().rev();
+        let symbol = in_line
+            .map(|position| &corpus.symbols[*position])
+            .find(|symbol| symbol.name == name);
         // A parameter can have the name of its function, and stand in the same line.
         let is_first_in_line = || {
             let repository_id = &corpus.repository_id;
-            let line = definition.range.start_line;
-            let others = graph.precise_definitions_in_line(repository_id, &definition.path, line);
-            !others.iter().any(|other| {
-                other.range.is_name()
-                    && other.range.start_column < definition.range.start_column
-                    && graph
-                        .precise_symbol(repository_id, &other.symbol)
-                        .is_some_and(|other| Self::precise_symbol_label(&other) == name)
-            })
+            graph
+                .precise_definitions_in_line(repository_id, &definition.path, line)
+                .find(|other| {
+                    other.range.is_name()
+                        && graph
+                            .precise_symbol(repository_id, &other.symbol)
+                            .is_some_and(|other| Self::precise_symbol_label(&other) == name)
+                })
+                .is_none_or(|first| first.range.start_column >= definition.range.start_column)
         };
         symbol.filter(|_| is_first_in_line())
     }
