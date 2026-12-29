@@ -364,6 +364,36 @@ impl FriggMcpServer {
         Ok((precise_graph, Some(answer)))
     }
 
+    /// Resolve a place the index did not answer. Keep that same graph through the fallback:
+    /// a newer index could turn a guess into a different selection halfway through a request.
+    fn resolve_place_fallback(
+        corpora: &[Arc<RepositorySymbolCorpus>],
+        (path, line, column): (&str, usize, Option<usize>),
+        repository_id: Option<&str>,
+        location_hint: Option<NavigationLocationTokenHint>,
+        precise_graph: Option<CachedPreciseGraph>,
+    ) -> Result<ResolvedNavigationTarget, ErrorData> {
+        let resolved = Self::resolve_navigation_target_from_location_hint(
+            corpora,
+            path,
+            line,
+            column,
+            repository_id,
+            location_hint,
+        );
+        let mut target = match column {
+            Some(column) => Self::unless_open(
+                resolved,
+                corpora,
+                precise_graph.as_ref(),
+                (path, line, column),
+            )?,
+            None => resolved?,
+        };
+        target.precise_graph = precise_graph;
+        Ok(target)
+    }
+
     fn declarations_of(definitions: GoToDefinitionResponse) -> FindDeclarationsResponse {
         let mut metadata = definitions.metadata.map_or_else(|| json!({}), Value::from);
         metadata["declaration_mode"] = json!("definition_anchor_v1");
@@ -549,24 +579,13 @@ impl FriggMcpServer {
                                 match_count = answer.response.matches.len();
                                 Json(answer.response)
                             } else {
-                                let resolved_target =
-                                    Self::resolve_navigation_target_from_location_hint(
-                                        &corpora,
-                                        path,
-                                        line,
-                                        column,
-                                        params_for_blocking.repository_id.as_deref(),
-                                        location_hint,
-                                    );
-                                let resolved_target = match column {
-                                    Some(column) => Self::unless_open(
-                                        resolved_target,
-                                        &corpora,
-                                        precise_graph.as_ref(),
-                                        (path, line, column),
-                                    )?,
-                                    None => resolved_target?,
-                                };
+                                let resolved_target = Self::resolve_place_fallback(
+                                    &corpora,
+                                    (path, line, column),
+                                    params_for_blocking.repository_id.as_deref(),
+                                    location_hint,
+                                    precise_graph,
+                                )?;
                                 resolution_source =
                                     Some(resolved_target.resolution_source.to_owned());
                                 let symbol_query = resolved_target.symbol_query;
@@ -618,7 +637,7 @@ impl FriggMcpServer {
                                     }
                                 };
                                 let (cached_precise_graph, precise_targets) = server.precise_symbols_for_target(
-                                    precise_graph,
+                                    resolved_target.precise_graph,
                                     &target_resolution,
                                     &symbol_query,
                                     (
@@ -1676,7 +1695,7 @@ impl FriggMcpServer {
                         ),
                         params_for_blocking.repository_id.as_deref(),
                     );
-                    if params_for_blocking.target.is_none()
+                    let resolved_target = if params_for_blocking.target.is_none()
                         && symbol.is_none()
                         && let (Some(path), Some(line)) =
                             (params_for_blocking.path.as_deref(), line)
@@ -1690,7 +1709,7 @@ impl FriggMcpServer {
                                 column,
                             )
                         });
-                        let (_, answer) = server.answer_at_place(
+                        let (precise_graph, answer) = server.answer_at_place(
                             &corpora,
                             (path, line, column),
                             location_hint.as_ref(),
@@ -1709,17 +1728,24 @@ impl FriggMcpServer {
                             match_count = answer.response.matches.len();
                             return Ok(Json(Self::declarations_of(answer.response)));
                         }
-                    }
-
-                    let resolved_target = server.resolve_navigation_request(
-                        &corpora,
-                        params_for_blocking.target.as_ref(),
-                        symbol,
-                        params_for_blocking.path.as_deref(),
-                        params_for_blocking.line,
-                        params_for_blocking.column,
-                        params_for_blocking.repository_id.as_deref(),
-                    )?;
+                        Self::resolve_place_fallback(
+                            &corpora,
+                            (path, line, column),
+                            params_for_blocking.repository_id.as_deref(),
+                            location_hint,
+                            precise_graph,
+                        )?
+                    } else {
+                        server.resolve_navigation_request(
+                            &corpora,
+                            params_for_blocking.target.as_ref(),
+                            symbol,
+                            params_for_blocking.path.as_deref(),
+                            params_for_blocking.line,
+                            params_for_blocking.column,
+                            params_for_blocking.repository_id.as_deref(),
+                        )?
+                    };
                     resolution_source = Some(resolved_target.resolution_source.to_owned());
                     let symbol_query = resolved_target.symbol_query;
                     let target_selection =
