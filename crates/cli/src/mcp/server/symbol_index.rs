@@ -608,6 +608,9 @@ impl FriggMcpServer {
     /// The corpus stays cached. Index runs and repeated events report files that the corpus has
     /// read already, and dropping a large corpus here would hold up the watcher.
     pub(super) fn report_symbol_corpus_files(&self, repository_id: &str, paths: Option<&[String]>) {
+        if paths.is_none() {
+            self.forget_whether_own_indexes_are_current(repository_id);
+        }
         let builds = self.symbol_corpus_builds(repository_id);
         let mut reported = lock(&builds.reported);
         reported.reports += 1;

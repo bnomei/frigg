@@ -23,7 +23,7 @@ use super::*;
 use crate::graph::scip::{ScipMetadata, ScipWriter};
 use crate::graph::scip_index_covers;
 use crate::languages::{RESOLVERS, Resolver, resolver_for};
-use crate::manifest_validation::{LiveFiles, forget_file_checks, live_files};
+use crate::manifest_validation::{LiveFiles, forget_file_checks, last_change, live_files};
 use crate::settings::DEFAULT_MAX_FILE_BYTES;
 
 /// Shown instead of an external tool.
@@ -579,20 +579,18 @@ impl<'a> OwnIndex<'a> {
         })
     }
 
-    /// The files that the index covers, and a signature of their paths, sizes and times.
+    /// The files that the index covers, and a signature of their paths, sizes and last changes.
+    ///
+    /// An edit can keep the date of a file, and `chmod` always does. Both are a change.
     fn sources(&self, files: &RepositoryFiles<'_>) -> (Vec<frigg_scip::File>, String) {
         let mut sources = Vec::new();
-        let mut entries = Vec::new();
         for (path, file) in self.covered(files) {
-            let hash = blake3::hash(format!("{} {:?}", file.size_bytes, file.mtime_ns).as_bytes());
+            let state = format!("{} {:?}", file.size_bytes, last_change(&file.path));
+            let hash = blake3::hash(state.as_bytes());
             let (first, _) = hash
                 .as_bytes()
                 .split_first_chunk()
                 .expect("a hash is longer");
-            entries.push(FileMetadataDigest {
-                path: PathBuf::from(&path),
-                ..file.clone()
-            });
             sources.push(frigg_scip::File {
                 path,
                 bytes: file.size_bytes,
@@ -600,7 +598,12 @@ impl<'a> OwnIndex<'a> {
             });
         }
         sources.sort_by(|one, other| one.path.cmp(&other.path));
-        (sources, FriggMcpServer::root_signature(&entries))
+        let mut signature = DeterministicSignatureHasher::new();
+        for file in &sources {
+            signature.write_str(&file.path);
+            signature.write_u64(file.signature);
+        }
+        (sources, signature.finish_hex())
     }
 
     /// Brings the index up to date.
@@ -924,9 +927,12 @@ impl FriggMcpServer {
         summary
     }
 
-    /// Lets the next request look at the sources again, after a run that may have found an index up
-    /// to date.
-    pub(super) fn forget_whether_own_indexes_are_current(&self, repository_id: &str) {
+    /// Lets the next request look at the sources again. Their sizes and dates do not always tell that
+    /// one changed, or that a run found an index up to date.
+    pub(in crate::mcp::server) fn forget_whether_own_indexes_are_current(
+        &self,
+        repository_id: &str,
+    ) {
         let builds = self.symbol_corpus_builds(repository_id);
         for last in lock(&builds.own_indexes).values_mut() {
             last.is_current = None;
@@ -950,13 +956,13 @@ impl FriggMcpServer {
             let path = path.replace('\\', "/");
             own.resolver.role_of(&path).is_some()
         };
-        let modified = |path: &Path| fs::metadata(path).and_then(|found| found.modified());
         let is_outdated = |own: &OwnIndex<'_>| {
-            let Ok(written) = modified(&own.directory().join(SOURCES)) else {
+            let Some(written) = last_change(&own.directory().join(SOURCES)) else {
                 return false;
             };
             changed_paths.iter().any(|path| {
-                concerns(own, path) && !modified(&root.join(path)).is_ok_and(|time| time <= written)
+                concerns(own, path)
+                    && last_change(&root.join(path)).is_none_or(|changed| changed > written)
             })
         };
         let mut outdated = OwnIndex::all(root).filter(is_outdated).collect::<Vec<_>>();
@@ -968,6 +974,8 @@ impl FriggMcpServer {
         let mut checks = lock(&builds.own_indexes);
         outdated.retain(|own| {
             let last = checks.entry(own.resolver.name()).or_default();
+            // The symbol corpus can have the same signature as before the edit.
+            last.is_current = None;
             !remembered(&mut last.is_unwanted, others.clone(), || own.is_unwanted())
         });
         drop(checks);
@@ -1434,6 +1442,36 @@ mod tests {
         assert!(!repository.own().is_unwanted());
         repository.write(".frigg/scip/other.json", &index_of("app.toy"));
         assert!(repository.own().is_unwanted());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_could_not_be_read_is_read_as_soon_as_that_is_allowed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let repository = Repository::new("unread");
+        let path = repository.0.join("one.toy");
+        let allow = |mode| {
+            let mode = fs::Permissions::from_mode(mode);
+            fs::set_permissions(&path, mode).expect("it is our file");
+        };
+        allow(0);
+        if fs::read(&path).is_ok() {
+            // Nothing is unreadable for root.
+            return;
+        }
+        assert_eq!(repository.run(), "files=2 read=2 resolved=2 unfinished=1");
+        assert!(repository.is_current(), "another run would find nothing");
+        repository.write("app.toy", "use one\nstart() : One\n");
+        assert_eq!(repository.run(), "files=2 read=1 resolved=2 unfinished=1");
+        assert!(repository.is_current());
+
+        std::thread::sleep(Duration::from_millis(20));
+        allow(0o644);
+        assert!(!repository.is_current());
+        assert_eq!(repository.run(), "files=2 read=1 resolved=2");
+        assert!(repository.is_current());
+        assert!(repository.has_same_documents_as_a_new_index());
     }
 
     #[cfg(unix)]

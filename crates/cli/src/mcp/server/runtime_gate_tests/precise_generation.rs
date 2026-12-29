@@ -2938,6 +2938,115 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
     let _ = fs::remove_dir_all(bin_dir);
 }
 
+/// Such an edit leaves the list of files as it was. The watcher names the file, or says that anything
+/// may have changed. Without one, the file does not match the stored index any more.
+#[test]
+fn an_own_index_is_outdated_after_an_edit_that_keeps_size_and_date() {
+    let workspace_root = temp_workspace_root("own-index-same-date");
+    let bin_dir = temp_workspace_root("own-index-same-date-bin");
+    let app = workspace_root.join("app.toy");
+    let lines = ["  do start().two\n", "  do missing.two\n"];
+    let known_first = format!("use one\nstart() : One\n{}{}", lines[0], lines[1]);
+    let known_last = format!("use one\nstart() : One\n{}{}", lines[1], lines[0]);
+    fs::create_dir_all(&workspace_root).expect("failed to create the workspace");
+    fs::write(workspace_root.join("one.toy"), "type One\n  two : One\n")
+        .expect("failed to write fixture");
+
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime should start");
+    let _runtime = runtime.enter();
+    let edited = ["app.toy".to_owned()];
+    let named = RepositoryCacheInvalidation::FilesChanged(&edited);
+    let unknown = RepositoryCacheInvalidation::Unknown;
+    with_fake_precise_generator_path(&bin_dir, || {
+        for change in [Some(named), Some(unknown), None] {
+            fs::write(&app, &known_first).expect("failed to write fixture");
+            let written = fs::metadata(&app).and_then(|found| found.modified());
+            let written = written.expect("the file has a date");
+            let mut config = FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
+                .expect("workspace root must produce valid config");
+            config.watch.mode = WatchMode::On;
+            let server = FriggMcpServer::new(config.clone());
+            if change.is_some() {
+                // It tells the server nothing, so that the test decides what the server learns.
+                let watcher = maybe_start_watch_runtime(
+                    &config,
+                    RuntimeTransportKind::Stdio,
+                    Arc::new(RwLock::new(RuntimeTaskRegistry::new())),
+                    Arc::new(RwLock::new(ValidatedManifestCandidateCache::default())),
+                    None,
+                );
+                let watcher = watcher.expect("the watcher should start");
+                server.set_watch_runtime(watcher.map(Arc::new));
+            }
+            let workspace = server.known_workspaces().remove(0);
+            server
+                .adopt_workspace(&workspace, true)
+                .expect("server should adopt known workspace");
+            let repository_id = &workspace.repository_id;
+            if change.is_none() {
+                let database = crate::storage::ensure_provenance_db_parent_dir(&workspace_root)
+                    .expect("storage path should resolve");
+                Storage::new(&database)
+                    .initialize()
+                    .expect("storage should initialize");
+                crate::indexer::index_repository_with_runtime_config(
+                    &workspace.runtime_repository_id,
+                    &workspace.root,
+                    &database,
+                    IndexMode::Full,
+                    &SemanticRuntimeConfig::default(),
+                    &SemanticRuntimeCredentials::default(),
+                )
+                .expect("index should succeed");
+            }
+            generate_for_command_line(&server, repository_id, &[]);
+            // The lines on which the index knows what the name means.
+            let known = || {
+                let corpora = server.collect_repository_symbol_corpora(Some(repository_id));
+                let corpus = corpora.expect("symbol corpus should build").remove(0);
+                let graph = server
+                    .precise_graph_for_corpus(&corpus, server.find_references_resource_budgets())
+                    .expect("SCIP data should load");
+                let symbol = |line| {
+                    let graph = &graph.graph;
+                    graph.select_precise_symbol_for_location(
+                        repository_id,
+                        "app.toy",
+                        line,
+                        Some(14),
+                    )
+                };
+                let mut lines = vec![3, 4];
+                lines.retain(|line| symbol(*line).is_some());
+                lines
+            };
+            assert_eq!(known(), [3]);
+
+            std::thread::sleep(Duration::from_millis(20));
+            fs::write(&app, &known_last).expect("failed to edit fixture");
+            let file = fs::File::options().write(true).open(&app);
+            file.and_then(|file| file.set_modified(written))
+                .expect("the date should be restorable");
+            if let Some(change) = change {
+                server.repository_cache_invalidation_callback()(repository_id, change);
+            }
+            let mut answer = known();
+            for _ in 0..400 {
+                if !answer.is_empty() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+                answer = known();
+            }
+            assert_eq!(answer, [4], "{change:?}");
+            server.set_watch_runtime(None);
+        }
+    });
+
+    let _ = fs::remove_dir_all(workspace_root);
+    let _ = fs::remove_dir_all(bin_dir);
+}
+
 #[test]
 fn go_lua_and_goose_navigation_is_precise_without_a_tool() {
     let workspace_root = temp_workspace_root("own-lua-goose-index");

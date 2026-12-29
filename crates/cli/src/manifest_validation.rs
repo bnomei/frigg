@@ -273,19 +273,26 @@ impl CheckedManifest {
     }
 }
 
-/// When a file last changed in any way. Programs can set a modification time back, but not this one.
-///
-/// `None` for a change so recent that another one could get the same time.
+/// When a file last changed in any way, in seconds and nanoseconds. Programs can set a modification
+/// time back, but not this one. Other systems than Unix only have the modification time.
 #[cfg(unix)]
-fn changed_at(path: &Path, now: i64) -> Option<(i64, i64)> {
+pub(crate) fn last_change(path: &Path) -> Option<(i64, i64)> {
     use std::os::unix::fs::MetadataExt;
     let metadata = path.metadata().ok()?;
-    (metadata.ctime() < now - 2).then(|| (metadata.ctime(), metadata.ctime_nsec()))
+    Some((metadata.ctime(), metadata.ctime_nsec()))
 }
 
 #[cfg(not(unix))]
-fn changed_at(_path: &Path, _now: i64) -> Option<(i64, i64)> {
-    None
+pub(crate) fn last_change(path: &Path) -> Option<(i64, i64)> {
+    let modified = path.metadata().ok()?.modified().ok()?;
+    let modified = modified.duration_since(UNIX_EPOCH).ok()?;
+    Some((modified.as_secs() as i64, modified.subsec_nanos().into()))
+}
+
+/// The time of the last change, if every later change gets another one. It does not where programs can
+/// set the time back, or if the change is very recent.
+fn changed_at(path: &Path, now: i64) -> Option<(i64, i64)> {
+    last_change(path).filter(|(seconds, _)| cfg!(unix) && *seconds < now - 2)
 }
 
 /// Checks the live files of `root` against a snapshot. Files are read only once their names, sizes
