@@ -5499,6 +5499,40 @@ async fn impact_bundle_opted_in_test_mentions_keeps_an_honest_zero_section() {
     cleanup_workspace_root(&workspace_root);
 }
 
+/// Rows of such a file have no match id. The same happens if a file disappears during the call.
+#[tokio::test]
+async fn impact_bundle_answers_about_a_file_that_read_match_cannot_read() {
+    let workspace_root = temp_workspace_root("impact-bundle-unreadable");
+    let src_root = workspace_root.join("src");
+    fs::create_dir_all(&src_root).expect("failed to create source fixture");
+    fs::write(
+        src_root.join("lib.rs"),
+        "pub fn target() {}\npub fn caller() { target(); }\n",
+    )
+    .expect("failed to seed source fixture");
+    let server = server_for_workspace_root_with_max_file_bytes(&workspace_root, 40).await;
+
+    let response = server
+        .impact_bundle(Parameters(ImpactBundleParams {
+            target: None,
+            symbol: "target".to_owned(),
+            path_class: None,
+            repository_id: Some("repo-001".to_owned()),
+            include_implementations: None,
+            include_test_mentions: None,
+            response_mode: Some(ResponseMode::Compact),
+        }))
+        .await
+        .expect("the file is too large only for reads")
+        .0;
+    assert_eq!(response.symbols.len(), 1);
+    assert_eq!(response.references.len(), 1);
+    assert_eq!(response.symbols_result_handle, None);
+    assert_eq!(response.proof_targets, []);
+
+    cleanup_workspace_root(&workspace_root);
+}
+
 #[tokio::test]
 async fn impact_bundle_forced_implementation_section_is_included_even_for_an_honest_zero() {
     let workspace_root = temp_workspace_root("impact-bundle-implementation-section-zero");

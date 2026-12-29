@@ -815,20 +815,8 @@ impl ImpactSectionResult {
                 if self.trust.is_none() || self.completeness.is_none() {
                     return false;
                 }
-                // Empty child responses legitimately have no result handle. They cannot carry a
-                // proof target; non-empty/proofable sections must remain handle-bound.
-                let has_rows = match &self.rows {
-                    ImpactSectionRows::Symbol(rows) => !rows.is_empty(),
-                    ImpactSectionRows::Reference(rows) => !rows.is_empty(),
-                    ImpactSectionRows::IncomingCall(rows) => !rows.is_empty(),
-                    ImpactSectionRows::Implementation(rows) => !rows.is_empty(),
-                    ImpactSectionRows::TestMention(rows) => !rows.is_empty(),
-                };
-                if (has_rows || !self.proof_targets.is_empty())
-                    && self.result_handle.as_deref().is_none_or(str::is_empty)
-                {
-                    return false;
-                }
+                // A row whose file could not be read again has no match id, and a section with only such
+                // rows has no handle. Every other row needs a proof, and each proof needs the handle.
                 // Without a session, rows about the same place have the same match id, such as two
                 // calls from one function.
                 let bound_targets = self.rows.bound_row_targets();

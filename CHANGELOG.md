@@ -231,6 +231,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - A tool call that panics is answered with an internal error that names the tool and the reason. The
   client got no answer and waited for its own timeout. After a panic in the local embedding model,
   `search_hybrid` ranked without embeddings until the server was restarted.
+- `impact_bundle` answers when a file of its rows cannot be read again, for example because it was
+  deleted or grew too large during the call. It panicked when all rows of a section were in such files.
 - `workspace` no longer keeps a processor busy for up to 10 seconds, and other requests waiting, when
   a file is not indexed yet and a precise generator runs.
 - `workspace` no longer waits up to 10 seconds for a precise generator or for embeddings. It answers
