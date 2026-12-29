@@ -536,7 +536,7 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
             None,
         )
     };
-    if !named.symbol_matches.is_empty() {
+    if !named_matches.is_empty() {
         let anchors = blend_hybrid_anchors(
             [&lexical_hits, &witness_hits],
             &graph_hits,
@@ -545,7 +545,7 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
         )?;
         lead_with_named_files(
             &mut matches,
-            &named.symbol_matches,
+            &named_matches,
             &named.defining_files,
             &anchors,
             query.weights,
@@ -643,9 +643,8 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
 struct NamedSymbols {
     /// Every place that contains one of the names.
     output: SearchExecutionOutput,
-    /// Those of these places whose name is a symbol.
-    symbol_matches: Vec<TextMatch>,
-    /// Repository and path of the files that define each symbol, in the order of the question.
+    /// Repository and path of the files that define each name, in the order of the question. Empty
+    /// for a name without a definition, such as a setting.
     defining_files: Vec<BTreeSet<(String, String)>>,
 }
 
@@ -653,9 +652,9 @@ struct NamedSymbols {
 ///
 /// The other words of a sentence are common, and their matches fill the search limit in path order
 /// before the search reaches the name. A word counts when it is written like code and the search
-/// finds all of its matches. It is a symbol when a searched file defines one with exactly this
-/// name. Settings, environment variables and names of other projects have no definition here. A
-/// name with too many matches, such as that of the project itself, does not tell where to look.
+/// finds all of its matches. No file has to define it: settings, environment variables and names
+/// of other projects have no definition here. A name with too many matches, such as that of the
+/// project itself, does not tell where to look.
 fn search_named_symbols(
     searcher: &TextSearcher,
     query_text: &str,
@@ -676,10 +675,7 @@ fn search_named_symbols(
             continue;
         }
         let defining_files = files_that_define(name, &found.matches, candidate_universe);
-        if !defining_files.is_empty() {
-            named.symbol_matches.extend_from_slice(&found.matches);
-            named.defining_files.push(defining_files);
-        }
+        named.defining_files.push(defining_files);
         let match_count = named.output.matches.len() + found.matches.len();
         merge_hybrid_lexical_search_output(&mut named.output, found, match_count);
     }
@@ -723,19 +719,19 @@ fn file_of(document: &HybridDocumentRef) -> (&str, &str) {
     (&document.repository_id, &document.path)
 }
 
-/// Puts all files that contain a named symbol before the others, also those that the answer lacks.
+/// Puts all files that contain one of the names before the others, also those that the answer lacks.
 ///
 /// The best ranked file that defines each symbol comes first of all. Only one file per symbol does.
 /// A question can mention a symbol and ask for its callers or tests, and a name can have dozens of
 /// definitions that would push those files out of the answer.
 fn lead_with_named_files(
     matches: &mut Vec<HybridRankedEvidence>,
-    symbol_matches: &[TextMatch],
+    named_matches: &[TextMatch],
     defining_files: &[BTreeSet<(String, String)>],
     anchors: &[RankedAnchor<'_>],
     weights: HybridChannelWeights,
 ) {
-    let named_files = symbol_matches
+    let named_files = named_matches
         .iter()
         .map(|found| (found.repository_id.as_str(), found.path.as_str()))
         .collect::<BTreeSet<_>>();

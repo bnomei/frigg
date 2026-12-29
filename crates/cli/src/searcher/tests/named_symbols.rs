@@ -96,14 +96,17 @@ fn hybrid_search_puts_files_with_a_named_symbol_first() -> FriggResult<()> {
 /// `many.rs` has more matches than the ranking looks at, and a question about tests also finds
 /// tests that lack the name.
 #[test]
-fn hybrid_search_lists_every_file_with_a_named_symbol_before_the_others() -> FriggResult<()> {
-    let many = "fn draw(sum: ByteMultiple) -> ByteMultiple { sum }\n".repeat(40);
+fn hybrid_search_lists_every_file_with_a_name_before_the_others() -> FriggResult<()> {
+    let many = "fn draw(sum: ByteMultiple) -> ByteMultiple { sum } // maxTableSize\n".repeat(40);
     let root = temp_workspace_root("hybrid-named-symbols-first");
     prepare_workspace(
         &root,
         &[
             ("src/many.rs", &many),
-            ("src/table.rs", "// Shows a ByteMultiple.\n"),
+            (
+                "src/table.rs",
+                "// Shows a ByteMultiple up to maxTableSize.\n",
+            ),
             ("src/units.rs", "pub enum ByteMultiple { Kilo }\n"),
             ("src/zebra.rs", "// Prints a ByteMultiple.\n"),
             (
@@ -133,6 +136,14 @@ fn hybrid_search_lists_every_file_with_a_named_symbol_before_the_others() -> Fri
         let files = answer(&searcher, "Which tests cover ByteMultiple?", limit)?;
         assert_eq!(files, expected[..limit], "limit {limit}");
     }
+    // The same holds for a name that no file defines.
+    let files = answer(&searcher, "Which tests cover maxTableSize?", 3)?;
+    let expected = [
+        "src/many.rs",
+        "src/table.rs",
+        "tests/tests_cover_all_test.rs",
+    ];
+    assert_eq!(files, expected);
 
     cleanup_workspace(&root);
     Ok(())
