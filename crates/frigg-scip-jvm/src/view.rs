@@ -1183,7 +1183,16 @@ impl<'a, 'p> View<'a, 'p> {
             if let Some(own) = self.member_parameter(index, name) {
                 return own;
             }
-            place = Place::of(self.facts.members[index.at()].owner);
+            let member = &self.facts.members[index.at()];
+            // The code of a method whose head cannot be read looks like an initializer.
+            if member.kind == MemberKind::Initializer
+                && let Owner::Class(class) = member.owner
+                && self.facts.classes[class.at()].flags.has(Flags::BROKEN)
+                && self.class_parameter(class, name).is_some()
+            {
+                return Meaning::Open;
+            }
+            place = Place::of(member.owner);
         }
         let key = (place, name);
         if let Some(found) = self.cache.types.borrow().get(&key) {
@@ -1262,11 +1271,14 @@ impl<'a, 'p> View<'a, 'p> {
         name: Name,
         is_right: &dyn Fn(&Meaning) -> bool,
     ) -> Option<Meaning> {
+        // What cannot be read in a class can be type parameters of its own.
+        let mut is_broken = false;
         if let Some(header) = place.header {
             if let Some(found) = self.class_parameter(header, name) {
                 return Some(found);
             }
             let class = &self.facts.classes[header.at()];
+            is_broken = class.flags.has(Flags::BROKEN);
             let own = Meaning::Class(self.keys.types[header.at()]);
             let is_local = matches!(class.owner, Owner::Member(_));
             if is_local && class.name.name == name && is_right(&own) {
@@ -1304,8 +1316,12 @@ impl<'a, 'p> View<'a, 'p> {
                 Owner::Class(index) => {
                     let class = &self.facts.classes[index.at()];
                     if let Some(found) = self.class_parameter(index, name) {
-                        return Some(found);
+                        return Some(match is_broken {
+                            true => Meaning::Open,
+                            false => found,
+                        });
                     }
+                    is_broken |= class.flags.has(Flags::BROKEN);
                     let key = self.keys.types[index.at()];
                     if class.kind != ClassKind::File {
                         if let Some(nested) = self.nested_around(key, name)
@@ -2387,6 +2403,11 @@ impl<'a, 'p> View<'a, 'p> {
         }
         let is_open = keys.contains(&class);
         let is_expected = info.flags.has(Flags::EXPECT);
+        // The `actual` class can be in a file that cannot be read, with members of its own.
+        let from = self.keys.set;
+        if is_expected && let Some(Answer::Yes) = self.ask(Question::Actuals { from, key: class }) {
+            return unknown();
+        }
         let actuals = if is_expected {
             self.actuals(class)
         } else {

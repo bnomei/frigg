@@ -800,6 +800,16 @@ impl<'p> Coder<'_, '_, 'p> {
         None
     }
 
+    /// Whether the project has a function or property with a name that this code can see. If none
+    /// seems to fit, more likely something is not understood than that a library is meant. But if
+    /// the file imports the name from outside, that is what it is for.
+    fn is_visible(&self, name: Name, is_behind: bool) -> bool {
+        let tiers = self.tiers(name);
+        let is_own = |found: &Candidate<'p>| !found.info.is_std && extends(found) == is_behind;
+        !tiers.iter().any(|tier| tier.is_import && tier.is_outside)
+            && tiers.iter().flat_map(|tier| &tier.found).any(is_own)
+    }
+
     fn is_receiver_closer(&self, one: &Candidate<'p>, other: &Candidate<'p>) -> bool {
         let receiver = |found: &Candidate<'p>| {
             let receiver = found.types.and_then(|types| types.receiver.as_deref());
@@ -821,8 +831,11 @@ impl<'p> Coder<'_, '_, 'p> {
                 let class = self.view.known.numbers.of(primitive);
                 self.class_field(class, name, is_type_allowed)
             }
+            On::Builtin(Builtin::Unit) if self.view.is_kotlin() => {
+                On::Value(self.value_field(&Ty::Void.into(), name))
+            }
             On::Builtin(_) => {
-                self.not_found(name, false);
+                self.not_found(name, self.is_visible(name.name, true));
                 On::Open
             }
             On::Package(path) if path.len() >= MAX_PATH => {
@@ -848,6 +861,15 @@ impl<'p> Coder<'_, '_, 'p> {
                 On::Open
             }
             On::Outside(path) => {
+                if self.view.is_kotlin() {
+                    // Properties can extend an object from outside, or the companion of a class.
+                    let receiver = Ty::Outside(path.clone(), Args::NONE);
+                    let all = self.extensions(name.name);
+                    let found = self.extension_value(name, &receiver, Null::Never, &all, false);
+                    if let Some(found) = found.filter(|_| self.last != Link::Outside) {
+                        return On::Value(found);
+                    }
+                }
                 self.say(name.span, Link::Outside);
                 On::Outside(path.iter().copied().chain([name.name]).collect())
             }
@@ -956,6 +978,7 @@ impl<'p> Coder<'_, '_, 'p> {
             if let Some(found) = found {
                 return found;
             }
+            is_open |= self.is_visible(name.name, true);
             is_open |= self.is_doubtful(&all, usize::MAX, &[], |other| {
                 is_value(other.info.kind) && self.accepts(other, &value.ty) != Likely::No
             });
@@ -1148,7 +1171,10 @@ impl<'p> Coder<'_, '_, 'p> {
                 }
             }
         }
-        self.not_found(name, is_open);
+        self.not_found(
+            name,
+            is_open || is_kotlin && self.is_visible(name.name, true),
+        );
         On::Open
     }
 
@@ -1220,7 +1246,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 continue;
             }
             // A class further outside is only used if this one has nothing with the name.
-            return self.call_one_of(found, None, calling, members.more());
+            return self.call_one_of(found, Some(&ty), calling, members.more());
         }
         let imports = self.static_imports(name.name);
         let found = Self::callable(&imports.found, name.name, false);
@@ -1617,6 +1643,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 others.retain(|found| !extends(found));
                 Candidates {
                     found: others,
+                    is_open: tiers[index + 1..].iter().any(|tier| tier.is_open),
                     ..Candidates::default()
                 }
             });
@@ -1653,7 +1680,9 @@ impl<'p> Coder<'_, '_, 'p> {
             if tier.is_import && tier.is_outside {
                 // If what is imported does not fit, Kotlin looks further.
                 let mut others = Self::callable_in(&tiers[index + 1..], name.name);
-                others.retain(|other| !extends(other) && self.fits(other, calling) != Likely::No);
+                others.retain(|other| {
+                    !other.info.is_std && !extends(other) && self.fits(other, calling) != Likely::No
+                });
                 let has_other = is_unfinished
                     || !others.is_empty()
                     || self
@@ -1681,8 +1710,10 @@ impl<'p> Coder<'_, '_, 'p> {
             _ => {
                 let mut levels = self.levels.iter();
                 let is_foreign = !is_open
+                    && meaning != Meaning::Open
                     && self.doubt == Doubt::None
                     && levels.any(|level| level.is_foreign)
+                    && !self.is_visible(name.name, false)
                     && !self.view.has_gap(name.name);
                 self.not_found(name, !is_foreign);
                 let shape = self.foreign_shape(calling, is_foreign);
@@ -1796,7 +1827,11 @@ impl<'p> Coder<'_, '_, 'p> {
             }
             best = best.max(self.fits(found, calling));
             if best == Likely::Yes {
-                return false;
+                // A bound reference may fit only a function in a later scope.
+                if !calling.has_unknown_reference() {
+                    return false;
+                }
+                break;
             }
         }
         if best == Likely::No {
@@ -2146,8 +2181,11 @@ impl<'p> Coder<'_, '_, 'p> {
                 let ty = self.call_static(self.view.known.numbers.of(primitive), &calling);
                 On::Value(self.result(ty))
             }
+            On::Builtin(Builtin::Unit) if self.view.is_kotlin() => {
+                self.call_method(&Ty::Void, &calling).into()
+            }
             On::Builtin(_) => {
-                self.not_found(name, false);
+                self.not_found(name, self.is_visible(name.name, true));
                 self.loose(&calling);
                 Ty::Unknown.into()
             }
@@ -2318,6 +2356,7 @@ impl<'p> Coder<'_, '_, 'p> {
         let is_open = members.is_open
             || has_own
             || self.is_lost(receiver, name.name)
+            || self.is_visible(name.name, true)
             || self.is_doubtful(&all, usize::MAX, &[], could_fit);
         self.not_found(name, is_open);
         self.loose(calling);
@@ -2438,7 +2477,10 @@ impl<'p> Coder<'_, '_, 'p> {
                 }
             }
         }
-        self.not_found(name, could_have);
+        self.not_found(
+            name,
+            could_have || is_kotlin && self.is_visible(name.name, true),
+        );
         self.loose(calling);
         Ty::Unknown
     }

@@ -45,7 +45,10 @@ fn check_unfinished(files: &[(&str, &str)], count: usize) {
     for (path, text) in files {
         let (plain, marks) = marks(text);
         texts.insert((*path).to_owned(), plain);
-        expected.insert(*path, marks);
+        // Files in other languages have no document.
+        if !marks.is_empty() {
+            expected.insert(*path, marks);
+        }
     }
     let listed = texts.keys().map(|path| File {
         path: path.clone(),
@@ -2542,4 +2545,297 @@ fun use(a: Any) {
         ("src/Use.kt", kotlin),
     ];
     check(&files);
+}
+
+#[test]
+fn an_extension_of_something_from_outside_is_not_from_outside() {
+    let extensions = "package p.ui
+import libx.Media
+import libx.Theme
+val Theme.spacing§spacing: Int get() = 1
+val Theme.Icons.mine§mine: Int get() = 1
+val Media.Companion.json: Int get() = 1
+val Any.tag§tag: Int get() = 1
+fun Any.right§right() {}
+fun Unit.done§done() {}
+fun Int.text() {}";
+    let kotlin = "package p
+import libx.Media
+import libx.Theme
+import libx.text
+import p.ui.done
+import p.ui.json
+import p.ui.mine
+import p.ui.right
+import p.ui.spacing
+import p.ui.tag
+fun use() {
+  Theme.spacing§spacing
+  Theme.Icons.mine§mine
+  Media.json§?
+  Theme.colors§-.spacing§?
+  Theme.colors§-.height§-
+  Theme.text§-()
+  Unit.tag§tag
+  Unit.right§right()
+  Unit.done§done()
+  Unit.height§-()
+}";
+    check(&[("src/p/ui/Ui.kt", extensions), ("src/p/Use.kt", kotlin)]);
+}
+
+#[test]
+fn a_function_that_does_not_seem_to_fit_can_still_be_meant() {
+    let kotlin = "package p
+import libx.library
+fun draw(icon: (StringBuilder.() -> Unit)?) {}
+fun String.put(icon: (StringBuilder.() -> Unit)?) {}
+fun use(n: Int?) {
+  library { draw§?(n?.let { { append(\"\") } }) }
+  \"\".put§?(n?.let { { append(\"\") } })
+  library { other§-(1) }
+}";
+    check(&[("src/Use.kt", kotlin)]);
+}
+
+#[test]
+fn a_class_that_two_source_sets_have_is_not_from_outside() {
+    let ads = "package p\nclass Ads";
+    let kotlin = "package p
+import libx.library
+fun use() {
+  Ads§?()
+  library { Ads§?() }
+}";
+    let files = [
+        ("app/src/free/java/p/Ads.kt", ads),
+        ("app/src/paid/java/p/Ads.kt", ads),
+        ("app/src/main/java/p/Use.kt", kotlin),
+    ];
+    check(&files);
+}
+
+#[test]
+fn what_scala_and_groovy_declare_is_not_from_outside() {
+    let scala = "package kafka
+package cluster
+
+/** Has a leader and nothing else. */
+class Partition(val topic: String, `type`: Int) {
+  def leader(id: Int) = Map(id -> nothing)
+  val (first, second) = (1, 2)
+}";
+    let groovy = "package build
+/* in enum order,
+ * a String, and an Integer */
+class Task {
+  static final LIMIT = 1
+  Map<String, ?> options, more
+  def run() { }
+  public <T> T find(String name) throws Exception { return Integer.valueOf(name) as Long }
+}
+enum Level implements Runnable {
+  LOW, // the first
+  HIGH(2)
+}";
+    let beside = "package build;
+class Beside {
+  Task§? task;
+  Level§? level = Level§?.LOW§?;
+  Script§? script;
+  String§- text;
+  Integer§- number;
+  Exception§- failure;
+  void use(libx.Other other) {
+    other.made().find§?(\"\");
+    other.made().getOptions§?();
+    other.made().more§?;
+    other.made().LIMIT§?;
+    other.made().HIGH§?;
+    other.made().valueOf§-(\"\");
+  }
+}";
+    let java = "package p;
+import build.Task§?;
+import kafka.cluster.Partition§?;
+import kafka.other.Thing§-;
+class Use {
+  void use(Partition§? one, Task§? task, Thing§- thing) {
+    one.leader§?(1);
+    one.topic§?();
+    one.type§?();
+    one.second§?();
+    one.nothing§-();
+    task.run§?();
+  }
+}";
+    let files = [
+        ("core/kafka/Partition.scala", scala),
+        ("build/Task.groovy", groovy),
+        ("build/Script.groovy", "package build\nprintln 1"),
+        ("build/Beside.java", beside),
+        ("src/p/Use.java", java),
+    ];
+    check(&files);
+}
+
+#[test]
+fn what_only_lombok_makes_is_not_from_outside() {
+    let user = "package p;
+import lombok.*;
+@Data @Builder @FieldNameConstants
+public class User { private String title; }";
+    let java = "package q;
+import p.User§User;
+class Use {
+  void use(User§User user) {
+    user.getTitle§?();
+    user.setTitle§?(\"\");
+    User.builder§?().title§?(\"\").build§?();
+    User.UserBuilder§? half = null;
+    String name = User.Fields§?.title§?;
+    user.getOther§-();
+  }
+}";
+    let user = user.replace("class User", "class User§User");
+    let order = "package p;
+import java.util.List;
+import lombok.*;
+class Base {
+  String label§label() { return null; }
+}
+@Builder(builderClassName = \"Its*Maker\", setterPrefix = \"with\")
+class Order§Order extends Base {
+  private String label;
+  @Singular private List<String> entries;
+  @Singular(\"child\") private List<String> children;
+  void use(Order§Order order, libx.Other other) {
+    order.label§label();
+    Order.ItsOrderMaker§? maker = Order.builder§?();
+    maker.withLabel§?(\"\").withEntry§?(\"\").withEntries§?(null).clearEntries§?();
+    other.made().withChild§?(\"\");
+    other.made().withKid§-(\"\");
+  }
+}";
+    let files = [
+        ("src/p/User.java", &*user),
+        ("src/p/Order.java", order),
+        ("src/q/Use.java", java),
+    ];
+    check(&files);
+}
+
+#[test]
+fn java_looks_at_a_list_of_arguments_last() {
+    let java = "package p;
+class Mine extends libx.Base {
+  static void one(libx.Known a) {}
+  static void one(Mine... all) {}
+  static void two(Object a, libx.Known b) {}
+  static void two(Mine a, Mine... all) {}
+  static void sure§sure(Object a) {}
+  static void sure(Mine... all) {}
+  static void use(Mine mine) {
+    one§?(mine);
+    two§?(mine, mine);
+    sure§sure(mine);
+  }
+}";
+    check(&[("src/p/Mine.java", java)]);
+}
+
+#[test]
+fn a_head_that_cannot_be_read_can_have_type_parameters() {
+    let java = "package p;
+class Graph<N§N> {
+  static <N> Graph<N> copy(Graph<N> graph) { N node = null; return null; }
+  static <N> Graph<N> half<N> graph) { N§? node = null; }
+  N§N field;
+}
+class Whole<K§K> {
+  class In {{ K§K key; }}
+}";
+    check(&[("src/p/Graph.java", java)]);
+}
+
+#[test]
+fn an_actual_class_that_cannot_be_read_can_have_more_functions() {
+    let common = "package p
+expect abstract class Files { fun list(at: String, deep: Boolean = false): Int }";
+    let whole = "package p
+actual abstract class Files {
+  actual fun list(at: String, deep: Boolean): Int = 1
+  fun list§list(at: String): Int = 2
+}";
+    let kotlin = "package p\nfun use(files: Files) = files.list§list(\"\")";
+    let common = ("m/src/commonMain/kotlin/p/Files.kt", common);
+    let platform = "m/src/jvmMain/kotlin/p/Files.kt";
+    let user = "m/src/jvmMain/kotlin/p/Use.kt";
+    check(&[common, (platform, whole), (user, kotlin)]);
+    let kotlin = kotlin.replace("§list", "§?");
+    let whole = whole.replace("§list", "");
+    let halves = [
+        whole.replace("Files {", "Files { {"),
+        whole.replace("class Files {", "clas Files ( {"),
+        whole.replace("package p", "packag val x = e p"),
+    ];
+    for half in halves {
+        check_unfinished(&[common, (platform, &half), (user, &kotlin)], 1);
+    }
+}
+
+#[test]
+fn a_reference_that_is_not_known_can_be_for_any_function_type() {
+    let kotlin = "package p
+class A { fun size() = 1 }
+fun run(a: Runnable) {}
+fun <T> run(a: (T) -> Unit) {}
+fun only§only(a: () -> Unit) {}
+fun use(a: A) {
+  run§?(a::size)
+  only§only(a::size)
+}
+class WithCompanion {
+  fun <T> choose(a: (T) -> Unit) {}
+  companion object { fun choose(a: Runnable) {} }
+  fun use(a: A) { choose§?(a::size) }
+}";
+    check(&[("src/Use.kt", kotlin)]);
+}
+
+#[test]
+fn a_number_from_numbers_has_no_type_yet() {
+    let kotlin = "package p
+fun long§long(a: Long) {}
+fun long(a: Any?) {}
+fun byte(a: Byte) {}
+fun byte(a: Any?) {}
+fun both(a: Long) {}
+fun both§int(a: Int) {}
+fun use(is: Boolean, number: Int) {
+  long§long(5 * 1000)
+  long§long(if (is) 1 else -2)
+  both§int(5 * 1000)
+  byte§?(5 * 1000)
+}";
+    let kotlin = kotlin.replace("(is", "(yes").replace("is:", "yes:");
+    check(&[("src/Use.kt", &kotlin)]);
+}
+
+#[test]
+fn the_class_of_an_object_is_that_of_its_type_or_below() {
+    let java = "package p;
+class A {
+  static <T extends A> void one§one(Class<T> a) {}
+  static void one§other(Object a) {}
+  static <T extends Comparable<T>> void two(Class<T> a) {}
+  static void two(Object a) {}
+  void use(A a, String text) {
+    one§one(a.getClass());
+    one§one(getClass());
+    one§other(text.getClass());
+    two§?(text.getClass());
+  }
+}";
+    check(&[("src/p/A.java", java)]);
 }

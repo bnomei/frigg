@@ -111,6 +111,8 @@ pub(super) struct Value {
     implied: Option<Box<Implied>>,
     /// A number without a type of its own.
     pub is_literal: bool,
+    /// Such a number that comes from others, so that it can be too large for a `Byte`.
+    pub is_computed: bool,
     /// `super`.
     is_super: bool,
 }
@@ -1375,6 +1377,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                                 ty: Ty::Primitive(primitive),
                                 null: Null::Never,
                                 is_literal: value.is_literal,
+                                is_computed: value.is_computed,
                                 ..Value::default()
                             });
                         }
@@ -1625,7 +1628,12 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                 }
                 match self.view.is_kotlin() && one == Some(Primitive::Char) {
                     true if operator == Operator::Add => Ty::Primitive(Primitive::Char).into(),
-                    _ => number(one, other).into(),
+                    // `5 * 1000` can be a `Long`, too.
+                    _ => Value {
+                        is_literal: self.view.is_kotlin() && left.is_literal && right.is_literal,
+                        is_computed: true,
+                        ..number(one, other).into()
+                    },
                 }
             }
         }
@@ -1776,6 +1784,8 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
     fn either_of(&self, values: Vec<Value>) -> Value {
         let nulls = values.iter().filter(|value| value.ty != Ty::Nothing);
         Value {
+            is_literal: self.view.is_kotlin() && values.iter().all(|value| value.is_literal),
+            is_computed: values.iter().any(|value| value.is_computed),
             null: nulls.map(|value| value.null).max().unwrap_or_default(),
             ..self.join(values.into_iter().map(|value| value.ty)).into()
         }
@@ -2077,7 +2087,8 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         let mut value = self.narrowed(ty, null, Some(known.same.clone().unwrap_or(own)));
         let implied = &known.implied;
         let count = implied.when_true.len() + implied.when_false.len() + implied.when_present.len();
-        if count > 0 && self.view.spend(count * 4) {
+        // `val c = b && b` has twice as many as `b`, and the next one can go on like that.
+        if count > 0 && self.view.spend(count * size_of::<Hint>()) {
             value.implied = Some(Box::new(implied.clone()));
         }
         value

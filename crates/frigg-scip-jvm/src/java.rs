@@ -829,7 +829,10 @@ impl<'s> Reader<'s> {
                 reader.body(body);
             }
             let names = reader.lombok.members(node, reader.text);
-            let made = names.into_iter().map(|name| Made { class: index, name });
+            let made = names.into_iter().map(|(name, is_own)| Made {
+                class: is_own.then_some(index),
+                name,
+            });
             reader.b.ast.facts.made.extend(made);
         })
     }

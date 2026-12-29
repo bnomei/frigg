@@ -862,10 +862,11 @@ stored! {
         pub made: Vec<Made>,
     }
 
-    /// What a member can be called that an annotation adds to a class.
+    /// What a member can be called that an annotation makes.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Made {
-        pub class: ClassIndex,
+        /// `None` for a member of a class that the annotation makes, too.
+        pub class: Option<ClassIndex>,
         pub name: Name,
     }
 
@@ -997,7 +998,10 @@ impl Facts {
         let mut types = self.code.types.iter();
         classes
             && members
-            && self.made.iter().all(|made| has_class(made.class))
+            && self
+                .made
+                .iter()
+                .all(|made| made.class.is_none_or(has_class))
             && self.package.len() <= MAX_PATH
             && paths.all(|count| count <= MAX_PATH)
             && types.all(|ty| match ty {

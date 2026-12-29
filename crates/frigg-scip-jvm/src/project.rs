@@ -1096,7 +1096,7 @@ impl Project {
                 }
                 continue;
             }
-            if !has_time(budget, facts.words.len() * 16) {
+            if !has_time(budget, (facts.words.len() + facts.made.len()) * 16) {
                 break;
             }
             project.gaps.names.extend(&facts.words);
@@ -1195,6 +1195,7 @@ impl Project {
             neighbors.insert(&keys.package);
         }
         let mut found = FxHashSet::default();
+        let mut done = FxHashSet::default();
         for path in blanks {
             // Nobody else sees what a script declares.
             if path.ends_with(".kts") || data_around(path).is_some() {
@@ -1202,6 +1203,9 @@ impl Project {
             }
             let is_kotlin = !path.ends_with(".java");
             let directory = directory(path);
+            if !done.insert((directory, is_kotlin)) {
+                continue;
+            }
             let texts = directory.split('/').collect::<Vec<_>>();
             let marked = SourceSet::marked(&texts, &[]).filter(|at| at + 2 < texts.len());
             let parts = texts.into_iter().map(Name::of).collect::<Vec<_>>();
@@ -1764,7 +1768,8 @@ impl Project {
     /// [`Answer::Open`] if the name of the set does not tell its platforms, and [`Answer::Yes`] if a
     /// file that cannot be read could have others.
     fn closest_actuals(&self, from: Name, key: Key, budget: &Budget) -> Option<Answer<'static>> {
-        let actuals = self.actuals.get(&key)?;
+        // Without any, one can be in a file that cannot be read.
+        let actuals = self.actuals.get(&key).map_or(&[][..], Vec::as_slice);
         if !has_time(budget, actuals.len() * 4) {
             return Some(Answer::Open);
         }
@@ -1790,7 +1795,8 @@ impl Project {
         };
         let (package, name) = info(&key)?;
         let can_have_more = own.platforms != Platforms::COMMON
-            && self.gaps.can_declare(PathId::at(package, name), own.data);
+            && (self.gaps.can_declare(PathId::at(package, name), own.data)
+                || self.gaps.has_anywhere(name));
         let best = ranks.iter().map(|(rank, _)| *rank).max();
         let Some(best) = best else {
             return match can_have_more {
@@ -1898,7 +1904,8 @@ impl Adder<'_> {
         }
         // The class itself stands for members of it that nobody wrote.
         for made in &self.facts.made {
-            if let Some(class) = self.classes[made.class.at()] {
+            self.project.declared.insert(made.name);
+            if let Some(class) = made.class.and_then(|class| self.classes[class.at()]) {
                 let named = ((class, made.name), (class, Use::Both));
                 self.pairs.named.push(named);
             }

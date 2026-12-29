@@ -15,7 +15,7 @@ use crate::code::{Coder, Hint, Implied, On, Shape, Stable, Value};
 use crate::names::extends;
 use crate::project::CONSTRUCTOR;
 use crate::references::Behind;
-use crate::types::{Args, Likely, Null, Ty};
+use crate::types::{Args, Likely, Null, Ty, Wild};
 use crate::view::{Candidate, Candidates, Link, Meaning};
 
 const COPY: &str = "copy";
@@ -88,6 +88,13 @@ impl Calling {
     /// Whether nothing but a lambda or a reference to a function is passed.
     pub(super) fn is_function(&self) -> bool {
         matches!(&*self.passed, [only] if !matches!(only.what, What::Value(_)))
+    }
+
+    /// A reference to something that is not known seems to fit every function type.
+    pub(super) fn has_unknown_reference(&self) -> bool {
+        self.passed
+            .iter()
+            .any(|passed| matches!(passed.what, What::Reference { behind: None, .. }))
     }
 
     /// The first value that is passed.
@@ -537,9 +544,29 @@ impl<'p> Coder<'_, '_, 'p> {
                 false => Likely::Yes,
             },
         });
+        let wild = match passed {
+            Ty::Class(_, args) if !self.view.is_kotlin() => args.wild(),
+            _ => Wild::default(),
+        };
+        let is_generic = |bound: &Ty| match bound {
+            Ty::Class(class, _) => {
+                let info = self.view.info(*class);
+                info.is_none_or(|info| !info.parameters.is_empty())
+            }
+            _ => false,
+        };
+        // `? super B` can stand for `? super T`, but not surely for `T`.
+        let taken = match (wanted, passed) {
+            (Ty::Class(wanted, args), Ty::Class(own, _)) if wanted == own => args.wild().ins,
+            _ => 0,
+        };
+        // For `? extends Integer`, nobody knows whether `T` is a `Comparable<T>`.
+        let is_unclear = wild.ins & !taken != 0
+            || wild != Wild::default() && limits.iter().any(|(_, bound)| is_generic(bound));
         match all.fold(Likely::Yes, Likely::and) {
             // A `Comparator<Object>` is one of numbers, too.
             Likely::No if self.view.has_in(wanted) => Likely::Maybe,
+            Likely::Yes if is_unclear && !limits.is_empty() => Likely::Maybe,
             fits => fits,
         }
     }
@@ -784,7 +811,10 @@ impl<'p> Coder<'_, '_, 'p> {
             match (&value.ty, wanted) {
                 (Ty::Primitive(_), Ty::Primitive(wanted)) if value.is_literal => {
                     use Primitive::{Byte, Int, Long, Short};
-                    return Likely::when(matches!(wanted, Byte | Short | Int | Long));
+                    return match wanted {
+                        Byte | Short if value.is_computed => Likely::Maybe,
+                        wanted => Likely::when(matches!(wanted, Byte | Short | Int | Long)),
+                    };
                 }
                 (Ty::Class(..), Ty::Class(wanted, _)) if value.is_literal => {
                     let info = self.view.info(*wanted);
@@ -978,6 +1008,10 @@ impl<'p> Coder<'_, '_, 'p> {
             let is_made = |(found, fit): &(Candidate<'p>, Fit)| self.adapts(found, fit, calling);
             let (made, plain): (Vec<_>, Vec<_>) = fitting.into_iter().partition(is_made);
             let best = plain.iter().map(|(_, fit)| fit.phases[0]).max();
+            let best = match calling.has_unknown_reference() {
+                true => best.min(Some(Likely::Maybe)),
+                false => best,
+            };
             fitting = plain;
             if best != Some(Likely::Yes) {
                 fitting.extend(made.into_iter().map(|(found, mut fit)| {
@@ -1018,6 +1052,11 @@ impl<'p> Coder<'_, '_, 'p> {
                     })
             })
         };
+        // Java looks at a later phase only if nothing fits in an earlier one.
+        let is_early = |(_, fit): &&(Candidate<'p>, Fit)| fit.first(Likely::Maybe) < Some(phase);
+        if !self.view.is_kotlin() && rivals.iter().any(is_early) {
+            return Choice::Open(rivals.iter().map(|(found, _)| found.clone()).collect());
+        }
         let mut best = find(&rivals);
         if best.is_none() && self.view.is_kotlin() {
             // Those that take the function as it is come first then.
@@ -1444,7 +1483,19 @@ impl<'p> Coder<'_, '_, 'p> {
             (false, None) => Null::Unknown,
         };
         self.implied = self.promises(found, calling);
-        bindings.put_into(&known(self.type_of(found.key)))
+        let ty = bindings.put_into(&known(self.type_of(found.key)));
+        match (&ty, receiver.map(|receiver| self.view.bound(receiver))) {
+            // `a.getClass()` is a `Class<? extends A>`.
+            (Ty::Class(class, _), Some(Ty::Class(own, _)))
+                if *class == self.view.known.class
+                    && found.info.is_std
+                    && found.info.name == Name::of("getClass") =>
+            {
+                let args = Args::new([Ty::Class(own, Args::NONE)]).unwrap_or_default();
+                Ty::Class(*class, args.with_wild(Wild { outs: 1, ins: 0 }))
+            }
+            _ => ty,
+        }
     }
 
     /// What a call tells the compiler about its arguments. The contracts of the project are not read

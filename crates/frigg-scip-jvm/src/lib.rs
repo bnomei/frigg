@@ -39,8 +39,8 @@
 //! - A method that an interface of the project declares again, as `size()` of a collection, if an
 //!   abstract class of the JDK above could have it. If that class surely has it, it is meant.
 //! - What Lombok or a generator for a package of the project can declare. Lombok's names are known,
-//!   but not their types. Missing are the members of its builders, those that `@Delegate` copies,
-//!   and a class `Fields` that somebody writes himself.
+//!   but not their types. Missing are those that `@Delegate` copies or `lombok.config` chooses.
+//! - What files in Scala and Groovy seem to declare. They are not read any further.
 //! - All names in text that cannot be read, and those that such text could declare elsewhere: names
 //!   in its package, and members of a class with a mistake in it. A file that is listed but cannot
 //!   be read at all could declare anything in the packages that its directories stand for.
@@ -69,6 +69,7 @@
 //!   only may be a type, as in `a < b`.
 //! - 512 KB for a Java file with valid syntax that its grammar does not know. In a longer one, the
 //!   names around it are open.
+//! - 200 letters in the name of a class with a builder of Lombok, or in the prefix of its methods.
 //! - Frigg does not read files with more than 2 MB. It only lists them, so they count as files that
 //!   cannot be read.
 //!
@@ -76,7 +77,7 @@
 //!
 //! # Known gaps
 //!
-//! These can lead to a wrong or missing link in valid code:
+//! These can lead to a wrong link in valid code, or to a name that is wrongly from outside:
 //!
 //! - In `library { name }`, the receiver of the lambda could have a `name`, too, and nobody knows
 //!   what the library does. If nothing of the project is passed to such a function, a property of
@@ -90,6 +91,25 @@
 //!   such a function has the same name as another one, a call in Java can lead to it.
 //! - A Kotlin property `size` does not count as an implementation of the method `size()` that an
 //!   interface in Java declares again.
+//! - If both branches of an `if` assign a `Box` to a Kotlin variable `s: Shape`, `s.name()` leads to
+//!   the one of `Shape` instead of that of `Box`. It is the other way around in a local function or
+//!   an object, if the variable is assigned again behind it.
+//! - Kotlin can infer the type of an argument from the overload it is testing. For `f(id(1))` it
+//!   can choose `f(Byte)` where this crate takes `f(Number)`. It can also prefer a function that
+//!   takes the result of `A::property` over one that ignores it.
+//! - With `import lib.*`, a function `put` of the library can fit better than the one of the
+//!   project that is linked. Nobody knows what the library has.
+//!
+//! These need code that does not compile, or files that cannot be read:
+//!
+//! - `Buf.In` is from outside if `Buf` is a class of the project that the file does not import.
+//! - In a class with a mistake in it, the name of a nested class can lead to one with the same name
+//!   that the class inherits.
+//! - If no file of a module can be read, and its directories do not name the whole package, its
+//!   names are from outside in other modules.
+//! - A mistake in one file can make a call in another one lead to a function with the same name and
+//!   other parameters. That was so for 303 of 200 million names in 6,400 half-typed states of four
+//!   projects, before most of the causes were fixed.
 
 mod ast;
 mod build;
@@ -116,6 +136,13 @@ use frigg_scip::{Budget, Guess, Language, Role, Source, Symbols, View, Writer};
 /// Java and Kotlin.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Jvm;
+
+/// Whether a file is in Java or Kotlin. Classes in Scala and Groovy can be used there, too, but such
+/// files count as files that cannot be read.
+fn is_code(path: &str) -> bool {
+    let mut ends = [".java", ".kt", ".kts"].iter();
+    ends.any(|end| path.ends_with(end))
+}
 
 /// Reads a file. `None` says that it is not known what the file declares: names around code that is
 /// left out could mean something else than they seem to.
@@ -144,12 +171,15 @@ impl Language for Jvm {
     type Answer<'p> = project::Answer<'p>;
 
     fn role(&self, path: &str) -> Option<Role> {
-        let is_code = [".java", ".kt", ".kts"]
-            .iter()
-            .any(|end| path.ends_with(end));
         // It has no names of classes that anybody declares.
-        let is_module = path.ends_with("module-info.java");
-        (is_code && !is_module).then_some(Role::Source)
+        if path.ends_with("module-info.java") {
+            return None;
+        }
+        let is_other = [".scala", ".groovy"].iter().any(|end| path.ends_with(end));
+        match is_code(path) {
+            true => Some(Role::Source),
+            false => is_other.then_some(Role::Manifest),
+        }
     }
 
     fn library(&self) -> &[(&str, &str)] {
@@ -161,8 +191,11 @@ impl Language for Jvm {
         !["assertThat", "build"].contains(&guess.name) && !library::has(guess.name)
     }
 
-    /// Counting only names that something in the project has too, the compilers agree about all
-    /// 84,519 of them in five Java projects, and about 21,894 of 21,896 in seven of Kotlin.
+    /// The compilers agree about all 499,363 of these names in five Java projects, and about 99,414
+    /// of 99,416 in seven of Kotlin. Of those that the project declares somewhere too, that is all
+    /// 84,520, and 21,890 of 21,892. This does not show names that are made while a project is built,
+    /// because none of them uses Lombok. In dolphinscheduler, which does, about 11,000 calls of
+    /// getters and setters were looked at, and 13 are from outside. They belong to library classes.
     fn is_sure_of_outside(&self, _written: &str) -> bool {
         true
     }
@@ -176,7 +209,7 @@ impl Language for Jvm {
     }
 
     fn declare(&self, path: &str, text: &str, budget: &Budget) -> Option<ast::Facts> {
-        let Some(ast) = read(path, text, budget) else {
+        let Some(ast) = is_code(path).then(|| read(path, text, budget)).flatten() else {
             return Some(lexer::gap(path, text));
         };
         let mut facts = ast.facts;

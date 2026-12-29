@@ -529,7 +529,7 @@ fn package(text: &str) -> Option<Vec<Word>> {
                 }
                 // Without a package, a file starts with an import or a declaration.
                 word if is_known(word) => break,
-                _ => is_odd |= is_like_package(index),
+                _ => is_odd |= word.starts_with("pack") || is_like_package(index),
             },
             (None, Some(b'(')) => depth += 1,
             (None, Some(b')')) => depth = depth.saturating_sub(1),
@@ -537,7 +537,7 @@ fn package(text: &str) -> Option<Vec<Word>> {
             _ => {}
         }
     }
-    let Some(start) = start else {
+    let Some(mut start) = start else {
         return (!is_odd).then(Vec::new);
     };
     // In a template such as `package ${name};`, no other file is in the same package.
@@ -550,11 +550,18 @@ fn package(text: &str) -> Option<Vec<Word>> {
         return Some(vec![Word::new(&name, Span::NONE)]);
     }
     let mut names = Vec::new();
-    let mut rest = tokens[start + 1..].iter();
-    while let Some(lexeme) = rest.next() {
-        names.push(Word::new(word(lexeme)?.trim_matches('`'), Span::NONE));
-        let next = rest.next()?;
-        if next.is_first || text.as_bytes().get(next.start as usize) != Some(&b'.') {
+    loop {
+        start += 1;
+        names.push(Word::new(
+            word(tokens.get(start)?)?.trim_matches('`'),
+            Span::NONE,
+        ));
+        start += 1;
+        let next = tokens.get(start)?;
+        // In Scala, the next line can go on with `package more`.
+        let is_next = || next.is_first && word(next) == Some("package");
+        let is_dot = !next.is_first && text.as_bytes().get(next.start as usize) == Some(&b'.');
+        if !is_dot && !is_next() {
             break;
         }
     }
@@ -564,9 +571,14 @@ fn package(text: &str) -> Option<Vec<Word>> {
 /// Everything that a file could declare for others. Nobody else sees what a script declares.
 pub(crate) fn names(path: &str, text: &str) -> Vec<Name> {
     let mut names = Vec::new();
+    let is_scala = path.ends_with(".scala");
+    let has_accessors = !is_scala || text.contains("BeanProperty");
     // Getters and setters are properties for Kotlin, and the other way around.
     let mut add = |word: &str| {
         names.push(Name::of(word));
+        if !has_accessors {
+            return;
+        }
         let properties = (0..2).filter_map(|values| crate::java::property_name(word, values));
         names.extend(properties.map(|name| Name::of(&name)));
         names.extend(crate::kotlin::accessor_names(word));
@@ -591,6 +603,16 @@ pub(crate) fn names(path: &str, text: &str) -> Vec<Name> {
         let name = path.rsplit('/').next().unwrap_or(path);
         add(&crate::kotlin::file_class(name));
     }
+    if is_scala {
+        scala_names(text).for_each(&mut add);
+        is_hidden = false;
+    } else if path.ends_with(".groovy") {
+        groovy_names(text).for_each(&mut add);
+        // A script is a class, too.
+        let name = path.rsplit('/').next().unwrap_or(path);
+        add(name.trim_end_matches(".groovy"));
+        is_hidden = false;
+    }
     if is_hidden && !path.ends_with(".kts") {
         let is_part = |char: char| is_name_part(char) || is_java && char == '$';
         let words = text.split(|char| !is_part(char));
@@ -599,6 +621,119 @@ pub(crate) fn names(path: &str, text: &str) -> Vec<Name> {
     names.sort_unstable();
     names.dedup();
     names
+}
+
+/// The words of a text in Scala or Groovy, each with what is in front of it and with all text behind.
+fn words_between(text: &str) -> impl Iterator<Item = (&str, &str, &str)> {
+    let is_part = |char: char| is_name_part(char) || char == '$';
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        let (between, word) = rest.split_at(rest.find(is_part)?);
+        let end = word.find(|char| !is_part(char)).unwrap_or(word.len());
+        let (word, behind) = word.split_at(end);
+        rest = behind;
+        Some((between, word, behind))
+    })
+}
+
+fn is_only(between: &str, signs: &[char]) -> bool {
+    let mut between = between.chars().filter(|char| !char.is_whitespace());
+    between.all(|char| signs.contains(&char))
+}
+
+/// The names that a file in Scala seems to declare: those behind a word such as `class` or `def`,
+/// and those in front of a colon. That can be a few too many, as in a comment.
+fn scala_names(text: &str) -> impl Iterator<Item = &str> {
+    // The cases of an `enum` have nothing in front of them.
+    let has_enum = text.contains("enum ");
+    let mut is_declared = false;
+    let mut is_value = false;
+    words_between(text).filter_map(move |(between, word, behind)| {
+        // `val a, b = 1` and `val (a, b) = c` declare two.
+        let is_next = is_declared && is_only(between, &['`', '('])
+            || is_value && is_only(between, &['`', ',', ')']);
+        let behind = behind.trim_start_matches('`').trim_start();
+        let has_type = behind.starts_with(':') && !behind.starts_with("::");
+        is_value = matches!(word, "val" | "var") || is_value && is_next;
+        is_declared = is_value
+            || matches!(
+                word,
+                "class" | "object" | "trait" | "def" | "type" | "given"
+            );
+        (is_next || has_type || has_enum).then_some(word)
+    })
+}
+
+/// The names that a file in Groovy seems to declare: those behind a type or a word such as `def`,
+/// unless they are a type themselves. That can be a few too many, as in `println name`.
+fn groovy_names(text: &str) -> impl Iterator<Item = &str> {
+    // From the first `enum Name {` on.
+    let mut is_in_enum = false;
+    let mut last = "";
+    let mut is_declared = false;
+    let mut is_comment = false;
+    words_between(text).filter_map(move |(between, word, behind)| {
+        let before = std::mem::replace(&mut last, word);
+        let is_new_line = between.contains('\n');
+        let start = between.rsplit('\n').next().unwrap_or(between);
+        if is_new_line {
+            is_comment = ["//", "/*", "*"]
+                .iter()
+                .any(|sign| start.trim_start().starts_with(sign));
+        }
+        is_comment &= !start.contains("*/");
+        let is_modifier = matches!(
+            before,
+            "def"
+                | "var"
+                | "public"
+                | "protected"
+                | "private"
+                | "static"
+                | "final"
+                | "abstract"
+                | "synchronized"
+                | "transient"
+                | "volatile"
+        );
+        let is_class = matches!(before, "class" | "interface" | "trait" | "enum" | "record");
+        let has_no_name = matches!(
+            before,
+            "" | "as"
+                | "assert"
+                | "case"
+                | "else"
+                | "extends"
+                | "implements"
+                | "import"
+                | "in"
+                | "instanceof"
+                | "new"
+                | "package"
+                | "return"
+                | "super"
+                | "throw"
+                | "throws"
+        );
+        let has_type = match between.trim() {
+            "" => is_modifier || !has_no_name && !is_new_line,
+            // `Map<String, ?> name`, `int[] name`
+            signs => signs.ends_with(['>', ']']) && is_only(signs, &['<', '>', '[', ']', '?', ',']),
+        };
+        // A type has its name behind it. A word in a text can have a quote there.
+        let next = behind.trim_start_matches([' ', '\t']).chars().next();
+        let is_type = next.is_some_and(|next| is_name_part(next) || "<[.\"'`$".contains(next));
+        // Constants have no type in front of them.
+        let is_constant = is_in_enum && between.contains(['{', ',', '\n']);
+        let is_next = is_declared && between.trim() == ",";
+        let is_class = is_class && between.trim().is_empty();
+        is_declared = is_class || !is_type && (has_type || is_next || is_constant);
+        if is_class && before == "enum" {
+            let behind = behind.trim_start();
+            is_in_enum |= behind.starts_with('{') || behind.starts_with("implements");
+        }
+        (is_declared && !is_comment).then_some(word)
+    })
 }
 
 /// The facts of a file that cannot be read.
