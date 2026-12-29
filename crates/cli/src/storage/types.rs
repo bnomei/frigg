@@ -193,6 +193,18 @@ pub(crate) struct SourceFactsRecord {
     pub facts: Vec<u8>,
 }
 
+/// Names that link a PHP or Blade file to others, as short hashes that ignore case.
+///
+/// They tell which files an edit can affect. Two names with the same hash only make an index run look
+/// at a file for nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct LinkNames {
+    /// Names that other files can refer to.
+    pub declared: Vec<u32>,
+    /// Names that the file refers to.
+    pub used: Vec<u32>,
+}
+
 /// Atomic bundle of retrieval projection families written per manifest snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RetrievalProjectionBundle {

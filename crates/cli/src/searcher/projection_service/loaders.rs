@@ -24,7 +24,7 @@ use crate::searcher::retrieval_projection::{
     ENTRYPOINT_SURFACE_PROJECTION_HEURISTIC_VERSION,
     PATH_ANCHOR_SKETCH_PROJECTION_HEURISTIC_VERSION, PATH_RELATION_PROJECTION_HEURISTIC_VERSION,
     PATH_SURFACE_TERM_PROJECTION_HEURISTIC_VERSION, SUBTREE_COVERAGE_PROJECTION_HEURISTIC_VERSION,
-    TEST_SUBJECT_PROJECTION_HEURISTIC_VERSION,
+    Sources, TEST_SUBJECT_PROJECTION_HEURISTIC_VERSION,
     augment_path_relation_projection_records_with_scip_evidence,
     build_path_anchor_sketch_projection_records, build_path_relation_projection_records,
     build_path_surface_term_projection_records, build_subtree_coverage_projection_records,
@@ -153,6 +153,7 @@ impl ProjectionStoreService {
                     .map(|rows| rows.iter().cloned().collect::<Vec<_>>())
                     .unwrap_or_default();
                 let mut rows = build_path_relation_projection_records(
+                    Sources::All,
                     &path_witness,
                     &test_subject,
                     &self.entrypoint_surface_rows(repository, snapshot_id),

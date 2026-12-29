@@ -3,7 +3,7 @@
 //! Regression tests for manifest diff classification, builder diagnostics, and file-digest ordering invariants.
 
 use super::support::*;
-use crate::searcher::links_differ;
+use crate::searcher::changed_links;
 
 #[test]
 fn manifest_diff_classifies_added_modified_deleted_in_path_order() {
@@ -799,6 +799,155 @@ fn a_file_keeps_the_same_relations_when_its_code_only_moves() -> FriggResult<()>
 }
 
 #[test]
+fn an_edited_name_changes_the_relations_of_files_that_use_it() -> FriggResult<()> {
+    let db_path = temp_db_path("index-relations-by-name");
+    let workspace_root = temp_workspace_root("index-relations-by-name");
+    prepare_workspace(
+        &workspace_root,
+        &[
+            (
+                "app/Mailer.php",
+                "<?php\nnamespace App;\nclass Mailer { function send() {} }\n",
+            ),
+            ("app/Report.php", "<?php\nnamespace App;\nclass Report {}\n"),
+            (
+                "app/Invoice.php",
+                "<?php\nnamespace App;\nclass Invoice { function mail() { return [Mailer::class, 'send']; } }\n",
+            ),
+            (
+                "app/composer.php",
+                "<?php\nclass Server { function run() { return new \\App\\mailer(); } }\n",
+            ),
+            (
+                "tests/MailerTest.php",
+                "<?php\nclass MailerTest { function test() { return new \\App\\Mailer(); } }\n",
+            ),
+            (
+                "resources/views/report.blade.php",
+                "@section('body')\n@include('Reports')\n@endsection\n",
+            ),
+            ("app/composer.json", "{}\n"),
+            (
+                ".frigg/scip/fixture.json",
+                r#"{"documents": [
+                    {"relative_path": "app/Invoice.php",
+                     "occurrences": [{"symbol": "scip-php app Invoice#", "range": [2, 6, 13], "symbol_roles": 1},
+                                     {"symbol": "scip-php app Report#", "range": [2, 40, 46], "symbol_roles": 0}],
+                     "symbols": [{"symbol": "scip-php app Invoice#", "kind": "class", "relationships": []}]},
+                    {"relative_path": "app/Report.php",
+                     "occurrences": [{"symbol": "scip-php app Report#", "range": [2, 6, 12], "symbol_roles": 1},
+                                     {"symbol": "scip-php app Invoice#", "range": [2, 13, 14], "symbol_roles": 0}],
+                     "symbols": [{"symbol": "scip-php app Report#", "kind": "class", "relationships": []}]}
+                ]}"#,
+            ),
+        ],
+    )?;
+    let relations = |step: &str| {
+        let run = assert_changed_run_equals_new_index(&workspace_root, &db_path, step)?;
+        Storage::new(&db_path)
+            .load_path_relation_projections_for_repository_snapshot("repo-001", &run.snapshot_id)
+    };
+    let from_symbols = |step: &str| {
+        let rows = relations(step)?.into_iter();
+        let rows = rows.filter(|row| row.evidence_source == "ast");
+        let rows = rows.map(|row| {
+            let [source, target] = [&row.src_path, &row.dst_path]
+                .map(|path| path.rsplit('/').next().unwrap_or_default());
+            format!("{source} -> {target} {}", row.shared_terms.join(" "))
+        });
+        FriggResult::Ok(rows.collect::<Vec<_>>())
+    };
+
+    // These stay with the files whose other relations change.
+    let first = relations("first index")?;
+    for (evidence, path) in [
+        ("path", "app/composer.php"),
+        ("path", "tests/MailerTest.php"),
+        ("scip", "app/Invoice.php"),
+        ("scip", "app/Report.php"),
+    ] {
+        let mut of_file = first.iter().filter(|row| row.src_path == path);
+        assert!(of_file.any(|row| row.evidence_source == evidence), "{path}");
+    }
+
+    let mail = "Invoice.php -> Mailer.php mailer";
+    let send = "Invoice.php -> Mailer.php send";
+    let serve = "composer.php -> Mailer.php mailer";
+    let test = "MailerTest.php -> Mailer.php mailer";
+    let all = [mail, send, serve, test];
+    assert_eq!(from_symbols("nothing changed")?, all);
+    type Edit = (&'static str, &'static str, &'static str);
+    let steps: [(&[Edit], &[&str]); 9] = [
+        (&[("app/Mailer.php", "class Mailer", "class Post")], &[]),
+        // Exact names come before those in another case.
+        (&[("app/Mailer.php", "class Mailer", "class mailer")], &all),
+        (
+            &[("app/Report.php", "Report {}", "Report {} class mailer {}")],
+            &[mail, send, "composer.php -> Report.php mailer", test],
+        ),
+        // No relation when two classes have the name.
+        (
+            &[("app/Report.php", "Report {}", "Report {} class Mailer {}")],
+            &[send],
+        ),
+        (
+            &[("app/Mailer.php", "send()", "deliver()")],
+            &[mail, serve, test],
+        ),
+        // The name stays, but nothing refers to functions.
+        (
+            &[(
+                "app/Mailer.php",
+                "class Mailer { function send() {} }",
+                "function Mailer() {}",
+            )],
+            &[],
+        ),
+        (
+            &[("app/Report.php", "namespace App", "namespace Reports")],
+            &[
+                mail,
+                send,
+                serve,
+                "report.blade.php -> Report.php reports",
+                test,
+            ],
+        ),
+        // A file whose own names stay, edited together with the one that it refers to.
+        (
+            &[
+                ("app/Mailer.php", "class Mailer", "class Post"),
+                ("app/Invoice.php", "class", "// Bills.\nclass"),
+            ],
+            &[],
+        ),
+        (
+            &[("app/Invoice.php", "Mailer::class, 'send'", "Report::class")],
+            &["Invoice.php -> Report.php report", serve, test],
+        ),
+    ];
+    for (edits, expected) in steps {
+        let mut texts = Vec::new();
+        for (path, from, to) in edits {
+            let file = workspace_root.join(path);
+            let text = fs::read_to_string(&file).map_err(FriggError::Io)?;
+            assert!(text.contains(from), "{path}: {from}");
+            fs::write(&file, text.replace(from, to)).map_err(FriggError::Io)?;
+            texts.push((file, text));
+        }
+        assert_eq!(from_symbols(&format!("{edits:?}"))?, expected, "{edits:?}");
+        for (file, text) in texts {
+            fs::write(file, text).map_err(FriggError::Io)?;
+        }
+        assert_eq!(from_symbols(&format!("undo {edits:?}"))?, all, "{edits:?}");
+    }
+
+    cleanup_workspace(&workspace_root);
+    cleanup_db(&db_path);
+    Ok(())
+}
+
+#[test]
 fn relations_are_not_kept_for_a_file_that_changed_since_it_was_listed() -> FriggResult<()> {
     let db_path = temp_db_path("index-links-of-another-text");
     let workspace_root = temp_workspace_root("index-links-of-another-text");
@@ -812,15 +961,12 @@ fn relations_are_not_kept_for_a_file_that_changed_since_it_was_listed() -> Frigg
         .map(|record| (record.path.clone(), record))
         .collect();
 
-    for (listed, other_links) in [(text, false), ("<?php\nclass Bill {}\n", true)] {
+    for (listed, is_other_text) in [(text, false), ("<?php\nclass Bill {}\n", true)] {
         let hash = blake3::hash(listed.as_bytes()).to_hex();
         let hashes = [("Invoice.php", hash.as_str())].into();
         let paths = ["Invoice.php".to_owned()];
-        assert_eq!(
-            links_differ(&workspace_root, &paths, &hashes, &facts),
-            other_links,
-            "{listed}"
-        );
+        let links = changed_links(&workspace_root, &paths, &hashes, &facts);
+        assert_eq!(links.is_none(), is_other_text, "{listed}");
     }
 
     cleanup_workspace(&workspace_root);
@@ -1184,7 +1330,11 @@ pub(super) fn assert_changed_run_equals_new_index(
         let session = Storage::new(db_path).open_session()?;
         let facts = session.load_source_facts("repo-001", |_| true)?.into_iter();
         let facts = facts.map(|record| (record.path, (record.content_key, record.facts)));
-        FriggResult::Ok(facts.collect::<BTreeMap<_, _>>())
+        let names = session.load_link_names("repo-001")?.into_iter();
+        FriggResult::Ok((
+            facts.collect::<BTreeMap<_, _>>(),
+            names.collect::<BTreeMap<_, _>>(),
+        ))
     };
     assert!(
         source_facts(db_path)? == source_facts(&new_db_path)?,

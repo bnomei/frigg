@@ -29,9 +29,10 @@ use super::super::path_witness_projection::{
     build_path_witness_projection_records_from_paths, decode_path_witness_projection_records,
 };
 use super::super::retrieval_projection::{
-    FileRows, build_path_relation_projection_records, build_subtree_coverage_projection_records,
-    file_may_have_terms, normalize_path_relation_projection_records, read_file_rows,
-    scip_anchors_by_path, words_in_any_case,
+    FileRows, Sources, build_path_relation_projection_records,
+    build_subtree_coverage_projection_records, file_may_have_terms,
+    normalize_path_relation_projection_records, read_file_rows, scip_anchors_by_path,
+    words_in_any_case,
 };
 use super::super::types::SearchCandidateFiles;
 use super::ProjectionStoreService;
@@ -320,8 +321,12 @@ fn build_file_links(
     let entrypoints = decode_entrypoint_surface_projection_records(
         &build_entrypoint_surface_projection_records_from_paths(paths),
     )?;
-    let mut relations =
-        build_path_relation_projection_records(&path_witness, &test_subjects, &entrypoints);
+    let mut relations = build_path_relation_projection_records(
+        Sources::All,
+        &path_witness,
+        &test_subjects,
+        &entrypoints,
+    );
     let existing = paths.iter().map(String::as_str).collect::<HashSet<_>>();
     relations.extend(relations_from_content.into_iter().filter(|relation| {
         existing.contains(relation.src_path.as_str())

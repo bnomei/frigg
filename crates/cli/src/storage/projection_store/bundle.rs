@@ -6,14 +6,15 @@
 use crate::domain::{FriggError, FriggResult};
 use crate::storage::{
     RetrievalProjectionBundle, RetrievalProjectionHeadRecord, Storage, StorageSession,
+    TestSubjectProjection,
     db_runtime::{i64_to_u64, load_latest_manifest_snapshot_id_for_repository, usize_to_i64},
 };
 use rusqlite::{OptionalExtension, TransactionBehavior};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::blocks::{
-    Block, StoredHead, change_family, delete_unused_blocks, encode_family, hash_of_list,
-    load_heads, store_blocks,
+    Block, ProjectionRow, ROWS_OF_HEAD, StoredHead, change_family, delete_unused_blocks,
+    encode_family, hash_of_list, load_heads, load_listed_rows, store_blocks,
 };
 use super::common::normalize_repository_snapshot_ids;
 
@@ -286,14 +287,16 @@ impl StorageSession {
     /// Stores the rows of a snapshot as those of `base` with some changes. Returns `false` without
     /// storing anything if rows of `base` are damaged, or another process replaced them.
     ///
-    /// `bundle` has the heads and rows of the families that were built again, and the search terms
-    /// and anchors of `files`. A removed file has none.
+    /// `bundle` has the heads and rows of the families that were built again, the search terms and
+    /// anchors of `files`, and unless it has a head for them the relations from `sources`. A removed
+    /// file has none.
     pub(crate) fn change_retrieval_projections_of_snapshot(
         &mut self,
         repository_id: &str,
         base: &ProjectionBase,
         snapshot_id: &str,
         files: &BTreeSet<&str>,
+        sources: &BTreeSet<&str>,
         mut bundle: RetrievalProjectionBundle,
     ) -> FriggResult<bool> {
         let failed = |err: rusqlite::Error| {
@@ -313,7 +316,15 @@ impl StorageSession {
             let Ok(row_count) = usize::try_from(head.row_count) else {
                 return Ok(false);
             };
-            let changed = change_family(&self.conn, family, blocks, row_count, files, &mut bundle)?;
+            let changed = change_family(
+                &self.conn,
+                family,
+                blocks,
+                row_count,
+                files,
+                sources,
+                &mut bundle,
+            )?;
             let Some((blocks, row_count)) = changed else {
                 return Ok(false);
             };
@@ -339,6 +350,23 @@ impl StorageSession {
         write_bundle(&tx, repository_id, snapshot_id, &bundle)?;
         tx.commit().map_err(failed)?;
         Ok(true)
+    }
+
+    /// Loads the links from `tests` to the files that they are about. Returns `None` if the rows of
+    /// `base` are damaged, or another process deleted them.
+    pub(crate) fn load_test_subjects_of(
+        &self,
+        base: &ProjectionBase,
+        tests: &BTreeSet<String>,
+    ) -> FriggResult<Option<Vec<TestSubjectProjection>>> {
+        let rows = load_listed_rows(
+            &self.conn,
+            &ROWS_OF_HEAD,
+            "owner.snapshot_id = ?1 AND owner.family = ?2",
+            (&base.snapshot_id, TestSubjectProjection::FAMILY),
+            |row: &TestSubjectProjection| tests.contains(&row.test_path),
+        )?;
+        Ok(rows.map(|(_, rows)| rows))
     }
 
     /// Session-scoped freshness check against heuristic versions per family and the SCIP files.

@@ -3,11 +3,10 @@
 //! One pass reads every file and builds the rows that follow from it alone. PHP and Blade files also
 //! relate to each other through symbols, which are resolved once all of them are read.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
 use rayon::prelude::*;
@@ -21,15 +20,15 @@ use crate::languages::{
     SymbolLanguage, resolve_blade_relation_evidence_edges, resolve_php_target_evidence_edges,
 };
 use crate::storage::{
-    PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection,
+    LinkNames, PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection,
     SourceFactsRecord,
 };
 
 use super::super::path_witness_projection::StoredPathWitnessProjection;
 use super::super::path_witness_projection::family_bits_for_projection;
-use super::RETRIEVAL_PROJECTION_INPUT_MODE_AST;
 use super::file_rows::{FileRows, build_file_rows};
 use super::normalize::MAX_ANCHOR_SKETCHES_PER_PATH;
+use super::{RETRIEVAL_PROJECTION_INPUT_MODE_AST, Sources};
 
 /// Files that one thread reads before the pool takes other work.
 const FILES_PER_PIECE: usize = 8;
@@ -79,7 +78,7 @@ pub(super) fn read_sources(
     workspace_root: &Path,
     paths: &[String],
     known: &KnownFiles<'_>,
-    mut on_parsed: impl FnMut(Vec<SourceFactsRecord>),
+    mut on_parsed: impl FnMut(Vec<(SourceFactsRecord, LinkNames)>),
 ) -> ReadSources {
     let read = |path: &String| {
         let text = fs::read(workspace_root.join(path)).ok();
@@ -95,10 +94,13 @@ pub(super) fn read_sources(
                     Some(facts) => Some((facts, None)),
                     None => {
                         let facts = parse_facts(workspace_root, path, source)?;
-                        let parsed = facts.encode().ok().map(|encoded| SourceFactsRecord {
-                            path: path.clone(),
-                            content_key,
-                            facts: encoded,
+                        let parsed = facts.encode().ok().map(|encoded| {
+                            let record = SourceFactsRecord {
+                                path: path.clone(),
+                                content_key,
+                                facts: encoded,
+                            };
+                            (record, link_names(&facts))
                         });
                         Some((facts, parsed))
                     }
@@ -247,6 +249,46 @@ fn linked_source(path: &str, facts: Option<SourceFacts>) -> Option<LinkedSource>
     })
 }
 
+/// Hash of a name that consists of `parts`, without regard to ASCII case (FNV-1a).
+fn name_hash(parts: &[&str]) -> u32 {
+    let bytes = parts.iter().flat_map(|part| part.bytes());
+    bytes.fold(0x811c_9dc5, |hash, byte| {
+        (hash ^ u32::from(byte.to_ascii_lowercase())).wrapping_mul(0x0100_0193)
+    })
+}
+
+/// Files find the symbols of others by full name. Blade files refer only to PHP namespaces, and the full
+/// name of a namespace is its name.
+fn link_names(facts: &SourceFacts) -> LinkNames {
+    let mut names = LinkNames::default();
+    match &facts.evidence {
+        Some(SourceEvidence::Php(evidence)) => {
+            let full_names = evidence.canonical_names_by_stable_id.values();
+            names
+                .declared
+                .extend(full_names.map(|name| name_hash(&[name])));
+            for target in &evidence.target_evidence {
+                let name = target.target_canonical_name.as_str();
+                names.used.push(name_hash(&[name]));
+                let member = target.target_member_name.as_deref();
+                let member = member.map(|member| name_hash(&[name, "::", member]));
+                names.used.extend(member);
+            }
+        }
+        Some(SourceEvidence::Blade(evidence)) => {
+            let relations = evidence.relations.iter();
+            let hashes = relations.map(|relation| name_hash(&[&relation.target_name]));
+            names.used.extend(hashes);
+        }
+        None => {}
+    }
+    for hashes in [&mut names.declared, &mut names.used] {
+        hashes.sort_unstable();
+        hashes.dedup();
+    }
+    names
+}
+
 /// The names and references of a file. Its relations and those of other files to it follow from
 /// nothing else, so they stay when an edit keeps these.
 #[derive(PartialEq, Eq)]
@@ -298,43 +340,73 @@ impl<'a> Links<'a> {
     }
 }
 
-/// Whether a PHP or Blade file among `paths` has other names or references than `earlier_facts` say.
-/// A file without earlier facts counts, and so does one that no longer has the text of the file list:
-/// it can get that text back before its rows are built.
-pub(crate) fn links_differ(
+/// PHP and Blade files with other names or references than before.
+#[derive(Default)]
+pub(crate) struct ChangedLinks {
+    pub(crate) files: BTreeSet<String>,
+    /// Names that a file declares now and did not before, or the other way around.
+    pub(crate) declared: HashSet<u32>,
+    /// All names that the files refer to now.
+    pub(crate) used: HashSet<u32>,
+}
+
+/// Finds the files among `paths` with other names or references than `earlier_facts` say.
+///
+/// Returns `None` if a file has no earlier facts, or no longer has the text of the file list: it can
+/// get that text back before its rows are built.
+pub(crate) fn changed_links(
     workspace_root: &Path,
     paths: &[String],
     hashes: &HashMap<&str, &str>,
     earlier_facts: &HashMap<String, SourceFactsRecord>,
-) -> bool {
-    let has_same_links = |path: &String| {
+) -> Option<ChangedLinks> {
+    let compare = |path: &String| {
+        if !has_symbol_relations(path) {
+            return Some(None);
+        }
         let earlier = decode_facts(workspace_root, earlier_facts.get(path)?)?;
         let source = fs::read_to_string(workspace_root.join(path)).ok()?;
         let hash = blake3::hash(source.as_bytes()).to_hex();
         if hashes.get(path.as_str()) != Some(&hash.as_str()) {
             return None;
         }
-        let [earlier, current] = [Some(earlier), parse_facts(workspace_root, path, &source)]
-            .map(|facts| linked_source(path, facts));
-        Some(earlier.as_ref().map(Links::of) == current.as_ref().map(Links::of))
-    };
-    let differ = AtomicBool::new(false);
-    let compare = |path: &String| {
-        if has_symbol_relations(path)
-            && !differ.load(Ordering::Relaxed)
-            && has_same_links(path) != Some(true)
-        {
-            differ.store(true, Ordering::Relaxed);
+        let current = parse_facts(workspace_root, path, &source)?;
+        let used = link_names(&current).used;
+        let [earlier, current] = [earlier, current].map(|facts| linked_source(path, Some(facts)));
+        let [earlier, current] = [&earlier, &current].map(|source| source.as_ref().map(Links::of));
+        if earlier == current {
+            return Some(None);
         }
-        ((), None::<()>)
+        let mut more_than_before = BTreeMap::<_, isize>::new();
+        for (links, count) in [(earlier, -1), (current, 1)] {
+            for symbol in links.into_iter().flat_map(|links| links.symbols) {
+                *more_than_before.entry(symbol).or_default() += count;
+            }
+        }
+        let declared = more_than_before
+            .into_iter()
+            .filter(|(_, count)| *count != 0)
+            .filter_map(|((_, _, full_name), _)| Some(name_hash(&[full_name?])))
+            .collect::<Vec<_>>();
+        Some(Some((path.clone(), declared, used)))
     };
-    in_pieces(paths, compare, |_| ());
-    differ.into_inner()
+    let mut changed = ChangedLinks::default();
+    for links in in_pieces(paths, |path| (compare(path), None::<()>), |_| ()) {
+        if let Some((path, declared, used)) = links? {
+            changed.files.insert(path);
+            changed.declared.extend(declared);
+            changed.used.extend(used);
+        }
+    }
+    Some(changed)
 }
 
-/// Adds the relations of PHP and Blade files that follow from their symbols.
+/// Adds the relations from `sources` that follow from the symbols of PHP and Blade files.
+///
+/// `linked` has these files and all that declare a name they refer to.
 pub(super) fn push_symbol_relations(
     mut linked: Vec<LinkedSource>,
+    sources: Sources<'_>,
     path_witness: &[StoredPathWitnessProjection],
     path_relations: &mut Vec<PathRelationProjection>,
 ) {
@@ -355,9 +427,11 @@ pub(super) fn push_symbol_relations(
         };
         symbols.extend(source.symbols);
         witness_by_symbol.resize(symbols.len(), witness);
+        let is_source = sources.contains(&source.path);
         match source.evidence {
-            SourceEvidence::Php(evidence) => php_evidence.push(evidence),
-            SourceEvidence::Blade(evidence) => blade_evidence.push(evidence),
+            SourceEvidence::Php(evidence) => php_evidence.push((is_source, evidence)),
+            SourceEvidence::Blade(evidence) if is_source => blade_evidence.push(evidence),
+            SourceEvidence::Blade(_) => {}
         }
     }
     if symbols.is_empty() {
@@ -370,7 +444,7 @@ pub(super) fn push_symbol_relations(
         .collect::<BTreeMap<_, _>>();
 
     let mut full_names = vec![None; symbols.len()];
-    for evidence in &mut php_evidence {
+    for (_, evidence) in &mut php_evidence {
         for (stable_id, full_name) in std::mem::take(&mut evidence.canonical_names_by_stable_id) {
             if let Some(position) = symbol_index_by_stable_id.get(&stable_id) {
                 full_names[*position] = Some(full_name.into_boxed_str());
@@ -391,7 +465,8 @@ pub(super) fn push_symbol_relations(
                 is_other_file.then(|| symbol_relation(src, (&symbols[target], dst), relation))
             })
     };
-    path_relations.par_extend(php_evidence.par_iter().flat_map_iter(|evidence| {
+    php_evidence.retain(|(is_source, _)| *is_source);
+    path_relations.par_extend(php_evidence.par_iter().flat_map_iter(|(_, evidence)| {
         relations(resolve_php_target_evidence_edges(
             symbols,
             |id| symbol_index_by_stable_id.get(&id).copied(),

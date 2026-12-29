@@ -3,6 +3,8 @@
 //! Builds snapshot-scoped projection families (path witness, relations, surface terms, anchor
 //! sketches, subtree coverage) from path heuristics, AST evidence, and optional SCIP inputs.
 
+use std::collections::BTreeSet;
+
 mod ast;
 mod builders;
 mod bundle;
@@ -60,6 +62,22 @@ pub(crate) fn required_retrieval_projection_versions() -> [(&'static str, i64); 
     ]
 }
 
+/// Files whose relations are built.
+#[derive(Clone, Copy)]
+pub(crate) enum Sources<'a> {
+    All,
+    Only(&'a BTreeSet<String>),
+}
+
+impl Sources<'_> {
+    fn contains(self, path: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(paths) => paths.contains(path),
+        }
+    }
+}
+
 /// Inserts into an ascending list that keeps only its `limit` smallest distinct values.
 pub(crate) fn insert_bounded<T: Ord>(kept: &mut Vec<T>, value: T, limit: usize) {
     if kept.len() == limit && kept.last().is_some_and(|largest| *largest <= value) {
@@ -71,12 +89,14 @@ pub(crate) fn insert_bounded<T: Ord>(kept: &mut Vec<T>, value: T, limit: usize) 
     }
 }
 
-pub(crate) use ast::{KnownFiles, has_symbol_relations, links_differ};
+pub(crate) use ast::{ChangedLinks, KnownFiles, changed_links, has_symbol_relations};
 pub(crate) use builders::{
     build_path_anchor_sketch_projection_records, build_path_relation_projection_records,
     build_path_surface_term_projection_records, build_subtree_coverage_projection_records,
 };
-pub(crate) use bundle::{FileChanges, build_retrieval_projection_bundle};
+pub(crate) use bundle::{
+    AffectedRelations, ChangedRelations, FileChanges, build_retrieval_projection_bundle,
+};
 pub(crate) use file_rows::{FileRows, file_may_have_terms, read_file_rows, words_in_any_case};
 use normalize::normalize_path_anchor_sketch_projection_records;
 pub(crate) use normalize::normalize_path_relation_projection_records;

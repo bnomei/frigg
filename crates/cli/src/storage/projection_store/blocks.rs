@@ -210,9 +210,10 @@ fn anchors_in_order(bundle: &mut RetrievalProjectionBundle) -> Vec<PathAnchorSke
     rows
 }
 
-/// Replaces the rows of `files` in the stored blocks of a family by those in `bundle`, and returns
-/// the blocks and the number of rows of the new head. They are those that [`encode_family`] would
-/// make of all rows. A family with one set of rows for all files keeps its blocks.
+/// Replaces the rows of `files`, and the relations from `sources`, in the stored blocks of a family by
+/// those in `bundle`, and returns the blocks and the number of rows of the new head. They are those
+/// that [`encode_family`] would make of all rows. The other families follow from the list of files
+/// alone and keep their blocks.
 ///
 /// Returns `None` if a stored text does not fit its hash. Taken over, it would stay damaged until
 /// the files around it change.
@@ -222,6 +223,7 @@ pub(super) fn change_family(
     blocks: &[ListedBlock],
     row_count: usize,
     files: &BTreeSet<&str>,
+    sources: &BTreeSet<&str>,
     bundle: &mut RetrievalProjectionBundle,
 ) -> FriggResult<Option<(Vec<Block>, usize)>> {
     let failed = |err: rusqlite::Error| {
@@ -235,6 +237,10 @@ pub(super) fn change_family(
         PathAnchorSketchProjection::FAMILY => {
             let rows = anchors_in_order(bundle);
             change_blocks(conn, blocks, row_count, files, rows)
+        }
+        PathRelationProjection::FAMILY => {
+            let rows = std::mem::take(&mut bundle.path_relations);
+            change_blocks(conn, blocks, row_count, sources, rows)
         }
         _ => {
             let checked = read_texts(conn, blocks, |_| Some(())).map_err(failed)?;

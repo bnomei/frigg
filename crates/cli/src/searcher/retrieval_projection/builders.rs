@@ -24,7 +24,7 @@ use super::super::path_witness_projection::{
     generic_surface_families_for_projection,
 };
 use super::normalize::MAX_ANCHOR_SKETCHES_PER_PATH;
-use super::{RETRIEVAL_PROJECTION_INPUT_MODE_PATH, insert_bounded};
+use super::{RETRIEVAL_PROJECTION_INPUT_MODE_PATH, Sources, insert_bounded};
 
 const MAX_RELATIONS_PER_SOURCE: usize = 8;
 const MAX_SHARED_TERMS: usize = 8;
@@ -33,7 +33,10 @@ const MAX_SURFACE_TERMS_PER_PATH: usize = 24;
 const TERM_SCORE: usize = 6;
 const FILE_STEM_SCORE: usize = 10;
 
+/// Builds the relations from `sources` that follow from paths. The links from tests and the
+/// entrypoints are those of these files.
 pub(crate) fn build_path_relation_projection_records(
+    sources: Sources<'_>,
     path_witness: &[StoredPathWitnessProjection],
     test_subject: &[StoredTestSubjectProjection],
     entrypoint_surface: &[StoredEntrypointSurfaceProjection],
@@ -155,8 +158,9 @@ pub(crate) fn build_path_relation_projection_records(
             .par_iter()
             .enumerate()
             .filter(|(_, projection)| {
-                projection.flags.is_runtime_companion_surface
-                    || projection.flags.is_entrypoint_runtime
+                (projection.flags.is_runtime_companion_surface
+                    || projection.flags.is_entrypoint_runtime)
+                    && sources.contains(&projection.path)
             })
             .filter_map(|(src, projection)| Some((src, targets_of(projection)?)))
             .flat_map_iter(|(src, targets)| {

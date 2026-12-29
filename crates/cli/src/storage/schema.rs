@@ -5,7 +5,7 @@
 //! again instead of running migrations. A newer version is rejected.
 
 /// Latest durable storage schema version written to empty SQLite databases.
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 18;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 19;
 
 /// Full SQLite DDL for the current durable storage schema.
 pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
@@ -39,6 +39,8 @@ pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
       repository_id TEXT NOT NULL REFERENCES repository(repository_id) ON DELETE CASCADE,
       path TEXT NOT NULL,
       content_key TEXT NOT NULL,
+      declared_names BLOB NOT NULL DEFAULT x'',
+      used_names BLOB NOT NULL DEFAULT x'',
       facts BLOB NOT NULL,
       PRIMARY KEY (repository_id, path)
     );

@@ -3,20 +3,22 @@
 //! Orchestrates path-, AST-, and SCIP-backed builders into one `RetrievalProjectionBundle` with
 //! versioned heuristic metadata for each projection family.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
+
+use rayon::prelude::*;
 
 use crate::domain::FriggResult;
 use crate::storage::{
-    EntrypointSurfaceProjection, PathRelationProjection, PathWitnessProjection,
+    EntrypointSurfaceProjection, LinkNames, PathRelationProjection, PathWitnessProjection,
     RetrievalProjectionBundle, RetrievalProjectionHeadRecord, SourceFactsRecord,
     SubtreeCoverageProjection, TestSubjectProjection,
 };
 
 use super::super::overlay_projection::{
     build_entrypoint_surface_projection_records_from_paths,
-    decode_entrypoint_surface_projection_records, encode_test_subject_projection_records,
-    link_tests_to_subjects,
+    decode_entrypoint_surface_projection_records, decode_test_subject_projection_records,
+    encode_test_subject_projection_records, link_tests_to_subjects,
 };
 use super::super::path_witness_projection::{
     PATH_WITNESS_PROJECTION_HEURISTIC_VERSION, StoredPathWitnessProjection,
@@ -32,12 +34,14 @@ use super::{
     RETRIEVAL_PROJECTION_FAMILY_PATH_ANCHOR_SKETCH, RETRIEVAL_PROJECTION_FAMILY_PATH_RELATION,
     RETRIEVAL_PROJECTION_FAMILY_PATH_SURFACE_TERM, RETRIEVAL_PROJECTION_FAMILY_PATH_WITNESS,
     RETRIEVAL_PROJECTION_FAMILY_SUBTREE_COVERAGE, RETRIEVAL_PROJECTION_FAMILY_TEST_SUBJECT,
-    SUBTREE_COVERAGE_PROJECTION_HEURISTIC_VERSION, TEST_SUBJECT_PROJECTION_HEURISTIC_VERSION,
-    build_path_relation_projection_records, build_subtree_coverage_projection_records,
-    normalize_path_anchor_sketch_projection_records, normalize_path_relation_projection_records,
+    SUBTREE_COVERAGE_PROJECTION_HEURISTIC_VERSION, Sources,
+    TEST_SUBJECT_PROJECTION_HEURISTIC_VERSION, build_path_relation_projection_records,
+    build_subtree_coverage_projection_records, normalize_path_anchor_sketch_projection_records,
+    normalize_path_relation_projection_records,
 };
 
 /// Rows that follow from the paths of all files.
+#[derive(Default)]
 struct PathRows {
     path_witness: Vec<PathWitnessProjection>,
     decoded_path_witness: Vec<StoredPathWitnessProjection>,
@@ -53,6 +57,7 @@ fn build_path_rows(paths: &[String]) -> FriggResult<PathRows> {
     let test_links = link_tests_to_subjects(&decoded_path_witness);
     let entrypoint_surface = build_entrypoint_surface_projection_records_from_paths(paths);
     let path_relations = build_path_relation_projection_records(
+        Sources::All,
         &decoded_path_witness,
         &test_links,
         &decode_entrypoint_surface_projection_records(&entrypoint_surface)?,
@@ -68,6 +73,44 @@ fn build_path_rows(paths: &[String]) -> FriggResult<PathRows> {
     })
 }
 
+/// Like [`build_path_rows`], with only the relations from some files.
+fn build_path_relations(paths: &[String], affected: &AffectedRelations) -> FriggResult<PathRows> {
+    let sources = affected.sources.iter().cloned().collect::<Vec<_>>();
+    let entrypoint_surface = build_entrypoint_surface_projection_records_from_paths(&sources);
+    let decoded_path_witness = paths
+        .par_iter()
+        .map(|path| StoredPathWitnessProjection::from_path(path))
+        .collect::<Vec<_>>();
+    let path_relations = build_path_relation_projection_records(
+        Sources::Only(&affected.sources),
+        &decoded_path_witness,
+        &decode_test_subject_projection_records(&affected.test_subjects)?,
+        &decode_entrypoint_surface_projection_records(&entrypoint_surface)?,
+    );
+    Ok(PathRows {
+        decoded_path_witness,
+        path_relations,
+        ..PathRows::default()
+    })
+}
+
+/// Relations that an edit can change although it adds and removes no files.
+pub(crate) struct AffectedRelations {
+    /// PHP and Blade files whose names or references changed, and those that refer to a name that a
+    /// file declares now and did not before, or the other way around.
+    pub(crate) sources: BTreeSet<String>,
+    /// Unchanged files among the sources, and those that declare a name that a source refers to.
+    pub(crate) linked: Vec<String>,
+    /// Stored links from those sources that are tests. They follow from the list of files.
+    pub(crate) test_subjects: Vec<TestSubjectProjection>,
+}
+
+pub(crate) enum ChangedRelations {
+    None,
+    Affected(AffectedRelations),
+    All,
+}
+
 /// How the files of a new snapshot differ from those of an earlier one.
 pub(crate) struct FileChanges {
     /// New files, and files whose stored rows or facts came from another text.
@@ -75,24 +118,18 @@ pub(crate) struct FileChanges {
     pub(crate) removed: Vec<String>,
     /// Whether files were added or removed.
     pub(crate) other_paths: bool,
-    /// Whether PHP or Blade files have other names or references.
-    pub(crate) other_links: bool,
+    /// A file keeps only a few relations, chosen from those of all kinds, so a new file of any
+    /// language can also displace those between PHP files.
+    pub(crate) relations: ChangedRelations,
     /// Files whose stored facts are not those of their listed content.
     pub(crate) outdated_facts: HashSet<String>,
-}
-
-impl FileChanges {
-    /// Whether relations between files can differ. A file keeps only a few of them, chosen from
-    /// those of all kinds, so a new file of any language can also displace those of PHP files.
-    pub(crate) fn change_relations(&self) -> bool {
-        self.other_paths || self.other_links
-    }
 }
 
 /// Builds the projections of a snapshot.
 ///
 /// With `changes`, the result has heads and rows only of the families that can differ from those of
-/// the earlier snapshot, and without a head the search terms and anchors of the files that it read.
+/// the earlier snapshot. Without a head it has the search terms and anchors of the files that it read,
+/// and the relations from the sources if only some of them are affected.
 ///
 /// The facts of parsed files go to `on_parsed` a batch at a time, so they can be stored for other
 /// requests and the next run meanwhile.
@@ -102,26 +139,41 @@ pub(crate) fn build_retrieval_projection_bundle(
     manifest_paths: &[String],
     known: &KnownFiles<'_>,
     changes: Option<&FileChanges>,
-    on_parsed: impl FnMut(Vec<SourceFactsRecord>),
+    on_parsed: impl FnMut(Vec<(SourceFactsRecord, LinkNames)>),
 ) -> FriggResult<RetrievalProjectionBundle> {
     let to_read = changes.map_or(manifest_paths, |changes| &changes.to_read);
-    let change_relations = changes.is_none_or(FileChanges::change_relations);
+    let relations = changes.map_or(&ChangedRelations::All, |changes| &changes.relations);
+    let relation_sources = match relations {
+        ChangedRelations::Affected(affected) => Sources::Only(&affected.sources),
+        _ => Sources::All,
+    };
     // Neither of the two runs on a thread of the pool. They give it one piece of work after the
     // other, and it takes those of other requests in between.
     let (path_rows, mut sources) = std::thread::scope(|scope| {
-        let path_rows = change_relations.then(|| scope.spawn(|| build_path_rows(manifest_paths)));
+        let path_rows = match relations {
+            ChangedRelations::None => None,
+            ChangedRelations::Affected(affected) => {
+                Some(scope.spawn(|| build_path_relations(manifest_paths, affected)))
+            }
+            ChangedRelations::All => Some(scope.spawn(|| build_path_rows(manifest_paths))),
+        };
         let mut sources = read_sources(workspace_root, to_read, known, on_parsed);
-        if changes.is_some() && change_relations {
-            let read = to_read.iter().collect::<HashSet<_>>();
-            let linked = manifest_paths
-                .iter()
-                .filter(|path| has_symbol_relations(path) && !read.contains(path))
-                .cloned()
-                .collect::<Vec<_>>();
-            sources
-                .linked
-                .extend(stored_links(workspace_root, &linked, known));
-        }
+        let all_linked;
+        let linked = match relations {
+            ChangedRelations::Affected(affected) => affected.linked.as_slice(),
+            ChangedRelations::All if changes.is_some() => {
+                let read = to_read.iter().collect::<HashSet<_>>();
+                let linked = manifest_paths.iter();
+                all_linked = linked
+                    .filter(|path| has_symbol_relations(path) && !read.contains(path))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                &all_linked
+            }
+            _ => &[],
+        };
+        let links = stored_links(workspace_root, linked, known);
+        sources.linked.extend(links);
         let path_rows = path_rows.map(|path_rows| {
             path_rows
                 .join()
@@ -133,6 +185,7 @@ pub(crate) fn build_retrieval_projection_bundle(
     if let Some(path_rows) = &mut path_rows {
         push_symbol_relations(
             std::mem::take(&mut sources.linked),
+            relation_sources,
             &path_rows.decoded_path_witness,
             &mut path_rows.path_relations,
         );
@@ -198,7 +251,13 @@ pub(crate) fn build_retrieval_projection_bundle(
         return Ok(bundle);
     };
     bundle.path_relations = path_rows.path_relations;
-    normalize_path_relation_projection_records(&mut bundle.path_relations);
+    // SCIP files relate all files.
+    let relations = &mut bundle.path_relations;
+    relations.retain(|relation| relation_sources.contains(&relation.src_path));
+    normalize_path_relation_projection_records(relations);
+    if matches!(relation_sources, Sources::Only(_)) {
+        return Ok(bundle);
+    }
     bundle.heads.push(head(
         RETRIEVAL_PROJECTION_FAMILY_PATH_RELATION,
         PATH_RELATION_PROJECTION_HEURISTIC_VERSION,

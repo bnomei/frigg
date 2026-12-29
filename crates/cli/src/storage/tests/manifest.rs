@@ -2,7 +2,7 @@
 
 use super::support::*;
 use crate::context_efficiency::clear_manifest_metadata_cache_for_tests;
-use crate::storage::{ProjectionRows, SourceFactsRecord};
+use crate::storage::{LinkNames, ProjectionRows, SourceFactsRecord};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1043,7 +1043,8 @@ fn parse_results_can_be_read_while_an_index_run_stores_the_rest() -> FriggResult
 
     let mut session = storage.open_session()?;
     session.upsert_repository("repo-001", Path::new("/repo"), "repo")?;
-    let first_run = ["a.rs", "b.rs", "removed.rs"].map(|path| record(path, "old"));
+    let first_run =
+        ["a.rs", "b.rs", "removed.rs"].map(|path| (record(path, "old"), LinkNames::default()));
     session.update_source_facts("repo-001", HashSet::new(), [first_run.to_vec()])?;
 
     let old_rows = [("a.rs", "old"), ("b.rs", "old"), ("removed.rs", "old")];
@@ -1054,9 +1055,9 @@ fn parse_results_can_be_read_while_an_index_run_stores_the_rest() -> FriggResult
             "a.rs" => expect_rows("before the first batch", &old_rows),
             _ => expect_rows("after the first batch", &after_first_batch),
         }
-        vec![record(path, "new")]
+        vec![(record(path, "new"), LinkNames::default())]
     });
-    let outdated = first_run.iter().map(|row| row.path.clone()).collect();
+    let outdated = first_run.iter().map(|(row, _)| row.path.clone()).collect();
     session.update_source_facts("repo-001", outdated, batches)?;
     expect_rows("after the run", &[("a.rs", "new"), ("b.rs", "new")]);
 

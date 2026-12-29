@@ -60,6 +60,37 @@ impl StorageSession {
             })
     }
 
+    /// Loads the names of the files that have any, by path.
+    pub(crate) fn load_link_names(
+        &self,
+        repository_id: &str,
+    ) -> FriggResult<Vec<(String, LinkNames)>> {
+        let hashes = |bytes: &[u8]| {
+            let hashes = bytes.as_chunks().0.iter();
+            hashes.map(|hash| u32::from_le_bytes(*hash)).collect()
+        };
+        self.conn
+            .prepare(
+                "SELECT path, declared_names, used_names FROM source_facts
+                 WHERE repository_id = ?1 AND length(declared_names) + length(used_names) > 0",
+            )
+            .and_then(|mut stmt| {
+                stmt.query_map([repository_id], |row| {
+                    let names = LinkNames {
+                        declared: hashes(row.get_ref(1)?.as_blob()?),
+                        used: hashes(row.get_ref(2)?.as_blob()?),
+                    };
+                    Ok((row.get(0)?, names))
+                })?
+                .collect::<Result<_, _>>()
+            })
+            .map_err(|err| {
+                FriggError::Internal(format!(
+                    "failed to load the names of source facts for repository '{repository_id}': {err}"
+                ))
+            })
+    }
+
     /// Lists the files on which the parser gave up. Their facts have no bytes.
     pub(crate) fn load_paths_without_tree(&self, repository_id: &str) -> FriggResult<Vec<String>> {
         let failed = |err: rusqlite::Error| {
@@ -114,12 +145,16 @@ impl StorageSession {
         &mut self,
         repository_id: &str,
         mut outdated_paths: HashSet<String>,
-        batches: impl IntoIterator<Item = Vec<SourceFactsRecord>>,
+        batches: impl IntoIterator<Item = Vec<(SourceFactsRecord, LinkNames)>>,
     ) -> FriggResult<()> {
         let failed = |err: rusqlite::Error| {
             FriggError::Internal(format!(
                 "failed to update source facts for repository '{repository_id}': {err}"
             ))
+        };
+        let bytes = |hashes: &[u32]| {
+            let bytes = hashes.iter().flat_map(|hash| hash.to_le_bytes());
+            bytes.collect::<Vec<_>>()
         };
         for batch in batches {
             let tx = self.conn.transaction().map_err(failed)?;
@@ -127,16 +162,18 @@ impl StorageSession {
                 let mut insert = tx
                     .prepare(
                         "INSERT OR REPLACE INTO source_facts
-                           (repository_id, path, content_key, facts)
-                         VALUES (?1, ?2, ?3, ?4)",
+                           (repository_id, path, content_key, declared_names, used_names, facts)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                     )
                     .map_err(failed)?;
-                for record in &batch {
+                for (record, names) in &batch {
                     insert
                         .execute((
                             repository_id,
                             &record.path,
                             &record.content_key,
+                            bytes(&names.declared),
+                            bytes(&names.used),
                             &record.facts,
                         ))
                         .map_err(failed)?;

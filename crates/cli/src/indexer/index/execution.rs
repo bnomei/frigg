@@ -3,7 +3,7 @@
 //! Runs manifest snapshot writes, projection bundle rebuilds, and semantic refresh in a fixed
 //! phase order with rollback hooks so partial failures leave stored snapshots consistent.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::Instant;
@@ -11,8 +11,9 @@ use std::time::Instant;
 use crate::domain::{FriggError, FriggResult};
 use crate::languages::SymbolLanguage;
 use crate::searcher::{
-    FileChanges, KnownFiles, build_retrieval_projection_bundle, current_scip_key,
-    has_symbol_relations, links_differ, required_retrieval_projection_versions,
+    AffectedRelations, ChangedLinks, ChangedRelations, FileChanges, KnownFiles,
+    build_retrieval_projection_bundle, changed_links, current_scip_key, has_symbol_relations,
+    required_retrieval_projection_versions,
 };
 use crate::settings::{SemanticRuntimeConfig, SemanticRuntimeCredentials};
 use crate::storage::{ProjectionBase, RetrievalProjectionBundle, Storage, StorageSession};
@@ -528,6 +529,12 @@ fn refresh_snapshot_projections(
             storage_session,
         )?;
         let changed_files = changes.to_read.iter().chain(&changes.removed);
+        let sources = match &changes.relations {
+            ChangedRelations::Affected(affected) => {
+                affected.sources.iter().map(String::as_str).collect()
+            }
+            _ => BTreeSet::new(),
+        };
         // Someone may have written SCIP files in the meantime.
         if bundle.scip_key == scip_key
             && storage_session.change_retrieval_projections_of_snapshot(
@@ -535,6 +542,7 @@ fn refresh_snapshot_projections(
                 &base,
                 snapshot_id,
                 &changed_files.map(String::as_str).collect(),
+                &sources,
                 bundle,
             )?
         {
@@ -613,14 +621,58 @@ fn changes_since_searchable_snapshot(
                 earlier_facts.insert(path.clone(), record);
             }
         }
-        changes.other_links = links_differ(
+        let links = changed_links(
             workspace_root,
             &changes.to_read,
             &files.hashes(),
             &earlier_facts,
         );
+        if let Some(links) = links {
+            changes.relations =
+                changed_relations(repository_id, &base, &changes, links, storage_session)?;
+        }
     }
     Ok(Some((base, changes)))
+}
+
+/// Finds the files whose relations can change with `links`, and the files that these refer to.
+fn changed_relations(
+    repository_id: &str,
+    base: &ProjectionBase,
+    changes: &FileChanges,
+    links: ChangedLinks,
+    storage_session: &StorageSession,
+) -> FriggResult<ChangedRelations> {
+    if links.files.is_empty() {
+        return Ok(ChangedRelations::None);
+    }
+    // The names of a file that was edited and has the same links are still right.
+    let names_by_path = storage_session.load_link_names(repository_id)?;
+    let contains_any =
+        |names: &HashSet<u32>, of_file: &[u32]| of_file.iter().any(|name| names.contains(name));
+    let mut sources = links.files;
+    let mut used = links.used;
+    for (path, names) in &names_by_path {
+        if contains_any(&links.declared, &names.used) && sources.insert(path.clone()) {
+            used.extend(&names.used);
+        }
+    }
+    let Some(test_subjects) = storage_session.load_test_subjects_of(base, &sources)? else {
+        return Ok(ChangedRelations::All);
+    };
+    let read = changes.to_read.iter().collect::<HashSet<_>>();
+    let linked = names_by_path
+        .into_iter()
+        .filter(|(path, names)| {
+            !read.contains(path) && (sources.contains(path) || contains_any(&used, &names.declared))
+        })
+        .map(|(path, _)| path)
+        .collect();
+    Ok(ChangedRelations::Affected(AffectedRelations {
+        sources,
+        linked,
+        test_subjects,
+    }))
 }
 
 /// Finds the files whose rows or facts are not those of their listed content.
@@ -669,7 +721,7 @@ fn file_changes(
     FileChanges {
         to_read,
         other_paths: other_paths || !removed.is_empty(),
-        other_links: false,
+        relations: ChangedRelations::All,
         outdated_facts,
         removed,
     }
@@ -708,7 +760,11 @@ fn build_snapshot_projections(
         Some(changes) => {
             let to_read = changes.to_read.iter().map(String::as_str);
             let to_read = to_read.collect::<HashSet<_>>();
-            if changes.change_relations() {
+            let linked = match &changes.relations {
+                ChangedRelations::Affected(affected) => affected.linked.as_slice(),
+                _ => &[],
+            };
+            if matches!(changes.relations, ChangedRelations::All) {
                 storage_session.load_source_facts(repository_id, |path| {
                     !outdated_paths.contains(path)
                         && (has_symbol_relations(path) || to_read.contains(path))
@@ -716,6 +772,7 @@ fn build_snapshot_projections(
             } else {
                 let current = to_read
                     .into_iter()
+                    .chain(linked.iter().map(String::as_str))
                     .filter(|path| !outdated_paths.contains(*path));
                 current
                     .filter_map(|path| {

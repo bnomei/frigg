@@ -103,8 +103,9 @@ use reranker::diversify_hybrid_ranked_evidence;
 #[cfg(test)]
 pub(crate) use retrieval_projection::TEST_SUBJECT_PROJECTION_HEURISTIC_VERSION;
 pub(crate) use retrieval_projection::{
-    FileChanges, KnownFiles, build_retrieval_projection_bundle, current_scip_key,
-    has_symbol_relations, links_differ, required_retrieval_projection_versions,
+    AffectedRelations, ChangedLinks, ChangedRelations, FileChanges, KnownFiles,
+    build_retrieval_projection_bundle, changed_links, current_scip_key, has_symbol_relations,
+    required_retrieval_projection_versions,
 };
 #[cfg(test)]
 pub(crate) use ripgrep_backend::clear_ripgrep_availability_cache;
