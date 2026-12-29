@@ -23,7 +23,9 @@ use super::*;
 use crate::graph::scip::{ScipMetadata, ScipWriter};
 use crate::graph::scip_index_covers;
 use crate::languages::{RESOLVERS, Resolver, resolver_for};
-use crate::manifest_validation::{LiveFiles, forget_file_checks, last_change, live_files};
+use crate::manifest_validation::{
+    LiveFiles, change_time, forget_file_checks, last_change, live_files,
+};
 use crate::settings::DEFAULT_MAX_FILE_BYTES;
 
 /// Shown instead of an external tool.
@@ -597,9 +599,12 @@ impl<'a> OwnIndex<'a> {
         let mut sources = Vec::new();
         let mut latest = None;
         for (path, file) in self.covered(files) {
-            let changed = last_change(&file.path);
+            // The list can be older than the last edit.
+            let found = file.path.metadata().ok();
+            let bytes = found.as_ref().map_or(file.size_bytes, fs::Metadata::len);
+            let changed = found.as_ref().and_then(change_time);
             latest = latest.max(changed);
-            let state = format!("{} {changed:?}", file.size_bytes);
+            let state = format!("{bytes} {changed:?}");
             let hash = blake3::hash(state.as_bytes());
             let (first, _) = hash
                 .as_bytes()
@@ -607,7 +612,7 @@ impl<'a> OwnIndex<'a> {
                 .expect("a hash is longer");
             sources.push(frigg_scip::File {
                 path,
-                bytes: file.size_bytes,
+                bytes,
                 signature: u64::from_le_bytes(*first),
             });
         }
@@ -1063,6 +1068,7 @@ impl FriggMcpServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::manifest_validation::with_listed_files;
 
     /// A small repository that is removed at the end.
     struct Repository(PathBuf);
@@ -1234,6 +1240,22 @@ mod tests {
             let detail = repository.run();
             assert!(detail.starts_with("files=2 read=1 "), "{round}: {detail}");
         }
+        assert!(repository.has_same_documents_as_a_new_index());
+    }
+
+    /// A run for several languages lists the files once, and the last one can begin much later.
+    #[test]
+    fn an_edit_after_the_files_were_listed_is_seen() {
+        let repository = Repository::new("listed");
+        repository.run();
+        with_listed_files(&repository.0, None, || {
+            assert!(repository.is_current());
+            repository.write("one.toy", "type One\n  two : One\n  three : One\n");
+            assert!(!repository.is_current());
+            repository.run();
+            assert!(repository.is_current());
+        });
+        assert!(repository.is_current(), "a new list says the same");
         assert!(repository.has_same_documents_as_a_new_index());
     }
 

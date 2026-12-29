@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::languages::{RESOLVERS, resolver_for};
+use crate::manifest_validation::{forget_file_checks, with_listed_files};
 
 #[cfg(test)]
 static PRECISE_GENERATION_FORCE_THREAD_SPAWN_FAILURE: std::sync::atomic::AtomicBool =
@@ -1742,6 +1743,7 @@ impl FriggMcpServer {
         let task_guard_slot_for_thread = Arc::clone(&task_guard_slot);
         let spawn_result = spawn_precise_generation_thread(
             format!("frigg-precise-generate-{}", workspace.repository_id),
+            workspace.root.clone(),
             move || {
                 let mut task_guard = {
                     let mut slot = task_guard_slot_for_thread
@@ -1808,6 +1810,12 @@ impl FriggMcpServer {
                 };
                 if let Some((pending_changed, pending_deleted)) = pending_after_finish {
                     if server.repository_has_active_precise_generation_consumer(&workspace) {
+                        // One of these files may be new, and only a watcher reports new files.
+                        if !pending_changed.is_empty()
+                            || !server.repository_has_active_watch_lease(&workspace.repository_id)
+                        {
+                            forget_file_checks(&workspace.root);
+                        }
                         let mut selected = server.selected_precise_generation_specs(
                             &workspace,
                             &pending_changed,
@@ -1884,8 +1892,11 @@ impl FriggMcpServer {
     }
 }
 
+/// `f` lists the files of `root` once. Own indexes look at the size and date of every file in the list
+/// again whenever they compare, so only a new file can be missing.
 fn spawn_precise_generation_thread<F>(
     name: String,
+    root: PathBuf,
     f: F,
 ) -> std::io::Result<std::thread::JoinHandle<()>>
 where
@@ -1900,5 +1911,7 @@ where
         ));
     }
 
-    std::thread::Builder::new().name(name).spawn(f)
+    std::thread::Builder::new()
+        .name(name)
+        .spawn(move || with_listed_files(&root, None, f))
 }

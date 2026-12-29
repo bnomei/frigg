@@ -2682,6 +2682,78 @@ fn an_edit_loads_only_the_scip_data_that_it_makes_outdated() {
     let _ = fs::remove_dir_all(bin_dir);
 }
 
+/// Without a watcher, only a question tells that something changed, but not what.
+#[test]
+fn a_file_that_is_added_during_a_run_is_in_the_next_one() {
+    let workspace_root = temp_workspace_root("added-during-a-run");
+    let bin_dir = temp_workspace_root("added-during-a-run-bin");
+    let write = |path: &str, contents: &str| {
+        fs::write(workspace_root.join(path), contents).expect("failed to write fixture");
+    };
+    write("one.toy", "type One\n  two : One\n");
+    let sources = || {
+        let path = workspace_root.join(".frigg/toy/index.sources");
+        fs::read_to_string(path).unwrap_or_default()
+    };
+    let wait_until = |is_done: &dyn Fn() -> bool| {
+        for _ in 0..400 {
+            if is_done() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("it should end: {}", sources());
+    };
+
+    with_fake_precise_generator_path(&bin_dir, || {
+        let server = FriggMcpServer::new(
+            FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
+                .expect("workspace root must produce valid config"),
+        );
+        let workspace = server.known_workspaces().remove(0);
+        server
+            .adopt_workspace(&workspace, true)
+            .expect("server should adopt known workspace");
+        let repository_id = &workspace.repository_id;
+        generate_for_command_line(&server, repository_id, &[]);
+        let first = sources();
+        assert!(first.contains("one.toy"), "{first}");
+
+        // The run waits for this lock before it looks at the files, and for the other one at its end.
+        let lock = fs::File::options()
+            .write(true)
+            .open(workspace_root.join(".frigg/toy-lock.unfinished"))
+            .expect("there should be a lock");
+        lock.lock().expect("nobody else has the lock");
+        write("one.toy", "type One\n  three : One\n");
+        let edited = [String::from("one.toy")];
+        let action = server.maybe_spawn_workspace_precise_generation(&workspace, &edited, &[]);
+        assert_eq!(
+            action,
+            crate::mcp::types::WorkspacePreciseGenerationAction::Triggered
+        );
+        let mut pending = server
+            .runtime_state
+            .precise_generation_pending_dirty_paths
+            .write()
+            .expect("precise generation pending dirty paths should not be poisoned");
+        drop(lock);
+        wait_until(&|| sources() != first);
+        write("added.toy", "type Added\n");
+        FriggMcpServer::record_pending_precise_dirty_paths_locked(
+            &mut pending,
+            repository_id,
+            &[],
+            &[],
+        );
+        drop(pending);
+        wait_until(&|| sources().contains("added.toy"));
+    });
+
+    let _ = fs::remove_dir_all(workspace_root);
+    let _ = fs::remove_dir_all(bin_dir);
+}
+
 /// One of the languages has no external tool, no manifest at the root, and no symbols that the rest
 /// of Frigg knows.
 #[test]

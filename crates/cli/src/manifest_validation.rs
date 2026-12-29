@@ -4,6 +4,7 @@
 //! hybrid search can trust manifest-backed universes without repeating full content walks.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -275,16 +276,19 @@ impl CheckedManifest {
 
 /// When a file last changed in any way, in seconds and nanoseconds. Programs can set a modification
 /// time back, but not this one. Other systems than Unix only have the modification time.
-#[cfg(unix)]
 pub(crate) fn last_change(path: &Path) -> Option<(i64, i64)> {
+    change_time(&path.metadata().ok()?)
+}
+
+#[cfg(unix)]
+pub(crate) fn change_time(found: &Metadata) -> Option<(i64, i64)> {
     use std::os::unix::fs::MetadataExt;
-    let metadata = path.metadata().ok()?;
-    Some((metadata.ctime(), metadata.ctime_nsec()))
+    Some((found.ctime(), found.ctime_nsec()))
 }
 
 #[cfg(not(unix))]
-pub(crate) fn last_change(path: &Path) -> Option<(i64, i64)> {
-    let modified = path.metadata().ok()?.modified().ok()?;
+pub(crate) fn change_time(found: &Metadata) -> Option<(i64, i64)> {
+    let modified = found.modified().ok()?;
     let modified = modified.duration_since(UNIX_EPOCH).ok()?;
     Some((modified.as_secs() as i64, modified.subsec_nanos().into()))
 }
