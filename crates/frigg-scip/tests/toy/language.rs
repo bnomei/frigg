@@ -10,6 +10,7 @@
 //!   grow() : Circle
 //! make() : Circle
 //!   do make().grow().size
+//!   do make(:make)
 //! ```
 //!
 //! A `.page` is a text in another language that can use these names, and break them with a `-`.
@@ -527,6 +528,18 @@ impl<'a, 'v> Code<'a, 'v, '_> {
                     }
                 }
                 ")" => break,
+                // `:size` stands for `size: size`. Nothing declares the first one, a parameter. If
+                // it has a capital letter, the package `kit` declares it.
+                ":" => {
+                    let next = self.tokens.as_slice().first();
+                    if let Some(at) = next.filter(|at| is_name(&text[(*at).clone()])) {
+                        let name = &text[at.clone()];
+                        match name.starts_with(char::is_uppercase) {
+                            true => self.out.outside_in(at.clone(), "kit", Some(name)),
+                            false => self.out.outside(at.clone()),
+                        }
+                    }
+                }
                 word if is_name(word) => {
                     let name = Name::of(word);
                     let found = match before {

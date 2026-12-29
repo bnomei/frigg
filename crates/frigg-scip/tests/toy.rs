@@ -56,6 +56,30 @@ fn names_lead_through_the_files() {
     );
 }
 
+#[test]
+fn a_name_with_another_meaning_is_not_from_outside() {
+    let texts = texts(&[(
+        "a.toy",
+        "make() : Text\n  do make(:make)\n  do make(:gone)\nMake() : Text\n  do Make(:Make)\n",
+    )]);
+    let run = run(&Toy, &texts, None);
+    let text = document(&run, "a.toy");
+    let lines = text.lines().skip(3).collect::<Vec<_>>();
+    let expected = [
+        "2:6-10 -> frigg toy . . `a.toy`/make().",
+        "2:12-16 -> frigg toy . . `a.toy`/make().",
+        "3:6-10 -> frigg toy . . `a.toy`/make().",
+        "3:12-16 -> frigg outside toy . gone.",
+        "4:1-5 = frigg toy . . `a.toy`/Make(). Function of frigg toy . . `std.toy`/Text#",
+        "4:10-14 -> frigg outside toy . Text.",
+        "5:6-10 -> frigg toy . . `a.toy`/Make().",
+        "5:12-16 -> frigg toy . . `a.toy`/Make().",
+        // Frigg lists all uses of something in a known package, so this one stays.
+        "5:12-16 -> frigg outside toy . kit/Make.",
+    ];
+    assert_eq!(lines, expected);
+}
+
 const PARTS: &[(&str, &[&[&str]])] = &[
     ("toy.project", &[&["package shop\n", "package store\n"]]),
     (

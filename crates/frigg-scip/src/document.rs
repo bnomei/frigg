@@ -3,7 +3,7 @@
 use std::fmt;
 use std::ops::Range;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::symbols::{Key, Symbols, file_symbol, outside_symbol, symbol_in_package};
 use crate::{Budget, Language, Name, Role, open_symbol};
@@ -236,6 +236,9 @@ impl<'a, L: Language> Writer<'a, L> {
 
     /// The name here cannot mean anything that the project declares, not even a local variable.
     /// Frigg tells the user so, instead of looking for the name.
+    ///
+    /// Something else that is said about the same place counts instead. In `{ length }`, the key can
+    /// be from outside while the value is a variable.
     pub fn outside(&mut self, at: Range<usize>) {
         if !self.is_certain() {
             return self.open(at);
@@ -357,12 +360,38 @@ impl<'a, L: Language> Writer<'a, L> {
         (line as u32, at - self.lines[line])
     }
 
+    /// Drops the mark of names from outside at places that also have another meaning.
+    fn drop_outside(&mut self) {
+        if self.outside.is_empty() {
+            return;
+        }
+        let outside = self.outside.values().copied().collect::<FxHashSet<_>>();
+        let is_outside = |one: &Occurrence| outside.contains(&one.symbol);
+        let all = &mut self.out.occurrences;
+        let (mut kept, mut start) = (0, 0);
+        while start < all.len() {
+            let same = all[start..].iter();
+            let count = same.take_while(|one| one.place == all[start].place).count();
+            let same = start..start + count;
+            let has_other = all[same.clone()].iter().any(|one| !is_outside(one));
+            for number in same {
+                if !(has_other && is_outside(&all[number])) {
+                    all.swap(kept, number);
+                    kept += 1;
+                }
+            }
+            start += count;
+        }
+        all.truncate(kept);
+    }
+
     pub(crate) fn finish(mut self) -> Document {
         self.out.occurrences.sort_unstable_by_key(|occurrence| {
             let is_reference = !occurrence.is_definition;
             (occurrence.place, is_reference, occurrence.symbol)
         });
         self.out.occurrences.dedup();
+        self.drop_outside();
         let start = Place {
             start_line: 0,
             start_column: 0,
