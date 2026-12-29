@@ -205,6 +205,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   changed files.
 - `search_hybrid` takes 8 to 22% less time on a warm server. A question opens the database once instead
   of about six times, and reads the files of its answer on all threads.
+- Searches that arrive together share a check of the files. For 16 simultaneous text, symbol, hybrid
+  and batch searches on n8n with the watcher on, the median fell from 282 to 134 ms. Under continuous
+  load some searches wait longer for that check, but the slowest answers usually come sooner.
 - `search_hybrid` keeps using embeddings after an edit. It ran without them until the changes were
   indexed. A passage of a changed file counts while the file still contains it, at its new line.
 - `search_hybrid` no longer leaves rows empty when it found more files. Ranking looks at four matches

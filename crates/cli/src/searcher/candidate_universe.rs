@@ -23,8 +23,8 @@ use crate::workspace_ignores::{build_root_ignore_matcher, should_ignore_runtime_
 
 use super::attribution::elapsed_us;
 use super::candidates::{
-    ListedFiles, hidden_workflow_candidates_for_repository, normalize_repository_relative_path,
-    retain_candidate_files, retain_wanted_files,
+    ListedFiles, candidate_files, hidden_workflow_candidates_for_repository,
+    normalize_repository_relative_path, retain_candidate_files, retain_wanted_files,
     root_scoped_runtime_config_candidates_for_repository,
     search_root_scoped_runtime_config_candidates_for_repository, unlisted_candidate_files,
     walk_repository,
@@ -190,15 +190,26 @@ impl TextSearcher {
                     });
                 if !path_scope_excludes_root {
                     let root_config_started_at = Instant::now();
-                    let root_config = search_root_scoped_runtime_config_candidates_for_repository(
-                        &repository_id,
-                        &root,
-                        query,
-                        filters,
-                        &mut diagnostics,
-                    );
-                    let mut added = unlisted_candidate_files(&candidates, root_config);
-                    if !added.is_empty() {
+                    let mut root_config =
+                        search_root_scoped_runtime_config_candidates_for_repository(
+                            &repository_id,
+                            &root,
+                            query,
+                            filters,
+                            &mut diagnostics,
+                        );
+                    // Until this first supplement, only removals have followed the sort in ListedFiles.
+                    // Check the few distinct config paths without hashing every file in the repository.
+                    root_config.retain(|(relative, absolute)| {
+                        candidates
+                            .binary_search_by(|file| {
+                                (&file.relative_path, &file.absolute_path)
+                                    .cmp(&(relative, absolute))
+                            })
+                            .is_err()
+                    });
+                    if !root_config.is_empty() {
+                        let mut added = candidate_files(root_config);
                         drop_candidate_files_outside_root(
                             &repository_id,
                             &root,
@@ -266,6 +277,9 @@ impl TextSearcher {
                 intent,
                 &mut candidate_universe.diagnostics,
             ));
+            if added.is_empty() {
+                continue;
+            }
             let mut added = unlisted_candidate_files(&repository.candidates, added);
             drop_candidate_files_outside_root(
                 &repository.repository_id,
@@ -594,7 +608,6 @@ fn drop_candidate_files_outside_root(
 mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use super::super::candidates::candidate_files;
     use super::*;
 
     fn temp_search_root(test_name: &str) -> PathBuf {
