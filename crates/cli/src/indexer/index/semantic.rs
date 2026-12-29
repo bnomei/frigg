@@ -721,7 +721,7 @@ pub(super) fn store_semantic_refresh(
 fn existing_records(records_manifest: &[FileDigest]) -> Vec<FileDigest> {
     records_manifest
         .iter()
-        .filter(|entry| entry.path.exists())
+        .filter(|entry| !matches!(entry.path.try_exists(), Ok(false)))
         .cloned()
         .collect()
 }
