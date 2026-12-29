@@ -168,3 +168,41 @@ fn snapshot_prune_keeps_non_manifest_rows_out_of_manifest_retention() -> FriggRe
     cleanup_db(&db_path);
     Ok(())
 }
+
+/// Another process can write to the same index, such as a server beside `frigg index`.
+#[test]
+fn deleting_snapshots_waits_for_another_writer() -> FriggResult<()> {
+    let db_path = temp_db_path("storage-prune-beside-writer");
+    let storage = Storage::new(&db_path);
+    storage.initialize()?;
+    for snapshot_id in ["snapshot-001", "snapshot-002", "snapshot-003"] {
+        let files = [manifest_entry("src/lib.rs", snapshot_id, 10, Some(100))];
+        storage.upsert_manifest("repo-1", snapshot_id, &files)?;
+    }
+
+    let beside_writer = |write: &dyn Fn() -> FriggResult<()>| {
+        let writer = open_connection(&db_path)?;
+        writer.execute_batch("BEGIN IMMEDIATE").expect("write lock");
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                writer.execute_batch("COMMIT").expect("commit");
+            });
+            write()
+        })
+    };
+    beside_writer(&|| storage.delete_snapshot("snapshot-001"))?;
+    beside_writer(&|| {
+        let deleted = storage.prune_repository_snapshots("repo-1", 1)?;
+        assert_eq!(deleted, 1);
+        Ok(())
+    })?;
+
+    assert!(
+        storage
+            .load_manifest_for_snapshot("snapshot-003")?
+            .is_some()
+    );
+    cleanup_db(&db_path);
+    Ok(())
+}

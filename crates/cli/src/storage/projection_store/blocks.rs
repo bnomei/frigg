@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use rayon::prelude::*;
-use rusqlite::{Connection, OptionalExtension, Params, Transaction};
+use rusqlite::{Connection, OptionalExtension, Params, Transaction, TransactionBehavior};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -564,9 +564,12 @@ impl Storage {
             ))
         };
 
-        // One transaction, so an index run cannot delete blocks between the statements.
+        // One transaction, so an index run cannot delete blocks between the statements. It only reads,
+        // and must not wait for that run.
         let mut conn = self.open_current_schema_connection()?;
-        let tx = conn.transaction().map_err(|err| failed(&err))?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(|err| failed(&err))?;
         let heads = load_heads(&tx, &repository_id, &snapshot_id, Some(R::FAMILY));
         let head = heads.map_err(|err| failed(&err))?.remove(R::FAMILY);
         let Some(head) = head.filter(|head| head.heuristic_version == heuristic_version) else {

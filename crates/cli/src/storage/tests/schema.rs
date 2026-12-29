@@ -74,9 +74,11 @@ fn wal_checkpoint_truncate_does_not_wait_on_active_reader() -> FriggResult<()> {
     )?;
 
     let mut reader_conn = open_connection(&db_path)?;
-    let reader_tx = reader_conn.transaction().map_err(|err| {
-        FriggError::Internal(format!("failed to start reader transaction: {err}"))
-    })?;
+    let reader_tx = reader_conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)
+        .map_err(|err| {
+            FriggError::Internal(format!("failed to start reader transaction: {err}"))
+        })?;
     let _count: i64 = reader_tx
         .query_row("SELECT COUNT(*) FROM repository", [], |row| row.get(0))
         .map_err(|err| {

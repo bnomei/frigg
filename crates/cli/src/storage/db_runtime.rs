@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::domain::{FriggError, FriggResult};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
 
 use super::SNAPSHOT_KIND_MANIFEST;
 
@@ -219,12 +219,15 @@ fn validate_existing_db_file(path: &Path) -> FriggResult<()> {
 fn open_connection_with_flags(path: &Path, flags: OpenFlags) -> FriggResult<Connection> {
     #[cfg(test)]
     record_semantic_open_connection();
-    let conn = Connection::open_with_flags(path, flags).map_err(|err| {
+    let mut conn = Connection::open_with_flags(path, flags).map_err(|err| {
         FriggError::Internal(format!(
             "failed to open sqlite db '{}': {err}",
             path.display()
         ))
     })?;
+    // A transaction that has read something and then wants to write does not wait for another writer:
+    // SQLite fails at once, whatever the busy timeout is. So transactions take the write lock first.
+    conn.set_transaction_behavior(TransactionBehavior::Immediate);
     let busy_timeout_ms = sqlite_busy_timeout_ms()?;
     conn.busy_timeout(Duration::from_millis(busy_timeout_ms))
         .map_err(|err| {

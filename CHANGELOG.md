@@ -266,6 +266,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   could happen if files had come back exactly as an earlier run saw them, with their dates. Then
   `search_hybrid` could list a file that uses a symbol before the one that defines it, until the next
   edit.
+- `frigg index` waits when another process, such as a server, writes to the same index. It could end at
+  once with `database is locked` while it deleted old snapshots or stored embeddings.
 - An index run that was stopped before its end, for example with its server, starts again with the
   next `workspace` call or the first call of the next server. Without a watcher, as over stdio, it
   used to stay unfinished until someone ran `frigg index` or opened the repository by its path, and
