@@ -6719,38 +6719,38 @@
   {
     "corpus": "fatedier/frp",
     "answer": "precise:impact_bundle/typescript:symbol:ProxyStatusGroup",
-    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete.",
-    "differences": "37ca33ad3a3fd2de"
+    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "0ebf4bc96e744d74"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:impact_bundle/typescript:symbol:storeProxyToForm",
-    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete.",
-    "differences": "37ca33ad3a3fd2de"
+    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "4c1fe55798158798"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:incoming_calls/typescript:location:storeProxyToForm",
-    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "b5bf68a5a95cbd82"
+    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "c9a3474068d4920c"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:incoming_calls/typescript:symbol:ProxyStatusGroup",
-    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "13b7fc7e4bdeef0d"
+    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "15aa68cc83aac2e1"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:incoming_calls/typescript:symbol:storeProxyToForm",
-    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "cccf268ac4ce1038"
+    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "f9d9adbb07e9210a"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:outgoing_calls/typescript:location:storeProxyToForm",
-    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "0a6f713ff60f9665"
+    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "272d347605c5b3a2"
   },
   {
     "corpus": "fatedier/frp",
@@ -6761,8 +6761,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "precise:outgoing_calls/typescript:symbol:storeProxyToForm",
-    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "0f0c3fca6cd2589e"
+    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "059018c47e86fa9b"
   },
   {
     "corpus": "agu-z/roc-pg",
@@ -10319,218 +10319,218 @@
   {
     "corpus": "fatedier/frp",
     "answer": "edited:find_declarations/typescript:location:storeProxyToForm",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "0999b34bc0dec0ed"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "edited:find_references/typescript:location:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "9dd0468616b71296"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "475cdaea5aa3753d"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "edited:incoming_calls/typescript:location:storeProxyToForm",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "7dbe78a5268abe80"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "f56a3133c1495572"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "edited:outgoing_calls/typescript:location:storeProxyToForm",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "62894f41847efc69"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "1eb8ea918573556f"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "find_declarations/typescript:location:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "9dd0468616b71296"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "9d5b1b716111b75e"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "find_declarations/typescript:location:storeProxyToForm",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "0999b34bc0dec0ed"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "find_implementations/typescript:location:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "27799e3aaad7ca64"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "3d665ea454ad4754"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "find_references/typescript:location:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "9dd0468616b71296"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "475cdaea5aa3753d"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "find_references/typescript:location:storeProxyToForm",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "1ea17b8aef5019dc"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "go_to_definition/typescript:location:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes.",
-    "differences": "ccc1e700630e42b2"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "3230074ddbf80a2d"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "go_to_definition/typescript:location:storeProxyToForm",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes.",
-    "differences": "126b1923174548c8"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "d7e5dc1f0859d548"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "incoming_calls/typescript:location:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "ba29081bba507a27"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "e7896dc22a351d2a"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "incoming_calls/typescript:location:storeProxyToForm",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "7dbe78a5268abe80"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "f56a3133c1495572"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "outgoing_calls/typescript:location:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "311a6b0bfae03ee5"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "2d37d356a7861357"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "outgoing_calls/typescript:location:storeProxyToForm",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "62894f41847efc69"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "1eb8ea918573556f"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:find_declarations/typescript:field",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "b8229b328bda828e"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "2bf20fd18e029f57"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:find_declarations/typescript:location:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "fe8733b2e2ff5008"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "29fc83deed850754"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:find_declarations/typescript:location:storeProxyToForm",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "0dbb6d2c36bde9cd"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "e81bbd0c5395baee"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:find_declarations/typescript:target:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "ea696b798967132e"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "29eb6f0b4b5edad1"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:find_declarations/typescript:variable",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "413f4105ad39b9a6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "0cd08ae7f98aefb3"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:find_implementations/typescript:location:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "58b7ab766780aeb4"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "5392b44fc4c482fc"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:find_references/typescript:field",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "421744ae297b6920"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "27ed9df6c58794c1"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:find_references/typescript:location:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "a13bfed6582e6936"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "dd3e7c310908fc1e"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:find_references/typescript:location:storeProxyToForm",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "1ff585e2d320f5b6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "acff9274e6b39402"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:find_references/typescript:target:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "124f8e7e2f0aaa3b"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "d869ade4b2cbd861"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:find_references/typescript:variable",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "dae172a71fc4252e"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "ab74b39e74222479"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:go_to_definition/typescript:field",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes.",
-    "differences": "9d3fcf99f0f7371f"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "969ef8e640126993"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:go_to_definition/typescript:location:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes.",
-    "differences": "072442cb5d3e7923"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "af4fc4d2ce2e7424"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:go_to_definition/typescript:location:storeProxyToForm",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes.",
-    "differences": "2bd9fee181b8028f"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "b0a534d583295e82"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:go_to_definition/typescript:target:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "ea696b798967132e"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "29eb6f0b4b5edad1"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:go_to_definition/typescript:variable",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes.",
-    "differences": "8b0c964a9dd6aae6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "93e50393b234e5d8"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:impact_bundle/typescript:symbol:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "1f07f22095b3f852"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "32d67fb72fb20431"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:impact_bundle/typescript:target:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "416cee0143b3afee"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "16643ae83755d3c6"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:incoming_calls/typescript:location:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "ed6b8e189137070b"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "f8eb3c779969372a"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:incoming_calls/typescript:target:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "9c89074f6bab318c"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "1401c1d4a3aa4552"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:outgoing_calls/typescript:location:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "d4b3a4c09f2fbb6c"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "471fed5e23a44b4a"
   },
   {
     "corpus": "fatedier/frp",
@@ -10541,26 +10541,26 @@
   {
     "corpus": "fatedier/frp",
     "answer": "restored:find_declarations/typescript:location:storeProxyToForm",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "0999b34bc0dec0ed"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "restored:find_references/typescript:location:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "9dd0468616b71296"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "475cdaea5aa3753d"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "restored:incoming_calls/typescript:location:storeProxyToForm",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "7dbe78a5268abe80"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "f56a3133c1495572"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "restored:outgoing_calls/typescript:location:storeProxyToForm",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "62894f41847efc69"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "1eb8ea918573556f"
   },
   {
     "corpus": "google/gson",
@@ -10859,20 +10859,20 @@
   {
     "corpus": "fatedier/frp",
     "answer": "edited:incoming_calls/typescript:symbol:storeProxyToForm",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "285193f530dbbd49"
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "f8142880bacab293"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "edited:outgoing_calls/typescript:symbol:storeProxyToForm",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "7ea31380ac9fc222"
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "cf1e4caea5d081f2"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "edited:outgoing_calls/typescript:target:TCPMuxProxy",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "5301ea4a00975749"
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "d3e2ea48bcd4a82e"
   },
   {
     "corpus": "fatedier/frp",
@@ -10919,38 +10919,38 @@
   {
     "corpus": "fatedier/frp",
     "answer": "incoming_calls/typescript:symbol:ProxyStatusGroup",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "97977a8f3ae4bad8"
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "2c3a6d007b25686c"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "incoming_calls/typescript:symbol:storeProxyToForm",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "285193f530dbbd49"
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "f8142880bacab293"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "incoming_calls/typescript:target:TCPMuxProxy",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "45ea5f2d4b66b4a9"
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "fc9e1ece75b7d0da"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "outgoing_calls/typescript:symbol:ProxyStatusGroup",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "f903b576bff45c03"
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "d3e2ea48bcd4a82e"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "outgoing_calls/typescript:symbol:storeProxyToForm",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "7ea31380ac9fc222"
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "cf1e4caea5d081f2"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "outgoing_calls/typescript:target:TCPMuxProxy",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "5301ea4a00975749"
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "d3e2ea48bcd4a82e"
   },
   {
     "corpus": "fatedier/frp",
@@ -11015,20 +11015,20 @@
   {
     "corpus": "fatedier/frp",
     "answer": "restored:incoming_calls/typescript:symbol:storeProxyToForm",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "285193f530dbbd49"
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "f8142880bacab293"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "restored:outgoing_calls/typescript:symbol:storeProxyToForm",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "7ea31380ac9fc222"
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "cf1e4caea5d081f2"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "restored:outgoing_calls/typescript:target:TCPMuxProxy",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "5301ea4a00975749"
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "d3e2ea48bcd4a82e"
   },
   {
     "corpus": "google/gson",
@@ -11219,14 +11219,14 @@
   {
     "corpus": "fatedier/frp",
     "answer": "go_to_definition/typescript:field",
-    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
-    "differences": "e5d745ff34760615"
+    "reason": "A question that names a column no longer gets the hint to pass one. No row changes. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "8e6f469d27527ee0"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "go_to_definition/typescript:variable",
-    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
-    "differences": "2c7cca6c5013b0c9"
+    "reason": "A question that names a column no longer gets the hint to pass one. No row changes. Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "d715bc40c764f402"
   },
   {
     "corpus": "fatedier/frp",
@@ -11743,5 +11743,239 @@
     "answer": "restored:go_to_definition/nim:symbol:fcSignNonFin",
     "reason": "Frigg links the names in Nim code itself. The rows were compared with the source and nimsuggest on December 29, 2026.",
     "differences": "27ea96ccedef209b"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:find_declarations/typescript:target:TCPMuxProxy",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "36b6312d4f1d82f2"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:find_references/typescript:symbol:ProxyStatusGroup",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "dbf16227d6b224c1"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:find_references/typescript:target:TCPMuxProxy",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "5d495784f55528db"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:find_references/typescript:target:storeProxyToForm",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "b75e8423cd020b63"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:go_to_definition/typescript:target:TCPMuxProxy",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "36b6312d4f1d82f2"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:impact_bundle/typescript:symbol:TCPMuxProxy",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "b9df6c79ff1b2ee2"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:impact_bundle/typescript:target:TCPMuxProxy",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "98fba9472dd2d814"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_declarations/typescript:field",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "67d53357aa7ffb1a"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_declarations/typescript:symbol:ProxyStatusGroup",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "1798662491f02c75"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_declarations/typescript:symbol:storeProxyToForm",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "e8c4ef032dc614b8"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_declarations/typescript:target:TCPMuxProxy",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "36b6312d4f1d82f2"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_declarations/typescript:variable",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "29715b4bab41e3d1"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_references/typescript:field",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "084ddaf32bac493e"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_references/typescript:symbol:ProxyStatusGroup",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "dbf16227d6b224c1"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_references/typescript:symbol:storeProxyToForm",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "b75e8423cd020b63"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_references/typescript:target:TCPMuxProxy",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "5d495784f55528db"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_references/typescript:target:storeProxyToForm",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "b75e8423cd020b63"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_references/typescript:variable",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "7e5d18bea7fd0706"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "go_to_definition/typescript:symbol:ProxyStatusGroup",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "1798662491f02c75"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "go_to_definition/typescript:symbol:storeProxyToForm",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "e8c4ef032dc614b8"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "go_to_definition/typescript:target:TCPMuxProxy",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "36b6312d4f1d82f2"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "impact_bundle/typescript:symbol:ProxyStatusGroup",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "1ae3f06158a77516"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "impact_bundle/typescript:symbol:TCPMuxProxy",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "b9df6c79ff1b2ee2"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "impact_bundle/typescript:symbol:storeProxyToForm",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "d3d789e0ce99f83e"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "impact_bundle/typescript:target:TCPMuxProxy",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "98fba9472dd2d814"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_declarations/typescript:symbol:ProxyStatusGroup",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "1798662491f02c75"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_declarations/typescript:symbol:storeProxyToForm",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "e8c4ef032dc614b8"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_references/typescript:symbol:ProxyStatusGroup",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "dbf16227d6b224c1"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_references/typescript:symbol:storeProxyToForm",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "b75e8423cd020b63"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_references/typescript:target:storeProxyToForm",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "b75e8423cd020b63"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:go_to_definition/typescript:symbol:ProxyStatusGroup",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "1798662491f02c75"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:go_to_definition/typescript:symbol:storeProxyToForm",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "e8c4ef032dc614b8"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:find_declarations/typescript:target:TCPMuxProxy",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "36b6312d4f1d82f2"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:find_references/typescript:symbol:ProxyStatusGroup",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "dbf16227d6b224c1"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:find_references/typescript:target:TCPMuxProxy",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "5d495784f55528db"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:find_references/typescript:target:storeProxyToForm",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "b75e8423cd020b63"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:go_to_definition/typescript:target:TCPMuxProxy",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "36b6312d4f1d82f2"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:impact_bundle/typescript:symbol:TCPMuxProxy",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "b9df6c79ff1b2ee2"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:impact_bundle/typescript:target:TCPMuxProxy",
+    "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
+    "differences": "98fba9472dd2d814"
   }
 ]
