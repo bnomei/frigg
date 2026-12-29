@@ -21,8 +21,10 @@ QUESTIONS_PER_SESSION = 4
 # Files edited, files added and files deleted. The last one is like a branch switch.
 CHANGES = ((20, 0, 0), (20, 5, 5), (200, 20, 20))
 EDIT_PAUSE_S = 0.05
-# Languages that Frigg resolves itself.
+# Generator ids accepted by .frigg/precise.json, checked against the server's registry.
 OWN_GENERATORS = ["rust", "go", "typescript", "kotlin", "lua", "goose", "roc", "nim", "php", "python", "blood"]
+# Java and Kotlin share a generator, as do Blade and PHP.
+SHARED_GENERATORS = {"java": "kotlin", "blade": "php"}
 # An answer says this until Frigg has written its own index again, in fields that differ then. It also
 # has no token for a next page, because the precise answer has other rows.
 BEING_WRITTEN = "Frigg is still writing the precise navigation data"
@@ -119,25 +121,33 @@ def finish_generators(session) -> None:
         time.sleep(0.05)
 
 
-def ask_alone(binary, root, env, asked: list[dict], limit: float) -> tuple[list, list[dict]]:
+def ask_alone(
+    binary, root, env, asked: list[dict], limit: float, edited: dict
+) -> tuple[list, list[dict]]:
     """Return what to call the repository, and the answers that a single session can get.
 
-    After an edit Frigg writes its own precise index again in the background. Until that is done, it
-    navigates without the index, so both answers are right.
+    Each edited language finishes its index independently. A namesake in a language still being
+    indexed can make an otherwise precise reference partial. Record whole answers for each state
+    of the edited generators, keeping the other languages available throughout.
     """
     config = root / ".frigg" / "precise.json"
+    languages = {plan.language_of(path.name) for path in edited}
+    edited_generators = {SHARED_GENERATORS.get(lang, lang) for lang in languages}
+    if unknown := edited_generators.difference(OWN_GENERATORS):
+        raise RuntimeError(f"no generator id for {unknown}")
+    generators = sorted(edited_generators)
+    states = (itertools.combinations(generators, n) for n in range(len(generators), -1, -1))
     answers = []
-    for generators in ("off", "on"):
-        if generators == "off":
-            config.write_text(json.dumps({"precise": {"disabled_generators": OWN_GENERATORS}}))
+    for disabled in itertools.chain.from_iterable(states):
+        if disabled:
+            config.write_text(json.dumps({"precise": {"disabled_generators": disabled}}))
         try:
             with client.StdioServer(binary, root, env) as alone:
                 names = golden.repository_replacements(alone, root)
-                if generators == "on":
-                    # The first navigation question starts the generator.
-                    for query in asked:
-                        golden.ask(alone, query, names, limit)
-                    finish_generators(alone)
+                # The first navigation question starts the enabled generators.
+                for query in asked:
+                    golden.ask(alone, query, names, limit)
+                finish_generators(alone)
                 answers.append({q["id"]: golden.ask(alone, q, names, limit)[0] for q in asked})
         finally:
             config.unlink(missing_ok=True)
@@ -161,7 +171,7 @@ def one_round(number, repeats, binary, root, env, sources, queries, sessions, li
     lists = questions(queries, number)
     count = itertools.count()
     write(edited, next(count))
-    names, expected = ask_alone(binary, root, env, list(itertools.chain(*lists)), limit)
+    names, expected = ask_alone(binary, root, env, list(itertools.chain(*lists)), limit, edited)
     different = set()
     for repeat in range(repeats):
         write(edited, next(count))

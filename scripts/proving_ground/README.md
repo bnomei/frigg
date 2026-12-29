@@ -146,10 +146,13 @@ others one of the remaining tools. Before each time, up to 200 files get new con
 has seen. This runs on every small repository with SCIP files, once without those files and once with
 them.
 
-The check fails when an answer does not come within `--limit` seconds, or when it differs from the
-answer that a single session of a new server gives for the same files. Once per round the files also
-change while Frigg answers. Those answers must only come, because nobody can say which content they
-should show.
+The check fails when an answer does not come within `--limit` seconds, or when no single session of
+a new server gives that whole answer for the same files. Each edited language can finish rebuilding
+its index before the others. The check records each combination separately. For example, a TypeScript
+reference can be partial while Go rebuilds an index that contains the same name.
+
+Once per round the files also change while Frigg answers. Those answers must only come, because
+nobody can say which content they should show.
 
 The limit is 20 seconds, because Frigg answers a search that hangs with an error after 30. Navigation
 tools have no such deadline and never answer.
