@@ -17,7 +17,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 /// What tells one state of a file from another. Programs can set a modification time back, but not
 /// the time of the last change of any kind. On macOS, text written through a memory map changes
 /// neither until the program syncs or closes the map, so searches miss it for as long as the index.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct FileState {
     file: (u64, u64),
     pub(crate) size: u64,

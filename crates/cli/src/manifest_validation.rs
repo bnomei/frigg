@@ -5,12 +5,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::Metadata;
+use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rayon::prelude::*;
+use rustc_hash::FxBuildHasher;
 
 use crate::domain::{FriggError, FriggResult};
 use crate::embeddings::provider_factory::canonical_provider_model;
@@ -82,14 +84,19 @@ impl LiveFiles {
         }))
     }
 
-    /// The time of the last change of a file, if every later change gets another one. It does not where
-    /// programs can set the time back, or if the change is very recent.
-    fn last_change_of(&self, place: usize) -> Option<(i64, i64)> {
-        let changed = match &self.states {
-            Some(states) => states[place].map(|state| state.changed),
-            None => last_change(&self.entries[place].path),
+    /// The state of a file, if every later change gives it another one. It does not if the last change
+    /// is very recent.
+    fn settled_state_of(&self, place: usize) -> Option<FileState> {
+        let state = match &self.states {
+            Some(states) => states[place],
+            None => FileState::of(&self.entries[place].path.metadata().ok()?),
         };
-        changed.filter(|(seconds, _)| cfg!(unix) && *seconds < self.listed_at_seconds - 2)
+        state.filter(|state| state.changed.0 < self.listed_at_seconds - 2)
+    }
+
+    /// Differs if a file changed, also one that kept its size and date.
+    pub(crate) fn states_hash(&self) -> u64 {
+        FxBuildHasher.hash_one(&self.states)
     }
 }
 
@@ -266,8 +273,8 @@ fn normalized_manifest_digests_for_root(
 pub(crate) struct CheckedManifest {
     snapshot_id: String,
     digests: Arc<Vec<FileMetadataDigest>>,
-    /// Content hash of each file of `digests`, and when the file had last changed as it was read.
-    contents: Vec<(String, Option<(i64, i64)>)>,
+    /// Content hash of each file of `digests`, and the state in which it was read.
+    contents: Vec<(String, Option<FileState>)>,
 }
 
 impl CheckedManifest {
@@ -306,7 +313,7 @@ impl CheckedManifest {
         })
     }
 
-    fn contents_of(&self, path: &Path) -> Option<&(String, Option<(i64, i64)>)> {
+    fn contents_of(&self, path: &Path) -> Option<&(String, Option<FileState>)> {
         let index = self
             .digests
             .binary_search_by(|checked| checked.path.as_path().cmp(path))
@@ -314,7 +321,7 @@ impl CheckedManifest {
         Some(&self.contents[index])
     }
 
-    fn covers(&self, digest: &FileMetadataDigest, contents: &(String, Option<(i64, i64)>)) -> bool {
+    fn covers(&self, digest: &FileMetadataDigest, contents: &(String, Option<FileState>)) -> bool {
         contents.1.is_some() && self.contents_of(&digest.path) == Some(contents)
     }
 }
@@ -360,14 +367,14 @@ fn check_manifest_snapshot(
     stored.sort_by(|left, right| file_metadata_digest_order(&left.0, &right.0));
     let (digests, hashes): (Vec<_>, Vec<_>) = stored.into_iter().unzip();
 
-    // Looked up before the contents, so a later write always shows up as a newer time.
-    let last_changes = last_changes_of_live_files(root, &digests)?;
+    // Looked up before the contents, so a later write always shows up as another state.
+    let states = settled_states_of_live_files(root, &digests)?;
     let contents = digests
         .par_iter()
         .zip(hashes)
-        .zip(last_changes)
-        .map(|((digest, hash), last_change)| {
-            let contents = (hash, last_change);
+        .zip(states)
+        .map(|((digest, hash), state)| {
+            let contents = (hash, state);
             let current = checked.is_some_and(|checked| checked.covers(digest, &contents))
                 || stream_file_blake3_digest(&digest.path)
                     .is_ok_and(|(_, hash)| hash == contents.0);
@@ -384,40 +391,35 @@ fn check_manifest_snapshot(
 /// Checks the live files of `root` against the snapshot that `last` has checked. Returns `last` itself
 /// if no file has changed since.
 fn check_manifest_again(root: &Path, last: &Arc<CheckedManifest>) -> Option<Arc<CheckedManifest>> {
-    // Looked up before the contents, so a later write always shows up as a newer time.
-    let last_changes = last_changes_of_live_files(root, &last.digests)?;
+    // Looked up before the contents, so a later write always shows up as another state.
+    let states = settled_states_of_live_files(root, &last.digests)?;
     let files = last.digests.par_iter().zip(&last.contents);
-    let is_current = files
-        .zip(&last_changes)
-        .all(|((digest, (hash, known)), change)| {
-            (change.is_some() && change == known)
-                || stream_file_blake3_digest(&digest.path).is_ok_and(|(_, found)| found == *hash)
-        });
+    let is_current = files.zip(&states).all(|((digest, (hash, known)), state)| {
+        (state.is_some() && state == known)
+            || stream_file_blake3_digest(&digest.path).is_ok_and(|(_, found)| found == *hash)
+    });
     if !is_current {
         return None;
     }
-    let contents = last.contents.iter().zip(last_changes);
-    if contents
-        .clone()
-        .all(|((_, known), change)| *known == change)
-    {
+    let contents = last.contents.iter().zip(states);
+    if contents.clone().all(|((_, known), state)| *known == state) {
         return Some(Arc::clone(last));
     }
     Some(Arc::new(CheckedManifest {
         snapshot_id: last.snapshot_id.clone(),
         digests: Arc::clone(&last.digests),
         contents: contents
-            .map(|((hash, _), change)| (hash.clone(), change))
+            .map(|((hash, _), state)| (hash.clone(), state))
             .collect(),
     }))
 }
 
-/// When each file of `digests` last changed, or `None` if the live files of `root` have other names,
-/// sizes or dates. Indexing skips files that it cannot read, so a snapshot can lack those.
-fn last_changes_of_live_files(
+/// The state of each file of `digests`, or `None` if the live files of `root` have other names, sizes
+/// or dates. Indexing skips files that it cannot read, so a snapshot can lack those.
+fn settled_states_of_live_files(
     root: &Path,
     digests: &[FileMetadataDigest],
-) -> Option<Vec<Option<(i64, i64)>>> {
+) -> Option<Vec<Option<FileState>>> {
     let live = live_files(root).ok()?;
     let more_files = live.entries.len() > digests.len();
     let readable = live.entries.iter().enumerate().filter(|(_, entry)| {
@@ -433,8 +435,8 @@ fn last_changes_of_live_files(
     {
         return None;
     }
-    let last_change_of = |place| live.last_change_of(place);
-    Some(places.into_par_iter().map(last_change_of).collect())
+    let state_of = |place| live.settled_state_of(place);
+    Some(places.into_par_iter().map(state_of).collect())
 }
 
 fn seconds_now() -> i64 {

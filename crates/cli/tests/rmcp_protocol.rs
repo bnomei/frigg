@@ -716,7 +716,7 @@ async fn rmcp_service_routes_policy_resources_and_prompts() {
 }
 
 #[tokio::test]
-async fn every_call_sees_the_files_created_before_it_without_a_watcher() {
+async fn every_call_sees_the_changes_before_it_without_a_watcher() {
     let root = std::env::temp_dir().join(format!("frigg-unwatched-{}", uuid::Uuid::now_v7()));
     std::fs::create_dir_all(root.join("src")).expect("fixture source directory");
     std::fs::create_dir(root.join(".git")).expect("fixture repository marker");
@@ -755,6 +755,42 @@ async fn every_call_sees_the_files_created_before_it_without_a_watcher() {
         let answer = call(tool, json!({ argument: format!("needle_{number}") })).await;
         assert!(answer.contains(&file), "{tool} misses a new file: {answer}");
     }
+
+    let edit_keeping_size_and_date = |number| {
+        let file = root.join("src/file0.rs");
+        let written_at = std::fs::metadata(&file).and_then(|found| found.modified());
+        std::fs::write(&file, source(number)).expect("edited source");
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .and_then(|file| file.set_modified(written_at?))
+            .expect("the date should be writable");
+    };
+    let expect_edit = async |number, when: &str| {
+        for (tool, argument) in tools {
+            let answer = call(tool, json!({ argument: format!("needle_{number}") })).await;
+            assert!(
+                answer.contains("src/file0.rs"),
+                "{tool} misses the edit {when}: {answer}"
+            );
+        }
+    };
+    let index = || {
+        let run = std::process::Command::new(env!("CARGO_BIN_EXE_frigg"))
+            .args(["index", "--semantic-runtime-enabled", "false"])
+            .arg("--workspace-root")
+            .arg(&root)
+            .output()
+            .expect("run frigg index");
+        assert!(run.status.success(), "{run:?}");
+    };
+    edit_keeping_size_and_date(9);
+    expect_edit(9, "while the index is out of date").await;
+    index();
+    expect_edit(9, "after an index run").await;
+    edit_keeping_size_and_date(8);
+    index();
+    expect_edit(8, "that an index run saw first").await;
 
     client.cancel().await.expect("client should cancel");
     std::fs::remove_dir_all(root).expect("remove fixture");

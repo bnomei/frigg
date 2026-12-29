@@ -938,10 +938,12 @@ impl FriggMcpServer {
             .as_ref()
             .map(|snapshot| snapshot.snapshot_id.clone());
         let mut diagnostics = RepositoryDiagnosticsSummary::default();
+        let mut states_hash = None;
         let file_digests = match validated_snapshot {
             Some(snapshot) => snapshot.digests,
             None => {
                 let live = live_files(root).map_err(Self::map_frigg_error)?;
+                states_hash = (!watched).then(|| live.states_hash());
                 for manifest_diagnostic in &live.diagnostics {
                     match manifest_diagnostic.kind {
                         ManifestDiagnosticKind::Walk => diagnostics.manifest_walk_count += 1,
@@ -963,10 +965,15 @@ impl FriggMcpServer {
             last.1.clone()
         };
         if !watched {
-            // Nobody reports an edit that keeps size and time, but such a file stops to match the
-            // index. So every change of state makes the next request compare all files.
+            // Nobody reports an edit that keeps size and time. But then the files no longer match the
+            // index, or match a newer one, or have another state if they did not match before. So
+            // every change makes the next request compare all files.
             let mut last_files = lock(&builds.unwatched_files);
-            let files = Some((root_signature.clone(), snapshot_id.is_some()));
+            let files = Some(UnwatchedFiles {
+                root_signature: root_signature.clone(),
+                snapshot_id: snapshot_id.clone(),
+                states_hash,
+            });
             if *last_files != files {
                 self.report_symbol_corpus_files(repository_id, None);
                 *last_files = files;

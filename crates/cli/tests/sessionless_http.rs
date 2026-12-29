@@ -717,9 +717,7 @@ async fn the_handle_of_an_unused_repository_never_leads_to_another_file() {
         assert!(Instant::now() < deadline, "handle did not end");
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    server
-        .frigg
-        .test_set_kept_unused(Duration::from_secs(3600));
+    server.frigg.test_set_kept_unused(Duration::from_secs(3600));
     let second = search("second").await.expect("search");
     server
         .call("read_match", first_match(&second))

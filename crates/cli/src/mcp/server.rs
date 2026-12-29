@@ -448,15 +448,23 @@ struct WorkspaceAttachSessionState {
     default_confirmed: bool,
 }
 
+/// The files at the last request without a watcher.
+#[derive(PartialEq, Eq)]
+struct UnwatchedFiles {
+    root_signature: String,
+    /// The snapshot that they matched.
+    snapshot_id: Option<String>,
+    /// A hash of their states if they matched none.
+    states_hash: Option<u64>,
+}
+
 /// Build state of one repository's symbol corpus and SCIP data.
 #[derive(Default)]
 struct SymbolCorpusBuilds {
     reported: Mutex<ReportedFiles>,
     /// Held while the repository's corpus is built.
     latest: Mutex<LatestSymbolCorpus>,
-    /// Signature of the files at the last request without a watcher, and whether they matched the
-    /// index.
-    unwatched_files: Mutex<Option<(String, bool)>>,
+    unwatched_files: Mutex<Option<UnwatchedFiles>>,
     /// The last list of files and its signature. Hashing a long list takes milliseconds, and warm
     /// requests share one list.
     signature: Mutex<(std::sync::Weak<Vec<FileMetadataDigest>>, String)>,
