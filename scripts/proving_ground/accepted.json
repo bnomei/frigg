@@ -9203,8 +9203,8 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "edited:impact_bundle/kotlin:symbol:TasksEmptyContent",
-    "reason": "The new Kotlin grammar reads classes and functions with annotations (5321242).",
-    "differences": "131b3aba09b479ab"
+    "reason": "The new Kotlin grammar reads classes and functions with annotations (5321242). The JVM index resolves TasksEmptyContent at its name on line 211, not the annotation on line 210. Its two callers are on lines 146 and 304.",
+    "differences": "71b108e39995e3e0"
   },
   {
     "corpus": "android/architecture-samples",
@@ -9221,14 +9221,14 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "impact_bundle/kotlin:symbol:TasksEmptyContent",
-    "reason": "The new Kotlin grammar reads classes and functions with annotations (5321242).",
-    "differences": "131b3aba09b479ab"
+    "reason": "The new Kotlin grammar reads classes and functions with annotations (5321242). The JVM index resolves TasksEmptyContent at its name on line 211, not the annotation on line 210. Its two callers are on lines 146 and 304.",
+    "differences": "71b108e39995e3e0"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "restored:impact_bundle/kotlin:symbol:TasksEmptyContent",
-    "reason": "The new Kotlin grammar reads classes and functions with annotations (5321242).",
-    "differences": "131b3aba09b479ab"
+    "reason": "The new Kotlin grammar reads classes and functions with annotations (5321242). The JVM index resolves TasksEmptyContent at its name on line 211, not the annotation on line 210. Its two callers are on lines 146 and 304.",
+    "differences": "71b108e39995e3e0"
   },
   {
     "corpus": "android/architecture-samples",
@@ -10709,8 +10709,8 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "edited:incoming_calls/kotlin:symbol:TasksEmptyContent",
-    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
-    "differences": "59f8f33417014d76"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java. The JVM index resolves TasksEmptyContent at its name on line 211, not the annotation on line 210. Its two callers are on lines 146 and 304.",
+    "differences": "96be738492b2dccb"
   },
   {
     "corpus": "android/architecture-samples",
@@ -10745,8 +10745,8 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "incoming_calls/kotlin:location:TasksEmptyContent",
-    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
-    "differences": "84dcbba5a51eab12"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java. The JVM index resolves TasksEmptyContent at its name on line 211, not the annotation on line 210. Its two callers are on lines 146 and 304.",
+    "differences": "e140bc724b355d6b"
   },
   {
     "corpus": "android/architecture-samples",
@@ -10757,8 +10757,8 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "incoming_calls/kotlin:symbol:TasksEmptyContent",
-    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
-    "differences": "59f8f33417014d76"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java. The JVM index resolves TasksEmptyContent at its name on line 211, not the annotation on line 210. Its two callers are on lines 146 and 304.",
+    "differences": "96be738492b2dccb"
   },
   {
     "corpus": "android/architecture-samples",
@@ -10775,8 +10775,8 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "outgoing_calls/kotlin:location:TasksEmptyContent",
-    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
-    "differences": "5911b960c7fcc7ea"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java. The JVM index resolves TasksEmptyContent at its name on line 211, not the annotation on line 210. Its two callers are on lines 146 and 304.",
+    "differences": "e5ad5c22f28c7d54"
   },
   {
     "corpus": "android/architecture-samples",
@@ -10787,8 +10787,8 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "outgoing_calls/kotlin:symbol:TasksEmptyContent",
-    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
-    "differences": "657efb96f83495f8"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java. The JVM index resolves TasksEmptyContent at its name on line 211, not the annotation on line 210. Its two callers are on lines 146 and 304.",
+    "differences": "d3e2ea48bcd4a82e"
   },
   {
     "corpus": "android/architecture-samples",
@@ -10805,8 +10805,8 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "restored:incoming_calls/kotlin:symbol:TasksEmptyContent",
-    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
-    "differences": "59f8f33417014d76"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java. The JVM index resolves TasksEmptyContent at its name on line 211, not the annotation on line 210. Its two callers are on lines 146 and 304.",
+    "differences": "96be738492b2dccb"
   },
   {
     "corpus": "c-blake/cligen",
@@ -11987,8 +11987,8 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "edited:find_references/kotlin:location:TasksEmptyContent",
-    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
-    "differences": "dd42871ff8322d7e"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java. The JVM index resolves TasksEmptyContent at its name on line 211, not the annotation on line 210. Its two callers are on lines 146 and 304.",
+    "differences": "bc1d41b994748f07"
   },
   {
     "corpus": "android/architecture-samples",
@@ -12053,8 +12053,8 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "find_references/kotlin:location:TasksEmptyContent",
-    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
-    "differences": "dcb1b3b5c8f48b91"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java. The JVM index resolves TasksEmptyContent at its name on line 211, not the annotation on line 210. Its two callers are on lines 146 and 304.",
+    "differences": "0ef99bdee525556f"
   },
   {
     "corpus": "android/architecture-samples",
@@ -12125,8 +12125,8 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "restored:find_references/kotlin:location:TasksEmptyContent",
-    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
-    "differences": "dcb1b3b5c8f48b91"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java. The JVM index resolves TasksEmptyContent at its name on line 211, not the annotation on line 210. Its two callers are on lines 146 and 304.",
+    "differences": "0ef99bdee525556f"
   },
   {
     "corpus": "android/architecture-samples",
@@ -12301,5 +12301,29 @@
     "answer": "restored:go_to_definition/java:symbol:isIntegral",
     "reason": "Frigg resolves Java and Kotlin together without scip-java.",
     "differences": "510510251c551142"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "find_declarations/kotlin:symbol:TasksEmptyContent",
+    "reason": "The JVM index resolves TasksEmptyContent at its name on line 211, not the annotation on line 210. Its two callers are on lines 146 and 304.",
+    "differences": "75a2cdaf8f3888c5"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "find_references/kotlin:symbol:TasksEmptyContent",
+    "reason": "The JVM index resolves TasksEmptyContent at its name on line 211, not the annotation on line 210. Its two callers are on lines 146 and 304.",
+    "differences": "b0a46d2866d445ab"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "find_references/kotlin:target:TasksEmptyContent",
+    "reason": "The JVM index resolves TasksEmptyContent at its name on line 211, not the annotation on line 210. Its two callers are on lines 146 and 304.",
+    "differences": "b0a46d2866d445ab"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "go_to_definition/kotlin:symbol:TasksEmptyContent",
+    "reason": "The JVM index resolves TasksEmptyContent at its name on line 211, not the annotation on line 210. Its two callers are on lines 146 and 304.",
+    "differences": "75a2cdaf8f3888c5"
   }
 ]
