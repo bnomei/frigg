@@ -198,6 +198,7 @@ fn roc_that_roc_accepts_parses_without_errors() {
         "f = || {\n    var $n : U64\n    $n = 1\n    $n\n}\n",
         // Strings.
         "a = \"costs \\$5\"\nb = \"$${name} $ $5 ${name}$\"\n",
+        "a = \"5\".Money.Cents\nb = 1.5.Money.Cents.name()\nc = 1.U8\n",
         // Values and patterns.
         "a = (1,)\nb = (-1 + a)\nc = (-1, a)\nd = (|| 1)()\n",
         "{ a } = b\n{ c: { d } } = f(b)?\ng = |{ h } as i| i\n",
@@ -207,6 +208,27 @@ fn roc_that_roc_accepts_parses_without_errors() {
     for source in sources {
         let tree = parser.parse(source).unwrap();
         assert!(!tree.root_node().has_error(), "{source}");
+    }
+}
+
+/// They used to be read as calls of `for!` and `expect!`, and as a string with code in it.
+#[test]
+fn roc_reads_effectful_loops_and_tests_and_names_in_string_patterns() {
+    let source = "f! = |lines, path| {\n    for! line in lines {\n        g!(line)\n    }\n    \
+                  match path {\n        \"notes/${name}.txt\" => \"${name}\"\n        \
+                  _ => \"\"\n    }\n}\nexpect! f!([], \"\") == \"\"\n";
+    let mut parser = Parser::new(frigg_grammar_roc::LANGUAGE.into());
+    let tree = parser.parse(source).unwrap();
+    let nodes = tree.root_node().descendants();
+    let kinds: Vec<_> = nodes.map(|node| node.kind()).collect();
+    for kind in [
+        "for_expr",
+        "expect",
+        "string_pattern_capture",
+        "interpolation_char",
+    ] {
+        let count = kinds.iter().filter(|found| **found == kind).count();
+        assert_eq!(count, 1, "{kind}");
     }
 }
 

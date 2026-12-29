@@ -29,6 +29,9 @@ const OCTAL_INTEGER = /0[oO][0-7][0-7_]*/;
 const BINARY_INTEGER = /0[bB][01][01_]*/;
 const NUMERIC_TYPE_NAME = /[\p{Lu}][\p{XID_Continue}]*/;
 const IDENTIFIER = /\$?_*[\p{Ll}][\p{XID_Continue}]*!?/;
+// The names of functions end in `!` too, so these have to win over `identifier`.
+const FOR_EFFECT = token(prec(102, "for!"));
+const EXPECT_EFFECT = token(prec(102, "expect!"));
 
 module.exports = grammar({
   name: "roc",
@@ -93,7 +96,6 @@ module.exports = grammar({
 
     // These forms are distinguished only after their shared string or comma
     // prefixes have already been consumed.
-    [$.string, $._string_pattern_char],
     [$.function_type, $.record_function_type],
   ],
   words: ($) => /\s+/,
@@ -135,7 +137,7 @@ module.exports = grammar({
         $.import_file_expr,
       ),
 
-    expect: ($) => prec(1, seq("expect", field("body", $.expr_body))),
+    expect: ($) => prec(1, seq(choice("expect", EXPECT_EFFECT), field("body", $.expr_body))),
 
     // Module annotations are siblings; blocks retain the legacy combined node
     // until statement boundaries can be represented without extra GLR states.
@@ -235,10 +237,10 @@ module.exports = grammar({
       ),
     dbg_expr: ($) => seq("dbg", alias($.expr_body_terminal, $.expr_body)),
 
-    // `for` loop expression: `for pattern in iterable { ... }`
+    // `for` loop expression: `for pattern in iterable { ... }`, or `for!` for a `Stream`
     for_expr: ($) =>
       seq(
-        "for",
+        choice("for", FOR_EFFECT),
         field("pattern", $._pattern),
         "in",
         field("iterable", $._expr_inner),
@@ -910,10 +912,10 @@ module.exports = grammar({
         seq($.string, $.literal_type_suffix),
         seq($.multiline_string, alias($.multiline_literal_type_suffix, $.literal_type_suffix)),
       ),
-    literal_type_suffix: ($) => imm(/\.[\p{Lu}][\p{XID_Continue}]*/),
-    multiline_literal_type_suffix: ($) => /\.[\p{Lu}][\p{XID_Continue}]*/,
+    literal_type_suffix: ($) => imm(/(\.[\p{Lu}][\p{XID_Continue}]*)+/),
+    multiline_literal_type_suffix: ($) => /(\.[\p{Lu}][\p{XID_Continue}]*)+/,
     string: ($) =>
-      seq('"', repeat(choice(imm(prec(0, /[^\n\\"]/)), imm(/\$/), $.interpolation_char, $.escape_char)), '"'),
+      seq('"', optional($._string_text), repeat(seq($.interpolation_char, optional($._string_text))), '"'),
 
     multiline_string: ($) =>
       prec.right(
@@ -933,15 +935,19 @@ module.exports = grammar({
         $._expr_inner,
         "}",
       ),
+    // A pattern can also be a plain string, which would read `${name}` as code.
     string_pattern: ($) =>
-      seq(
-        '"',
-        repeat($._string_pattern_char),
-        $.string_pattern_capture,
-        repeat(choice($._string_pattern_char, $.string_pattern_capture)),
-        '"',
+      prec.dynamic(
+        1,
+        seq(
+          '"',
+          optional($._string_text),
+          repeat1(seq($.string_pattern_capture, optional($._string_text))),
+          '"',
+        ),
       ),
-    _string_pattern_char: ($) => choice(imm(prec(0, /[^\n\\"$]/)), imm(/\$/), $.escape_char),
+    // Strings and patterns share it, because nobody knows which of them it is before the first `${`.
+    _string_text: ($) => repeat1(choice(imm(prec(0, /[^\n\\"$]/)), imm(/\$/), $.escape_char)),
     string_pattern_capture: ($) => seq(imm("${"), $._pattern, "}"),
     _simple_string_char: ($) => /[^\t\r\u0008\a\f\v\\"]/,
     _simple_char_char: ($) => imm(/[^\n\t\r\u0008\a\f\v'\\]/),
@@ -1049,8 +1055,7 @@ function numberWithSuffixLiteral() {
       seq(DECIMAL_INTEGER, EXPONENT),
       DECIMAL_INTEGER,
     ),
-    imm(/\./),
-    imm(NUMERIC_TYPE_NAME),
+    repeat1(seq(imm(/\./), imm(NUMERIC_TYPE_NAME))),
   );
 }
 
