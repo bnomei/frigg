@@ -133,6 +133,15 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         Choice::Unclear
     }
 
+    /// Whether a class really has this name. `config` in `app('config')` is not the class that has
+    /// the alias `Config`.
+    pub(crate) fn declares_class(&self, name: Name) -> bool {
+        matches!(
+            self.global(Global::Class, name),
+            Choice::One(Answer::Class(_))
+        )
+    }
+
     pub(crate) fn function(&self, name: Name) -> Choice<&'v FunctionEntry> {
         match self.global(Global::Function, name) {
             Choice::One(Answer::Function(function)) => Choice::One(function),

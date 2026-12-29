@@ -1993,4 +1993,53 @@ function now($tz = null) {}
 /** @return \Illuminate\Support\Carbon */
 function today($tz = null) {}
 
+// The names that `Facade::defaultAliases()` gives out, unless `config/app.php` says something else.
+class_alias(\Illuminate\Support\Facades\App::class, 'App');
+class_alias(\Illuminate\Support\Arr::class, 'Arr');
+class_alias(\Illuminate\Support\Facades\Artisan::class, 'Artisan');
+class_alias(\Illuminate\Support\Facades\Auth::class, 'Auth');
+class_alias(\Illuminate\Support\Benchmark::class, 'Benchmark');
+class_alias(\Illuminate\Support\Facades\Blade::class, 'Blade');
+class_alias(\Illuminate\Support\Facades\Broadcast::class, 'Broadcast');
+class_alias(\Illuminate\Support\Facades\Bus::class, 'Bus');
+class_alias(\Illuminate\Support\Facades\Cache::class, 'Cache');
+class_alias(\Illuminate\Support\Facades\Concurrency::class, 'Concurrency');
+class_alias(\Illuminate\Support\Facades\Config::class, 'Config');
+class_alias(\Illuminate\Support\Facades\Context::class, 'Context');
+class_alias(\Illuminate\Support\Facades\Cookie::class, 'Cookie');
+class_alias(\Illuminate\Support\Facades\Crypt::class, 'Crypt');
+class_alias(\Illuminate\Support\Facades\Date::class, 'Date');
+class_alias(\Illuminate\Support\Facades\DB::class, 'DB');
+class_alias(\Illuminate\Database\Eloquent\Model::class, 'Eloquent');
+class_alias(\Illuminate\Support\Facades\Event::class, 'Event');
+class_alias(\Illuminate\Support\Facades\File::class, 'File');
+class_alias(\Illuminate\Support\Facades\Gate::class, 'Gate');
+class_alias(\Illuminate\Support\Facades\Hash::class, 'Hash');
+class_alias(\Illuminate\Support\Facades\Http::class, 'Http');
+class_alias(\Illuminate\Support\Facades\Image::class, 'Image');
+class_alias(\Illuminate\Support\Js::class, 'Js');
+class_alias(\Illuminate\Support\Facades\Lang::class, 'Lang');
+class_alias(\Illuminate\Support\Facades\Log::class, 'Log');
+class_alias(\Illuminate\Support\Facades\Mail::class, 'Mail');
+class_alias(\Illuminate\Support\Facades\Notification::class, 'Notification');
+class_alias(\Illuminate\Support\Number::class, 'Number');
+class_alias(\Illuminate\Support\Facades\Password::class, 'Password');
+class_alias(\Illuminate\Support\Facades\Process::class, 'Process');
+class_alias(\Illuminate\Support\Facades\Queue::class, 'Queue');
+class_alias(\Illuminate\Support\Facades\RateLimiter::class, 'RateLimiter');
+class_alias(\Illuminate\Support\Facades\Redirect::class, 'Redirect');
+class_alias(\Illuminate\Support\Facades\Request::class, 'Request');
+class_alias(\Illuminate\Support\Facades\Response::class, 'Response');
+class_alias(\Illuminate\Support\Facades\Route::class, 'Route');
+class_alias(\Illuminate\Support\Facades\Schedule::class, 'Schedule');
+class_alias(\Illuminate\Support\Facades\Schema::class, 'Schema');
+class_alias(\Illuminate\Support\Facades\Session::class, 'Session');
+class_alias(\Illuminate\Support\Facades\Storage::class, 'Storage');
+class_alias(\Illuminate\Support\Str::class, 'Str');
+class_alias(\Illuminate\Support\Uri::class, 'Uri');
+class_alias(\Illuminate\Support\Facades\URL::class, 'URL');
+class_alias(\Illuminate\Support\Facades\Validator::class, 'Validator');
+class_alias(\Illuminate\Support\Facades\View::class, 'View');
+class_alias(\Illuminate\Support\Facades\Vite::class, 'Vite');
+
 }

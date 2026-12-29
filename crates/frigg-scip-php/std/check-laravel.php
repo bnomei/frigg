@@ -147,3 +147,13 @@ foreach (array_keys($pieces) as $class) {
         }
     }
 }
+
+$pattern = "/^class_alias\\(\\\\([\\w\\\\]+)::class, '(\\w+)'\\);$/m";
+preg_match_all($pattern, file_get_contents(__DIR__.'/laravel.php'), $found);
+$ours = array_combine($found[2], $found[1]);
+$real = Illuminate\Support\Facades\Facade::defaultAliases()->all();
+foreach (array_keys($ours + $real) as $alias) {
+    if (($ours[$alias] ?? null) !== ($real[$alias] ?? null)) {
+        echo "$alias: is ", $ours[$alias] ?? 'missing', ', but ', $real[$alias] ?? 'nothing', " there\n";
+    }
+}

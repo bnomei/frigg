@@ -14,7 +14,7 @@ use crate::facts::{
 use crate::inherit::{Bindings, Found, Inherited, MadeFrom};
 use crate::is_manifest;
 use crate::laravel::other_name;
-use crate::templates::{Setup, SetupKind, Templates, USERS, is_file};
+use crate::templates::{ALIASES, Setup, SetupKind, Templates, USERS, is_file};
 use crate::types::{Scope, Ty, class_name};
 
 stored! {
@@ -259,11 +259,16 @@ impl Project {
         let packages = [symbols.package("php"), symbols.package("")];
         let mut namespaces = FxHashMap::default();
         let uses_laravel = uses_laravel(&sources);
+        let mut names_of_laravel = Vec::new();
+        let mut knows_aliases = true;
         for source in sources {
             let file = project.paths.len() as u32;
             let Source { path, facts } = source;
             let code = match facts {
-                Some(Facts::Code(_)) if file == LARAVEL && !uses_laravel => None,
+                Some(Facts::Code(mut code)) if file == LARAVEL => {
+                    names_of_laravel = std::mem::take(&mut code.aliases);
+                    uses_laravel.then_some(code)
+                }
                 Some(Facts::Code(code)) => Some(code),
                 Some(Facts::Manifest(manifest)) => {
                     manifests.push((path, Some(manifest)));
@@ -278,6 +283,7 @@ impl Project {
                     let name = name.split('.').next().unwrap_or(name);
                     project.has_unknown_provider |= name.to_ascii_lowercase().ends_with("provider");
                     project.unknown.insert(class_name(name));
+                    knows_aliases &= !is_file(&path, ALIASES);
                     if is_file(&path, USERS) {
                         setups.push((file, Setup::user("")));
                     }
@@ -313,6 +319,20 @@ impl Project {
         }
         if uses_laravel {
             project.name_type_parameters(budget);
+        }
+        // A project can give these names to other classes. Laravel itself declares what they mean.
+        for (alias, class) in names_of_laravel {
+            let is_class = |name| project.globals.contains_key(&(Global::Class, name));
+            let is_taken = is_class(alias) || project.uncertain.contains(&(Global::Class, alias));
+            let Some(class) = class.filter(|class| uses_laravel || is_class(*class)) else {
+                continue;
+            };
+            if !is_taken && knows_aliases {
+                let classes = project.aliases.entry(alias);
+                classes.or_insert_with(|| SmallVec::from([class]));
+            } else if !is_taken {
+                project.uncertain.insert((Global::Class, alias));
+            }
         }
         project.autoload = Autoload::new(manifests.into_iter());
         project.templates =

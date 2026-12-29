@@ -787,8 +787,7 @@ impl<'v, 'c> Infer<'v, 'c> {
                 }
             }
             (Ty::Text(text), Ty::ClassName(_)) => {
-                let is_class =
-                    text.is_qualified || matches!(self.view.class(text.class), Choice::One(_));
+                let is_class = text.is_qualified || self.view.declares_class(text.class);
                 if is_class {
                     self.solve(test, ty, solution, 0);
                 }

@@ -273,6 +273,35 @@ function f($some, Model $model, Builder $query, User $user) { //= App/Models/Use
     ]);
 }
 
+/// Facades have names without a namespace. A project can give such a name to another class, and
+/// `app('auth')` is about something else.
+#[test]
+fn facades_have_short_names() {
+    expect(&[
+        COMPOSER,
+        MODELS,
+        (
+            "config/app.php",
+            r"return ['aliases' => ['Date' => App\Models\Post::class]]; //= App/Models/Post#",
+        ),
+        (
+            "resources/views/a.blade.php",
+            "{{ Auth::user()->posts }} {{ app('auth')->posts }} {{ Date::find(1)->author }} \
+             {{--= App/Models/User#posts(). posts? App/Models/Post# App/Models/Post#author(). --}}\n",
+        ),
+    ]);
+    expect(&[
+        (
+            "src/DB.php",
+            r"namespace Illuminate\Support\Facades; class DB { static function table() {} }",
+        ),
+        (
+            "a.php",
+            "use DB; DB::table(); \\Event::fake(); //= Illuminate/Support/Facades/DB# Illuminate/Support/Facades/DB# Illuminate/Support/Facades/DB#table().",
+        ),
+    ]);
+}
+
 /// In Laravel itself, only the code of `__call` says that a model has the methods of its queries.
 #[test]
 fn models_have_the_methods_of_their_queries_in_laravel_itself() {

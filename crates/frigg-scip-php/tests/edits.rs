@@ -391,7 +391,7 @@ const TEMPLATES: Parts<'_> = &[
     (
         "config/app.php",
         &[&[
-            "<?php return ['aliases' => ['Short' => App\\View\\Components\\Alert::class]];\n",
+            "<?php return ['aliases' => ['Short' => App\\View\\Components\\Alert::class, 'Auth' => App\\Models\\Post::class]];\n",
             "<?php return ['aliases' => ['Short' => 'Shop\\View\\Components\\Alert']];\n",
         ]],
     ),
@@ -576,6 +576,13 @@ const LARAVEL: Parts<'_> = &[
         ]],
     ),
     (
+        "config/app.php",
+        &[&[
+            "<?php return ['aliases' => ['Auth' => App\\Models\\Post::class]];\n",
+            "<?php return ['aliases' => ['Auth' => $class, 'Clock' => App\\Models\\Post::class]];\n",
+        ]],
+    ),
+    (
         "app/Provider.php",
         &[
             &["<?php\n"],
@@ -614,7 +621,7 @@ const LARAVEL: Parts<'_> = &[
                 "function f(Post $post, User $user) { $post->state->run(); $post->tag->run(); $post->author->posts->first()->run(); $user->posts()->published()->recent(); }\n",
             ],
             &[
-                "auth()->user()->run(); Clock::run()->author; app(User::class)->run(); Post::find(1)->run();\n",
+                "auth()->user()->run(); Auth::user()->run(); Auth::find(1)->run(); Clock::run()->author; app(User::class)->run(); Post::find(1)->run();\n",
             ],
         ],
     ),
