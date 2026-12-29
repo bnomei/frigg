@@ -411,8 +411,10 @@ watch. For known dirty paths, use `wait_for_refresh` only when a leased watch is
 `debouncing` or `refreshing`. In `mode_off`, `no_lease`, `retry_backoff`, `blocked`, or
 `notify_degraded`, waiting is not a recovery: use live-disk reads for touched paths while keeping
 the snapshot for unaffected paths. If a watcher sees `.frigg/` or its database disappear, it
-queues one rebuild after the usual debounce delay. If storage stays missing, is uninitialized,
-or reports an error, run `frigg index` from the CLI. MCP exposes no public reindex tool.
+queues one database rebuild after the usual debounce delay. If a session still has the repository
+open, the next watched source edit also restores missing built-in navigation indexes that were
+active. Until then, navigation can return heuristic answers. If recovery fails, fix the reported
+problem and run `frigg index` from the CLI. MCP exposes no public reindex tool.
 When a requested tool or path has a capability row, use that row as the more specific decision
 instead of inferring safety from the aggregate state alone.
 

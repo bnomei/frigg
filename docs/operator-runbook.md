@@ -205,6 +205,8 @@ If a watch refresh fails with a retryable error, Frigg logs `built-in watch mode
 
 When the watcher sees the database or `.frigg/` disappear, it queues one full rebuild after the normal debounce delay. A failed rebuild with reason `no_index` waits for a file change instead of retrying on a timer. If `storage.sqlite3` is missing but `storage.sqlite3-wal`, `storage.sqlite3-shm` or `storage.sqlite3-journal` remains, another process may still be using it. Stop all processes using that index, move the remaining SQLite files aside, then run `frigg index`.
 
+Precise navigation recovers separately. While a session keeps the repository open, Frigg remembers which built-in indexes it used, even after freeing idle caches. The next watched edit to a source file restores missing indexes for those languages, subject to the current memory limit, disabled generators and coverage by other indexes. A database rebuild or a lookup alone does not start recovery. Frigg does not launch external generators for recovery. If a restore fails, correct the cause and run `frigg index`.
+
 If the failure cause is `database is locked`, another Frigg process, test, or stale in-flight refresh is holding SQLite's writer lock on `.frigg/storage.sqlite3`. Frigg waits up to `FRIGG_SQLITE_BUSY_TIMEOUT_MS` before surfacing that error; the default is 30000 ms. For test-heavy local development, increase that value or disable built-in watch mode while tests are writing the same repository storage.
 
 | Watch condition | Meaning | Operator action |
