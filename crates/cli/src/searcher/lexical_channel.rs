@@ -521,6 +521,7 @@ pub(super) fn candidate_universe_delta(
 
     Some(SearchCandidateUniverse {
         repositories,
+        listed_at: full.listed_at,
         diagnostics: full.diagnostics.clone(),
     })
 }

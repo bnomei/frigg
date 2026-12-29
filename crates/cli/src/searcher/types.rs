@@ -4,7 +4,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+use std::time::Instant;
 
 use crate::domain::{
     ChannelDiagnostic, ChannelHealth, ChannelHealthStatus, ChannelResult, ChannelStats,
@@ -14,6 +15,7 @@ use crate::domain::{
 use crate::languages::SymbolLanguage;
 
 use super::attribution::SearchStageAttribution;
+use super::file_pieces::KeptPieces;
 use super::policy::PostSelectionTrace;
 use super::projection_service::ChangedFiles;
 
@@ -245,11 +247,20 @@ impl SearchLexicalBackend {
 pub(crate) type SearchCandidateFiles = Arc<Vec<Arc<SearchCandidateFile>>>;
 
 /// One filesystem candidate admitted into lexical or hybrid scan scope.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug)]
 pub(crate) struct SearchCandidateFile {
     pub(crate) relative_path: String,
     pub(crate) absolute_path: PathBuf,
+    pub(super) pieces: Arc<KeptPieces>,
 }
+
+impl PartialEq for SearchCandidateFile {
+    fn eq(&self, other: &Self) -> bool {
+        self.relative_path == other.relative_path && self.absolute_path == other.absolute_path
+    }
+}
+
+impl Eq for SearchCandidateFile {}
 
 /// Per-repository candidate set, optionally pinned to a validated manifest snapshot.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -272,15 +283,28 @@ pub(crate) struct SearchRepositoryId {
     pub(crate) storage_repository_id: String,
 }
 
+/// Nanoseconds since the process first asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Moment(pub(crate) u64);
+
+impl Moment {
+    pub(crate) fn now() -> Self {
+        static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+        Self(START.elapsed().as_nanos() as u64)
+    }
+}
+
 /// Multi-repo candidate universe plus walk/read diagnostics from universe construction.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SearchCandidateUniverse {
     pub(crate) repositories: Vec<RepositoryCandidateUniverse>,
+    /// When the search began to look at the files.
+    pub(crate) listed_at: Moment,
     pub(crate) diagnostics: SearchExecutionDiagnostics,
 }
 
 /// Candidate-universe build result with intake timing and manifest-backed repository counts.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SearchCandidateUniverseBuild {
     pub(crate) universe: SearchCandidateUniverse,
     pub(crate) repository_count: usize,

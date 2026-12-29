@@ -14,6 +14,7 @@ mod attribution;
 mod candidate_universe;
 mod candidates;
 mod content_scrub;
+mod file_pieces;
 mod graph_channel;
 mod hybrid_execution;
 mod hybrid_match;
@@ -136,7 +137,7 @@ pub use types::{
     SearchLexicalBackend, SearchTextExecutionOptions, SearchTextQuery, SearchTextRowMode,
 };
 pub(crate) use types::{
-    ManifestCandidateFilesBuild, NormalizedSearchFilters, RepositoryCandidateUniverse,
+    ManifestCandidateFilesBuild, Moment, NormalizedSearchFilters, RepositoryCandidateUniverse,
     SearchCandidateFile, SearchCandidateFiles, SearchCandidateUniverse,
     SearchCandidateUniverseBuild, SearchRepositoryId, empty_channel_result,
     hybrid_execution_note_from_channel_results, hybrid_lexical_only_mode, match_count_for_hits,
@@ -870,10 +871,12 @@ fn partition_candidate_universe_for_ripgrep(
 
     let ripgrep_universe = (!ripgrep_repositories.is_empty()).then_some(SearchCandidateUniverse {
         repositories: ripgrep_repositories,
+        listed_at: candidate_universe.listed_at,
         diagnostics: SearchExecutionDiagnostics::default(),
     });
     let native_universe = (!native_repositories.is_empty()).then_some(SearchCandidateUniverse {
         repositories: native_repositories,
+        listed_at: candidate_universe.listed_at,
         diagnostics: SearchExecutionDiagnostics::default(),
     });
     if ripgrep_universe.is_none() && native_universe.is_none() {

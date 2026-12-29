@@ -89,6 +89,12 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
     large ones they matched only in some places.
   - Patterns such as `[[:upper:]]{4,}$` find every match. They missed some at line ends.
   - `\b` alone no longer uses up all memory. On BookStack it took 14 GB and ended the server.
+- Searches skip files that cannot contain the searched text. After a search, Frigg notes which pieces
+  of three letters each file has, in up to 64 MB for all repositories. Later searches read only the
+  files that may match or have changed. On the Linux sources a search takes about 50 ms instead of
+  200. On Windows, on network drives and in folders that a container shares with its host, every file
+  is read as before. On macOS a search can miss text that a program has written through a memory map
+  that it still holds open.
 - Search rows show at most 500 bytes of a line: the part around the match, with `…` where text is
   missing. One answer could reach 25 MB on minified files. This holds for `search_text`,
   `search_hybrid`, `search_batch` and the matches of `explore`. `read_match` and `read_file` still

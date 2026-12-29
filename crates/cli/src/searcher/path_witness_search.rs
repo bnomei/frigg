@@ -418,6 +418,7 @@ impl TextSearcher {
 
         Some(SearchCandidateUniverse {
             repositories,
+            listed_at: inputs.universe.listed_at,
             diagnostics: inputs.universe.diagnostics.clone(),
         })
     }

@@ -19,6 +19,7 @@ use super::{
     FileMatchSummary, SearchCandidateUniverse, SearchDiagnostic, SearchDiagnosticKind,
     SearchExecutionOutput, SearchLexicalBackend, SearchTextQuery,
     content_scrub::{scrub_search_content, should_scrub_leading_markdown_comment},
+    file_pieces::{FilePiecesStore, Known},
     regex_support::LinePattern,
     sort_search_diagnostics_deterministically,
     types::FileMatch,
@@ -50,29 +51,49 @@ pub(super) fn search_candidates(
             .as_ref()
             .is_some_and(|cancelled| cancelled.load(Ordering::Relaxed))
     };
-    let searched = files
-        .par_iter()
+    let listed_at = candidate_universe.listed_at;
+    // The files to read, and what is known about them.
+    let files = files
+        .into_par_iter()
         .with_min_len(FILES_PER_BUFFER)
-        .map_init(Vec::new, |buffer, (repository_id, candidate)| {
-            let path = &candidate.relative_path;
-            let in_scope = query
-                .path_regex
-                .as_ref()
-                .is_none_or(|scope| scope.is_match(path));
-            if !in_scope || is_cancelled() {
+        .filter_map(|(repository_id, candidate)| {
+            let mut paths = query.path_regex.iter();
+            if !paths.all(|scope| scope.is_match(&candidate.relative_path)) || is_cancelled() {
                 return None;
             }
+            let known = pattern
+                .needed()
+                .map(|needed| FilePiecesStore::of_process().look_up(candidate, needed, listed_at));
+            (known != Some(Known::CannotMatch)).then_some((repository_id, candidate, known))
+        })
+        .collect::<Vec<_>>();
+    let outdated = files
+        .iter()
+        .filter(|(_, _, known)| *known == Some(Known::Outdated));
+    let outdated = outdated.map(|(_, candidate, _)| Arc::clone(candidate));
+    let outdated = outdated.collect::<Vec<_>>();
+    let searched = files
+        .into_par_iter()
+        .with_min_len(FILES_PER_BUFFER)
+        .map_init(Vec::new, |buffer, (repository_id, candidate, _)| {
+            if is_cancelled() {
+                return None;
+            }
+            let path = &candidate.relative_path;
             let found = read_file(&candidate.absolute_path, buffer)
                 .map(|()| search_file(pattern, path, buffer, query.limit));
             match found {
                 Ok(found) if found.count == 0 => None,
-                found => Some(((*repository_id).clone(), path.clone(), found)),
+                found => Some((repository_id.clone(), path.clone(), found)),
             }
         })
         .flatten_iter()
         .collect::<Vec<_>>();
     if is_cancelled() {
         return Err(FriggError::Internal("search work cancelled".to_owned()));
+    }
+    if !outdated.is_empty() {
+        FilePiecesStore::of_process().collect(outdated, listed_at);
     }
 
     let mut total_matches = 0usize;
@@ -117,6 +138,28 @@ fn read_file(path: &Path, buffer: &mut Vec<u8>) -> io::Result<()> {
     Ok(())
 }
 
+/// The text of a file as a search sees it.
+pub(super) fn searched_text<'a>(path: &str, content: &'a [u8]) -> Cow<'a, str> {
+    let content = without_byte_order_mark(content);
+    // Text that is not UTF-8 is searched and shown with replacement characters. Checking first is
+    // faster than leaving it all to `from_utf8_lossy`.
+    match std::str::from_utf8(content) {
+        Ok(text) => scrub_search_content(path, text),
+        Err(_) => {
+            let text = String::from_utf8_lossy(content).into_owned();
+            let scrubbed = match scrub_search_content(path, &text) {
+                Cow::Owned(scrubbed) => Some(scrubbed),
+                Cow::Borrowed(_) => None,
+            };
+            Cow::Owned(scrubbed.unwrap_or(text))
+        }
+    }
+}
+
+fn without_byte_order_mark(content: &[u8]) -> &[u8] {
+    content.strip_prefix(b"\xef\xbb\xbf").unwrap_or(content)
+}
+
 /// Counts all matches of a file and keeps the first `limit`.
 fn search_file(
     pattern: &LinePattern,
@@ -125,18 +168,14 @@ fn search_file(
     limit: usize,
 ) -> FileMatchSummary {
     let mut found = FileMatchSummary::default();
-    let content = content.strip_prefix(b"\xef\xbb\xbf").unwrap_or(content);
+    let content = without_byte_order_mark(content);
     // Most files have no match, and many of them are images or other data that is slow to decode.
     // Scrubbing adds spaces to Markdown files, so those are decoded first.
     let is_scrubbed = should_scrub_leading_markdown_comment(path);
     if content.is_empty() || !is_scrubbed && pattern.is_missing_in(content) {
         return found;
     }
-    // Text that is not UTF-8 is searched and shown with replacement characters. Checking first is
-    // faster than leaving it all to `from_utf8_lossy`.
-    let text = std::str::from_utf8(content)
-        .map_or_else(|_| String::from_utf8_lossy(content), Cow::Borrowed);
-    let text = pattern.prepare(scrub_search_content(path, &text));
+    let text = pattern.prepare(searched_text(path, content));
     let text = text.strip_suffix('\n').unwrap_or(&text);
 
     let bytes = text.as_bytes();
@@ -163,4 +202,71 @@ fn search_file(
         });
     });
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::file_pieces::PieceSet;
+    use super::*;
+
+    /// Whether the file has a match, and whether its pieces allow one.
+    fn matches_and_may_match(pattern: &LinePattern, path: &str, content: &[u8]) -> (bool, bool) {
+        let pieces = PieceSet::new().of(searched_text(path, content).as_bytes());
+        let may_match = pattern
+            .needed()
+            .is_none_or(|needed| needed.may_be_in(&pieces));
+        (search_file(pattern, path, content, 1).count > 0, may_match)
+    }
+
+    #[test]
+    fn pieces_never_hide_a_match() {
+        for (pattern, text) in [
+            // The Kelvin sign and the long s are the same letters as k and s without case.
+            ("(?i)task", "a TA\u{17f}\u{212a} here"),
+            ("(?i)ta\u{17f}\u{212a}", "a task here"),
+            ("ta\u{17f}k", "ta\u{17f}k"),
+            ("(?i)éclair", "ÉCLAIR"),
+            ("(?i)grüße an", "GRÜẞE AN"),
+            ("get(?:Some)?Name", "getName"),
+            ("get(?:Some|)Name", "getSomeName"),
+            ("spawn|(?:run)*", "nothing"),
+            ("gr[ae]y hound", "grey hound"),
+            ("fn (?i:MAIN)_loop", "fn main_loop"),
+            ("(?i-u:task)", "TASK"),
+            ("(?:ab){2}c", "ababc"),
+            ("open.*close", "open and close"),
+            (r"(?i)\b(?:tests|loader)\b", "The Loader."),
+            ("spawn$", "spawn\r\nnext"),
+            (r"^\s*end", "x\n  end"),
+        ] {
+            let pattern = LinePattern::regex(pattern).expect("valid regex");
+            let found = matches_and_may_match(&pattern, "a.txt", text.as_bytes());
+            assert_eq!(found, (true, true), "{pattern:?} in {text:?}");
+        }
+        for (query, path, content) in [
+            ("spawn", "a.txt", &b"\xef\xbb\xbfspawn"[..]),
+            ("\u{fffd}spawn", "a.txt", b"\xffspawn"),
+            ("spawn", "a.txt", b"\xe2\x84spawn\xc5"),
+            // A comment in front of a Markdown file is searched as spaces.
+            ("   # Title", "a.md", b"<!-- note --># Title"),
+        ] {
+            let found = matches_and_may_match(&LinePattern::literal(query), path, content);
+            assert_eq!(found, (true, true), "{query:?} in {content:?}");
+        }
+    }
+
+    #[test]
+    fn pieces_rule_out_files_without_the_text() {
+        let source = b"fn load(config: &Config) -> Settings { Settings::from(config) }";
+        for pattern in [
+            "(?i)configuration",
+            "^spawn",
+            "spawn|configuration",
+            "Settings(?:::new)?Builder",
+        ] {
+            let pattern = LinePattern::regex(pattern).expect("valid regex");
+            let found = matches_and_may_match(&pattern, "a.rs", source);
+            assert_eq!(found, (false, false), "{pattern:?}");
+        }
+    }
 }

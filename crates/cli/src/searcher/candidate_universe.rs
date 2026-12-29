@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use rayon::prelude::*;
 
@@ -28,7 +28,7 @@ use super::ordering::sort_search_diagnostics_deterministically;
 use super::projection_service::FileChanges;
 use super::retrieval_projection::required_retrieval_projection_versions;
 use super::{
-    HybridRankingIntent, ManifestCandidateFilesBuild, NormalizedSearchFilters,
+    HybridRankingIntent, ManifestCandidateFilesBuild, Moment, NormalizedSearchFilters,
     RepositoryCandidateUniverse, SearchCandidateFile, SearchCandidateFiles,
     SearchCandidateUniverse, SearchCandidateUniverseBuild, SearchDiagnostic, SearchDiagnosticKind,
     SearchExecutionDiagnostics, SearchTextExecutionOptions, SearchTextQuery, TextSearcher,
@@ -75,6 +75,7 @@ impl TextSearcher {
         filters: &NormalizedSearchFilters,
         ranked: bool,
     ) -> SearchCandidateUniverseBuild {
+        let listed_at = Moment::now();
         let mut diagnostics = SearchExecutionDiagnostics::default();
         let mut repositories = self
             .repositories()
@@ -180,6 +181,7 @@ impl TextSearcher {
                     &repository_id,
                     &root,
                     &mut candidates,
+                    listed_at,
                     &mut diagnostics,
                 );
                 RepositoryCandidateUniverse {
@@ -203,6 +205,7 @@ impl TextSearcher {
         SearchCandidateUniverseBuild {
             universe: SearchCandidateUniverse {
                 repositories,
+                listed_at,
                 diagnostics,
             },
             repository_count,
@@ -240,6 +243,7 @@ impl TextSearcher {
                 &repository.repository_id,
                 &repository.root,
                 &mut added,
+                candidate_universe.listed_at,
                 &mut candidate_universe.diagnostics,
             );
             if !added.is_empty() {
@@ -419,6 +423,7 @@ fn drop_candidate_files_outside_root(
     repository_id: &str,
     root: &Path,
     candidates: &mut SearchCandidateFiles,
+    listed_at: Moment,
     diagnostics: &mut SearchExecutionDiagnostics,
 ) {
     let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
@@ -437,12 +442,20 @@ fn drop_candidate_files_outside_root(
             .map(|directory| (directory, resolves_inside_root(directory)))
             .collect::<HashMap<_, _>>()
     });
+    let now = SystemTime::now();
     let inside_root = candidates
         .par_iter()
         .map(|file| {
             let path = file.absolute_path.as_path();
-            if fs::symlink_metadata(path).is_ok_and(|file| file.is_symlink()) {
-                return resolves_inside_root(path);
+            match fs::symlink_metadata(path) {
+                Ok(metadata) if metadata.is_symlink() => {
+                    if let Ok(target) = fs::metadata(path) {
+                        file.pieces.confirm(&target, listed_at, now);
+                    }
+                    return resolves_inside_root(path);
+                }
+                Ok(metadata) => file.pieces.confirm(&metadata, listed_at, now),
+                Err(_) => {}
             }
             resolved_directories.as_ref().is_none_or(|directories| {
                 let directory = path.parent().and_then(|parent| directories.get(parent));
@@ -524,7 +537,14 @@ mod tests {
         ];
         let files = paths.map(|path| (path.to_owned(), repo_root.join(path)));
         let mut candidates = candidate_files(files.into());
-        drop_candidate_files_outside_root("repo", &repo_root, &mut candidates, &mut diagnostics);
+        let listed_at = Moment::now();
+        drop_candidate_files_outside_root(
+            "repo",
+            &repo_root,
+            &mut candidates,
+            listed_at,
+            &mut diagnostics,
+        );
 
         let kept = candidates.iter().map(|file| file.relative_path.as_str());
         assert!(

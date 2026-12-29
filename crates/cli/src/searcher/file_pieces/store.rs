@@ -1,0 +1,448 @@
+//! Keeps the pieces of the files that searches ask for.
+//!
+//! One thread collects them after the answer, so no search takes longer because of it.
+
+use std::collections::HashMap;
+use std::fs::{File, Metadata};
+use std::hash::{BuildHasher, RandomState};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use super::super::scan_engine::searched_text;
+use super::super::{Moment, SearchCandidateFile, SearchCandidateFiles};
+use super::{MAX_BITS, Needed, PieceSet};
+
+/// Heap budget for the sets of all files.
+const MAX_BYTES: usize = 64 * 1024 * 1024;
+/// Edits through a memory map give a file only one new time until the system writes them to disk. Linux
+/// does that after about half a minute. macOS leaves the time as it is until the program syncs or
+/// closes the map, and searches do not see such edits before.
+const SETTLED_AFTER: Duration = Duration::from_secs(60);
+const KEEP_UNUSED: Duration = Duration::from_secs(15 * 60);
+
+/// The set of a file that every search has to read.
+const ANY_PIECE: [u64; 1] = [u64::MAX];
+
+/// What tells one state of a file from another. Programs can set a modification time back, but not
+/// the time of the last change of any kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileState {
+    file: (u64, u64),
+    size: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl FileState {
+    #[cfg(unix)]
+    fn of(metadata: &Metadata) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            file: (metadata.dev(), metadata.ino()),
+            size: metadata.size(),
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        })
+    }
+
+    #[cfg(not(unix))]
+    fn of(_metadata: &Metadata) -> Option<Self> {
+        None
+    }
+
+    /// Whether another change would get another time.
+    fn is_settled(&self, now: SystemTime) -> bool {
+        let settled = now.checked_sub(SETTLED_AFTER);
+        let settled = settled.and_then(|time| time.duration_since(UNIX_EPOCH).ok());
+        settled.is_some_and(|time| self.changed.0 < time.as_secs() as i64)
+    }
+}
+
+#[derive(Debug)]
+struct FilePieces {
+    state: FileState,
+    /// The file was found in this state after this [`Moment`].
+    seen_at: AtomicU64,
+    bits: Box<[u64]>,
+}
+
+impl FilePieces {
+    fn is_current(&self, listed_at: Moment) -> bool {
+        self.seen_at.load(Ordering::Relaxed) >= listed_at.0
+    }
+
+    /// A map has at worst about as many free places as entries.
+    fn bytes(&self) -> usize {
+        let place = 2 * size_of::<(u64, Arc<KeptPieces>)>() + size_of::<KeptPieces>();
+        place + size_of_val(&*self.bits)
+    }
+}
+
+/// The pieces of one file, once they are collected. All lists with the file share them.
+#[derive(Debug, Default)]
+pub(in crate::searcher) struct KeptPieces {
+    known: RwLock<Option<FilePieces>>,
+    /// The last [`Moment`] at which a search found the file in a new state.
+    unsettled_at: AtomicU64,
+}
+
+impl KeptPieces {
+    /// Notes that the file is in this state. `at` is from before the metadata was read.
+    pub(in crate::searcher) fn confirm(&self, metadata: &Metadata, at: Moment, now: SystemTime) {
+        let Some(state) = FileState::of(metadata) else {
+            return;
+        };
+        match &*self.known.read().unwrap_or_else(PoisonError::into_inner) {
+            Some(known) if known.state == state => {
+                known.seen_at.fetch_max(at.0, Ordering::Relaxed);
+            }
+            _ if !state.is_settled(now) => {
+                self.unsettled_at.fetch_max(at.0, Ordering::Relaxed);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Files to collect, and when a search listed them.
+type Listed = (Vec<Arc<SearchCandidateFile>>, Moment);
+
+/// The pieces of files that were searched in the last minutes, for all repositories.
+pub(in crate::searcher) struct FilePiecesStore {
+    /// By the hash of the path. Among 100,000 files, two have the same one in fewer than one of a
+    /// billion runs.
+    files: RwLock<HashMap<u64, Arc<KeptPieces>>>,
+    hasher: RandomState,
+    bytes: AtomicUsize,
+    collector: SyncSender<Listed>,
+}
+
+/// What the store says about a file that a search has listed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::searcher) enum Known {
+    CannotMatch,
+    MayMatch,
+    /// The file is new or has changed, so its pieces should be collected.
+    Outdated,
+    /// The file does not fit any more or has just changed. Every search reads it.
+    LeftOut,
+}
+
+impl FilePiecesStore {
+    fn new() -> (Self, Receiver<Listed>) {
+        // One list waits at most. Later searches offer their files again.
+        let (collector, listed) = mpsc::sync_channel(1);
+        let store = Self {
+            files: RwLock::default(),
+            hasher: RandomState::new(),
+            bytes: AtomicUsize::new(0),
+            collector,
+        };
+        (store, listed)
+    }
+
+    pub(in crate::searcher) fn of_process() -> &'static Self {
+        static STORE: OnceLock<&FilePiecesStore> = OnceLock::new();
+        STORE.get_or_init(|| {
+            let (store, listed) = Self::new();
+            let store: &'static Self = Box::leak(Box::new(store));
+            // Without the thread nobody receives the lists, and every file is read as before.
+            _ = std::thread::Builder::new()
+                .name("frigg-file-pieces".to_owned())
+                .spawn(move || store.keep_up(&listed));
+            store
+        })
+    }
+
+    /// A list of files, each with what earlier searches found out about it.
+    pub(in crate::searcher) fn list(&self, files: Vec<(String, PathBuf)>) -> SearchCandidateFiles {
+        let keys = files.iter().map(|(_, path)| self.hasher.hash_one(path));
+        let keys = keys.collect::<Vec<_>>();
+        let known = self.files.read().unwrap_or_else(PoisonError::into_inner);
+        let mut pieces = keys
+            .iter()
+            .map(|key| known.get(key).cloned())
+            .collect::<Vec<_>>();
+        drop(known);
+        if pieces.iter().any(Option::is_none) {
+            let mut known = self.files.write().unwrap_or_else(PoisonError::into_inner);
+            for (key, pieces) in keys.into_iter().zip(&mut pieces) {
+                pieces.get_or_insert_with(|| Arc::clone(known.entry(key).or_default()));
+            }
+        }
+        let files = files.into_iter().zip(pieces);
+        let files = files.map(|((relative_path, absolute_path), pieces)| {
+            Arc::new(SearchCandidateFile {
+                relative_path,
+                absolute_path,
+                pieces: pieces.unwrap_or_default(),
+            })
+        });
+        Arc::new(files.collect())
+    }
+
+    fn is_full(&self) -> bool {
+        self.bytes.load(Ordering::Relaxed) + MAX_BITS / 8 > MAX_BYTES
+    }
+
+    /// `listed_at` is when the search began to look at the files.
+    pub(in crate::searcher) fn look_up(
+        &self,
+        file: &SearchCandidateFile,
+        needed: &Needed,
+        listed_at: Moment,
+    ) -> Known {
+        let pieces = &file.pieces;
+        match &*pieces.known.read().unwrap_or_else(PoisonError::into_inner) {
+            Some(known) if known.is_current(listed_at) => {
+                if needed.may_be_in(&known.bits) {
+                    Known::MayMatch
+                } else {
+                    Known::CannotMatch
+                }
+            }
+            // Without the time of the last change, edits could stay hidden.
+            None if self.is_full() || cfg!(not(unix)) => Known::LeftOut,
+            _ if pieces.unsettled_at.load(Ordering::Relaxed) >= listed_at.0 => Known::LeftOut,
+            _ => Known::Outdated,
+        }
+    }
+
+    /// Has the pieces of outdated files collected soon.
+    pub(in crate::searcher) fn collect(
+        &self,
+        files: Vec<Arc<SearchCandidateFile>>,
+        listed_at: Moment,
+    ) {
+        _ = self.collector.try_send((files, listed_at));
+    }
+
+    fn keep_up(&self, listed: &Receiver<Listed>) {
+        let mut pieces = PieceSet::new();
+        loop {
+            match listed.recv_timeout(KEEP_UNUSED / 10) {
+                Ok((files, listed_at)) => {
+                    self.add_files(&files, listed_at, SystemTime::now(), &mut pieces);
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            self.drop_unused(Moment::now());
+        }
+    }
+
+    fn add_files(
+        &self,
+        files: &[Arc<SearchCandidateFile>],
+        listed_at: Moment,
+        now: SystemTime,
+        pieces: &mut PieceSet,
+    ) {
+        let mut content = Vec::new();
+        for file in files {
+            let kept = &file.pieces.known;
+            let is_wanted = {
+                let known = kept.read().unwrap_or_else(PoisonError::into_inner);
+                let known = known.as_ref();
+                known.map_or_else(|| !self.is_full(), |known| !known.is_current(listed_at))
+            };
+            if !is_wanted {
+                continue;
+            }
+            // A file that cannot be read has no pieces, and the search reports it.
+            let settled = read_settled(&file.absolute_path, now, &mut content);
+            let Ok(Some((state, seen_at, is_read))) = settled else {
+                continue;
+            };
+            let bits = if is_read {
+                pieces.of(searched_text(&file.relative_path, &content).as_bytes())
+            } else {
+                Box::from(ANY_PIECE)
+            };
+            let new = FilePieces {
+                state,
+                seen_at: AtomicU64::new(seen_at.0),
+                bits,
+            };
+            self.bytes.fetch_add(new.bytes(), Ordering::Relaxed);
+            let mut kept = kept.write().unwrap_or_else(PoisonError::into_inner);
+            if let Some(old) = kept.replace(new) {
+                self.bytes.fetch_sub(old.bytes(), Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Files that no search lists are deleted, or their repository is closed or idle.
+    fn drop_unused(&self, now: Moment) {
+        let mut files = self.files.write().unwrap_or_else(PoisonError::into_inner);
+        let count = files.len();
+        files.retain(|_, pieces| {
+            let mut kept = pieces.known.write().unwrap_or_else(PoisonError::into_inner);
+            let unused = |known: &mut FilePieces| {
+                let unused = now.0.saturating_sub(*known.seen_at.get_mut());
+                u128::from(unused) >= KEEP_UNUSED.as_nanos()
+            };
+            if let Some(old) = kept.take_if(unused) {
+                self.bytes.fetch_sub(old.bytes(), Ordering::Relaxed);
+            }
+            kept.is_some() || Arc::strong_count(pieces) > 1
+        });
+        if files.len() < count / 2 {
+            files.shrink_to_fit();
+        }
+    }
+}
+
+/// Reads a file unless it has changed in the last minute. The state is taken before the content, so
+/// an edit in the meantime leaves the file in another state. The last value is whether the file was
+/// read, which makes sense only if its time tells every edit.
+fn read_settled(
+    path: &Path,
+    now: SystemTime,
+    content: &mut Vec<u8>,
+) -> io::Result<Option<(FileState, Moment, bool)>> {
+    let seen_at = Moment::now();
+    let file = File::open(path)?;
+    let state = FileState::of(&file.metadata()?).filter(|state| state.is_settled(now));
+    let Some(state) = state else {
+        return Ok(None);
+    };
+    let is_read = is_on_local_disk(&file);
+    if is_read {
+        content.clear();
+        file.take(u64::MAX).read_to_end(content)?;
+    }
+    Ok(Some((state, seen_at, is_read)))
+}
+
+/// Whether the times of the file are always those of its last edit. A network or the host of a
+/// container can tell the times of a moment ago, some file systems have only coarse ones, and tmpfs
+/// does not notice every edit through a memory map.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[allow(unsafe_code)]
+fn is_on_local_disk(file: &File) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut system = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: the file is open, and a call that returns 0 has filled `system`.
+    let system = unsafe {
+        if libc::fstatfs(file.as_raw_fd(), system.as_mut_ptr()) != 0 {
+            return false;
+        }
+        system.assume_init()
+    };
+    #[cfg(target_os = "linux")]
+    {
+        const EXT: u64 = 0xef53;
+        const XFS: u64 = 0x5846_5342;
+        const BTRFS: u64 = 0x9123_683e;
+        const F2FS: u64 = 0xf2f5_2010;
+        const ZFS: u64 = 0x2fc1_2fc1;
+        const OVERLAY: u64 = 0x794c_7630;
+        matches!(
+            system.f_type as u64,
+            EXT | XFS | BTRFS | F2FS | ZFS | OVERLAY
+        )
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let name = system.f_fstypename.map(|letter| letter as u8);
+        name.starts_with(b"apfs\0") || name.starts_with(b"hfs\0")
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn is_on_local_disk(_file: &File) -> bool {
+    false
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn a_changed_file_is_read_again() {
+        let directory = std::env::temp_dir().join(format!("frigg-pieces-{}", std::process::id()));
+        fs::create_dir_all(&directory).expect("directory");
+        let path = directory.join("a.txt");
+        fs::write(&path, "spawn one").expect("file");
+        let written_at = fs::metadata(&path).and_then(|file| file.modified());
+        let written_at = written_at.expect("modification time");
+        let keep_date = |path: &Path| {
+            let file = File::options().write(true).open(path).expect("open");
+            file.set_modified(written_at).expect("date");
+        };
+
+        let (store, _listed) = FilePiecesStore::new();
+        let list = store.list(vec![("a.txt".to_owned(), path.clone())]);
+        let collect = |wait: Duration| {
+            // Time stamps of files are coarser than the time between two edits here.
+            std::thread::sleep(Duration::from_millis(50));
+            let now = SystemTime::now() + wait;
+            store.add_files(&list, Moment::now(), now, &mut PieceSet::new());
+        };
+        let look_up_after = |wait: Duration, text| {
+            let listed_at = Moment::now();
+            let live = fs::symlink_metadata(&path).expect("metadata");
+            let now = SystemTime::now() + wait;
+            list[0].pieces.confirm(&live, listed_at, now);
+            let needed = Needed::by_text(text).expect("pieces");
+            store.look_up(&list[0], &needed, listed_at)
+        };
+        let settled = SETTLED_AFTER + Duration::from_secs(2);
+        let look_up = |text| look_up_after(settled, text);
+        if !is_on_local_disk(&File::open(&path).expect("open")) {
+            collect(settled);
+            assert_eq!(look_up("join"), Known::MayMatch, "read by every search");
+            return fs::remove_dir_all(&directory).expect("clean up");
+        }
+
+        // Another edit could follow.
+        collect(SETTLED_AFTER / 2);
+        assert_eq!(look_up_after(SETTLED_AFTER / 2, "join"), Known::LeftOut);
+        assert_eq!(look_up("join"), Known::Outdated);
+        collect(settled);
+        assert_eq!(look_up("spawn"), Known::MayMatch);
+        assert_eq!(look_up("join"), Known::CannotMatch);
+
+        // Same size and same date.
+        fs::write(&path, "join  one").expect("file");
+        keep_date(&path);
+        assert_eq!(look_up("join"), Known::Outdated);
+        collect(settled);
+        assert_eq!(look_up("join"), Known::MayMatch);
+        assert_eq!(look_up("spawn"), Known::CannotMatch);
+
+        let other = directory.join("b.txt");
+        fs::write(&other, "spawn one").expect("file");
+        keep_date(&other);
+        fs::rename(&other, &path).expect("rename");
+        assert_eq!(look_up("spawn"), Known::Outdated);
+
+        assert!(store.bytes.load(Ordering::Relaxed) > 0);
+        store.drop_unused(Moment(Moment::now().0 + 2 * KEEP_UNUSED.as_nanos() as u64));
+        assert_eq!(store.bytes.load(Ordering::Relaxed), 0);
+        fs::remove_dir_all(&directory).expect("clean up");
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_in_memory_is_read_by_every_search() {
+        let path = PathBuf::from(format!("/dev/shm/frigg-pieces-{}", std::process::id()));
+        if fs::write(&path, "spawn one").is_err() {
+            return;
+        }
+        let (store, _listed) = FilePiecesStore::new();
+        let list = store.list(vec![("a.txt".to_owned(), path.clone())]);
+        let now = SystemTime::now() + 2 * SETTLED_AFTER;
+        store.add_files(&list, Moment::now(), now, &mut PieceSet::new());
+        let needed = Needed::by_text("join").expect("pieces");
+        let known = store.look_up(&list[0], &needed, Moment(0));
+        fs::remove_file(&path).expect("clean up");
+        assert_eq!(known, Known::MayMatch);
+    }
+}

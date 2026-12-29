@@ -13,6 +13,7 @@ use crate::manifest_validation::live_files;
 use crate::workspace_ignores::hard_excluded_runtime_path;
 use ignore::{WalkBuilder, WalkState};
 
+use super::file_pieces::FilePiecesStore;
 use super::surfaces::{
     NESTED_ROOT_SCOPED_RUNTIME_CONFIG_PATHS, is_ci_workflow_path,
     is_entrypoint_build_workflow_path, is_root_scoped_runtime_config_path,
@@ -38,19 +39,16 @@ pub(super) fn unlisted_candidate_files(
     let mut seen = listed
         .iter()
         .filter(|file| paths.contains(file.relative_path.as_str()))
+        .map(|file| (&file.relative_path, &file.absolute_path))
         .collect::<HashSet<_>>();
-    let unlisted = supplement.iter().filter(|file| seen.insert(file));
+    let unlisted = supplement
+        .iter()
+        .filter(|file| seen.insert((&file.relative_path, &file.absolute_path)));
     Arc::new(unlisted.cloned().collect())
 }
 
 pub(super) fn candidate_files(files: Vec<(String, PathBuf)>) -> SearchCandidateFiles {
-    let files = files.into_iter().map(|(relative_path, absolute_path)| {
-        Arc::new(SearchCandidateFile {
-            relative_path,
-            absolute_path,
-        })
-    });
-    Arc::new(files.collect())
+    FilePiecesStore::of_process().list(files)
 }
 
 /// The files of an index or a walk in the order of an answer, each once.

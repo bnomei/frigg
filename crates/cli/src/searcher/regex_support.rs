@@ -15,6 +15,7 @@ use thiserror::Error;
 
 use crate::domain::FriggError;
 
+use super::file_pieces::Needed;
 use super::{
     MAX_REGEX_ALTERNATIONS, MAX_REGEX_DFA_SIZE_LIMIT_BYTES, MAX_REGEX_GROUPS,
     MAX_REGEX_PATTERN_BYTES, MAX_REGEX_QUANTIFIERS, MAX_REGEX_SIZE_LIMIT_BYTES,
@@ -23,17 +24,24 @@ use super::{
 /// What a text search looks for in each line of a file.
 #[derive(Debug, Clone)]
 pub(super) enum LinePattern {
-    Literal(memmem::Finder<'static>),
+    Literal {
+        text: memmem::Finder<'static>,
+        needed: Option<Needed>,
+    },
     Regex {
         regex: Regex,
         /// A text that is part of every match.
         required: Option<memmem::Finder<'static>>,
+        needed: Option<Needed>,
     },
 }
 
 impl LinePattern {
     pub(super) fn literal(query: &str) -> Self {
-        Self::Literal(memmem::Finder::new(query).into_owned())
+        Self::Literal {
+            text: memmem::Finder::new(query).into_owned(),
+            needed: Needed::by_text(query),
+        }
     }
 
     pub(super) fn regex(pattern: &str) -> Result<Self, RegexSearchError> {
@@ -44,12 +52,21 @@ impl LinePattern {
             return Ok(Self::Regex {
                 regex,
                 required: None,
+                needed: None,
             });
         };
         Ok(Self::Regex {
             regex: compile(&within_line(&hir).to_string())?,
             required: longest_literal(&hir).map(|text| memmem::Finder::new(text).into_owned()),
+            needed: Needed::by_regex(&hir),
         })
+    }
+
+    /// What the file of a match has. `None` if any file can have a match.
+    pub(super) fn needed(&self) -> Option<&Needed> {
+        match self {
+            Self::Literal { needed, .. } | Self::Regex { needed, .. } => needed.as_ref(),
+        }
     }
 
     /// Whether the bytes of a file already show that its text has no match.
@@ -57,7 +74,7 @@ impl LinePattern {
     /// Decoding only adds the replacement character, so any other text is in the bytes as well.
     pub(super) fn is_missing_in(&self, content: &[u8]) -> bool {
         let required = match self {
-            Self::Literal(finder) => Some(finder),
+            Self::Literal { text, .. } => Some(text),
             Self::Regex { required, .. } => required.as_ref(),
         };
         required.is_some_and(|required| {
@@ -80,9 +97,13 @@ impl LinePattern {
     pub(super) fn for_each_start(&self, text: &str, mut visit: impl FnMut(usize)) {
         match self {
             // No line contains a line end.
-            Self::Literal(finder) if finder.needle().contains(&b'\n') => {}
-            Self::Literal(finder) => finder.find_iter(text.as_bytes()).for_each(visit),
-            Self::Regex { regex, required } => {
+            Self::Literal { text: wanted, .. } if wanted.needle().contains(&b'\n') => {}
+            Self::Literal { text: wanted, .. } => {
+                wanted.find_iter(text.as_bytes()).for_each(visit);
+            }
+            Self::Regex {
+                regex, required, ..
+            } => {
                 if required
                     .as_ref()
                     .is_some_and(|required| required.find(text.as_bytes()).is_none())
