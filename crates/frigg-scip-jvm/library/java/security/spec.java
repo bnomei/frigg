@@ -1,0 +1,19 @@
+package java.security.spec;
+
+interface KeySpec {}
+interface AlgorithmParameterSpec {}
+abstract class EncodedKeySpec implements KeySpec { EncodedKeySpec(byte[] a) {} protected EncodedKeySpec(byte[] a, String b) {} String getAlgorithm(); byte[] getEncoded(); abstract String getFormat(); }
+class X509EncodedKeySpec extends EncodedKeySpec { X509EncodedKeySpec(byte[] a) {} X509EncodedKeySpec(byte[] a, String b) {} byte[] getEncoded(); String getFormat(); }
+class PKCS8EncodedKeySpec extends EncodedKeySpec { PKCS8EncodedKeySpec(byte[] a) {} PKCS8EncodedKeySpec(byte[] a, String b) {} byte[] getEncoded(); String getFormat(); }
+class ECGenParameterSpec extends NamedParameterSpec { ECGenParameterSpec(String a) {} }
+class ECParameterSpec implements AlgorithmParameterSpec { ECParameterSpec(EllipticCurve a, ECPoint b, java.math.BigInteger c, int d) {} int getCofactor(); EllipticCurve getCurve(); ECPoint getGenerator(); java.math.BigInteger getOrder(); }
+class ECPoint { static ECPoint POINT_INFINITY; ECPoint(java.math.BigInteger a, java.math.BigInteger b) {} java.math.BigInteger getAffineX(); java.math.BigInteger getAffineY(); }
+class EllipticCurve { EllipticCurve(ECField a, java.math.BigInteger b, java.math.BigInteger c, byte[] d) {} EllipticCurve(ECField a, java.math.BigInteger b, java.math.BigInteger c) {} java.math.BigInteger getA(); java.math.BigInteger getB(); ECField getField(); byte[] getSeed(); }
+class RSAPublicKeySpec implements KeySpec { RSAPublicKeySpec(java.math.BigInteger a, java.math.BigInteger b) {} RSAPublicKeySpec(java.math.BigInteger a, java.math.BigInteger b, AlgorithmParameterSpec c) {} java.math.BigInteger getModulus(); AlgorithmParameterSpec getParams(); java.math.BigInteger getPublicExponent(); }
+class RSAPrivateKeySpec implements KeySpec { RSAPrivateKeySpec(java.math.BigInteger a, java.math.BigInteger b) {} RSAPrivateKeySpec(java.math.BigInteger a, java.math.BigInteger b, AlgorithmParameterSpec c) {} java.math.BigInteger getModulus(); AlgorithmParameterSpec getParams(); java.math.BigInteger getPrivateExponent(); }
+class RSAPrivateCrtKeySpec extends RSAPrivateKeySpec { RSAPrivateCrtKeySpec(java.math.BigInteger a, java.math.BigInteger b, java.math.BigInteger c, java.math.BigInteger d, java.math.BigInteger e, java.math.BigInteger f, java.math.BigInteger g, java.math.BigInteger h) {} RSAPrivateCrtKeySpec(java.math.BigInteger a, java.math.BigInteger b, java.math.BigInteger c, java.math.BigInteger d, java.math.BigInteger e, java.math.BigInteger f, java.math.BigInteger g, java.math.BigInteger h, AlgorithmParameterSpec i) {} java.math.BigInteger getCrtCoefficient(); java.math.BigInteger getPrimeExponentP(); java.math.BigInteger getPrimeExponentQ(); java.math.BigInteger getPrimeP(); java.math.BigInteger getPrimeQ(); java.math.BigInteger getPublicExponent(); }
+class RSAKeyGenParameterSpec implements AlgorithmParameterSpec { static java.math.BigInteger F0; static java.math.BigInteger F4; RSAKeyGenParameterSpec(int a, java.math.BigInteger b) {} RSAKeyGenParameterSpec(int a, java.math.BigInteger b, AlgorithmParameterSpec c) {} AlgorithmParameterSpec getKeyParams(); int getKeysize(); java.math.BigInteger getPublicExponent(); }
+class ECPublicKeySpec implements KeySpec { ECPublicKeySpec(ECPoint a, ECParameterSpec b) {} ECParameterSpec getParams(); ECPoint getW(); }
+class ECPrivateKeySpec implements KeySpec { ECPrivateKeySpec(java.math.BigInteger a, ECParameterSpec b) {} ECParameterSpec getParams(); java.math.BigInteger getS(); }
+class InvalidKeySpecException extends java.security.GeneralSecurityException { InvalidKeySpecException(Throwable a) {} InvalidKeySpecException(String a, Throwable b) {} InvalidKeySpecException(String a) {} InvalidKeySpecException() {} }
+class InvalidParameterSpecException extends java.security.GeneralSecurityException { InvalidParameterSpecException() {} InvalidParameterSpecException(String a) {} }

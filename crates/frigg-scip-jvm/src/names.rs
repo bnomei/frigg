@@ -1,0 +1,2219 @@
+//! Finds what a name in code refers to.
+//!
+//! Java goes through the classes around the code from the inside outwards, and then through the
+//! imports. Kotlin looks at variables first, then at each receiver with its members and extensions,
+//! and last at what is at the top of files, where imports come before the own package.
+
+use std::rc::Rc;
+use std::sync::LazyLock;
+
+use frigg_scip::{Key, Name};
+
+use crate::ast::MAX_PATH;
+use crate::ast::{Call, ClassKind, Flags, Ident, Language, MemberKind, Owner, Primitive};
+use crate::calls::{Calling, Choice};
+use crate::code::{Coder, Doubt, Level, Local, On, Shape, Stable, Step, Value};
+use crate::project::{Answer, MemberInfo, Question};
+use crate::types::{Args, Likely, Null, Path, Ty};
+use crate::view::{BUILTIN, Builtin, Candidate, Candidates, Link, Meaning, More, Reach, path_of};
+
+/// Names at the top of files that have the same rank.
+#[derive(Default)]
+pub(super) struct Tier<'p> {
+    pub found: Vec<Candidate<'p>>,
+    /// Whether the name is imported from something that the project does not declare.
+    pub is_outside: bool,
+    /// Whether this is an import of exactly this name.
+    pub is_import: bool,
+    pub is_open: bool,
+}
+
+/// All of them for a name, from the most exact one on.
+pub(super) type Tiers<'p> = Rc<[Rc<Tier<'p>>]>;
+
+/// The extensions with a name that are there for some code, from the nearest one on.
+#[derive(Clone, Default)]
+pub(super) struct Extensions<'p> {
+    /// What is written as an extension here, but is a member for Kotlin.
+    members: Vec<Candidate<'p>>,
+    pub tiers: Vec<Rc<Tier<'p>>>,
+    /// How many of them come before an object around the code whose members are not all known.
+    certain: Option<usize>,
+    /// What this object could have.
+    possible: Vec<Candidate<'p>>,
+}
+
+/// The packages that only Java code is in.
+static OF_JAVA: LazyLock<[Name; 3]> = LazyLock::new(|| ["java", "javax", "android"].map(Name::of));
+
+pub(super) fn is_value(kind: MemberKind) -> bool {
+    matches!(
+        kind,
+        MemberKind::Field | MemberKind::Property | MemberKind::EnumConstant
+    )
+}
+
+fn is_static(candidate: &Candidate<'_>) -> bool {
+    candidate.info.flags.has(Flags::STATIC)
+}
+
+/// Whether something is a getter of a property, if one of Java.
+fn could_get(info: &MemberInfo, name: Name) -> bool {
+    info.kind == MemberKind::Method && info.is_known_as(name) && info.values.is_empty()
+}
+
+/// Whether a class of Java has it without an object.
+fn is_java_static(candidate: &Candidate<'_>) -> bool {
+    is_static(candidate) && candidate.info.language == Language::Java
+}
+
+/// Whether an operator can stand for a function. Java has no word for that, and what overrides such
+/// a function does not have to repeat it.
+fn is_operator(found: &Candidate<'_>) -> bool {
+    let info = found.info;
+    info.is_std
+        || info.language == Language::Java
+        || info.flags.has(Flags::OPERATOR)
+        || info.flags.has(Flags::OVERRIDE)
+}
+
+/// Whether something is an extension, and needs a value in front of it.
+pub(super) fn extends(found: &Candidate<'_>) -> bool {
+    found.types.is_some_and(|types| types.receiver.is_some())
+}
+
+/// Whether it extends values that can be `null` too.
+fn takes_null(found: &Candidate<'_>) -> bool {
+    let receiver = found.types.and_then(|types| types.receiver.as_ref());
+    receiver.is_some_and(|receiver| {
+        found.info.flags.has(Flags::FOR_NULL) || matches!(receiver, Ty::Parameter(_))
+    })
+}
+
+impl<'p> Coder<'_, '_, 'p> {
+    /// Extends a way through properties that always have the same value.
+    fn step(&self, stable: Option<&Stable>, member: Key) -> Option<Stable> {
+        let stable = stable.filter(|stable| self.view.is_kotlin() && stable.len() < 6)?;
+        let steps = stable.iter().copied().chain([Step::Member(member)]);
+        Some(steps.collect::<Rc<[Step]>>())
+    }
+
+    /// Says that a name is a member of something, and returns its value.
+    fn link_value(&mut self, name: Ident, found: &Candidate<'p>, on: Option<&Stable>) -> Value {
+        self.say_member(name, found);
+        if self.last == Link::Open {
+            return Value::default();
+        }
+        let ty = self.type_of(found.key);
+        let ty = ty.with(found.parameters, &found.args);
+        let null = found.types.map_or(Null::Unknown, |types| types.null);
+        self.narrowed(ty, null, self.step(on, found.key))
+    }
+
+    /// The one of some members that has a value, or that Kotlin sees as a property. They come from
+    /// the class itself upwards.
+    pub(super) fn value_among(&self, found: &[Candidate<'p>], name: Name) -> Option<Candidate<'p>> {
+        let is_kotlin = self.view.is_kotlin();
+        // Extensions need something else in front of them.
+        let is_own = |found: &&Candidate<'p>| {
+            !extends(found) && is_value(found.info.kind) && (is_kotlin || found.info.name == name)
+        };
+        let mut all = found.iter().filter(is_own).collect::<Vec<_>>();
+        if all.is_empty() && is_kotlin {
+            let is_getter = |found: &&Candidate<'p>| {
+                let info = found.info;
+                info.parameters.is_empty()
+                    && !is_static(found)
+                    && could_get(info, name)
+                    && (info.language == Language::Java || self.gets_for_java(info, name))
+            };
+            all.extend(found.iter().filter(is_getter));
+        }
+        let mut best = (*all.first()?).clone();
+        for (index, other) in all.iter().enumerate().skip(1) {
+            if !is_kotlin
+                || all[..index]
+                    .iter()
+                    .any(|before| self.is_below(before, other))
+            {
+                continue;
+            }
+            match self.gives_closer(other, &best) {
+                Likely::Yes => best = (*other).clone(),
+                Likely::Maybe => best.is_doubtful = true,
+                Likely::No => {}
+            }
+        }
+        Some(best)
+    }
+
+    /// Whether a function of Kotlin overrides a getter of Java. Of the methods of libraries, not all
+    /// are known.
+    fn gets_for_java(&self, own: &MemberInfo, name: Name) -> bool {
+        let Some(class) = own.owner else {
+            return false;
+        };
+        let known = self.view.members(&Ty::Class(class, Args::NONE), own.name);
+        let is_java = |found: &Candidate<'_>| found.info.language == Language::Java;
+        let is_new = |found: &&Candidate<'_>| {
+            found.info.values.is_empty()
+                && (is_java(found) || !found.info.flags.has(Flags::OVERRIDE))
+        };
+        let mut declared = known.found.iter().filter(is_new).peekable();
+        if declared.peek().is_some() {
+            return declared.any(|method| {
+                let class = method.info.owner.filter(|_| is_java(method));
+                let same = class.map(|class| self.view.members_of(class, name));
+                same.is_some_and(|same| same.found.iter().any(|found| found.key == method.key))
+            });
+        }
+        let above = self.view.above(class);
+        let mut outside = above.outside.iter().filter_map(|path| path.first());
+        let mut classes = above.classes.iter();
+        let object = self.view.known.object;
+        self.view.spend(above.classes.len() + above.outside.len())
+            && (outside.any(|package| OF_JAVA.contains(package))
+                || classes.any(|(class, _)| {
+                    let info = self.view.info(*class).filter(|_| *class != object);
+                    info.is_some_and(|info| info.is_std && info.language == Language::Java)
+                }))
+    }
+
+    pub(super) fn say_member(&mut self, at: Ident, found: &Candidate<'_>) {
+        let member = found.key;
+        let is_open = found.is_doubtful
+            || match self.doubt {
+                Doubt::None => false,
+                Doubt::Little => self.is_shared(at.name, member),
+                Doubt::Library | Doubt::Full => true,
+            };
+        let link = match is_open {
+            true => Link::Open,
+            false => self.view.link_to_member(member),
+        };
+        self.say(at.span, link);
+    }
+
+    /// How doubtful names are that mean nothing in a class or object around the code.
+    pub(super) fn doubt_of(&self, level: usize, is_open: bool) -> Doubt {
+        let level = &self.levels[level];
+        if level.is_foreign {
+            Doubt::None
+        } else if level.is_possible {
+            Doubt::Little
+        } else if is_open || matches!(level.ty, Ty::Outside(..)) {
+            self.doubt_in(&level.ty)
+        } else {
+            Doubt::None
+        }
+    }
+
+    /// What can be among the members of a type that are not known.
+    pub(super) fn doubt_in(&self, ty: &Ty) -> Doubt {
+        let is_from_library = match ty {
+            Ty::Class(class, _) => {
+                let above = self.view.above(*class);
+                !(above.is_unknown || above.is_cut || above.has_more)
+            }
+            Ty::Outside(path, _) => path.len() > 1,
+            _ => false,
+        };
+        match is_from_library {
+            true => Doubt::Library,
+            false => Doubt::Full,
+        }
+    }
+
+    fn trust(&mut self, tier: &Tier<'p>) {
+        if tier.is_import {
+            self.doubt = self.doubt.after_import();
+        }
+    }
+
+    /// Whether other classes of the project have a member with the same name.
+    fn is_shared(&self, name: Name, member: Key) -> bool {
+        match self.view.ask(Question::OnlyMember(name)) {
+            Some(Answer::Key(only)) => only != member,
+            Some(_) => true,
+            None => false,
+        }
+    }
+
+    // Names without anything in front of them.
+
+    /// `is_type_allowed` says whether it can also be a class or package.
+    pub(super) fn name(&mut self, name: Ident, is_type_allowed: bool) -> On {
+        let before = std::mem::take(&mut self.doubt);
+        let found = match self.view.is_kotlin() {
+            true => self.kotlin_name(name, is_type_allowed),
+            false => self.java_name(name, is_type_allowed),
+        };
+        self.doubt = before;
+        found
+    }
+
+    fn local_value(&mut self, name: Ident) -> Option<(Value, usize)> {
+        let mut locals = self.locals_named(name.name);
+        let (number, level) = locals.find_map(|(number, local)| match local {
+            Local::Variable { level, .. } => Some((number, *level)),
+            Local::Function { .. } => None,
+        })?;
+        drop(locals);
+        Some((self.use_local(name, number), level))
+    }
+
+    fn use_local(&mut self, name: Ident, number: u32) -> Value {
+        let stable = Some(Rc::new([Step::Local(number)]) as Stable);
+        let Some(Local::Variable { ty, null, link, .. }) = self.locals.get(number as usize) else {
+            return Value::default();
+        };
+        let (ty, null, link) = (ty.clone(), *null, *link);
+        self.say(name.span, link);
+        self.narrowed(ty, null, stable)
+    }
+
+    fn java_name(&mut self, name: Ident, is_type_allowed: bool) -> On {
+        let level = match self.local(name.name) {
+            Some((_, Local::Variable { level, .. })) => Some(*level),
+            _ => None,
+        };
+        let mut is_open = false;
+        for index in (level.unwrap_or(0)..self.levels.len()).rev() {
+            let ty = self.levels[index].ty.clone();
+            let found = self.view.members(&ty, name.name);
+            if let Some(found) = self.value_among(&found.found, name.name) {
+                return On::Value(self.link_value(name, &found, None));
+            }
+            is_open |= found.is_open;
+            self.doubt = self.doubt.max(self.doubt_of(index, found.is_open));
+        }
+        if self.doubt >= Doubt::Library && level.is_some() {
+            // A class that is not known completely can have a field with the name of a variable.
+            self.say(name.span, Link::Open);
+            return On::Open;
+        }
+        if let Some((value, _)) = self.local_value(name) {
+            return On::Value(value);
+        }
+        let imports = self.static_imports(name.name);
+        if let Some(found) = self.value_among(&imports.found, name.name) {
+            let found = found.clone();
+            let mut values = imports
+                .found
+                .iter()
+                .filter(|other| is_value(other.info.kind));
+            if values.any(|other| other.key != found.key) {
+                self.not_found(name, true);
+                return On::Open;
+            }
+            self.trust(&imports);
+            return On::Value(self.link_value(name, &found, None));
+        }
+        if !is_type_allowed {
+            self.not_found(name, true);
+            return On::Open;
+        }
+        self.type_name(name, is_open, true)
+    }
+
+    /// The members with a name that static imports add. Those that name it come before the others.
+    fn static_imports(&self, name: Name) -> Tier<'p> {
+        let view = self.view;
+        let members = |path: &[Name], name: Name| match view.class_at_path(path) {
+            Some((Meaning::Class(class), used)) if used == path.len() => {
+                view.members(&Ty::Class(class, Args::NONE), name)
+            }
+            Some((Meaning::Open, _)) => Candidates {
+                is_open: true,
+                ..Candidates::default()
+            },
+            _ => Candidates::default(),
+        };
+        // A value hides those with the name in classes further up.
+        let nearest = |found: Vec<Candidate<'p>>| {
+            let mut has_value = false;
+            let mut found = found;
+            found.retain(|found| {
+                !is_value(found.info.kind) || !std::mem::replace(&mut has_value, true)
+            });
+            found
+        };
+        let mut exact = Tier {
+            is_import: true,
+            ..Tier::default()
+        };
+        for index in view.imports_of(name) {
+            let path = view.import_path(*index as usize);
+            if view.facts.imports[*index as usize].is_static
+                && let Some((name, class)) = path.split_last()
+            {
+                let found = members(class, *name);
+                // Several classes can add methods with the same name.
+                exact.is_open |= found.is_open || found.found.iter().all(|found| found.info.is_std);
+                exact.found.extend(nearest(found.found));
+            }
+        }
+        if !exact.found.is_empty() {
+            return exact;
+        }
+        let mut all = Tier::default();
+        for star in view.stars() {
+            if star.is_static {
+                let found = members(&star.path, name);
+                all.is_open |= found.is_open;
+                all.found.extend(nearest(found.found));
+            }
+        }
+        all
+    }
+
+    /// The name of a class or package in front of a dot, or that of an object.
+    fn type_name(&mut self, name: Ident, is_open: bool, is_type_allowed: bool) -> On {
+        let has_object = |found: &Meaning| match self.on_type(found.clone()) {
+            On::Class(class) => {
+                let info = self.view.info(class);
+                is_type_allowed
+                    || info.is_none_or(|info| {
+                        info.kind == ClassKind::Object || info.companion.is_some()
+                    })
+            }
+            _ => true,
+        };
+        let view = self.view;
+        let found = view.find_type_for(self.place, name.name, &has_object);
+        if let Meaning::Outside(path) = &found
+            && path.len() == 1
+        {
+            let path = [name.name];
+            if self.view.has_package(&path) {
+                self.say(name.span, Link::Outside);
+                return On::Package(path.to_vec());
+            }
+            self.not_found(name, true);
+            // Classes of generated code and of the own package have no import.
+            return match is_open || self.view.declares(name.name) {
+                true => On::Open,
+                false => On::Outside(path.into()),
+            };
+        }
+        self.say(name.span, self.view.link(&found));
+        self.on_type(found)
+    }
+
+    fn on_type(&self, found: Meaning) -> On {
+        match found {
+            Meaning::Class(class) => On::Class(class),
+            Meaning::Builtin(builtin) => On::Builtin(builtin),
+            Meaning::Outside(path) => On::Outside(path),
+            Meaning::Alias(_) => match self.view.type_with(&found, Args::NONE) {
+                Ty::Class(class, _) => On::Class(class),
+                Ty::Outside(path, _) => On::Outside(path),
+                _ => On::Open,
+            },
+            Meaning::Parameter(_) | Meaning::Open => On::Open,
+        }
+    }
+
+    fn kotlin_name(&mut self, name: Ident, is_type_allowed: bool) -> On {
+        if let Some((value, _)) = self.local_value(name) {
+            return On::Value(value);
+        }
+        let tiers = self.tiers(name.name);
+        let mut extensions = None;
+        let mut is_static_only = false;
+        let mut is_open = false;
+        for index in (0..self.levels.len()).rev() {
+            let level = self.levels[index].clone();
+            let this = self.this_at(index);
+            let (found, statics) = self.members_at(index, name.name);
+            let is_static_here = level.is_static_here(is_static_only);
+            if !is_static_here && let Some(found) = self.value_among(&found.found, name.name) {
+                let is_value = |coder: &Self, other: &Candidate<'p>| {
+                    is_value(other.info.kind) && coder.accepts(other, &this.ty) != Likely::No
+                };
+                let own = std::slice::from_ref(&found);
+                if this.null == Null::Can && self.has_outer_value(index, name.name)
+                    || self.is_rivaled_for_null(own, name.name, this.null, &is_value)
+                {
+                    self.not_found(name, true);
+                    return On::Open;
+                }
+                return On::Value(self.link_value(name, &found, this.stable.as_ref()));
+            }
+            is_open |= found.is_open;
+            let doubt = self.doubt;
+            if found.is_open && !level.is_possible {
+                self.doubt = self.doubt.max(self.doubt_in(&this.ty));
+            }
+            if let Some(class) = level.class
+                && let Some(entries) = self.entries(class, name)
+            {
+                return entries.into();
+            }
+            if !is_static_here && !level.is_possible {
+                let all = extensions.get_or_insert_with(|| self.extensions(name.name));
+                let all = all.clone();
+                let receiver = this.ty;
+                let needs_value = |found: &Candidate<'p>| {
+                    is_value(found.info.kind)
+                        && !takes_null(found)
+                        && self.accepts(found, &receiver) != Likely::No
+                };
+                let mut found = all.tiers.iter().flat_map(|tier| &tier.found);
+                if this.null == Null::Can
+                    && found.any(needs_value)
+                    && self.has_outer_value(index, name.name)
+                {
+                    self.not_found(name, true);
+                    return On::Open;
+                }
+                if let Some(value) = self.extension_value(name, &receiver, &all, false) {
+                    return On::Value(value);
+                }
+            }
+            if let Some(found) = self.value_among(&statics, name.name) {
+                self.doubt = doubt;
+                return On::Value(self.link_value(name, &found, this.stable.as_ref()));
+            }
+            is_static_only |= self.hides_outer(index);
+            self.doubt = self.doubt.max(self.doubt_of(index, found.is_open));
+        }
+        for tier in tiers.iter() {
+            let plain = tier.found.iter().filter(|found| {
+                is_value(found.info.kind) && !extends(found)
+                    || found.info.kind == MemberKind::Method && self.is_getter(found, name.name)
+            });
+            let mut plain = plain.cloned();
+            if let Some(found) = plain.next() {
+                // The same one can come from two imports.
+                if tier.is_open || plain.any(|other| other.key != found.key) {
+                    self.not_found(name, true);
+                    return On::Open;
+                }
+                self.trust(tier);
+                return On::Value(self.link_value(name, &found, None));
+            }
+            if tier.is_open {
+                self.not_found(name, true);
+                return On::Open;
+            }
+            if tier.is_import {
+                break;
+            }
+        }
+        if (self.doubt != Doubt::None || self.levels.iter().any(|level| level.is_foreign))
+            && let Some(value) = {
+                let all = self.extensions(name.name);
+                self.extension_value(name, &Ty::Unknown, &all, true)
+            }
+        {
+            return On::Value(value);
+        }
+        self.type_name(name, is_open, is_type_allowed)
+    }
+
+    /// Whether a name can be a value of something further outside than an object around the code.
+    fn has_outer_value(&self, level: usize, name: Name) -> bool {
+        let is_outer = |found: &Candidate<'p>| is_value(found.info.kind) && !extends(found);
+        let mut levels = self.levels[..level].iter();
+        let tiers = self.tiers(name);
+        let mut tiers = tiers.iter().flat_map(|tier| &tier.found);
+        tiers.any(is_outer)
+            || levels.any(|level| {
+                let members = self.view.members(&level.ty, name);
+                members.found.iter().any(is_outer)
+            })
+    }
+
+    fn is_getter(&self, found: &Candidate<'_>, name: Name) -> bool {
+        found.info.name != name && found.info.values.is_empty()
+    }
+
+    /// The companion of a class and of those above it, whose members need no name in front.
+    pub(super) fn companions(&self, own: Key) -> Vec<Ty> {
+        let above = self.view.above(own);
+        let companions = above.classes.iter().filter_map(|(class, _)| {
+            let info = self.view.info(*class)?;
+            // Nobody inherits that of an interface.
+            let is_there = *class == own || info.kind != ClassKind::Interface;
+            let companion = info.companion.filter(|_| is_there)?;
+            Some(Ty::Class(companion, Args::NONE))
+        });
+        companions.collect()
+    }
+
+    /// What is at the top of files under a name, from the most exact import on.
+    pub(super) fn tiers(&self, name: Name) -> Tiers<'p> {
+        let _ = self.view.spend(4);
+        if let Some(known) = self.tiers.borrow().get(&name) {
+            return known.clone();
+        }
+        // While something is still being found out, the next answer can be another one.
+        let misses = self.view.misses();
+        // They are the same for the whole file.
+        let here = self.view.here.replace(Owner::File);
+        let tiers = self.find_tiers(name).into_iter().map(Rc::new);
+        let tiers = tiers.collect::<Tiers<'p>>();
+        self.view.here.set(here);
+        if misses == self.view.misses() && self.view.spend(64) {
+            self.tiers.borrow_mut().insert(name, tiers.clone());
+        }
+        tiers
+    }
+
+    fn find_tiers(&self, name: Name) -> Vec<Tier<'p>> {
+        let view = self.view;
+        let mut tiers = Vec::new();
+        let mut exact = Tier {
+            is_import: true,
+            ..Tier::default()
+        };
+        let mut has_import = false;
+        for index in view.imports_of(name) {
+            has_import = true;
+            let path = view.import_path(*index as usize);
+            let Some((own, before)) = path.split_last() else {
+                continue;
+            };
+            let (keys, is_open) = view.functions_in(&before.into(), *own);
+            exact.is_open |= is_open;
+            exact
+                .found
+                .extend(keys.iter().filter_map(|key| view.plain(*key)));
+            let mut is_found = !keys.is_empty() || is_open;
+            let class = view.class_at_path(&path);
+            let is_class =
+                class.is_some_and(|(class, used)| used == path.len() && class != Meaning::Open);
+            // `import a.Object.member`.
+            match view.class_at_path(before) {
+                Some((Meaning::Class(class), used)) if used == before.len() => {
+                    let found = view.members(&Ty::Class(class, Args::NONE), *own);
+                    let is_open = !is_class && found.found.is_empty() && found.is_open;
+                    exact.is_open |= is_open && view.declares(*own);
+                    is_found |= !found.found.is_empty() || is_open;
+                    exact.found.extend(found.found);
+                }
+                Some((Meaning::Open, _)) => {
+                    is_found = true;
+                    exact.is_open = true;
+                }
+                _ => {}
+            }
+            exact.is_outside |= !is_found && !is_class;
+        }
+        // Several imports with one name can all be meant.
+        exact.is_open |= exact.is_outside && !exact.found.is_empty();
+        if has_import {
+            tiers.push(exact);
+        }
+        let mut add = |found: Vec<Candidate<'p>>, is_open: bool| {
+            if !found.is_empty() || is_open {
+                tiers.push(Tier {
+                    found,
+                    is_open,
+                    ..Tier::default()
+                });
+            }
+        };
+        let plain = |package: &Path| {
+            let (keys, is_open) = view.functions_in(package, name);
+            let found = keys.iter().filter_map(|key| view.plain(*key));
+            (found.collect::<Vec<_>>(), is_open)
+        };
+        let (found, is_open) = plain(&view.keys.package);
+        add(found, is_open);
+        let mut all = Vec::new();
+        let mut any_open = false;
+        for star in view.stars() {
+            match view.class_of(star) {
+                Some(Meaning::Class(class)) => {
+                    let found = view.members(&Ty::Class(class, Args::NONE), name);
+                    any_open |= found.is_cut;
+                    all.extend(found.found);
+                }
+                Some(meaning) => any_open |= meaning == Meaning::Open,
+                None => {
+                    let (found, is_open) = plain(&star.path);
+                    all.extend(found);
+                    any_open |= is_open;
+                }
+            }
+        }
+        add(all, any_open);
+        let mut all = Vec::new();
+        for package in view.implicit() {
+            all.extend(plain(package).0);
+        }
+        add(all, false);
+        tiers
+    }
+
+    /// Whether a function or property is for values of a type.
+    pub(super) fn accepts(&self, found: &Candidate<'p>, receiver: &Ty) -> Likely {
+        let Some(wanted) = found.types.and_then(|types| types.receiver.as_ref()) else {
+            return Likely::No;
+        };
+        let wanted = self.free_bounds(found, wanted);
+        self.view.is_subtype(receiver, &wanted)
+    }
+
+    /// An extension property for a value.
+    fn extension_value(
+        &mut self,
+        name: Ident,
+        receiver: &Ty,
+        all: &Extensions<'p>,
+        is_open: bool,
+    ) -> Option<Value> {
+        let mut members = all.members.iter();
+        let member = members.find(|found| {
+            is_value(found.info.kind) && self.accepts(found, receiver) == Likely::Yes
+        });
+        if let Some(found) = member {
+            self.say_member(name, found);
+            let ty = self.apply(found, Some(receiver), &Calling::default());
+            return Some(self.result(ty));
+        }
+        for (index, tier) in all.tiers.iter().enumerate() {
+            if tier.is_open {
+                self.not_found(name, true);
+                return Some(Value::default());
+            }
+            let values = tier.found.iter().filter(|found| is_value(found.info.kind));
+            let fitting = values.filter_map(|found| {
+                let fit = self.accepts(found, receiver);
+                (fit != Likely::No).then_some((found, fit))
+            });
+            let fitting = fitting.collect::<Vec<_>>();
+            let (found, fit) = match fitting.as_slice() {
+                [] => continue,
+                [only] => *only,
+                [first, rest @ ..] => {
+                    let mut rest = rest.iter();
+                    let is_best = rest.all(|other| self.is_receiver_closer(first.0, other.0));
+                    match is_best && first.1 == Likely::Yes {
+                        true => *first,
+                        false => {
+                            self.not_found(name, true);
+                            return Some(Value::default());
+                        }
+                    }
+                }
+            };
+            // A member with the name comes first, and so do extensions that certainly fit.
+            let is_known = fit == Likely::Yes && !is_open
+                || found.info.is_std && !self.view.declares(name.name);
+            let could_fit = |other: &Candidate<'p>| {
+                is_value(other.info.kind) && self.accepts(other, receiver) != Likely::No
+            };
+            if !is_known || self.is_doubtful(all, index, tier.found.as_slice(), could_fit) {
+                self.not_found(name, true);
+                return Some(Value::default());
+            }
+            self.say_member(name, found);
+            let ty = self.apply(found, Some(receiver), &Calling::default());
+            return Some(self.result(ty));
+        }
+        None
+    }
+
+    fn is_receiver_closer(&self, one: &Candidate<'p>, other: &Candidate<'p>) -> bool {
+        let receiver = |found: &Candidate<'p>| {
+            let receiver = found.types.and_then(|types| types.receiver.as_ref());
+            receiver.map(|receiver| self.free_bounds(found, receiver))
+        };
+        match (receiver(one), receiver(other)) {
+            (Some(one), Some(other)) => self.view.is_subtype(&one, &other) == Likely::Yes,
+            _ => false,
+        }
+    }
+
+    // Names behind a dot.
+
+    pub(super) fn field(&mut self, on: On, name: Ident, is_type_allowed: bool) -> On {
+        match on {
+            On::Value(value) => On::Value(self.value_field(&value, name)),
+            On::Class(class) => self.class_field(class, name, is_type_allowed),
+            On::Builtin(Builtin::Primitive(primitive)) if self.view.is_kotlin() => {
+                let class = self.view.known.numbers.of(primitive);
+                self.class_field(class, name, is_type_allowed)
+            }
+            On::Builtin(_) => {
+                self.not_found(name, false);
+                On::Open
+            }
+            On::Package(path) if path.len() >= MAX_PATH => {
+                self.not_found(name, true);
+                On::Open
+            }
+            On::Package(path) => {
+                let path = path.into_iter().chain([name.name]).collect::<Vec<_>>();
+                match self.view.class_at_path(&path) {
+                    Some((found, used)) if used == path.len() => {
+                        self.say(name.span, self.view.link(&found));
+                        self.on_type(found)
+                    }
+                    _ if self.view.has_package(&path) => {
+                        self.say(name.span, Link::Outside);
+                        On::Package(path)
+                    }
+                    _ => self.top_value(name, path),
+                }
+            }
+            On::Outside(path) if path.len() >= MAX_PATH => {
+                self.not_found(name, true);
+                On::Open
+            }
+            On::Outside(path) => {
+                self.say(name.span, Link::Outside);
+                On::Outside(path.iter().copied().chain([name.name]).collect())
+            }
+            On::Open => {
+                let value = Value::default();
+                On::Value(self.value_field(&value, name))
+            }
+        }
+    }
+
+    /// `a.b.property` with the name of a package.
+    fn top_value(&mut self, name: Ident, path: Vec<Name>) -> On {
+        let (own, package) = path.split_last().unwrap_or((&name.name, &[]));
+        let (keys, is_open) = self.view.functions_in(&package.into(), *own);
+        let found = keys.iter().filter_map(|key| self.view.plain(*key));
+        let mut found = found.filter(|found| is_value(found.info.kind));
+        match (found.next(), found.next()) {
+            (Some(found), None) => On::Value(self.link_value(name, &found, None)),
+            (found, _) if is_open || found.is_some() => {
+                self.not_found(name, true);
+                On::Open
+            }
+            _ => {
+                self.say(name.span, Link::Outside);
+                On::Outside(path.into())
+            }
+        }
+    }
+
+    /// The members of a value. In Kotlin it has nothing static.
+    fn members_behind(&self, ty: &Ty, name: Name, reach: Reach) -> Candidates<'p> {
+        let mut members = self.view.members_on(ty, name, reach);
+        if self.view.is_kotlin() {
+            members.found.retain(|found| !is_static(found));
+        }
+        members
+    }
+
+    /// What the name of a class can have behind it. Classes of Kotlin hand on nothing static.
+    pub(super) fn members_of(&self, class: Key, name: Name) -> Candidates<'p> {
+        let mut members = self.view.members_of(class, name);
+        let info = self.view.info(class);
+        if info.is_some_and(|info| info.language == Language::Kotlin) && self.view.is_kotlin() {
+            members.found.retain(|found| !is_java_static(found));
+        }
+        members
+    }
+
+    /// The members of an object around Kotlin code, and what is static in its class. That comes
+    /// after all extensions, and what a class of Java above has also after the companion. Only the
+    /// code of the class has it, and not that of a function that extends it.
+    pub(super) fn members_at(
+        &self,
+        level: usize,
+        name: Name,
+    ) -> (Candidates<'p>, Vec<Candidate<'p>>) {
+        let class = self.levels[level].class;
+        let mut members = self.view.members(&self.this_at(level).ty, name);
+        let all = std::mem::take(&mut members.found);
+        let (mut statics, found) = all.into_iter().partition::<Vec<_>, _>(is_static);
+        members.found = found;
+        let info = class.and_then(|class| self.view.info(class));
+        if info.is_none() {
+            statics.clear();
+        } else if !statics.is_empty()
+            && let Some(companion) = info.and_then(|info| info.companion)
+        {
+            let companion = Ty::Class(companion, Args::NONE);
+            if !self.view.members(&companion, name).found.is_empty() {
+                statics.retain(|found| !is_java_static(found));
+            }
+        }
+        (members, statics)
+    }
+
+    fn value_field(&mut self, value: &Value, name: Ident) -> Value {
+        if !self.view.is_kotlin()
+            && matches!(value.ty, Ty::Array(_))
+            && name.name == Name::of("length")
+        {
+            self.say(name.span, Link::Outside);
+            return Ty::Primitive(Primitive::Int).into();
+        }
+        let members = self.members_behind(&value.ty, name.name, value.reach());
+        if let Some(found) = self.value_among(&members.found, name.name) {
+            let is_value = |coder: &Self, other: &Candidate<'p>| {
+                is_value(other.info.kind) && coder.accepts(other, &value.ty) != Likely::No
+            };
+            let found = std::slice::from_ref(&found);
+            if self.is_rivaled_for_null(found, name.name, value.null, &is_value) {
+                self.not_found(name, true);
+                return Value::default();
+            }
+            return self.link_value(name, &found[0], value.stable.as_ref());
+        }
+        if self.view.is_kotlin() {
+            let all = self.extensions(name.name);
+            if let Some(found) = self.extension_value(name, &value.ty, &all, members.is_open) {
+                return found;
+            }
+        }
+        self.not_found(name, members.is_open || self.is_lost(&value.ty, name.name));
+        Value::default()
+    }
+
+    /// Whether a value of a class in the project should have something with a name, as nothing says
+    /// that a library adds it. Then the value has another type than it seems to have.
+    fn is_lost(&self, ty: &Ty, name: Name) -> bool {
+        let is_added = |tier: &Rc<Tier<'p>>| tier.is_import && tier.is_outside;
+        matches!(ty, Ty::Class(class, _) if !self.view.is_std(*class))
+            && !(self.view.is_kotlin() && self.tiers(name).iter().any(is_added))
+    }
+
+    /// The objects around the code from the nearest one on, and whether the code only has what is
+    /// static in one of them.
+    pub(super) fn around(&self) -> impl Iterator<Item = (&Level, bool)> {
+        let mut is_static_only = false;
+        self.levels.iter().rev().map(move |level| {
+            let is_static_here = level.is_static_here(is_static_only);
+            is_static_only |= level.hides_outer;
+            (level, is_static_here)
+        })
+    }
+
+    /// Extensions that are members of the objects around the code come first, then those at the
+    /// top of files.
+    pub(super) fn extensions(&self, name: Name) -> Extensions<'p> {
+        let (members, _) = self.view.functions_in(&path_of(BUILTIN), name);
+        let members = members.iter().filter_map(|key| self.view.plain(*key));
+        let mut all = Extensions {
+            members: members.collect(),
+            ..Extensions::default()
+        };
+        let locals = self
+            .locals_named(name)
+            .filter_map(|(_, local)| match local {
+                Local::Function { key, .. } => self.view.plain(*key),
+                Local::Variable { .. } => None,
+            });
+        for found in locals {
+            if extends(&found) {
+                all.tiers.push(Rc::new(Tier {
+                    found: vec![found],
+                    ..Tier::default()
+                }));
+            }
+        }
+        for (level, is_static_only) in self.around() {
+            let mut members = self.view.members(&level.ty, name);
+            if is_static_only {
+                members.found.retain(is_static);
+                members.is_open = false;
+            }
+            let mut found = members.found;
+            found.retain(extends);
+            if !found.is_empty() || members.is_cut {
+                all.tiers.push(Rc::new(Tier {
+                    found,
+                    is_open: members.is_cut,
+                    ..Tier::default()
+                }));
+            }
+            if members.is_open && !level.is_foreign && all.certain.is_none() {
+                all.certain = Some(all.tiers.len());
+            }
+        }
+        if all.certain.is_some() {
+            match self.view.ask(Question::Extensions(name)) {
+                Some(Answer::Keys(keys)) => {
+                    let possible = keys.iter().filter_map(|key| self.view.plain(*key));
+                    all.possible.extend(possible);
+                }
+                Some(_) => all.tiers.push(Rc::new(Tier {
+                    is_open: true,
+                    ..Tier::default()
+                })),
+                None => {}
+            }
+        }
+        all.tiers.extend(self.tiers(name).iter().cloned());
+        all
+    }
+
+    /// Whether an object around the code, whose members are not all known, can have an extension
+    /// that comes before some others.
+    fn is_doubtful(
+        &self,
+        all: &Extensions<'p>,
+        index: usize,
+        found: &[Candidate<'p>],
+        fits: impl Fn(&Candidate<'p>) -> bool,
+    ) -> bool {
+        if all.certain.is_none_or(|certain| index < certain) || all.possible.is_empty() {
+            return false;
+        }
+        let known = |found: &Candidate<'p>| {
+            let expected = self.view.expected(found.key, found.info.flags);
+            expected.unwrap_or(found.key)
+        };
+        let found = found.iter().map(known).collect::<Vec<_>>();
+        let mut possible = all.possible.iter();
+        !self.view.spend(found.len() * possible.len())
+            || possible.any(|other| !found.contains(&known(other)) && fits(other))
+    }
+
+    /// The value of `on.name` where something is assigned to it.
+    pub(super) fn assigned_field(&mut self, on: On, name: Ident) -> Value {
+        if let On::Value(value) = &on {
+            let view = self.view;
+            let members = view.members_on(&value.ty, name.name, value.reach());
+            let members = members.found;
+            let setter = members.iter().find(|found| {
+                found.info.kind == MemberKind::Method
+                    && found.info.name != name.name
+                    && found.info.values.len() == 1
+            });
+            // Without a getter it is not a property.
+            if let Some(found) = setter
+                && self
+                    .value_among(&members, name.name)
+                    .is_some_and(|found| found.info.kind == MemberKind::Method)
+            {
+                self.say_member(name, found);
+                let ty = found.types.and_then(|types| types.values.first());
+                let ty = ty.map(|ty| ty.with(found.parameters, &found.args));
+                return ty.unwrap_or_default().into();
+            }
+        }
+        let found = self.field(on, name, false);
+        self.value_of(found)
+    }
+
+    fn class_field(&mut self, class: Key, name: Ident, is_type_allowed: bool) -> On {
+        let view = self.view;
+        let Some(info) = view.info(class) else {
+            self.not_found(name, true);
+            return On::Open;
+        };
+        let is_kotlin = view.is_kotlin();
+        if is_kotlin && let Some(nested) = view.nested(class, name.name) {
+            self.say(name.span, view.link(&nested));
+            return self.on_type(nested);
+        }
+        let own = self.members_of(class, name.name);
+        if let Some(found) = self.value_among(&own.found, name.name)
+            && (!is_kotlin || info.kind == ClassKind::Object || is_static(&found))
+        {
+            return On::Value(self.link_value(name, &found, None));
+        }
+        if !is_kotlin && name.name == Name::of("INSTANCE") && info.kind == ClassKind::Object {
+            self.say(name.span, view.link_to(class));
+            return Ty::Class(class, Args::NONE).into();
+        }
+        // Classes of Java inherit what is static in a companion.
+        let companions = (!is_kotlin).then(|| self.companions(class));
+        for ty in companions.into_iter().flatten() {
+            let found = view.members(&ty, name.name);
+            if let Some(found) = self.value_among(&found.found, name.name) {
+                return On::Value(self.link_value(name, &found, None));
+            }
+        }
+        if (is_type_allowed || is_kotlin)
+            && let Some(nested) = view.nested_behind(class, name.name)
+        {
+            self.say(name.span, view.link(&nested));
+            return self.on_type(nested);
+        }
+        if is_kotlin {
+            if let Some(entries) = self.entries(class, name) {
+                return entries.into();
+            }
+            let object = self.object(class);
+            if !object.ty.is_unknown() {
+                return On::Value(self.value_field(&object, name));
+            }
+            if let Some(companion) = view.foreign_companion(class) {
+                let companion = Ty::Outside(companion, Args::NONE);
+                let all = self.extensions(name.name);
+                if let Some(value) = self.extension_value(name, &companion, &all, false) {
+                    return On::Value(value);
+                }
+            }
+        }
+        self.not_found(name, own.is_open);
+        On::Open
+    }
+
+    // Calls.
+
+    fn callable<'f>(
+        found: impl IntoIterator<Item = &'f Candidate<'p>>,
+        name: Name,
+        is_kotlin: bool,
+    ) -> Vec<Candidate<'p>>
+    where
+        'p: 'f,
+    {
+        let all = found.into_iter().filter(|found| match found.info.kind {
+            MemberKind::Method => {
+                // `getX` is known under `x` too, but not for calls.
+                found.info.name == name || found.info.language == crate::ast::Language::Kotlin
+            }
+            MemberKind::Property => !is_kotlin && found.info.is_known_as(name),
+            _ => !is_kotlin && found.info.is_component(),
+        });
+        let mut all = all.cloned().collect::<Vec<_>>();
+        if all.len() > 1 && all.iter().any(|found| found.info.is_component()) {
+            // The method of a part can be written too.
+            let is_written = |found: &Candidate<'p>| {
+                found.info.kind == MemberKind::Method && found.info.values.is_empty()
+            };
+            if all.iter().any(is_written) {
+                all.retain(|found| !found.info.is_component());
+            }
+        }
+        all
+    }
+
+    pub(super) fn call_by_name(&mut self, call: &Call, is_alone: bool) -> On {
+        let name = call.name;
+        let types = call.types.iter().map(|ty| self.ty(*ty)).collect::<Vec<_>>();
+        let mut calling = self.calling(name, &types, &call.arguments, call.has_trailing);
+        calling.is_alone = is_alone;
+        self.null = Null::Unknown;
+        let before = std::mem::take(&mut self.doubt);
+        let ty = match self.view.is_kotlin() {
+            true => {
+                let ty = self.kotlin_call(&mut calling);
+                self.require(&calling);
+                ty
+            }
+            false => self.java_call(&calling),
+        };
+        self.doubt = before;
+        On::Value(self.result(ty))
+    }
+
+    fn java_call(&mut self, calling: &Calling) -> Ty {
+        let name = calling.name;
+        let mut is_open = false;
+        for index in (0..self.levels.len()).rev() {
+            let ty = self.levels[index].ty.clone();
+            let members = self.view.members(&ty, name.name);
+            let found = Self::callable(&members.found, name.name, false);
+            is_open |= members.is_open;
+            if found.is_empty() {
+                let class = self.levels[index].class;
+                if let Some(ty) = class.and_then(|class| self.call_enum(class, calling)) {
+                    return ty;
+                }
+                self.doubt = self.doubt.max(self.doubt_of(index, members.is_open));
+                continue;
+            }
+            // A class further outside is only used if this one has nothing with the name.
+            return self.call_one_of(found, None, calling, members.more());
+        }
+        let imports = self.static_imports(name.name);
+        let found = Self::callable(&imports.found, name.name, false);
+        if imports.is_open && found.iter().any(|found| !found.info.is_std) {
+            self.not_found(name, true);
+            self.loose(calling);
+            return Ty::Unknown;
+        }
+        if !found.is_empty() {
+            self.trust(&imports);
+            return self.call_one_of(found, None, calling, More::Nothing);
+        }
+        self.not_found(name, is_open || self.view.declares(name.name));
+        self.loose(calling);
+        Ty::Unknown
+    }
+
+    /// Whether something that is not known could fit better to a call.
+    fn can_be_other(&self, found: &Candidate<'p>, calling: &Calling, more: More) -> bool {
+        match more {
+            More::Nothing => false,
+            More::Library => self.fits(found, calling) != Likely::Yes,
+            More::Project => !self.is_exact(found, calling),
+        }
+    }
+
+    /// Calls the one of these that fits best, or says that this is not certain.
+    fn call_one_of(
+        &mut self,
+        found: Vec<Candidate<'p>>,
+        receiver: Option<&Ty>,
+        calling: &Calling,
+        more: More,
+    ) -> Ty {
+        match self.choose(&found, receiver, calling) {
+            // Something that is not known can have a function that fits better.
+            Choice::One(found) if self.can_be_other(&found, calling, more) => {
+                self.not_found(calling.name, true);
+                self.loose(calling);
+                Ty::Unknown
+            }
+            Choice::One(found) => {
+                self.say_member(calling.name, &found);
+                if self.last == Link::Open {
+                    self.loose(calling);
+                    return Ty::Unknown;
+                }
+                self.apply(&found, receiver, calling)
+            }
+            Choice::Open(among) => {
+                let is_std = among.iter().all(|found| found.info.is_std);
+                match is_std {
+                    true => self.say(calling.name.span, Link::Outside),
+                    false => self.not_found(calling.name, true),
+                }
+                self.apply_any(&among, calling)
+            }
+            Choice::None => {
+                // All of them could be from outside of the project, and one that is not described.
+                let is_std = found.iter().all(|found| found.info.is_std);
+                self.not_found(calling.name, !is_std || more != More::Nothing);
+                self.loose(calling);
+                Ty::Unknown
+            }
+        }
+    }
+
+    /// Calls the best of some functions if there is one. Returns `None` if none of them fits.
+    fn try_call(
+        &mut self,
+        found: Vec<Candidate<'p>>,
+        receiver: Option<&Ty>,
+        calling: &Calling,
+        more: More,
+    ) -> Option<Ty> {
+        if found.is_empty() {
+            return None;
+        }
+        match self.choose(&found, receiver, calling) {
+            Choice::None => None,
+            _ => Some(self.call_one_of(found, receiver, calling, more)),
+        }
+    }
+
+    /// Calls a function or variable of the code around, if one fits.
+    fn call_local(&mut self, calling: &Calling) -> Option<Ty> {
+        let name = calling.name;
+        let locals = self.locals_named(name.name);
+        let locals = locals.map(|(number, local)| (number, local.clone()));
+        let locals = locals.collect::<Vec<_>>();
+        let mut last = None;
+        for (index, (number, local)) in locals.iter().enumerate() {
+            let rest = &locals[index + 1..];
+            let (ty, null) = match local {
+                Local::Function { scope, .. } if last == Some(*scope) => continue,
+                Local::Function { scope, .. } => {
+                    last = Some(*scope);
+                    let same = locals[index..].iter().filter_map(|(_, local)| match local {
+                        Local::Function { key, scope: other } if other == scope => Some(*key),
+                        _ => None,
+                    });
+                    let found = self.plain_functions(same);
+                    let is_unclear = self.is_unclear(&found, calling, |coder| {
+                        let rest = rest.iter().filter_map(|(_, local)| match local {
+                            Local::Function { key, .. } => Some(*key),
+                            Local::Variable { .. } => None,
+                        });
+                        let mut others = coder.all_functions(name.name);
+                        others.found.extend(coder.plain_functions(rest));
+                        others
+                    });
+                    if is_unclear {
+                        self.not_found(name, true);
+                        self.loose(calling);
+                        return Some(Ty::Unknown);
+                    }
+                    if let Some(ty) = self.try_call(found, None, calling, More::Nothing) {
+                        return Some(ty);
+                    }
+                    continue;
+                }
+                Local::Variable { ty, null, .. } => (ty, *null),
+            };
+            let has_more = || {
+                let mut rest = rest.iter();
+                rest.any(|(_, local)| match local {
+                    Local::Function { .. } => true,
+                    Local::Variable { ty, .. } => self.can_invoke(ty, calling) != Likely::No,
+                })
+            };
+            let is_invoked = match self.can_invoke(ty, calling) {
+                Likely::No => Some(false),
+                _ if self.is_rivaled_as_null(null, name.name)
+                    || null == Null::Can && has_more() =>
+                {
+                    None
+                }
+                Likely::Maybe => match self.has_function(name.name) {
+                    _ if has_more() => None,
+                    Likely::No => Some(true),
+                    // Something from a library is rarely called, but nothing is known here.
+                    Likely::Yes if !matches!(ty, Ty::Unknown | Ty::Function { .. }) => Some(false),
+                    _ => None,
+                },
+                Likely::Yes => Some(true),
+            };
+            match is_invoked {
+                None => {
+                    self.say(name.span, Link::Open);
+                    self.loose(calling);
+                    return Some(Ty::Unknown);
+                }
+                Some(true) => {
+                    let value = self.use_local(name, *number);
+                    return Some(self.invoke(&value.ty, calling));
+                }
+                Some(false) => {}
+            }
+        }
+        None
+    }
+
+    /// Those of some functions of the code around that extend nothing.
+    fn plain_functions(&self, keys: impl Iterator<Item = Key>) -> Vec<Candidate<'p>> {
+        let found = keys.filter_map(|key| self.view.plain(key));
+        found.filter(|found| !extends(found)).collect()
+    }
+
+    /// Everything with a name that a call can mean, without anything in front of it.
+    fn all_functions(&self, name: Name) -> Candidates<'p> {
+        let mut all = self.constructors_named(name);
+        all.found.extend(Self::callable_in(&self.tiers(name), name));
+        for level in &self.levels {
+            let members = self.view.members(&level.ty, name);
+            all.found.extend(Self::callable(&members.found, name, true));
+        }
+        all
+    }
+
+    fn kotlin_call(&mut self, calling: &mut Calling) -> Ty {
+        let name = calling.name;
+        if let Some(ty) = self.call_local(calling) {
+            return ty;
+        }
+        let tiers = self.tiers(name.name);
+        let mut extensions = None;
+        let mut is_static_only = false;
+        let mut is_open = false;
+        for index in (0..self.levels.len()).rev() {
+            let level = self.levels[index].clone();
+            let receiver = self.this_at(index).ty;
+            let (members, statics) = self.members_at(index, name.name);
+            let mut found = Self::callable(&members.found, name.name, true);
+            is_open |= members.is_open && !level.is_foreign;
+            let is_static_here = level.is_static_here(is_static_only);
+            found.retain(|found| !extends(found) && !is_static_here);
+            // Everything that is looked at later.
+            let later = |coder: &mut Self| {
+                let mut others = coder.constructors_named(name.name);
+                others
+                    .found
+                    .extend(Self::callable(&statics, name.name, true));
+                others.found.extend(Self::callable_in(&tiers, name.name));
+                for level in &coder.levels[..index] {
+                    let members = coder.view.members(&level.ty, name.name);
+                    let more = Self::callable(&members.found, name.name, true);
+                    others.found.extend(more);
+                }
+                others
+            };
+            calling.on = self.this_at(index).null;
+            let can_be_null = calling.on == Null::Can && {
+                let mut others = later(self);
+                others.found.retain(|other| !extends(other));
+                others.is_open
+                    || others
+                        .found
+                        .iter()
+                        .any(|other| self.fits(other, calling) != Likely::No)
+            };
+            let fits_too = |coder: &Self, other: &Candidate<'p>| {
+                coder.accepts(other, &receiver) != Likely::No
+                    && coder.fits(other, calling) != Likely::No
+            };
+            if can_be_null && !found.is_empty()
+                || self.is_rivaled_for_null(&found, name.name, calling.on, &fits_too)
+                || self.is_unclear(&found, calling, later)
+                || self.is_rivaled(&found, &members.found, calling)
+            {
+                self.not_found(name, true);
+                self.loose(calling);
+                return Ty::Unknown;
+            }
+            if let Some(ty) = self.try_call(found, Some(&receiver), calling, members.more()) {
+                return ty;
+            }
+            if !is_static_here
+                && let Some(value) = self.value_among(&members.found, name.name)
+                && value.info.kind != MemberKind::Method
+                && let is_invoked @ (Likely::Yes | Likely::Maybe) =
+                    self.can_invoke(&self.type_of(value.key), calling)
+            {
+                return self.invoke_value(&value, is_invoked, calling);
+            }
+            if !is_static_here && let Some(ty) = self.copy(&receiver, calling) {
+                return ty;
+            }
+            let doubt = self.doubt;
+            if members.is_open && !level.is_possible {
+                self.doubt = self.doubt.max(self.doubt_in(&receiver));
+            }
+            if let Some(class) = level.class
+                && let Some(ty) = self.call_enum(class, calling)
+            {
+                return ty;
+            }
+            if !is_static_here
+                && !level.is_possible
+                && let Some(ty) = {
+                    let all = extensions.get_or_insert_with(|| self.extensions(name.name));
+                    self.call_extension(&receiver, &all.clone(), calling, None)
+                }
+            {
+                return ty;
+            }
+            if !statics.is_empty() {
+                let raised = std::mem::replace(&mut self.doubt, doubt);
+                let mut found = Self::callable(&statics, name.name, true);
+                found.retain(|found| !extends(found));
+                if self.is_unclear(&found, calling, later)
+                    || self.is_rivaled(&found, &statics, calling)
+                {
+                    self.not_found(name, true);
+                    self.loose(calling);
+                    return Ty::Unknown;
+                }
+                if let Some(ty) = self.try_call(found, Some(&receiver), calling, members.more()) {
+                    return ty;
+                }
+                if let Some(value) = self.value_among(&statics, name.name)
+                    && let is_invoked @ (Likely::Yes | Likely::Maybe) =
+                        self.can_invoke(&self.type_of(value.key), calling)
+                {
+                    return self.invoke_value(&value, is_invoked, calling);
+                }
+                self.doubt = raised;
+            }
+            is_static_only |= self.hides_outer(index);
+            self.doubt = self.doubt.max(self.doubt_of(index, members.is_open));
+        }
+        let can_mean = |found: &Meaning| self.can_make(found, calling);
+        let view = self.view;
+        let meaning = view.find_type_for(self.place, name.name, &can_mean);
+        let class = match self.on_type(meaning.clone()) {
+            On::Class(class) => Some(class),
+            _ => None,
+        };
+        // An object around the code can have an inner class with the name.
+        let mut levels = self.levels.iter().filter(|level| level.class.is_none());
+        let inner = levels.find_map(|level| self.inner_class(&level.ty, name.name));
+        match (inner, class) {
+            (Some(inner), None) => {
+                self.say(name.span, self.view.link_to(inner));
+                return self.construct_class(inner, calling);
+            }
+            (Some(inner), Some(class)) if inner != class => {
+                self.not_found(name, true);
+                self.loose(calling);
+                return Ty::Unknown;
+            }
+            _ => {}
+        }
+        if (self.doubt != Doubt::None || self.levels.iter().any(|level| level.is_foreign))
+            && class.is_none()
+            && let Some(ty) = {
+                let all = self.extensions(name.name);
+                self.call_extension(&Ty::Unknown, &all, calling, Some(true))
+            }
+        {
+            return ty;
+        }
+        for (index, tier) in tiers.iter().enumerate() {
+            let mut found = Self::callable(&tier.found, name.name, true);
+            found.retain(|found| !extends(found));
+            let mut is_unknown = tier.is_open;
+            if let (Some(class), false) = (class, found.is_empty())
+                && self.takes_types(&meaning, class, calling)
+            {
+                // Functions can have the name of the class that they return.
+                let constructors = self.constructors(class);
+                is_unknown |= constructors.is_open;
+                found.extend(constructors.found);
+            }
+            let is_unclear = self.is_unclear(&found, calling, |_| {
+                let mut others = Self::callable_in(&tiers[index + 1..], name.name);
+                others.retain(|found| !extends(found));
+                Candidates {
+                    found: others,
+                    ..Candidates::default()
+                }
+            });
+            if is_unclear || is_unknown {
+                self.not_found(name, true);
+                self.loose(calling);
+                return Ty::Unknown;
+            }
+            self.trust(tier);
+            if let Some(ty) = self.try_call(found, None, calling, More::Nothing) {
+                return ty;
+            }
+            let mut values = tier.found.iter();
+            let value = values.find(|found| is_value(found.info.kind) && !extends(found));
+            let value = value.map(|value| {
+                let ty = self.type_of(value.key);
+                (value, self.can_invoke(&ty, calling))
+            });
+            if let Some((value, is_invoked)) = value.filter(|(_, likely)| *likely != Likely::No) {
+                let others = || Self::callable_in(&tiers[index + 1..], name.name);
+                if is_invoked == Likely::Maybe && others().iter().any(|other| !extends(other)) {
+                    self.not_found(name, true);
+                    self.loose(calling);
+                    return Ty::Unknown;
+                }
+                return self.invoke_value(value, Likely::Yes, calling);
+            }
+            if tier.is_open {
+                self.not_found(name, true);
+                self.loose(calling);
+                return Ty::Unknown;
+            }
+            if tier.is_import && tier.is_outside {
+                self.say(name.span, Link::Outside);
+                self.loose(calling);
+                return Ty::Unknown;
+            }
+        }
+        if let Some(class) = class {
+            let link = self.view.link(&meaning);
+            self.say(name.span, link);
+            return self.construct_class(class, calling);
+        }
+        match meaning {
+            Meaning::Outside(path) if path.len() > 1 => {
+                // An annotation cannot be called, and does not hide a class of the package.
+                let own = self.view.class_in(&self.view.keys.package, name.name);
+                self.not_found(name, own.is_some());
+                self.loose(calling);
+                Ty::Outside(path, Args::NONE)
+            }
+            _ => {
+                let mut levels = self.levels.iter();
+                let is_foreign = !is_open
+                    && self.doubt == Doubt::None
+                    && levels.any(|level| level.is_foreign)
+                    && !self.view.has_gap(name.name);
+                self.not_found(name, !is_foreign);
+                let shape = self.foreign_shape(calling, is_foreign);
+                self.loose_like(calling, &shape);
+                Ty::Unknown
+            }
+        }
+    }
+
+    fn callable_in(tiers: &[Rc<Tier<'p>>], name: Name) -> Vec<Candidate<'p>> {
+        Self::callable(tiers.iter().flat_map(|tier| &tier.found), name, true)
+    }
+
+    /// Whether the name of a class with some arguments can be a call that makes one.
+    fn can_make(&self, found: &Meaning, calling: &Calling) -> bool {
+        let On::Class(class) = self.on_type(found.clone()) else {
+            return true;
+        };
+        let constructors = self.constructors(class);
+        let Some(info) = self.view.info(class) else {
+            return true;
+        };
+        let invoke = Name::of("invoke");
+        // It takes an object of the class around it to make one of an inner class.
+        let mut levels = self.levels.iter();
+        if info.flags.has(Flags::INNER)
+            && let Some(outer) = info.owner
+            && levels.all(|level| {
+                self.view
+                    .is_subtype(&level.ty, &Ty::Class(outer, Args::NONE))
+                    == Likely::No
+            })
+        {
+            return false;
+        }
+        // Only an enum itself makes its constants.
+        self.takes_types(found, class, calling)
+            && !matches!(
+                info.kind,
+                ClassKind::Enum | ClassKind::Object | ClassKind::Interface
+            )
+            && (constructors.is_open
+                || calling.count() == 0 && !self.view.has_constructor(class)
+                || !self.view.spend(constructors.found.len() * calling.steps())
+                || constructors
+                    .found
+                    .iter()
+                    .any(|found| self.fits(found, calling) != Likely::No))
+            || calling.is_function() && self.is_functional(class)
+            || {
+                let object = info
+                    .companion
+                    .or((info.kind == ClassKind::Object).then_some(class));
+                object.is_some_and(|object| {
+                    let object = Ty::Class(object, Args::NONE);
+                    self.can_invoke(&object, calling) != Likely::No
+                        || self.view.members(&object, invoke).is_open
+                })
+            }
+    }
+
+    /// Whether a lambda can be made into an object of an interface by its name.
+    fn is_functional(&self, class: Key) -> bool {
+        self.view.info(class).is_some_and(|info| {
+            info.kind == ClassKind::Interface
+                && match info.language {
+                    Language::Kotlin => info.flags.has(Flags::FUN),
+                    Language::Java => {
+                        info.is_std
+                            || self.view.above(class).is_open
+                            || self
+                                .view
+                                .function_type(&Ty::Class(class, Args::NONE))
+                                .is_some()
+                    }
+                }
+        })
+    }
+
+    /// Whether a class has as many type parameters as a call has types for them. An alias can need
+    /// others than its class.
+    fn takes_types(&self, found: &Meaning, class: Key, calling: &Calling) -> bool {
+        let info = self.view.info(class);
+        calling.types.is_empty()
+            || matches!(found, Meaning::Alias(_))
+            || info.is_none_or(|info| calling.types.len() == info.parameters.len())
+    }
+
+    /// The constructors of the class that a name means.
+    fn constructors_named(&self, name: Name) -> Candidates<'p> {
+        match self.on_type(self.view.find_type(self.place, name)) {
+            On::Class(class) => self.constructors(class),
+            _ => Candidates::default(),
+        }
+    }
+
+    /// Whether the types of the arguments are not known well enough to say that one of these
+    /// functions is called, and not one that is only looked at if they do not fit.
+    fn is_unclear(
+        &mut self,
+        found: &[Candidate<'p>],
+        calling: &Calling,
+        others: impl FnOnce(&mut Self) -> Candidates<'p>,
+    ) -> bool {
+        let steps = calling.steps();
+        if !self.view.spend(found.len() * steps) {
+            return true;
+        }
+        let best = found.iter().map(|found| self.fits(found, calling)).max();
+        if best != Some(Likely::Maybe) {
+            return false;
+        }
+        let others = others(self);
+        others.is_open
+            || !self.view.spend(others.found.len() * steps)
+            || others.found.iter().any(|other| {
+                found.iter().all(|found| found.key != other.key)
+                    && self.fits(other, calling) != Likely::No
+            })
+    }
+
+    /// Whether one of some functions can be called as well as a value with the same name in the
+    /// same class.
+    fn is_rivaled(
+        &self,
+        found: &[Candidate<'p>],
+        among: &[Candidate<'p>],
+        calling: &Calling,
+    ) -> bool {
+        let value = self.value_among(among, calling.name.name);
+        let value = value.filter(|value| value.info.kind != MemberKind::Method);
+        let Some(value) = value.filter(|_| !found.is_empty()) else {
+            return false;
+        };
+        let ty = self.type_of(value.key);
+        // What is not known is rarely something that can be called.
+        !matches!(ty, Ty::Unknown | Ty::Outside(..))
+            && self.can_invoke(&ty, calling) != Likely::No
+            && (!self.view.spend(found.len() * calling.steps())
+                || found
+                    .iter()
+                    .any(|found| self.fits(found, calling) != Likely::No))
+    }
+
+    /// Whether something with a value that can be `null` means an extension that takes `null`, and
+    /// not one of the things that were found and need a value. Without a declared type for the
+    /// value, it is hardly one from a library, as `toString` has.
+    pub(super) fn is_rivaled_for_null(
+        &self,
+        found: &[Candidate<'p>],
+        name: Name,
+        null: Null,
+        fits: &dyn Fn(&Self, &Candidate<'p>) -> bool,
+    ) -> bool {
+        if null == Null::Never || found.is_empty() || !self.view.is_kotlin() {
+            return false;
+        }
+        if found.iter().all(takes_null) {
+            return false;
+        }
+        let all = self.extensions(name);
+        let tiers = all.tiers.iter().flat_map(|tier| &tier.found);
+        let mut others = all.members.iter().chain(tiers).filter(|other| {
+            takes_null(other)
+                && (null == Null::Can || !other.info.is_std)
+                && found.iter().all(|found| found.key != other.key)
+        });
+        others.any(|other| !self.view.spend(8) || fits(self, other))
+    }
+
+    /// Calls what a property holds. A function further outside can come before it, if the value is
+    /// only called through an extension.
+    fn invoke_value(&mut self, value: &Candidate<'p>, is_invoked: Likely, calling: &Calling) -> Ty {
+        let null = value.types.map_or(Null::Unknown, |types| types.null);
+        if self.is_rivaled_as_null(null, calling.name.name)
+            || is_invoked == Likely::Maybe && self.has_function(calling.name.name) == Likely::Yes
+        {
+            self.not_found(calling.name, true);
+            self.loose(calling);
+            return Ty::Unknown;
+        }
+        let value = self.link_value(calling.name, value, None);
+        self.invoke(&value.ty, calling)
+    }
+
+    /// Whether a function is called and not a value with its name, because that can be `null`.
+    fn is_rivaled_as_null(&self, null: Null, name: Name) -> bool {
+        null == Null::Can && self.has_function(name) != Likely::No
+    }
+
+    /// Whether there is a function with a name that needs nothing in front of it.
+    fn has_function(&self, name: Name) -> Likely {
+        let is_callable = |found: &[Candidate<'p>]| !Self::callable(found, name, true).is_empty();
+        let mut has_function = Likely::when(!Self::callable_in(&self.tiers(name), name).is_empty());
+        for level in &self.levels {
+            let members = self.view.members(&level.ty, name);
+            let is_open = members.is_open
+                && !level.is_foreign
+                && (!level.is_possible || self.view.ask(Question::OnlyMember(name)).is_some());
+            has_function = has_function.or(match is_callable(&members.found) {
+                true => Likely::Yes,
+                false if is_open => Likely::Maybe,
+                false => Likely::No,
+            });
+        }
+        has_function
+    }
+
+    /// Whether a value can be called with some arguments. Otherwise there is a function with the same
+    /// name.
+    fn can_invoke(&self, ty: &Ty, calling: &Calling) -> Likely {
+        match ty {
+            // The classes of Java have no `invoke`.
+            Ty::Outside(path, _) if path.len() > 1 && OF_JAVA.contains(&path[0]) => Likely::No,
+            Ty::Function { .. } => self.fits_value(ty, calling),
+            Ty::Unknown | Ty::Outside(..) => Likely::Maybe,
+            Ty::Class(..) | Ty::Parameter(_) | Ty::All(_) => {
+                let name = Name::of("invoke");
+                let members = self.view.members(ty, name);
+                let tiers = self.tiers(name);
+                let extensions = tiers.iter().flat_map(|tier| &tier.found);
+                let extensions = extensions.filter(|found| self.accepts(found, ty) != Likely::No);
+                // A function around the code can come before an extension that is further away.
+                let extensions = extensions.map(|found| (found, Likely::Maybe));
+                let members = members.found.iter().map(|found| (found, Likely::Yes));
+                let found = members.chain(extensions);
+                let found = found.filter(|(found, _)| is_operator(found));
+                let found = found.collect::<Vec<_>>();
+                if !self.view.spend(found.len() * calling.steps()) {
+                    return Likely::Maybe;
+                }
+                let fits = found
+                    .iter()
+                    .map(|(found, most)| self.fits(found, calling).and(*most));
+                fits.max().unwrap_or(Likely::No)
+            }
+            _ => Likely::No,
+        }
+    }
+
+    /// Calls an extension for a value. Returns `None` if there is none. `is_open` says whether the
+    /// value can have an unknown member with the name. It is `None` for an object around the code,
+    /// where `self.doubt` says so.
+    fn call_extension(
+        &mut self,
+        receiver: &Ty,
+        all: &Extensions<'p>,
+        calling: &Calling,
+        is_open: Option<bool>,
+    ) -> Option<Ty> {
+        let mut members = Self::callable(&all.members, calling.name.name, true);
+        members.retain(|found| self.accepts(found, receiver) == Likely::Yes);
+        if let Some(ty) = self.try_call(members, Some(receiver), calling, More::Nothing) {
+            return Some(ty);
+        }
+        for (index, tier) in all.tiers.iter().enumerate() {
+            if tier.is_open {
+                self.not_found(calling.name, true);
+                self.loose(calling);
+                return Some(Ty::Unknown);
+            }
+            let accepts = |found: &Candidate<'p>| {
+                self.accepts(found, receiver) == Likely::Yes
+                    && self.agrees(found, receiver, calling)
+            };
+            let mut found = Self::callable(&tier.found, calling.name.name, true);
+            if !self.view.spend(found.len() * calling.steps()) {
+                self.not_found(calling.name, true);
+                return Some(Ty::Unknown);
+            }
+            let is_operator_only = self.is_operator;
+            found.retain(|found| {
+                (!is_operator_only || is_operator(found))
+                    && self.accepts(found, receiver) != Likely::No
+                    && self.fits(found, calling) != Likely::No
+            });
+            if found.is_empty() {
+                continue;
+            }
+            let is_other = |coder: &Self, other: &Candidate<'p>| {
+                coder.accepts(other, receiver) != Likely::No
+                    && coder.fits(other, calling) != Likely::No
+            };
+            let null = calling.on;
+            if self.is_rivaled_for_null(&found, calling.name.name, null, &is_other)
+                || is_open.is_none() && null == Null::Can && !found.iter().all(takes_null) && {
+                    let all = self.all_functions(calling.name.name).found;
+                    let mut others = all.iter().filter(|other| !extends(other));
+                    others.any(|other| self.fits(other, calling) != Likely::No)
+                }
+            {
+                self.not_found(calling.name, true);
+                self.loose(calling);
+                return Some(Ty::Unknown);
+            }
+            // One that only could be for the value does not come before others that could, too.
+            if !found.iter().any(accepts) {
+                let later = &all.tiers[index + 1..];
+                let mut others = Self::callable_in(later, calling.name.name);
+                if is_open.is_none() {
+                    // Without anything in front, it can also be a function that extends nothing.
+                    others.extend(Self::callable(&tier.found, calling.name.name, true));
+                }
+                others.retain(|other| found.iter().all(|found| found.key != other.key));
+                let is_plain = |other: &Candidate<'p>| {
+                    let receiver = other.types.map(|types| types.receiver.is_some());
+                    is_open.is_none() && receiver == Some(false)
+                };
+                let is_other = |other: &Candidate<'p>| {
+                    (is_plain(other) || self.accepts(other, receiver) != Likely::No)
+                        && self.fits(other, calling) != Likely::No
+                };
+                if later.iter().any(|tier| tier.is_open)
+                    || !self.view.spend(others.len() * calling.steps())
+                    || others.iter().any(is_other)
+                {
+                    self.not_found(calling.name, true);
+                    self.loose(calling);
+                    return Some(Ty::Unknown);
+                }
+            }
+            // An unknown type can have a member with the name.
+            let is_certain = |found: &Candidate<'p>| {
+                let is_open = is_open == Some(true);
+                tier.is_import && !is_open
+                    || self.accepts(found, receiver) == Likely::Yes
+                        && (found.info.is_std || !is_open)
+                    || found.info.is_std && !self.view.declares(calling.name.name)
+            };
+            if !found.iter().all(is_certain) {
+                if let Choice::None = self.choose(&found, Some(receiver), calling) {
+                    continue;
+                }
+                self.not_found(calling.name, true);
+                // It can also be a member of something unknown. But the object that `run` and
+                // `apply` hand on is as unknown as this one.
+                let shape = Shape {
+                    is_known: false,
+                    ..Self::shape_among(&found, calling)
+                };
+                self.loose_like(calling, &shape);
+                return Some(Ty::Unknown);
+            }
+            let could_fit = |other: &Candidate<'p>| {
+                other.info.kind == MemberKind::Method
+                    && self.accepts(other, receiver) != Likely::No
+                    && self.fits(other, calling) != Likely::No
+            };
+            if self.is_doubtful(all, index, &tier.found, could_fit) {
+                self.not_found(calling.name, true);
+                self.loose(calling);
+                return Some(Ty::Unknown);
+            }
+            let later = &all.tiers[index + 1..];
+            let is_unclear = self.is_unclear(&found, calling, |coder| {
+                let name = calling.name.name;
+                let mut others = Self::callable_in(later, name);
+                others.retain(|other| coder.accepts(other, receiver) != Likely::No);
+                if is_open.is_none() {
+                    let all = coder.all_functions(name).found.into_iter();
+                    others.extend(all.filter(|other| !extends(other)));
+                }
+                Candidates {
+                    found: others,
+                    is_open: later.iter().any(|tier| tier.is_open),
+                    ..Candidates::default()
+                }
+            });
+            if is_unclear {
+                self.not_found(calling.name, true);
+                self.loose(calling);
+                return Some(Ty::Unknown);
+            }
+            self.trust(tier);
+            if let Some(ty) = self.try_call(found, Some(receiver), calling, More::Nothing) {
+                return Some(ty);
+            }
+        }
+        None
+    }
+
+    pub(super) fn call_on(&mut self, on: On, call: &Call) -> On {
+        let types = call.types.iter().map(|ty| self.ty(*ty)).collect::<Vec<_>>();
+        let mut calling = self.calling(call.name, &types, &call.arguments, call.has_trailing);
+        let name = call.name;
+        self.null = Null::Unknown;
+        match on {
+            On::Value(value) => {
+                calling.on = value.null;
+                let ty = self.call_through(&value.ty, value.reach(), &calling);
+                On::Value(self.result(ty))
+            }
+            On::Class(class) => {
+                let ty = self.call_static(class, &calling);
+                On::Value(self.result(ty))
+            }
+            On::Builtin(Builtin::Primitive(primitive)) if self.view.is_kotlin() => {
+                let ty = self.call_static(self.view.known.numbers.of(primitive), &calling);
+                On::Value(self.result(ty))
+            }
+            On::Builtin(_) => {
+                self.not_found(name, false);
+                self.loose(&calling);
+                Ty::Unknown.into()
+            }
+            On::Package(path) => {
+                let (keys, is_open) = self.view.functions_in(&path.clone().into(), name.name);
+                let found = keys.iter().filter_map(|key| self.view.plain(*key));
+                let found = found.collect::<Vec<_>>();
+                if is_open {
+                    self.not_found(name, true);
+                    self.loose(&calling);
+                    return On::Open;
+                }
+                if !found.is_empty() {
+                    return self
+                        .call_one_of(found, None, &calling, More::Nothing)
+                        .into();
+                }
+                let path = path.into_iter().chain([name.name]).collect::<Vec<_>>();
+                match self.view.class_at_path(&path) {
+                    Some((Meaning::Class(class), used)) if used == path.len() => {
+                        self.say(name.span, self.view.link_to(class));
+                        self.construct_class(class, &calling).into()
+                    }
+                    _ => {
+                        self.say(name.span, Link::Outside);
+                        self.loose(&calling);
+                        Ty::Unknown.into()
+                    }
+                }
+            }
+            On::Outside(path) => {
+                if self.view.is_kotlin() {
+                    // Functions can extend the companion of a class from outside.
+                    let receiver = Ty::Outside(path, Args::NONE);
+                    return self.call_method(&receiver, &calling).into();
+                }
+                self.say(name.span, Link::Outside);
+                self.loose(&calling);
+                Ty::Unknown.into()
+            }
+            On::Open => self.call_method(&Ty::Unknown, &calling).into(),
+        }
+    }
+
+    pub(super) fn call_method(&mut self, receiver: &Ty, calling: &Calling) -> Ty {
+        self.call_through(receiver, Reach::Object, calling)
+    }
+
+    fn call_through(&mut self, receiver: &Ty, reach: Reach, calling: &Calling) -> Ty {
+        let name = calling.name;
+        let is_kotlin = self.view.is_kotlin();
+        let members = self.members_behind(receiver, name.name, reach);
+        let mut found = Self::callable(&members.found, name.name, is_kotlin);
+        let has_own = found.iter().any(|found| !found.info.is_std);
+        let is_operator_only = self.is_operator;
+        found.retain(|found| {
+            !is_kotlin || !extends(found) && (!is_operator_only || is_operator(found))
+        });
+        if !is_kotlin {
+            if found.is_empty() {
+                self.not_found(name, members.is_open || self.is_lost(receiver, name.name));
+                self.loose(calling);
+                return match receiver {
+                    // `clone()` of an array has the type of the array.
+                    Ty::Array(_) if name.name == Name::of("clone") => receiver.clone(),
+                    _ => Ty::Unknown,
+                };
+            }
+            return self.call_one_of(found, Some(receiver), calling, members.more());
+        }
+        let is_unclear = self.is_unclear(&found, calling, |coder| {
+            let all = coder.extensions(name.name);
+            let mut others = Self::callable_in(&all.tiers, name.name);
+            others.retain(|other| coder.accepts(other, receiver) != Likely::No);
+            Candidates {
+                found: others,
+                ..Candidates::default()
+            }
+        });
+        let is_unclear = is_unclear
+            || self.is_rivaled(&found, &members.found, calling)
+            || self.is_rivaled_for_null(&found, name.name, calling.on, &|coder, other| {
+                coder.accepts(other, receiver) != Likely::No
+                    && coder.fits(other, calling) != Likely::No
+            });
+        if is_unclear {
+            self.not_found(name, true);
+            self.loose(calling);
+            return Ty::Unknown;
+        }
+        if let Some(ty) = self.try_call(found.clone(), Some(receiver), calling, members.more()) {
+            return ty;
+        }
+        if let Some(value) = self.value_among(&members.found, name.name)
+            && value.info.kind != MemberKind::Method
+            && self.can_invoke(&self.type_of(value.key), calling) != Likely::No
+        {
+            return self.invoke_value(&value, Likely::Yes, calling);
+        }
+        if let Some(ty) = self.copy(receiver, calling) {
+            return ty;
+        }
+        if let Some(inner) = self.inner_class(receiver, name.name) {
+            self.say(name.span, self.view.link_to(inner));
+            return self.construct_class(inner, calling);
+        }
+        let all = self.extensions(name.name);
+        if let (false, Some(value)) = (members.is_open, self.function_for(receiver, calling)) {
+            let mut others = Self::callable_in(&all.tiers, name.name);
+            others.retain(|other| {
+                !other.info.is_std
+                    && self.accepts(other, receiver) != Likely::No
+                    && self.fits(other, calling) != Likely::No
+            });
+            if others.is_empty() {
+                let value = self.link_value(name, &value, None);
+                return self.invoke(&value.ty, calling);
+            }
+            // The nearer one is called, and not all of them say where they are.
+            self.not_found(name, true);
+            self.loose(calling);
+            return Ty::Unknown;
+        }
+        if let Some(ty) = self.call_extension(receiver, &all, calling, Some(members.is_open)) {
+            return ty;
+        }
+        if name.name == Name::of("invoke") && matches!(receiver, Ty::Function { .. }) {
+            self.say(name.span, Link::Outside);
+            return self.invoke(receiver, calling);
+        }
+        // A variable can hold a function that is called on a value.
+        let mut locals = self.locals_named(name.name);
+        let local = locals.find_map(|(number, local)| match local {
+            Local::Variable { ty, .. } => {
+                let is_right = matches!(
+                    ty,
+                    Ty::Function {
+                        has_receiver: true,
+                        ..
+                    }
+                );
+                is_right.then_some(number)
+            }
+            Local::Function { .. } => None,
+        });
+        drop(locals);
+        if let Some(number) = local {
+            let value = self.use_local(name, number);
+            return self.invoke(&value.ty, calling);
+        }
+        let could_fit = |other: &Candidate<'p>| {
+            self.accepts(other, receiver) != Likely::No && self.fits(other, calling) != Likely::No
+        };
+        let is_open = members.is_open
+            || has_own
+            || self.is_lost(receiver, name.name)
+            || self.is_doubtful(&all, usize::MAX, &[], could_fit);
+        self.not_found(name, is_open);
+        self.loose(calling);
+        Ty::Unknown
+    }
+
+    /// A property around the code with a function that needs the receiver, as in `other.block()`.
+    fn function_for(&self, receiver: &Ty, calling: &Calling) -> Option<Candidate<'p>> {
+        let name = calling.name.name;
+        let fits = |found: &Candidate<'p>| {
+            let ty = self.type_of(found.key).with(found.parameters, &found.args);
+            self.fits_on(receiver, &ty, calling) != Likely::No
+        };
+        for (level, is_static_only) in self.around() {
+            if is_static_only {
+                continue;
+            }
+            let members = self.members_behind(&level.ty, name, Reach::Object);
+            let value = self.value_among(&members.found, name).filter(fits);
+            if value.is_some() || members.is_open && !level.is_foreign {
+                return value;
+            }
+        }
+        let tiers = self.tiers(name);
+        let mut found = tiers.iter().flat_map(|tier| &tier.found);
+        let found = found.find(|found| is_value(found.info.kind) && !extends(found) && fits(found));
+        found.cloned()
+    }
+
+    /// The class in that of a value, whose objects belong to the value.
+    pub(super) fn inner_class(&self, on: &Ty, name: Name) -> Option<Key> {
+        let Ty::Class(class, _) = on else {
+            return None;
+        };
+        match self.view.nested_type(*class, name)? {
+            Meaning::Class(inner) => {
+                let is_inner = self.view.flags_of(inner).has(Flags::INNER);
+                is_inner.then_some(inner)
+            }
+            _ => None,
+        }
+    }
+
+    fn call_static(&mut self, class: Key, calling: &Calling) -> Ty {
+        let view = self.view;
+        let name = calling.name;
+        let is_kotlin = view.is_kotlin();
+        let ty = Ty::Class(class, Args::NONE);
+        let info = view.info(class);
+        let is_object = info.is_some_and(|info| info.kind == ClassKind::Object);
+        if is_kotlin && let Some(nested) = view.nested(class, name.name) {
+            self.say(name.span, view.link(&nested));
+            let Meaning::Class(nested) = nested else {
+                self.loose(calling);
+                return Ty::Unknown;
+            };
+            return self.construct_class(nested, calling);
+        }
+        if let Some(ty) = self.call_enum(class, calling) {
+            return ty;
+        }
+        let object = is_kotlin.then(|| self.object(class).ty);
+        if let Some(object) = object.filter(|object| !object.is_unknown())
+            && let Some(value) = self.function_for(&object, calling)
+            && matches!(
+                self.type_of(value.key),
+                Ty::Function {
+                    has_receiver: true,
+                    ..
+                }
+            )
+        {
+            // Behind the name of an object, a property with a function comes before its members.
+            self.not_found(name, true);
+            self.loose(calling);
+            return Ty::Unknown;
+        }
+        let members = self.members_of(class, name.name);
+        let mut found = Self::callable(&members.found, name.name, is_kotlin);
+        found.retain(|found| !is_kotlin || is_object || is_static(found));
+        if let Some(found) = self.try_call(found.clone(), Some(&ty), calling, members.more()) {
+            return found;
+        }
+        let mut has_companion = false;
+        // Classes of Java inherit what is static in a companion.
+        let companions = (!is_kotlin).then(|| self.companions(class));
+        for companion in companions.into_iter().flatten() {
+            let members = view.members(&companion, name.name);
+            let found = Self::callable(&members.found, name.name, is_kotlin);
+            has_companion |= found.iter().any(|found| !found.info.is_std);
+            if let Some(ty) = self.try_call(found, Some(&companion), calling, members.more()) {
+                return ty;
+            }
+        }
+        if is_kotlin {
+            let object = self.object(class);
+            if !object.ty.is_unknown() {
+                return self.call_method(&object.ty, calling);
+            }
+            if let Some(companion) = view.foreign_companion(class) {
+                let companion = Ty::Outside(companion, Args::NONE);
+                let all = self.extensions(name.name);
+                if let Some(ty) = self.call_extension(&companion, &all, calling, Some(false)) {
+                    return ty;
+                }
+            }
+        }
+        self.not_found(name, members.is_open || has_companion || !found.is_empty());
+        self.loose(calling);
+        Ty::Unknown
+    }
+
+    /// `values()` and `valueOf(name)` of an enum, which nothing declares.
+    fn call_enum(&mut self, class: Key, calling: &Calling) -> Option<Ty> {
+        if self.view.info(class)?.kind != ClassKind::Enum {
+            return None;
+        }
+        let name = calling.name.name;
+        let ty = Ty::Class(class, Args::NONE);
+        let result = match calling.count() {
+            0 if name == Name::of("values") => Ty::array(ty),
+            1 if name == Name::of("valueOf") => ty,
+            _ => return None,
+        };
+        self.say(calling.name.span, Link::Outside);
+        self.loose(calling);
+        self.null = Null::Never;
+        Some(result)
+    }
+
+    /// `entries` of an enum in Kotlin, which nothing declares.
+    fn entries(&mut self, class: Key, name: Ident) -> Option<Ty> {
+        if name.name != Name::of("entries") || self.view.info(class)?.kind != ClassKind::Enum {
+            return None;
+        }
+        self.say(name.span, Link::Outside);
+        let list = self.view.find_type(self.place, Name::of("List"));
+        let element = Args::new([Ty::Class(class, Args::NONE)]).unwrap_or_default();
+        Some(self.view.type_with(&list, element))
+    }
+
+    fn hides_outer(&self, level: usize) -> bool {
+        self.levels[level].hides_outer
+    }
+}

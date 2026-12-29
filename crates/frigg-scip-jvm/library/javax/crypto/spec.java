@@ -1,0 +1,12 @@
+package javax.crypto.spec;
+
+class SecretKeySpec implements java.security.spec.KeySpec, javax.crypto.SecretKey { SecretKeySpec(byte[] a, String b) {} SecretKeySpec(byte[] a, int b, int c, String d) {} String getAlgorithm(); byte[] getEncoded(); String getFormat(); }
+class IvParameterSpec implements java.security.spec.AlgorithmParameterSpec { IvParameterSpec(byte[] a) {} IvParameterSpec(byte[] a, int b, int c) {} byte[] getIV(); }
+class GCMParameterSpec implements java.security.spec.AlgorithmParameterSpec { GCMParameterSpec(int a, byte[] b) {} GCMParameterSpec(int a, byte[] b, int c, int d) {} byte[] getIV(); int getTLen(); }
+class PBEKeySpec implements java.security.spec.KeySpec { PBEKeySpec(char[] a, byte[] b, int c) {} PBEKeySpec(char[] a, byte[] b, int c, int d) {} PBEKeySpec(char[] a) {} void clearPassword(); int getIterationCount(); int getKeyLength(); char[] getPassword(); byte[] getSalt(); }
+class PBEParameterSpec implements java.security.spec.AlgorithmParameterSpec { PBEParameterSpec(byte[] a, int b) {} PBEParameterSpec(byte[] a, int b, java.security.spec.AlgorithmParameterSpec c) {} int getIterationCount(); java.security.spec.AlgorithmParameterSpec getParameterSpec(); byte[] getSalt(); }
+class DESKeySpec implements java.security.spec.KeySpec { static int DES_KEY_LEN; DESKeySpec(byte[] a) {} DESKeySpec(byte[] a, int b) {} byte[] getKey(); static boolean isParityAdjusted(byte[] a, int b); static boolean isWeak(byte[] a, int b); }
+class DESedeKeySpec implements java.security.spec.KeySpec { static int DES_EDE_KEY_LEN; DESedeKeySpec(byte[] a) {} DESedeKeySpec(byte[] a, int b) {} byte[] getKey(); static boolean isParityAdjusted(byte[] a, int b); }
+class DHParameterSpec implements java.security.spec.AlgorithmParameterSpec { DHParameterSpec(java.math.BigInteger a, java.math.BigInteger b) {} DHParameterSpec(java.math.BigInteger a, java.math.BigInteger b, int c) {} java.math.BigInteger getG(); int getL(); java.math.BigInteger getP(); }
+class OAEPParameterSpec implements java.security.spec.AlgorithmParameterSpec { static OAEPParameterSpec DEFAULT; OAEPParameterSpec(String a, String b, java.security.spec.AlgorithmParameterSpec c, PSource d) {} String getDigestAlgorithm(); String getMGFAlgorithm(); java.security.spec.AlgorithmParameterSpec getMGFParameters(); PSource getPSource(); }
+class PSource { protected PSource(String a) {} String getAlgorithm(); static class PSpecified extends PSource { static PSource.PSpecified DEFAULT; PSpecified(byte[] a) {} byte[] getValue(); } }

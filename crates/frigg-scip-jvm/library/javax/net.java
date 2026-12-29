@@ -1,0 +1,4 @@
+package javax.net;
+
+abstract class SocketFactory { protected SocketFactory() {} java.net.Socket createSocket(); abstract java.net.Socket createSocket(String a, int b); abstract java.net.Socket createSocket(String a, int b, java.net.InetAddress c, int d); abstract java.net.Socket createSocket(java.net.InetAddress a, int b); abstract java.net.Socket createSocket(java.net.InetAddress a, int b, java.net.InetAddress c, int d); static SocketFactory getDefault(); }
+abstract class ServerSocketFactory { protected ServerSocketFactory() {} java.net.ServerSocket createServerSocket(); abstract java.net.ServerSocket createServerSocket(int a); abstract java.net.ServerSocket createServerSocket(int a, int b); abstract java.net.ServerSocket createServerSocket(int a, int b, java.net.InetAddress c); static ServerSocketFactory getDefault(); }

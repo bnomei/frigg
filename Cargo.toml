@@ -5,6 +5,7 @@ members = [
   "crates/frigg-scip",
   "crates/frigg-scip-go",
   "crates/frigg-scip-goose",
+  "crates/frigg-scip-jvm",
   "crates/frigg-scip-lua",
   "crates/frigg-scip-nim",
   "crates/frigg-scip-php",
@@ -23,6 +24,7 @@ default-members = [
   "crates/frigg-scip",
   "crates/frigg-scip-go",
   "crates/frigg-scip-goose",
+  "crates/frigg-scip-jvm",
   "crates/frigg-scip-lua",
   "crates/frigg-scip-nim",
   "crates/frigg-scip-php",
@@ -131,6 +133,9 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.frigg-scip-goose]
+opt-level = 2
+
+[profile.dev.package.frigg-scip-jvm]
 opt-level = 2
 
 [profile.dev.package.frigg-scip-lua]

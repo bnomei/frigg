@@ -1,0 +1,89 @@
+//! What is known about the libraries of Java and Kotlin.
+//!
+//! These are not their sources, but short descriptions of the classes and functions that are used
+//! most, written for this crate. They only have to tell which types values have, so they leave out
+//! everything else. A method that is missing here ends a chain of names.
+
+use std::sync::LazyLock;
+
+use rustc_hash::FxHashSet;
+
+macro_rules! files {
+    ($($path:literal),+ $(,)?) => {
+        &[$(($path, include_str!(concat!("../library/", $path)))),+]
+    };
+}
+
+pub(crate) const FILES: &[(&str, &str)] = files![
+    "java/io.java",
+    "java/lang.java",
+    "java/lang/annotation.java",
+    "java/lang/invoke.java",
+    "java/lang/ref.java",
+    "java/lang/reflect.java",
+    "java/math.java",
+    "java/net.java",
+    "java/nio.java",
+    "java/nio/channels.java",
+    "java/nio/channels/spi.java",
+    "java/nio/charset.java",
+    "java/nio/file.java",
+    "java/nio/file/attribute.java",
+    "java/security.java",
+    "java/security/cert.java",
+    "java/security/spec.java",
+    "java/sql.java",
+    "java/text.java",
+    "java/time.java",
+    "java/time/chrono.java",
+    "java/time/format.java",
+    "java/time/temporal.java",
+    "java/util.java",
+    "java/util/concurrent.java",
+    "java/util/concurrent/atomic.java",
+    "java/util/concurrent/locks.java",
+    "java/util/function.java",
+    "java/util/jar.java",
+    "java/util/logging.java",
+    "java/util/regex.java",
+    "java/util/stream.java",
+    "java/util/zip.java",
+    "javax/crypto.java",
+    "javax/crypto/spec.java",
+    "javax/net.java",
+    "javax/net/ssl.java",
+    "javax/security/auth.java",
+    "kotlin/builtin.kt",
+    "kotlin/collections.kt",
+    "kotlin/comparisons.kt",
+    "kotlin/concurrent.kt",
+    "kotlin/core.kt",
+    "kotlin/coroutines.kt",
+    "kotlin/io.kt",
+    "kotlin/jvm.kt",
+    "kotlin/math.kt",
+    "kotlin/numbers.kt",
+    "kotlin/properties.kt",
+    "kotlin/random.kt",
+    "kotlin/ranges.kt",
+    "kotlin/reflect.kt",
+    "kotlin/sequences.kt",
+    "kotlin/test.kt",
+    "kotlin/text.kt",
+    "kotlin/time.kt",
+    "kotlinx/channels.kt",
+    "kotlinx/coroutines.kt",
+    "kotlinx/flow.kt",
+    "kotlinx/sync.kt",
+    "kotlinx/test.kt",
+];
+
+/// Whether a name is among those of the libraries.
+pub(crate) fn has(name: &str) -> bool {
+    static WORDS: LazyLock<FxHashSet<&str>> = LazyLock::new(|| {
+        let is_end = |char: char| !(char.is_alphanumeric() || char == '_');
+        let words = FILES.iter().flat_map(|(_, text)| text.split(is_end));
+        words.collect()
+    });
+    WORDS.contains(name)
+}

@@ -890,6 +890,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "frigg-scip-jvm"
+version = "0.11.0"
+dependencies = [
+ "frigg-grammar-java",
+ "frigg-scip",
+ "frigg-syntax",
+ "rustc-hash",
+]
+
+[[package]]
 name = "frigg-scip-lua"
 version = "0.11.0"
 dependencies = [

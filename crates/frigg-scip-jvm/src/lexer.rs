@@ -1,0 +1,660 @@
+//! Splits Kotlin code into tokens, and finds the names in files that cannot be read.
+
+use frigg_scip::Name;
+
+use crate::ast::{Facts, Gap, Language, MAX_PATH, Span, Word};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Token {
+    End,
+    /// A name or a keyword. Most Kotlin keywords are names in other places.
+    Word,
+    /// A name in backticks.
+    Quoted,
+    Number,
+    Char,
+    /// Text without code in it.
+    Text,
+    /// The start of text with code in it. Names, [`Self::CodeStart`] and [`Self::CodeEnd`] follow.
+    TextStart,
+    TextEnd,
+    CodeStart,
+    CodeEnd,
+    /// Punctuation and operators.
+    Sign,
+    /// Text or a comment ends here without its last sign.
+    Broken,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Lexeme {
+    pub token: Token,
+    /// Whether a line break comes before it.
+    pub is_first: bool,
+    pub start: u32,
+    pub end: u32,
+}
+
+impl Lexeme {
+    pub(crate) fn span(self) -> Span {
+        Span {
+            start: self.start,
+            end: self.end,
+        }
+    }
+}
+
+/// Longer signs come first.
+const SIGNS: &[&str] = &[
+    "===", "!==", "..<", "==", "!=", "<=", ">=", "&&", "||", "?.", "?:", "::", "..", "->", "++",
+    "--", "+=", "-=", "*=", "/=", "%=", "!!",
+];
+
+enum Mode {
+    /// Code inside of text, with the number of open braces.
+    Code(u32),
+    Text {
+        is_raw: bool,
+        /// How many `$` start code.
+        dollars: usize,
+    },
+}
+
+struct Lexer<'s> {
+    text: &'s str,
+    bytes: &'s [u8],
+    at: usize,
+    is_first: bool,
+    out: Vec<Lexeme>,
+    modes: Vec<Mode>,
+}
+
+pub(crate) fn is_name_start(char: char) -> bool {
+    char == '_' || char.is_alphabetic()
+}
+
+pub(crate) fn is_name_part(char: char) -> bool {
+    char == '_' || char.is_alphanumeric()
+}
+
+/// The length of the name at the start of a text.
+pub(crate) fn name_length(text: &str) -> usize {
+    match text.chars().next() {
+        Some(first) if is_name_start(first) => {
+            text.find(|char| !is_name_part(char)).unwrap_or(text.len())
+        }
+        _ => 0,
+    }
+}
+
+/// The tokens of a file. The last one is [`Token::End`].
+pub(crate) fn lex(text: &str) -> Vec<Lexeme> {
+    let mut lexer = Lexer {
+        text,
+        bytes: text.as_bytes(),
+        at: 0,
+        is_first: true,
+        out: Vec::with_capacity(text.len() / 5),
+        modes: Vec::new(),
+    };
+    // Editors can put a mark in front of the text.
+    let mark = text.len() - text.trim_start_matches('\u{feff}').len();
+    lexer.at = match text[mark..].starts_with("#!") {
+        true => text.find('\n').unwrap_or(text.len()),
+        false => mark,
+    };
+    while lexer.at < text.len() {
+        match lexer.modes.last() {
+            Some(Mode::Text { is_raw, dollars }) => lexer.inside_text(*is_raw, *dollars),
+            _ => lexer.code(),
+        }
+    }
+    lexer.add(Token::End, text.len());
+    lexer.out
+}
+
+impl<'s> Lexer<'s> {
+    fn add(&mut self, token: Token, start: usize) {
+        self.out.push(Lexeme {
+            token,
+            is_first: std::mem::take(&mut self.is_first),
+            start: start as u32,
+            end: self.at as u32,
+        });
+    }
+
+    fn rest(&self) -> &'s str {
+        self.text.get(self.at..).unwrap_or("")
+    }
+
+    fn byte(&self, ahead: usize) -> u8 {
+        self.bytes.get(self.at + ahead).copied().unwrap_or(0)
+    }
+
+    fn code(&mut self) {
+        let start = self.at;
+        match self.byte(0) {
+            b'\n' => {
+                self.at += 1;
+                self.is_first = true;
+            }
+            b' ' | b'\t' | b'\r' | 0x0c => self.at += 1,
+            b'/' if self.byte(1) == b'/' => {
+                self.at = self.text[start..]
+                    .find('\n')
+                    .map_or(self.text.len(), |length| start + length);
+            }
+            b'/' if self.byte(1) == b'*' => self.comment(),
+            b'"' => self.text_start(0),
+            b'$' => {
+                let dollars = self.bytes[start..].iter().take_while(|byte| **byte == b'$');
+                let dollars = dollars.count();
+                self.at += dollars;
+                match self.byte(0) {
+                    b'"' => self.text_start(dollars),
+                    _ => self.add(Token::Sign, start),
+                }
+            }
+            b'\'' => self.char(),
+            b'`' => {
+                let rest = &self.text[start + 1..];
+                match rest.find(['`', '\n']) {
+                    Some(end) if rest.as_bytes()[end] == b'`' => {
+                        self.at += end + 2;
+                        self.add(Token::Quoted, start);
+                    }
+                    _ => {
+                        self.at += 1;
+                        self.add(Token::Sign, start);
+                    }
+                }
+            }
+            b'0'..=b'9' => self.number(),
+            b'.' if self.byte(1).is_ascii_digit() => self.number(),
+            b'{' => {
+                if let Some(Mode::Code(open)) = self.modes.last_mut() {
+                    *open += 1;
+                }
+                self.at += 1;
+                self.add(Token::Sign, start);
+            }
+            b'}' => {
+                self.at += 1;
+                match self.modes.last_mut() {
+                    Some(Mode::Code(0)) => {
+                        self.modes.pop();
+                        self.add(Token::CodeEnd, start);
+                    }
+                    Some(Mode::Code(open)) => {
+                        *open -= 1;
+                        self.add(Token::Sign, start);
+                    }
+                    _ => self.add(Token::Sign, start),
+                }
+            }
+            byte if byte.is_ascii_punctuation() && byte != b'_' => {
+                let rest = &self.bytes[start..];
+                let sign = SIGNS.iter().find(|sign| rest.starts_with(sign.as_bytes()));
+                // `Type?::name`.
+                let sign = sign.filter(|_| !rest.starts_with(b"?::"));
+                self.at += sign.map_or(1, |sign| sign.len());
+                self.add(Token::Sign, start);
+            }
+            _ => match name_length(self.rest()) {
+                0 => {
+                    // Something that cannot be in code.
+                    let char = self.rest().chars().next();
+                    self.at += char.map_or(1, char::len_utf8);
+                    if !char.is_some_and(char::is_whitespace) {
+                        self.add(Token::Sign, start);
+                    }
+                }
+                length => {
+                    self.at += length;
+                    self.add(Token::Word, start);
+                }
+            },
+        }
+    }
+
+    /// Comments can contain others.
+    fn comment(&mut self) {
+        let mut depth = 0u32;
+        while self.at < self.bytes.len() {
+            match (self.byte(0), self.byte(1)) {
+                (b'/', b'*') => {
+                    depth += 1;
+                    self.at += 2;
+                }
+                (b'*', b'/') => {
+                    depth -= 1;
+                    self.at += 2;
+                    if depth == 0 {
+                        return;
+                    }
+                }
+                (byte, _) => {
+                    self.is_first |= byte == b'\n';
+                    self.at += 1;
+                }
+            }
+        }
+        self.at = self.bytes.len();
+        self.add(Token::Broken, self.at);
+    }
+
+    fn char(&mut self) {
+        let start = self.at;
+        self.at += 1;
+        while !matches!(self.byte(0), b'\'' | b'\n' | 0) {
+            self.at += if self.byte(0) == b'\\' { 2 } else { 1 };
+        }
+        let is_closed = self.byte(0) == b'\'';
+        if is_closed {
+            self.at += 1;
+        }
+        self.at = self.at.min(self.bytes.len());
+        while !self.text.is_char_boundary(self.at) {
+            self.at += 1;
+        }
+        self.add(Token::Char, start);
+        if !is_closed {
+            self.add(Token::Broken, self.at);
+        }
+    }
+
+    fn number(&mut self) {
+        let start = self.at;
+        let is_hex = self.byte(0) == b'0' && matches!(self.byte(1), b'x' | b'X');
+        loop {
+            match self.byte(0) {
+                b'e' | b'E' if !is_hex && matches!(self.byte(1), b'+' | b'-') => self.at += 2,
+                b'.' if !is_hex && self.byte(1).is_ascii_digit() => self.at += 1,
+                byte if byte.is_ascii_alphanumeric() || byte == b'_' => self.at += 1,
+                _ => break,
+            }
+        }
+        self.add(Token::Number, start);
+    }
+
+    fn text_start(&mut self, dollars: usize) {
+        let start = self.at;
+        let is_raw = self.rest().starts_with("\"\"\"");
+        self.at += if is_raw { 3 } else { 1 };
+        let dollars = dollars.max(1);
+        self.add(Token::TextStart, start);
+        self.modes.push(Mode::Text { is_raw, dollars });
+    }
+
+    fn end_text(&mut self, start: usize) {
+        self.modes.pop();
+        // Most text has no code in it, and then one token is enough.
+        match self.out.last_mut() {
+            Some(last) if last.token == Token::TextStart => {
+                last.token = Token::Text;
+                last.end = self.at as u32;
+                self.is_first = false;
+            }
+            _ => self.add(Token::TextEnd, start),
+        }
+    }
+
+    fn inside_text(&mut self, is_raw: bool, dollars: usize) {
+        while self.at < self.bytes.len() {
+            let start = self.at;
+            match self.byte(0) {
+                b'\\' if !is_raw => {
+                    self.at = (self.at + 2).min(self.bytes.len());
+                }
+                b'"' if !is_raw => {
+                    self.at += 1;
+                    return self.end_text(start);
+                }
+                b'"' if self.rest().starts_with("\"\"\"") => {
+                    // The last three quotes end the text, and those before belong to it.
+                    let quotes = self.bytes[start..].iter().take_while(|byte| **byte == b'"');
+                    self.at += quotes.count();
+                    return self.end_text(start);
+                }
+                b'\n' if !is_raw => {
+                    self.end_text(start);
+                    return self.add(Token::Broken, start);
+                }
+                b'$' => {
+                    let found = self.bytes[start..].iter().take_while(|byte| **byte == b'$');
+                    let found = found.count();
+                    self.at += found;
+                    if found < dollars {
+                        continue;
+                    }
+                    if self.byte(0) == b'{' {
+                        self.at += 1;
+                        self.is_first = false;
+                        self.add(Token::CodeStart, start);
+                        self.modes.push(Mode::Code(0));
+                        return;
+                    }
+                    let name = self.at;
+                    if self.byte(0) == b'`' {
+                        let rest = &self.text[name + 1..];
+                        if let Some(end) = rest.find(['`', '\n'])
+                            && rest.as_bytes()[end] == b'`'
+                        {
+                            self.at += end + 2;
+                            self.is_first = false;
+                            self.add(Token::Quoted, name);
+                        }
+                        continue;
+                    }
+                    let length = name_length(self.rest());
+                    if length > 0 {
+                        self.at += length;
+                        self.is_first = false;
+                        self.add(Token::Word, name);
+                    }
+                }
+                _ => self.at += 1,
+            }
+        }
+        self.end_text(self.bytes.len());
+        self.add(Token::Broken, self.bytes.len());
+    }
+}
+
+/// Words of Kotlin that are names only in some places. Where they are not, nothing says so.
+const KOTLIN_WORDS: &[&str] = &[
+    "by",
+    "catch",
+    "constructor",
+    "context",
+    "delegate",
+    "dynamic",
+    "field",
+    "file",
+    "finally",
+    "get",
+    "import",
+    "init",
+    "out",
+    "param",
+    "property",
+    "receiver",
+    "set",
+    "setparam",
+    "where",
+];
+
+/// The same for Java, with its keywords.
+const JAVA_WORDS: &[&str] = &[
+    "_",
+    "abstract",
+    "assert",
+    "boolean",
+    "break",
+    "byte",
+    "case",
+    "catch",
+    "char",
+    "class",
+    "const",
+    "continue",
+    "default",
+    "do",
+    "double",
+    "else",
+    "enum",
+    "extends",
+    "false",
+    "final",
+    "finally",
+    "float",
+    "for",
+    "goto",
+    "if",
+    "implements",
+    "import",
+    "instanceof",
+    "int",
+    "interface",
+    "long",
+    "native",
+    "new",
+    "non",
+    "null",
+    "package",
+    "permits",
+    "private",
+    "protected",
+    "public",
+    "record",
+    "return",
+    "sealed",
+    "short",
+    "static",
+    "strictfp",
+    "super",
+    "switch",
+    "synchronized",
+    "this",
+    "throw",
+    "throws",
+    "transient",
+    "true",
+    "try",
+    "var",
+    "void",
+    "volatile",
+    "when",
+    "while",
+    "yield",
+];
+
+/// Everything in a Kotlin file that can be a name.
+pub(crate) fn kotlin_words(text: &str) -> Vec<Span> {
+    let mut words = Vec::new();
+    let mut is_jump = false;
+    for lexeme in lex(text) {
+        let word = &text[lexeme.start as usize..lexeme.end as usize];
+        match lexeme.token {
+            Token::Quoted => words.push(lexeme.span()),
+            Token::Word => {
+                // `break@label`.
+                let is_label =
+                    std::mem::replace(&mut is_jump, matches!(word, "break" | "continue"));
+                let is_name = !crate::kotlin::is_reserved(word) && !KOTLIN_WORDS.contains(&word);
+                if is_name && !is_label {
+                    words.push(lexeme.span());
+                }
+            }
+            _ => is_jump &= word == "@" && !lexeme.is_first,
+        }
+    }
+    words
+}
+
+/// Whether as many blocks end as start. In Java and in Kotlin these signs mean nothing else.
+pub(crate) fn has_whole_blocks(text: &str, tokens: &[Lexeme]) -> bool {
+    let mut open = 0usize;
+    tokens.iter().all(|lexeme| {
+        match (lexeme.token, text.as_bytes().get(lexeme.start as usize)) {
+            (Token::Sign, Some(b'{')) => open += 1,
+            (Token::Sign, Some(b'}')) if open == 0 => return false,
+            (Token::Sign, Some(b'}')) => open -= 1,
+            _ => {}
+        }
+        true
+    }) && open == 0
+}
+
+/// The parts of the name of the package, if the file says one. Comments in Java cannot contain
+/// others, but where they seem to, only nothing is found.
+fn package(text: &str) -> Option<Vec<Word>> {
+    let tokens = lex(text);
+    let word = |lexeme: &Lexeme| match lexeme.token {
+        Token::Word | Token::Quoted => text.get(lexeme.start as usize..lexeme.end as usize),
+        _ => None,
+    };
+    let start = tokens.iter().position(|lexeme| {
+        lexeme.is_first && matches!(word(lexeme), Some("package" | "import" | "class" | "fun"))
+    })?;
+    if word(&tokens[start]) != Some("package") {
+        return None;
+    }
+    let mut names = Vec::new();
+    let mut rest = tokens[start + 1..].iter();
+    while let Some(lexeme) = rest.next() {
+        names.push(Word::new(word(lexeme)?.trim_matches('`'), Span::NONE));
+        let next = rest.next()?;
+        if next.is_first || text.as_bytes().get(next.start as usize) != Some(&b'.') {
+            break;
+        }
+    }
+    (names.len() <= MAX_PATH).then_some(names)
+}
+
+/// Everything that a file could declare for others. Nobody else sees what a script declares.
+pub(crate) fn names(path: &str, text: &str) -> Vec<Name> {
+    let mut names = Vec::new();
+    // Getters and setters are properties for Kotlin, and the other way around.
+    let mut add = |word: &str| {
+        names.push(Name::of(word));
+        let properties = (0..2).filter_map(|values| crate::java::property_name(word, values));
+        names.extend(properties.map(|name| Name::of(&name)));
+        names.extend(crate::kotlin::accessor_names(word));
+    };
+    let is_java = path.ends_with(".java");
+    // With one sign too many, code looks like a comment or text.
+    let mut is_hidden = text.contains("\"\"\"");
+    if is_java {
+        is_hidden |= !all_java_words(text, |_, word, _| add(word));
+    } else if path.ends_with(".kt") {
+        for lexeme in lex(text) {
+            is_hidden |= lexeme.token == Token::Broken && lexeme.end as usize == text.len();
+            // `@JvmName("name")` has one in quotes.
+            if matches!(lexeme.token, Token::Word | Token::Quoted | Token::Text) {
+                let word = text.get(lexeme.start as usize..lexeme.end as usize);
+                add(word.unwrap_or("").trim_matches(['`', '"']));
+            }
+        }
+        let name = path.rsplit('/').next().unwrap_or(path);
+        add(&crate::kotlin::file_class(name));
+    }
+    if is_hidden && !path.ends_with(".kts") {
+        let is_part = |char: char| is_name_part(char) || is_java && char == '$';
+        let words = text.split(|char| !is_part(char));
+        words.filter(|word| !word.is_empty()).for_each(add);
+    }
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+/// The facts of a file that cannot be read.
+pub(crate) fn gap(path: &str, text: &str) -> Facts {
+    let package = package(text);
+    let gap = Gap {
+        has_package: package.is_some(),
+        names: names(path, text),
+    };
+    Facts {
+        language: match path.ends_with(".java") {
+            true => Language::Java,
+            false => Language::Kotlin,
+        },
+        package: package.unwrap_or_default(),
+        gap: Some(gap),
+        ..Facts::default()
+    }
+}
+
+/// Everything in a Java file that can be a name.
+pub(crate) fn java_words(text: &str) -> Vec<Span> {
+    let mut words = Vec::new();
+    all_java_words(text, |span, word, is_label| {
+        if !is_label && JAVA_WORDS.binary_search(&word).is_err() {
+            words.push(span);
+        }
+    });
+    words
+}
+
+/// All words of a Java file, with those that belong to the language.
+pub(crate) fn all_java_names(text: &str) -> Vec<Span> {
+    let mut words = Vec::new();
+    all_java_words(text, |span, _, _| words.push(span));
+    words
+}
+
+/// Whether all comments and text blocks in a Java file have an end.
+pub(crate) fn is_java_closed(text: &str) -> bool {
+    all_java_words(text, |_, _, _| ())
+}
+
+/// Goes through the words of a Java file, with whether they are labels. Returns false if a comment
+/// or a text block has no end.
+fn all_java_words(text: &str, mut found: impl FnMut(Span, &str, bool)) -> bool {
+    let bytes = text.as_bytes();
+    let mut is_closed = true;
+    let mut at = 0;
+    // `break label` and `continue label`.
+    let mut is_label = false;
+    while at < bytes.len() {
+        let rest = &text[at..];
+        if rest.starts_with("//") {
+            at = rest.find('\n').map_or(text.len(), |length| at + length);
+        } else if let Some(comment) = rest.strip_prefix("/*") {
+            let length = comment.find("*/");
+            is_closed &= length.is_some();
+            at = length.map_or(text.len(), |length| at + length + 4);
+        } else if matches!(bytes[at], b'"' | b'\'') {
+            let end = end_of_text(text, at);
+            is_closed &= end.is_some();
+            at = end.unwrap_or(text.len());
+        } else if bytes[at].is_ascii_digit() {
+            // `0x1F`, `1e5` and `10L` are no names.
+            let is_part = |char: char| char.is_alphanumeric() || char == '_';
+            at += rest.find(|char| !is_part(char)).unwrap_or(rest.len());
+        } else {
+            let is_part = |char: char| char.is_alphanumeric() || matches!(char, '_' | '$');
+            let length = rest.find(|char| !is_part(char)).unwrap_or(rest.len());
+            if length == 0 {
+                is_label &= bytes[at].is_ascii_whitespace();
+                at += rest.chars().next().map_or(1, char::len_utf8);
+                continue;
+            }
+            let word = &rest[..length];
+            let is_named = std::mem::replace(&mut is_label, matches!(word, "break" | "continue"));
+            let span = Span {
+                start: at as u32,
+                end: (at + length) as u32,
+            };
+            found(span, word, is_named);
+            at += length;
+        }
+    }
+    is_closed
+}
+
+/// Where a string, a text block or a character ends. Only a text block can have no end, because
+/// others end with their line.
+fn end_of_text(text: &str, start: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let is_block = text[start..].starts_with("\"\"\"");
+    let end = match is_block {
+        true => "\"\"\"",
+        false => &text[start..=start],
+    };
+    let mut at = start + end.len();
+    while at < bytes.len() {
+        if bytes[at] == b'\\' {
+            at += 2;
+        } else if text.as_bytes()[at..].starts_with(end.as_bytes()) {
+            return Some(at + end.len());
+        } else if bytes[at] == b'\n' && !is_block {
+            return Some(at);
+        } else {
+            at += 1;
+        }
+    }
+    (!is_block).then_some(text.len())
+}
