@@ -722,6 +722,7 @@ dependencies = [
  "frigg-grammar-rust",
  "frigg-grammar-typescript",
  "frigg-scip",
+ "frigg-scip-go",
  "frigg-scip-goose",
  "frigg-scip-lua",
  "frigg-scip-php",

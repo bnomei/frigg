@@ -2920,7 +2920,7 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
 }
 
 #[test]
-fn lua_and_goose_navigation_is_precise_without_a_tool() {
+fn go_lua_and_goose_navigation_is_precise_without_a_tool() {
     let workspace_root = temp_workspace_root("own-lua-goose-index");
     let search_path = |directory: &str| format!("{{\"runtime.path\": [\"{directory}/?.lua\"]}}");
     let settings = workspace_root.join(".luarc.json");
@@ -2930,6 +2930,7 @@ fn lua_and_goose_navigation_is_precise_without_a_tool() {
         let path = workspace_root.join(directory).join("part.lua");
         fs::write(path, "return { size = 1 }\n").expect("failed to write fixture");
     }
+    fs::create_dir(workspace_root.join("store")).expect("failed to create a directory");
     for (path, contents) in [
         ("part_size.lua", "return require(\"part\").size\n"),
         (
@@ -2946,6 +2947,17 @@ fn lua_and_goose_navigation_is_precise_without_a_tool() {
             "main.goose",
             "struct Cat { age: i64 }\nstruct Dog { age: i64 }\nfn feed(c: Cat) {}\n\
              fn feed(d: Dog) {}\nfn main() {\nlet dog = Dog { age: 1 };\nfeed(dog);\n}\n",
+        ),
+        ("go.mod", "module example.com/app\n"),
+        (
+            "store/store.go",
+            "package store\n\ntype Store struct{}\n\nfunc (Store) Load() {}\n",
+        ),
+        (
+            "main.go",
+            "package main\n\nimport \"example.com/app/store\"\n\ntype disk struct{}\n\n\
+             func (disk) Load() {}\n\nfunc main() {\nvar s store.Store\ns.Load()\n\
+             disk{}.Load()\n}\n",
         ),
     ] {
         fs::write(workspace_root.join(path), contents).expect("failed to write fixture");
@@ -2964,12 +2976,16 @@ fn lua_and_goose_navigation_is_precise_without_a_tool() {
     server
         .adopt_workspace(&workspace, true)
         .expect("server should adopt known workspace");
-    let run = generate_for_command_line(&server, &workspace.repository_id, &[]);
+    // Nothing is installed there, so an installed scip-go stays out of it.
+    let run = with_fake_precise_generator_path(&workspace_root, || {
+        generate_for_command_line(&server, &workspace.repository_id, &[])
+    });
     let details = run.generators.into_iter();
     let details = details.map(|item| (item.generator_id, item.summary.detail.unwrap_or_default()));
     assert_eq!(
         details.collect::<Vec<_>>(),
         [
+            ("go".to_owned(), "files=2 read=3 resolved=2".to_owned()),
             ("lua".to_owned(), "files=7 read=8 resolved=7".to_owned()),
             ("goose".to_owned(), "files=1 read=1 resolved=1".to_owned()),
         ]
@@ -3001,6 +3017,8 @@ fn lua_and_goose_navigation_is_precise_without_a_tool() {
     assert_eq!(definition("main.goose", 7, 2), ["main.goose:4"]);
     assert_eq!(definition("main.goose", 6, 17), ["main.goose:2"]);
     assert_eq!(definition("play.lua", 1, 16), ["old.lua:3"]);
+    assert_eq!(definition("main.go", 11, 3), ["store/store.go:5"]);
+    assert_eq!(definition("main.go", 12, 8), ["main.go:7"]);
 
     // Lua calls functions without parentheses too. The text in `require "util"` is no call.
     let calls = ask!(outgoing_calls, OutgoingCallsParams, "app.lua", 4, 17).matches;

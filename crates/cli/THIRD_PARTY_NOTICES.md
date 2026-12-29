@@ -43,6 +43,13 @@ code refers to. The commit is in the `UPSTREAM` file there:
   - Copyright Wouter van Oortmerssen
   - License: Apache-2.0
 
+Declarations of the Go standard library, in `crates/frigg-scip-go/std/std.txt`. They are generated
+from its source, and Frigg reads them to find what Go code refers to:
+
+- Go, <https://github.com/golang/go>
+  - Copyright 2009 The Go Authors
+  - License: BSD-3-Clause
+
 Signatures of the Rust standard library, in `crates/frigg-scip-rust/std/std.rs`. They are generated
 from its published documentation, and Frigg reads them to find what Rust code refers to:
 
@@ -95,5 +102,6 @@ Rules taken from third-party source:
 License texts shipped with this crate:
 
 - `LICENSES/Apache-2.0.txt`
+- `LICENSES/BSD-3-Clause-Go.txt`
 - `LICENSES/MIT.txt`
 - `LICENSES/MPL-2.0.txt`
