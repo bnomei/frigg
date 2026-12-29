@@ -57,6 +57,7 @@ ring.workspace = true
 rmcp.workspace = true
 rusqlite.workspace = true
 rustls.workspace = true
+rustc-hash.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -88,7 +89,6 @@ pkg-url = "{ repo }/releases/download/v{ version }/frigg-v{ version }-{ target }
 pkg-fmt = "zip"
 
 [dev-dependencies]
-rustc-hash.workspace = true
 criterion = "0.8.2"
 jsonschema = { version = "0.46.10", default-features = false }
 rmcp = { workspace = true, features = ["client"] }

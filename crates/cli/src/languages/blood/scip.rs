@@ -65,7 +65,7 @@ impl Resolver for Blood {
     /// Raise this when a change to the resolver, the grammar or the state gives other results for the
     /// same sources. A new version of Frigg does the same.
     fn version(&self) -> u64 {
-        3
+        4
     }
 
     fn role_of(&self, path: &str) -> Option<Role> {
@@ -379,7 +379,8 @@ fn update(
             state.add(&record)?;
         }
     }
-    Ok((state.finish(), summary))
+    let (state, ()) = rayon::join(|| state.finish(), || project.free());
+    Ok((state, summary))
 }
 
 /// Takes the declarations of a file from the earlier state, or from its text if that has changed. The

@@ -7,12 +7,15 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::iter::repeat;
 use std::mem::discriminant;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
 use frigg_syntax::Node;
+use rayon::prelude::*;
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use serde::{Deserialize, Deserializer, Serialize};
 use smallvec::SmallVec;
 
@@ -330,14 +333,15 @@ pub(super) struct Project {
     names: Names,
     items_by_file: Vec<Range<ItemId>>,
     impls_by_file: Vec<Range<usize>>,
-    impls_by_type: HashMap<TypeHead, Vec<u32>>,
+    impls_by_type: FxHashMap<TypeHead, Vec<u32>>,
     /// Last names of the items and variants of the project.
     declared_names: HashSet<Box<str>>,
     /// Fingerprint of the answer to each question that has one.
-    answers: HashMap<Question, u64>,
+    answers: FxHashMap<Question, u64>,
 }
 
-/// Finds items by their dotted name.
+/// Finds items by their dotted name. Here and in all maps with names as keys, the hash is one for
+/// which nobody can choose names that collide. 66,000 of them would take a minute.
 #[derive(Debug, Default)]
 struct Names {
     items: HashMap<Arc<str>, SmallVec<[Named; 1]>>,
@@ -361,6 +365,23 @@ struct Named {
 }
 
 impl Names {
+    /// Adds the names that a file declares, and counts what is in it.
+    fn add(&mut self, file: u32, declarations: &FileDeclarations, before: &mut Before) {
+        for (id, item) in (before.items..).zip(&declarations.items) {
+            if item.kind != ItemKind::Implementation {
+                let same_name = self.items.entry(item.name.clone()).or_default();
+                same_name.push(Named {
+                    id,
+                    file,
+                    visibility: item.visibility,
+                });
+            }
+        }
+        before.items += declarations.items.len() as ItemId;
+        before.impls += declarations.impls.len();
+        before.shared += declarations.shared.len() as SharedParameters;
+    }
+
     /// The declaration of `name` that `from_file` sees. A package declares a name once, but a
     /// repository can hold several packages and programs that are built alone.
     fn choose(&self, name: &str, from_file: u32) -> Found {
@@ -501,81 +522,83 @@ fn resolve(scope: Scope<'_>, path: &str, find: impl Fn(&str) -> Found) -> Found 
     })
 }
 
+/// How many items, impls and shared lists come before those of a file.
+#[derive(Clone, Copy, Default)]
+struct Before {
+    items: ItemId,
+    impls: usize,
+    shared: SharedParameters,
+}
+
 impl Project {
     pub(super) fn new(
         files: Vec<(ProjectFile, FileDeclarations)>,
         standard_library: Vec<FileDeclarations>,
     ) -> Self {
-        let mut project = Self {
-            items: Vec::new(),
-            impls: Vec::new(),
-            shared: Vec::new(),
-            names: Names::default(),
-            items_by_file: Vec::with_capacity(files.len()),
-            impls_by_file: Vec::with_capacity(files.len()),
-            impls_by_type: HashMap::new(),
-            declared_names: HashSet::new(),
-            answers: HashMap::new(),
-        };
+        let mut names = Names::default();
+        let mut declared_names = HashSet::new();
+        let mut parts = Vec::with_capacity(files.len() + standard_library.len());
+        let (mut items_by_file, mut impls_by_file) = (Vec::new(), Vec::new());
+        let mut before = Before::default();
         for (number, (file, mut declarations)) in (0..).zip(files) {
-            let left_out = std::mem::take(&mut declarations.left_out);
-            project.declared_names.extend(left_out);
-            project.names.files.push(file);
-            let (items, impls) = project.append(number, declarations);
-            project.items_by_file.push(items);
-            project.impls_by_file.push(impls);
-        }
-        for item in &project.items {
-            let names = &mut project.declared_names;
-            names.insert(last_segment(&item.name).into());
-            if let Shape::Variants(variants) = &item.shape {
-                names.extend(variants.iter().map(|variant| variant.name.clone()));
+            declared_names.extend(std::mem::take(&mut declarations.left_out));
+            for name in declarations.items.iter().flat_map(Item::last_names) {
+                if !declared_names.contains(name) {
+                    declared_names.insert(name.into());
+                }
             }
+            names.files.push(file);
+            let first = before;
+            names.add(number, &declarations, &mut before);
+            items_by_file.push(first.items..before.items);
+            impls_by_file.push(first.impls..before.impls);
+            parts.push((number, first, declarations));
         }
         for declarations in standard_library {
-            project.append(OUTSIDE, declarations);
+            let first = before;
+            names.add(OUTSIDE, &declarations, &mut before);
+            parts.push((OUTSIDE, first, declarations));
         }
-        project.names.find_repeated();
-        project.look_up_types();
+        names.find_repeated();
+        parts
+            .par_iter_mut()
+            .for_each(|(file, first, declarations)| {
+                declarations.join_project(&FileNames::new(&names, *file), *first);
+            });
+
+        let mut project = Self {
+            items: Vec::with_capacity(before.items as usize),
+            impls: Vec::with_capacity(before.impls),
+            shared: Vec::with_capacity(before.shared as usize),
+            names,
+            items_by_file,
+            impls_by_file,
+            impls_by_type: FxHashMap::default(),
+            declared_names,
+            answers: FxHashMap::default(),
+        };
+        for (.., mut declarations) in parts {
+            project.items.append(&mut declarations.items);
+            project.impls.append(&mut declarations.impls);
+            project.shared.append(&mut declarations.shared);
+        }
+        for (index, declared) in (0..).zip(&project.impls) {
+            let head = match &declared.implementing {
+                TypeExpr::Item(id, _) => TypeHead::Item(*id),
+                TypeExpr::Scalar(name) => TypeHead::Scalar(name),
+                TypeExpr::List(_) => TypeHead::List,
+                _ => continue,
+            };
+            project.impls_by_type.entry(head).or_default().push(index);
+        }
         project.answers = project.fingerprints();
         project
     }
 
-    fn append(
-        &mut self,
-        file: u32,
-        declarations: FileDeclarations,
-    ) -> (Range<ItemId>, Range<usize>) {
-        let first_item = self.items.len() as ItemId;
-        let first_impl = self.impls.len();
-        let first_shared = self.shared.len() as SharedParameters;
-        self.shared.extend(declarations.shared);
-        for (id, mut item) in (first_item..).zip(declarations.items) {
-            item.file = file;
-            item.shared = item.shared.map(|number| first_shared + number);
-            if item.kind != ItemKind::Implementation {
-                let visibility = item.visibility;
-                let named = Named {
-                    id,
-                    file,
-                    visibility,
-                };
-                let same_name = self.names.items.entry(item.name.clone()).or_default();
-                same_name.push(named);
-            }
-            self.items.push(item);
-        }
-        for mut declared in declarations.impls {
-            declared.file = file;
-            declared.shared = declared.shared.map(|number| first_shared + number);
-            declared.functions.start += first_item;
-            declared.functions.end += first_item;
-            self.impls.push(declared);
-        }
-        (
-            first_item..self.items.len() as ItemId,
-            first_impl..self.impls.len(),
-        )
+    /// Frees the items on all threads. There are hundreds of thousands, with many small parts.
+    pub(super) fn free(self) {
+        let Self { items, .. } = self;
+        items.into_par_iter().for_each(drop);
     }
 
     /// Type parameters of a declaration: its `own` ones and those it shares.
@@ -586,40 +609,6 @@ impl Project {
     ) -> impl Iterator<Item = &'p TypeParameter> + Clone + use<'p> {
         let shared = shared.map(|number| &*self.shared[number as usize]);
         own.iter().chain(shared.unwrap_or_default())
-    }
-
-    fn look_up_types(&mut self) {
-        let mut names = FileNames::new(&self.names, OUTSIDE);
-        for item in &mut self.items {
-            if names.file != item.file {
-                names = FileNames::new(&self.names, item.file);
-            }
-            item.look_up_types(&names, shared_list(&mut self.shared, item.shared));
-        }
-        for (index, declared) in self.impls.iter_mut().enumerate() {
-            if names.file != declared.file {
-                names = FileNames::new(&self.names, declared.file);
-            }
-            let scope = Scope {
-                namespace: &declared.namespace,
-                owner: "",
-            };
-            let parameters = shared_list(&mut self.shared, declared.shared);
-            look_up_bounds(parameters, &names, scope);
-            for written in [&mut declared.implemented, &mut declared.implementing] {
-                look_up(written, &|path| {
-                    find_type(&names, scope, [&[], parameters], path)
-                });
-            }
-            let head = match &declared.implementing {
-                TypeExpr::Item(id, _) => TypeHead::Item(*id),
-                TypeExpr::Scalar(name) => TypeHead::Scalar(name),
-                TypeExpr::List(_) => TypeHead::List,
-                _ => continue,
-            };
-            let impls = self.impls_by_type.entry(head).or_default();
-            impls.push(index as u32);
-        }
     }
 
     pub(super) fn file(&self, file: u32) -> &ProjectFile {
@@ -651,7 +640,7 @@ enum Topic {
 }
 
 fn question(topic: Topic, about: &str) -> Question {
-    let mut hasher = DefaultHasher::new();
+    let mut hasher = FxHasher::default();
     (topic as u8, about).hash(&mut hasher);
     hasher.finish() as Question
 }
@@ -659,48 +648,50 @@ fn question(topic: Topic, about: &str) -> Question {
 /// Fingerprints of the answers. They leave out positions, which matter only to the file that they
 /// are in, and item numbers, which change with every new item.
 impl Project {
-    fn fingerprints(&self) -> HashMap<Question, u64> {
-        let mut answers = HashMap::<Question, u64>::new();
-        let shared = self.shared.iter().map(|parameters| {
+    fn fingerprints(&self) -> FxHashMap<Question, u64> {
+        let fingerprint = |hash: &dyn Fn(&mut DefaultHasher)| {
             let mut hasher = DefaultHasher::new();
-            self.hash_parameters(parameters, &mut hasher);
+            hash(&mut hasher);
             hasher.finish()
-        });
-        let shared = shared.collect::<Vec<_>>();
+        };
+        let shared = self.shared.par_iter();
+        let shared = shared
+            .map(|parameters| fingerprint(&|hasher| self.hash_parameters(parameters, hasher)))
+            .collect::<Vec<_>>();
         let shared =
             |number: Option<SharedParameters>| number.map(|number| shared[number as usize]);
-        let mut add = |topic, about: &str, fingerprint: u64| {
-            let answer = answers.entry(question(topic, about)).or_default();
+        let items = self.items.par_iter().map(|item| {
+            let answer = fingerprint(&|hasher| {
+                shared(item.shared).hash(hasher);
+                self.hash_item(item, hasher);
+            });
+            (question(Topic::Name, &item.name), answer)
+        });
+        let items = items.collect::<Vec<_>>();
+        let last_names = self.declared_names.iter();
+        let last_names = last_names.map(|name| (question(Topic::LastName, name), 1));
+        let impls = self.impls.iter().flat_map(|declared| {
+            let answer = fingerprint(&|hasher| {
+                self.hash_file(declared.file, hasher);
+                declared.written.hash(hasher);
+                shared(declared.shared).hash(hasher);
+                self.hash_type(&declared.implemented, hasher);
+                self.hash_type(&declared.implementing, hasher);
+            });
+            let for_type = self.name_of(&declared.implementing);
+            let in_file = (declared.file != OUTSIDE).then(|| &*self.file(declared.file).path);
+            let questions = [
+                for_type.map(|name| question(Topic::ImplsForType, name)),
+                in_file.map(|path| question(Topic::ImplsInFile, path)),
+            ];
+            questions.into_iter().flatten().zip(repeat(answer))
+        });
+        let mut answers = FxHashMap::<Question, u64>::default();
+        answers.reserve(items.len() + self.declared_names.len());
+        for (question, fingerprint) in items.into_iter().chain(last_names).chain(impls) {
+            let answer = answers.entry(question).or_default();
             // The first of several impls can win, so their order counts.
             *answer = answer.rotate_left(5).wrapping_add(fingerprint);
-        };
-        for item in &self.items {
-            let mut hasher = DefaultHasher::new();
-            shared(item.shared).hash(&mut hasher);
-            self.hash_item(item, &mut hasher);
-            add(Topic::Name, &item.name, hasher.finish());
-        }
-        for name in &self.declared_names {
-            add(Topic::LastName, name, 1);
-        }
-        for declared in &self.impls {
-            let mut hasher = DefaultHasher::new();
-            self.hash_file(declared.file, &mut hasher);
-            declared.written.hash(&mut hasher);
-            shared(declared.shared).hash(&mut hasher);
-            self.hash_type(&declared.implemented, &mut hasher);
-            self.hash_type(&declared.implementing, &mut hasher);
-            let fingerprint = hasher.finish();
-            if let Some(name) = self.name_of(&declared.implementing) {
-                add(Topic::ImplsForType, name, fingerprint);
-            }
-            if declared.file != OUTSIDE {
-                add(
-                    Topic::ImplsInFile,
-                    &self.file(declared.file).path,
-                    fingerprint,
-                );
-            }
         }
         answers
     }
@@ -799,7 +790,7 @@ pub(super) struct ProjectView<'a> {
     project: &'a Project,
     pub file: u32,
     names: FileNames<'a>,
-    questions: RefCell<HashSet<Question>>,
+    questions: RefCell<FxHashSet<Question>>,
 }
 
 impl<'a> ProjectView<'a> {
@@ -944,6 +935,16 @@ impl ItemKind {
 }
 
 impl Item {
+    /// The last names that it declares: its own, and those of its variants.
+    fn last_names(&self) -> impl Iterator<Item = &str> {
+        let variants = match &self.shape {
+            Shape::Variants(variants) => &**variants,
+            _ => &[],
+        };
+        let variants = variants.iter().map(|variant| &*variant.name);
+        variants.chain([last_segment(&self.name)])
+    }
+
     fn look_up_types(&mut self, names: &FileNames<'_>, shared: &mut [TypeParameter]) {
         let scope = Scope {
             namespace: &self.namespace,
@@ -1124,6 +1125,32 @@ impl FileDeclarations {
             })
             // An impl can be inside others.
             && functions.sum::<usize>() <= MAX_ITEM_DEPTH as usize * self.items.len()
+    }
+
+    /// Looks up the names in all types, and turns the numbers in this file into those of the project.
+    fn join_project(&mut self, names: &FileNames<'_>, before: Before) {
+        for item in &mut self.items {
+            item.file = names.file;
+            item.look_up_types(names, shared_list(&mut self.shared, item.shared));
+            item.shared = item.shared.map(|number| before.shared + number);
+        }
+        for declared in &mut self.impls {
+            declared.file = names.file;
+            let scope = Scope {
+                namespace: &declared.namespace,
+                owner: "",
+            };
+            let parameters = shared_list(&mut self.shared, declared.shared);
+            look_up_bounds(parameters, names, scope);
+            for written in [&mut declared.implemented, &mut declared.implementing] {
+                look_up(written, &|path| {
+                    find_type(names, scope, [&[], parameters], path)
+                });
+            }
+            declared.shared = declared.shared.map(|number| before.shared + number);
+            declared.functions.start += before.items;
+            declared.functions.end += before.items;
+        }
     }
 
     pub(super) fn collect(source: &str, root: Node<'_>) -> Self {
