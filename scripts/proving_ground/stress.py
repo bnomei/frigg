@@ -23,9 +23,11 @@ CHANGES = ((20, 0, 0), (20, 5, 5), (200, 20, 20))
 EDIT_PAUSE_S = 0.05
 # Languages that Frigg resolves itself.
 OWN_GENERATORS = ["rust", "go", "lua", "goose", "roc", "php", "python", "blood"]
-# An answer says this until Frigg has written its own index again, in fields that differ then.
+# An answer says this until Frigg has written its own index again, in fields that differ then. It also
+# has no token for a next page, because the precise answer has other rows.
 BEING_WRITTEN = "Frigg is still writing the precise navigation data"
 NOTICE = (
+    ".completeness.continuation",
     ".correction_hint",
     ".error_code",
     ".message",
