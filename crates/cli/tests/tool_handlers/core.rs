@@ -2010,13 +2010,23 @@ async fn core_search_hybrid_says_when_it_leaves_out_files_without_the_name() {
     fs::create_dir_all(workspace_root.join(".git")).expect("failed to create git dir");
     fs::write(workspace_root.join("limits.conf"), "MAX_TABLE_SIZE = 9\n")
         .expect("failed to seed fixture file");
+    let sentence = "How the parser reads a file.\n";
     for number in 0..5 {
         let path = workspace_root.join(format!("note{number}.md"));
-        fs::write(path, "How the parser reads a file.\n").expect("failed to seed fixture file");
+        fs::write(path, sentence).expect("failed to seed fixture file");
     }
 
     let server = server_for_workspace_root(&workspace_root).await;
-    for (limit, returned, is_cut) in [(3, 3, true), (6, 6, false), (20, 6, false)] {
+    let few_matches = [(3, 3, true), (6, 6, false), (20, 6, false)];
+    // With a short limit the text search stops in the first note and does not get to the others.
+    let many_matches = [(3, 2, true), (20, 2, true), (200, 6, false)];
+    let cases = few_matches.map(|case| (1, case));
+    let cases = cases
+        .into_iter()
+        .chain(many_matches.map(|case| (150, case)));
+    for (lines_of_first_note, (limit, returned, is_cut)) in cases {
+        let note = sentence.repeat(lines_of_first_note);
+        fs::write(workspace_root.join("note0.md"), note).expect("failed to seed fixture file");
         let response = server
             .search_hybrid(Parameters(SearchHybridParams {
                 query: "Which parser reads MAX_TABLE_SIZE?".to_owned(),

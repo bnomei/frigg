@@ -384,6 +384,8 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
                 .unwrap_or(u64::MAX);
         }
     }
+    // A full text search stopped early, also when a few files have all its matches.
+    let text_search_is_full = lexical_output.matches.len() >= lexical_working_limit;
     let named = search_named_symbols(searcher, &query_text, &candidate_universe, query.limit)?;
     let named_matches = named.output.matches.clone();
     if !named_matches.is_empty() {
@@ -556,6 +558,7 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
     let listed = matches.iter().map(|entry| file_of(&entry.document));
     let listed = listed.collect::<BTreeSet<_>>();
     let omits_files = named.skips_a_name
+        || text_search_is_full
         || lexical_hits
             .iter()
             .chain(&witness_hits)

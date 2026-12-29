@@ -158,7 +158,8 @@ fn hybrid_search_lists_every_file_with_a_name_before_the_others() -> FriggResult
     Ok(())
 }
 
-/// One file has the name often, and the notes have every other word of the questions.
+/// One file has the name often, and the notes have every other word of the questions. Only with
+/// 200 rows does the text search read all files.
 #[test]
 fn hybrid_search_ignores_an_undefined_name_that_many_files_have() -> FriggResult<()> {
     let notes = "where does it work and what does it cover\n".repeat(300);
@@ -181,10 +182,9 @@ fn hybrid_search_ignores_an_undefined_name_that_many_files_have() -> FriggResult
     for (name, limit, counts, omits_files) in [
         ("minTableSize", 1, false, true),
         ("minTableSize", 2, true, true),
-        // The answer has room for the only file that is left, but a higher limit shows more.
         ("maxTableSize", 2, false, true),
         ("maxTableSize", 3, true, true),
-        ("maxTableSize", 20, true, false),
+        ("maxTableSize", 200, true, false),
         // A name with a definition always counts.
         ("ByteMultiple", 1, true, true),
     ] {
@@ -194,6 +194,11 @@ fn hybrid_search_ignores_an_undefined_name_that_many_files_have() -> FriggResult
         assert_eq!(is_first, counts, "{name}, limit {limit}: {files:?}");
         assert_eq!(says_so, omits_files, "{name}, limit {limit}: {files:?}");
     }
+    // The text search takes twelve words, and here the name comes after them.
+    let question = "Please explain slowly which former colleague first wrote down some helpful \
+                    remarks regarding minTableSize";
+    assert_eq!(answer_and_gap(&searcher, question, 1)?, (vec![], true));
+    assert_eq!(answer_and_gap(&searcher, question, 2)?.0.len(), 2);
 
     cleanup_workspace(&root);
     Ok(())
