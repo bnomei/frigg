@@ -4,6 +4,10 @@
 
 - Navigation tools can resolve by `symbol` or by source location.
 - Source locations use canonical repository-relative `path` plus 1-based `line` and `column`.
+- A `symbol` with a `path` means what has exactly this name in that file, or else in its language. It
+  can also be a field or a variable.
+- If several symbols fit, `target_selection.status` is `disambiguation_required` and `candidates` lists
+  them. Repeat the call with `path`, `line` and `column` of the one you mean.
 - Read the top-level `mode` first:
   - `precise`
   - `precise_partial`
