@@ -171,6 +171,7 @@ them.
   goes by the symbols that Frigg knows, and a name in a `declare function` of a `.d.ts` file is none.
 - An answer at a word that no name in the SCIP files covers is not called precise. These are keywords,
   words in strings and some names from outside the repository. A range over several lines is no name.
+  All words count in a file that the SCIP files lack, if they have other files in its language.
 
 Recorded answers only show that a tool still says what it said before. Up to `baeac57`,
 `find_declarations` named another line at 51 of 200 places in luacheck, but every comparison passed.

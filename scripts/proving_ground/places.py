@@ -107,10 +107,12 @@ class Asker:
         )
 
     def is_uncovered(self, path: str, line: int, column: int) -> bool:
-        """Whether the SCIP files have this file, but no name at this place."""
+        """Whether the SCIP files know the language of this file, but no name at this place."""
+        if path not in self.names:
+            return family(path) in {family(other) for other in self.names}
         # Indexes count columns in different units, which are equal only on an ASCII line.
         text = self.files[path].split("\n")[line - 1]
-        if path not in self.names or not text.isascii():
+        if not text.isascii():
             return False
         names = self.names[path].get(line - 1, [])
         return not any(start < column <= end for start, end in names)
