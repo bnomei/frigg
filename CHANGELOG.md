@@ -168,6 +168,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - `frigg serve` keeps up with a branch switch that changes thousands of files, and indexes once
   after it, not twice. In Kubernetes, with 18,000 changed files, the index is current after 10
   seconds.
+- A tool call that panics is answered with an internal error that names the tool and the reason. The
+  client got no answer and waited for its own timeout. After a panic in the local embedding model,
+  `search_hybrid` ranked without embeddings until the server was restarted.
 - `workspace` no longer keeps a processor busy for up to 10 seconds, and other requests waiting, when
   a file is not indexed yet and a precise generator runs.
 - `workspace` no longer waits up to 10 seconds for a precise generator or for embeddings. It answers

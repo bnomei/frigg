@@ -1016,6 +1016,37 @@ async fn local_embedding_provider_preserves_order_indices_and_selected_model() {
 
 #[tokio::test]
 #[cfg(feature = "local-embeddings")]
+async fn local_embedding_provider_works_again_after_a_panic() {
+    struct PanicsOnce(bool);
+    impl local::LocalEmbeddingBackend for PanicsOnce {
+        fn embed(&mut self, input: &[String]) -> Result<Vec<Vec<f32>>, String> {
+            assert!(std::mem::replace(&mut self.0, true), "first call");
+            Ok(vec![vec![0.1, 0.2, 0.3]; input.len()])
+        }
+    }
+    let provider = Arc::new(LocalEmbeddingProvider::with_backend_for_test(
+        local_model::DEFAULT_LOCAL_EMBEDDING_MODEL,
+        local_model::DEFAULT_LOCAL_MODEL_ALIAS.dimensions,
+        Box::new(PanicsOnce(false)),
+    ));
+    let embed = || {
+        let provider = Arc::clone(&provider);
+        tokio::spawn(async move {
+            let mut request = sample_request(EmbeddingPurpose::Query);
+            request.model = local_model::DEFAULT_LOCAL_EMBEDDING_MODEL.to_owned();
+            request.dimensions = None;
+            provider.embed(request).await
+        })
+    };
+
+    let panicked = embed().await.expect_err("the first call panics");
+    assert!(panicked.is_panic());
+    let response = embed().await.expect("the second call does not panic");
+    assert_eq!(response.expect("the model is usable").vectors.len(), 2);
+}
+
+#[tokio::test]
+#[cfg(feature = "local-embeddings")]
 async fn local_embedding_provider_canonicalizes_supported_alias_model_identity() {
     let selected_alias = "AllMiniLML6V2";
     let provider = LocalEmbeddingProvider::with_backend_for_test(

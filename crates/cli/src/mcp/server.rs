@@ -7,11 +7,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex, OnceLock, RwLock, Weak,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
+use std::task::Poll;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::domain::model::{GeneratedStructuralFollowUp, ReferenceMatch, SymbolMatch};
@@ -2689,8 +2691,9 @@ impl ServerHandler for FriggMcpServer {
         let has_initialize = context
             .protocol_version()
             .is_none_or(|version| version.has_initialize());
+        let tool = request.name.clone();
         // The workspace tools can index in the middle, so they look at the files each time.
-        let indexes = request.name.starts_with("workspace");
+        let indexes = tool.starts_with("workspace");
         let result = async {
             let without_session;
             let server = if has_no_session(&context) {
@@ -2715,12 +2718,30 @@ impl ServerHandler for FriggMcpServer {
                 }
             }
         };
-        let result = if indexes {
-            result.await
-        } else {
-            crate::manifest_validation::sharing_file_checks(result).await
+        let result = async {
+            if indexes {
+                result.await
+            } else {
+                crate::manifest_validation::sharing_file_checks(result).await
+            }
         };
-        result.map_err(|mut error| {
+        // A panic would end the task that sends the answer, and the client would wait in vain.
+        // Unwinding has released what the call held, like after an error.
+        let mut result = std::pin::pin!(result);
+        let result = std::future::poll_fn(|context| {
+            catch_unwind(AssertUnwindSafe(|| result.as_mut().poll(context))).unwrap_or_else(
+                |panic| {
+                    let text = panic.downcast_ref::<String>().map(String::as_str);
+                    let text = text.or_else(|| panic.downcast_ref().copied());
+                    let text = Self::bounded_text(text.unwrap_or("unknown reason"));
+                    Poll::Ready(Err(Self::internal(
+                        format!("{tool} panicked: {text}"),
+                        Some(json!({ "operation": tool })),
+                    )))
+                },
+            )
+        });
+        result.await.map_err(|mut error| {
             // This code left the protocol with `initialize`. rmcp replaces it for all other methods.
             if !has_initialize && error.code == ErrorCode::RESOURCE_NOT_FOUND {
                 error.code = ErrorCode::INVALID_PARAMS;

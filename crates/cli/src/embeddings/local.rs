@@ -4,7 +4,7 @@
 //! offline semantic indexing and recall stay reproducible across hosts.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
 use frigg_embed::Model;
@@ -251,15 +251,8 @@ impl EmbeddingProvider for LocalEmbeddingProvider {
         let embeddings = self
             .backend
             .lock()
-            .map_err(|_| {
-                EmbeddingError::Provider(ProviderFailure::non_retryable(
-                    self.kind(),
-                    "local embedding backend lock was poisoned",
-                    Some("local_backend_unavailable".to_owned()),
-                    None,
-                    request.trace_id.clone(),
-                ))
-            })?
+            // The model does not change, so a panic leaves it usable.
+            .unwrap_or_else(PoisonError::into_inner)
             .embed(&request.input)
             .map_err(|error| {
                 EmbeddingError::Provider(ProviderFailure::non_retryable(

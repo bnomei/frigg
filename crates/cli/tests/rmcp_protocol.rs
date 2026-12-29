@@ -931,6 +931,43 @@ async fn workspace_answers_before_the_embeddings_and_search_uses_them_once_they_
 }
 
 #[tokio::test]
+async fn rmcp_clients_get_an_error_from_a_tool_that_panics_and_can_go_on() {
+    for lifecycle in [
+        ClientLifecycleMode::Initialize,
+        ClientLifecycleMode::Auto {
+            preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+            legacy_version: None,
+        },
+    ] {
+        let config = FriggConfig::from_optional_workspace_roots(Vec::new())
+            .expect("empty serving config must be valid");
+        let server = FriggMcpServer::new(config);
+        server.set_tool_call_display_sink(Some(std::sync::Arc::new(|_| panic!("no luck"))));
+        let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
+        let server_handle = tokio::spawn(server.clone().serve(server_transport));
+        let client = ClientConfig::default()
+            .serve_with_lifecycle(client_transport, lifecycle)
+            .await
+            .expect("client should connect");
+        let call = || client.call_tool(CallToolRequestParams::new("workspace"));
+
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(20), call()).await;
+        let error = answer.expect("the client gets an answer");
+        let Err(ServiceError::McpError(error)) = error else {
+            panic!("expected MCP error, got: {error:?}");
+        };
+        assert_eq!(error.code, ErrorCode::INTERNAL_ERROR, "{error:?}");
+        assert_eq!(error.message, "workspace panicked: no luck");
+        assert_eq!(structured_error_code(&error), Some("internal"));
+
+        server.set_tool_call_display_sink(None);
+        call().await.expect("the next call succeeds");
+        client.cancel().await.expect("client should cancel");
+        drop(server_handle);
+    }
+}
+
+#[tokio::test]
 async fn rmcp_resource_not_found_keeps_its_error_code_for_every_client() {
     // Version 2026-07-28 has another code, but `initialize` cannot negotiate it: a client that asks
     // for it there talks 2025-11-25.

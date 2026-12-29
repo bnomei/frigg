@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 #[cfg(feature = "local-embeddings")]
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 #[cfg(feature = "local-embeddings")]
 use crate::settings::SemanticRuntimeConfig;
@@ -115,42 +115,27 @@ fn build_local_embedding_provider(
 pub fn cached_semantic_embedding_provider(
     config: SemanticEmbeddingProviderFactoryConfig<'_>,
 ) -> EmbeddingResult<Arc<dyn EmbeddingProvider>> {
-    let runtime_provider = config.provider;
     let key = provider_cache_key(&config)?;
     let cache = SEMANTIC_EMBEDDING_PROVIDER_CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
-    let cached_provider = {
-        let guard = lock_provider_cache(cache, runtime_provider)?;
-        guard.get(&key).cloned()
-    };
+    let cached_provider = lock(cache).get(&key).cloned();
     if let Some(provider) = cached_provider {
         return Ok(provider);
     }
 
-    let build_lock = provider_build_lock(&key, runtime_provider)?;
-    let _build_guard = build_lock.lock().map_err(|_| {
-        EmbeddingError::Provider(ProviderFailure::non_retryable(
-            provider_kind(runtime_provider),
-            "semantic embedding provider build lock was poisoned",
-            Some("provider_build_lock_unavailable".to_owned()),
-            None,
-            None,
-        ))
-    })?;
-    let cached_provider = {
-        let guard = lock_provider_cache(cache, runtime_provider)?;
-        guard.get(&key).cloned()
-    };
+    let build_lock = provider_build_lock(&key);
+    let _build_guard = lock(&build_lock);
+    let cached_provider = lock(cache).get(&key).cloned();
     if let Some(provider) = cached_provider {
         return Ok(provider);
     }
 
     let provider = build_semantic_embedding_provider(config)?;
-    let mut guard = lock_provider_cache(cache, runtime_provider)?;
-    if let Some(provider) = guard.get(&key) {
-        return Ok(Arc::clone(provider));
-    }
-    guard.insert(key, Arc::clone(&provider));
-    Ok(provider)
+    Ok(Arc::clone(lock(cache).entry(key).or_insert(provider)))
+}
+
+/// A panic while a provider was built leaves the cache as it was, so the next request can try again.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Returns the canonical model identifier used for provider-cache and semantic storage keys.
@@ -171,45 +156,9 @@ pub(crate) fn canonical_provider_model(
     }
 }
 
-fn provider_build_lock(
-    key: &SemanticEmbeddingProviderCacheKey,
-    provider: SemanticRuntimeProvider,
-) -> EmbeddingResult<Arc<Mutex<()>>> {
+fn provider_build_lock(key: &SemanticEmbeddingProviderCacheKey) -> Arc<Mutex<()>> {
     let locks = SEMANTIC_EMBEDDING_PROVIDER_BUILD_LOCKS.get_or_init(|| Mutex::new(BTreeMap::new()));
-    let mut guard = locks.lock().map_err(|_| {
-        EmbeddingError::Provider(ProviderFailure::non_retryable(
-            provider_kind(provider),
-            "semantic embedding provider build-lock registry was poisoned",
-            Some("provider_build_lock_registry_unavailable".to_owned()),
-            None,
-            None,
-        ))
-    })?;
-    Ok(Arc::clone(
-        guard
-            .entry(key.clone())
-            .or_insert_with(|| Arc::new(Mutex::new(()))),
-    ))
-}
-
-fn lock_provider_cache(
-    cache: &Mutex<BTreeMap<SemanticEmbeddingProviderCacheKey, Arc<dyn EmbeddingProvider>>>,
-    provider: SemanticRuntimeProvider,
-) -> EmbeddingResult<
-    std::sync::MutexGuard<
-        '_,
-        BTreeMap<SemanticEmbeddingProviderCacheKey, Arc<dyn EmbeddingProvider>>,
-    >,
-> {
-    cache.lock().map_err(|_| {
-        EmbeddingError::Provider(ProviderFailure::non_retryable(
-            provider_kind(provider),
-            "semantic embedding provider cache lock was poisoned",
-            Some("provider_cache_unavailable".to_owned()),
-            None,
-            None,
-        ))
-    })
+    Arc::clone(lock(locks).entry(key.clone()).or_default())
 }
 
 fn provider_cache_key(
@@ -565,12 +514,9 @@ mod tests {
         })
         .expect("different remote provider key should build");
 
-        let first_lock = provider_build_lock(&first_key, SemanticRuntimeProvider::OpenAi)
-            .expect("first build lock should be available");
-        let matching_lock = provider_build_lock(&matching_key, SemanticRuntimeProvider::OpenAi)
-            .expect("matching build lock should be available");
-        let different_lock = provider_build_lock(&different_key, SemanticRuntimeProvider::OpenAi)
-            .expect("different build lock should be available");
+        let first_lock = provider_build_lock(&first_key);
+        let matching_lock = provider_build_lock(&matching_key);
+        let different_lock = provider_build_lock(&different_key);
 
         assert!(Arc::ptr_eq(&first_lock, &matching_lock));
         assert!(!Arc::ptr_eq(&first_lock, &different_lock));

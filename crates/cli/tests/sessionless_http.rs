@@ -691,6 +691,32 @@ async fn an_unused_repository_loses_its_watcher_and_the_next_call_works_again() 
 }
 
 #[tokio::test]
+async fn a_call_that_panics_is_answered_and_releases_its_repository() {
+    let fixture = Fixture::new();
+    let root = fixture.repository("library");
+    let server = Server::start(&[&root]).await;
+    server.frigg.test_set_watch_idle(Duration::from_secs(1));
+    server
+        .frigg
+        .set_tool_call_display_sink(Some(Arc::new(|event| {
+            assert_ne!(event.tool_name, "search_symbol", "no luck");
+        })));
+
+    for _ in 0..2 {
+        let call = server.call("search_symbol", json!({"query": "library"}));
+        let error = tokio::time::timeout(Duration::from_secs(20), call)
+            .await
+            .expect("the client gets an answer")
+            .expect_err("the call panics");
+        assert_eq!(error["code"], -32603, "{error}");
+        assert!(message(&error).contains("no luck"), "{error}");
+        let found = server.search(json!({"query": "library"})).await;
+        assert_eq!(found, Ok(vec!["src/lib.rs".to_owned()]));
+    }
+    server.wait_until_released().await;
+}
+
+#[tokio::test]
 async fn a_repository_closes_with_the_last_client_that_opened_it() {
     let fixture = Fixture::new();
     let root = fixture.repository("library");
