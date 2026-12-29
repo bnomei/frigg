@@ -235,49 +235,45 @@ impl FriggMcpServer {
         workspace: &AttachedWorkspace,
         semantic_runtime: &SemanticRuntimeConfig,
     ) -> Result<crate::manifest_validation::RepositoryFreshnessStatus, String> {
+        let missing = crate::manifest_validation::RepositoryFreshnessStatus {
+            snapshot_id: None,
+            manifest_entry_count: None,
+            manifest: RepositoryManifestFreshness::MissingSnapshot,
+            semantic: if semantic_runtime.enabled {
+                RepositorySemanticFreshness::MissingManifestSnapshot
+            } else {
+                RepositorySemanticFreshness::Disabled
+            },
+            semantic_target: None,
+        };
         if !workspace.db_path.is_file() {
-            return Ok(crate::manifest_validation::RepositoryFreshnessStatus {
-                snapshot_id: None,
-                manifest_entry_count: None,
-                manifest: RepositoryManifestFreshness::MissingSnapshot,
-                semantic: if semantic_runtime.enabled {
-                    RepositorySemanticFreshness::MissingManifestSnapshot
-                } else {
-                    RepositorySemanticFreshness::Disabled
-                },
-                semantic_target: None,
-            });
+            return Ok(missing);
         }
 
         let storage = Storage::new(&workspace.db_path);
-        let schema_version = storage.schema_version().map_err(|err| err.to_string())?;
         // The index of an older Frigg counts as missing, because the next index run replaces it.
-        if schema_version < crate::storage::latest_storage_schema_version() {
-            return Ok(crate::manifest_validation::RepositoryFreshnessStatus {
-                snapshot_id: None,
-                manifest_entry_count: None,
-                manifest: RepositoryManifestFreshness::MissingSnapshot,
-                semantic: if semantic_runtime.enabled {
-                    RepositorySemanticFreshness::MissingManifestSnapshot
-                } else {
-                    RepositorySemanticFreshness::Disabled
-                },
-                semantic_target: None,
-            });
+        let is_outdated = || {
+            let version = storage.schema_version().map_err(|err| err.to_string())?;
+            Ok::<_, String>(version < crate::storage::latest_storage_schema_version())
+        };
+        if is_outdated()? {
+            return Ok(missing);
         }
-        storage
-            .require_current_schema()
-            .map_err(|err| err.to_string())?;
-
-        repository_freshness_status(
-            &storage,
-            &workspace.runtime_repository_id,
-            &workspace.root,
-            semantic_runtime,
-            &self.runtime_state.validated_manifest_candidate_cache,
-            |_| false,
-        )
-        .map_err(|err| err.to_string())
+        let status = storage.require_current_schema().and_then(|()| {
+            repository_freshness_status(
+                &storage,
+                &workspace.runtime_repository_id,
+                &workspace.root,
+                semantic_runtime,
+                &self.runtime_state.validated_manifest_candidate_cache,
+                |_| false,
+            )
+        });
+        // Such an index can take the place of the current one between two reads.
+        if status.is_err() && is_outdated()? {
+            return Ok(missing);
+        }
+        status.map_err(|err| err.to_string())
     }
 
     pub(in crate::mcp::server) fn repository_response_cache_freshness(
