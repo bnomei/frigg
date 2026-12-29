@@ -306,7 +306,6 @@ fn check_manifest_snapshot(
     snapshot: &RepositoryManifestSnapshot,
     checked: Option<&CheckedManifest>,
 ) -> Option<CheckedManifest> {
-    let live = live_files(root).ok()?;
     let mut stored = snapshot
         .entries
         .iter()
@@ -322,24 +321,10 @@ fn check_manifest_snapshot(
     stored.sort_by(|left, right| file_metadata_digest_order(&left.0, &right.0));
     let (digests, hashes): (Vec<_>, Vec<_>) = stored.into_iter().unzip();
 
-    // Indexing skips files it cannot read, so they do not make the snapshot stale.
-    let more_files = live.entries.len() > digests.len();
-    let readable = live.entries.iter().filter(|entry| {
-        !more_files
-            || digests
-                .binary_search_by(|digest| digest.path.cmp(&entry.path))
-                .is_ok()
-            || std::fs::File::open(&entry.path).is_ok()
-    });
-    if !digests.iter().eq(readable)
-        || manifest_diagnostics_invalidate_snapshot(root, &digests, &live.diagnostics)
-    {
+    if !has_live_files(root, &digests) {
         return None;
     }
-
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |now| now.as_secs() as i64);
+    let now = seconds_now();
     let contents = digests
         .par_iter()
         .zip(hashes)
@@ -357,6 +342,61 @@ fn check_manifest_snapshot(
         digests: Arc::new(digests),
         contents,
     })
+}
+
+/// Checks the live files of `root` against the snapshot that `last` has checked. Returns `last` itself
+/// if no file has changed since.
+fn check_manifest_again(root: &Path, last: &Arc<CheckedManifest>) -> Option<Arc<CheckedManifest>> {
+    if !has_live_files(root, &last.digests) {
+        return None;
+    }
+    let now = seconds_now();
+    let changed = last.digests.par_iter().zip(&last.contents);
+    let changed = changed.map(|(digest, (hash, last_changed))| {
+        // Looked up before the contents, so a later write always shows up as a newer time.
+        let changed = changed_at(&digest.path, now);
+        let current = (changed.is_some() && changed == *last_changed)
+            || stream_file_blake3_digest(&digest.path).is_ok_and(|(_, found)| found == *hash);
+        current.then_some(changed)
+    });
+    let changed = changed.collect::<Option<Vec<_>>>()?;
+    let contents = last.contents.iter().zip(changed);
+    if contents
+        .clone()
+        .all(|((_, last), changed)| *last == changed)
+    {
+        return Some(Arc::clone(last));
+    }
+    Some(Arc::new(CheckedManifest {
+        snapshot_id: last.snapshot_id.clone(),
+        digests: Arc::clone(&last.digests),
+        contents: contents
+            .map(|((hash, _), changed)| (hash.clone(), changed))
+            .collect(),
+    }))
+}
+
+/// Whether the live files of `root` have the names, sizes and dates of `digests`, as far as a
+/// snapshot can have them: indexing skips files that it cannot read.
+fn has_live_files(root: &Path, digests: &[FileMetadataDigest]) -> bool {
+    let Ok(live) = live_files(root) else {
+        return false;
+    };
+    let more_files = live.entries.len() > digests.len();
+    let readable = live.entries.iter().filter(|entry| {
+        !more_files
+            || digests
+                .binary_search_by(|digest| digest.path.cmp(&entry.path))
+                .is_ok()
+            || std::fs::File::open(&entry.path).is_ok()
+    });
+    digests.iter().eq(readable)
+        && !manifest_diagnostics_invalidate_snapshot(root, digests, &live.diagnostics)
+}
+
+fn seconds_now() -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |now| now.as_secs() as i64)
 }
 
 fn manifest_diagnostics_invalidate_snapshot(
@@ -657,7 +697,7 @@ pub(crate) fn latest_validated_manifest_snapshot(
         ValidatedManifestCandidateCacheLookup::Unwatched => false,
     };
 
-    let checked = check_latest_manifest(storage, repository_id, root, cache)?;
+    let checked = check_latest_manifest(storage, repository_id, &snapshot_id, root, cache)?;
     if watched && checked.is_some() {
         cache
             .write()
@@ -674,13 +714,18 @@ pub(crate) fn recheck_latest_manifest_snapshot(
     root: &Path,
     cache: &SharedValidatedManifestCandidateCache,
 ) -> FriggResult<Option<ValidatedManifestSnapshot>> {
-    let checked = check_latest_manifest(storage, repository_id, root, cache)?;
+    let Some(snapshot_id) = storage.load_latest_manifest_snapshot_id(repository_id)? else {
+        return Ok(None);
+    };
+    let checked = check_latest_manifest(storage, repository_id, &snapshot_id, root, cache)?;
     Ok(checked.map(|checked| (&*checked).into()))
 }
 
+/// `snapshot_id` is the latest one.
 fn check_latest_manifest(
     storage: &Storage,
     repository_id: &str,
+    snapshot_id: &str,
     root: &Path,
     cache: &SharedValidatedManifestCandidateCache,
 ) -> FriggResult<Option<Arc<CheckedManifest>>> {
@@ -688,14 +733,19 @@ fn check_latest_manifest(
     if let Some(Some(checked)) = checked {
         return Ok(checked);
     }
-    let Some(snapshot) = latest_manifest(storage, repository_id, root)? else {
-        return Ok(None);
-    };
     let last_checked = cache
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .last_checked(root);
-    let checked = check_manifest_snapshot(root, &snapshot, last_checked.as_deref()).map(Arc::new);
+    let checked = match last_checked {
+        Some(last) if last.snapshot_id == snapshot_id => check_manifest_again(root, &last),
+        last => {
+            let Some(snapshot) = latest_manifest(storage, repository_id, root)? else {
+                return Ok(None);
+            };
+            check_manifest_snapshot(root, &snapshot, last.as_deref()).map(Arc::new)
+        }
+    };
     in_request(root, |checks| {
         let checked = checked.clone();
         checks.checked.insert(repository_id.to_owned(), checked)
