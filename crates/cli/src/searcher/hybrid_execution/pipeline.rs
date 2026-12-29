@@ -671,20 +671,25 @@ fn files_that_define(
     let mut defining_files = BTreeSet::new();
     for repository in &candidate_universe.repositories {
         let id = &repository.repository_id;
+        // What the index says about a changed file is outdated.
         let (changed, indexed) = matches
             .iter()
             .filter(|found| found.repository_id == *id)
             .map(|found| found.path.as_str())
             .partition::<BTreeSet<_>, _>(|path| repository.changed_files.contains(path));
-        let facts = StoredSourceFacts::load(
-            &repository.root,
-            &repository.storage_repository_id,
-            |path| indexed.contains(path),
-        );
-        // What the index says about a changed file is outdated.
-        let changed = repository.changed_files.files_that_define(name, &changed);
-        let files = facts.files_that_define(name).chain(changed);
-        defining_files.extend(files.map(|path| (id.clone(), path.to_owned())));
+        let mut files = repository.changed_files.files_that_define(name, &changed);
+        if !indexed.is_empty() {
+            let session = StoredSourceFacts::open(&repository.root);
+            files.extend(indexed.into_iter().filter(|path| {
+                let facts = StoredSourceFacts::load_file(
+                    session.as_ref(),
+                    &repository.storage_repository_id,
+                    path,
+                );
+                facts.files_that_define(name).next().is_some()
+            }));
+        }
+        defining_files.extend(files.into_iter().map(|path| (id.clone(), path.to_owned())));
     }
     defining_files
 }
