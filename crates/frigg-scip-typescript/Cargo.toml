@@ -1,0 +1,20 @@
+[package]
+name = "frigg-scip-typescript"
+authors.workspace = true
+categories.workspace = true
+description = "Finds what the names in a TypeScript project refer to, for Frigg's navigation."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+frigg-grammar-typescript.workspace = true
+frigg-scip.workspace = true
+frigg-syntax.workspace = true
+rustc-hash.workspace = true
+smallvec.workspace = true

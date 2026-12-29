@@ -11,6 +11,7 @@ members = [
   "crates/frigg-scip-python",
   "crates/frigg-scip-roc",
   "crates/frigg-scip-rust",
+  "crates/frigg-scip-typescript",
   "crates/grammar-convert",
   "crates/grammars/*",
   "crates/blade-syntax",
@@ -28,6 +29,7 @@ default-members = [
   "crates/frigg-scip-python",
   "crates/frigg-scip-roc",
   "crates/frigg-scip-rust",
+  "crates/frigg-scip-typescript",
   "crates/grammars/*",
   "crates/blade-syntax",
   "crates/syntax",
@@ -146,6 +148,9 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.frigg-scip-rust]
+opt-level = 2
+
+[profile.dev.package.frigg-scip-typescript]
 opt-level = 2
 
 [profile.dev.package.frigg-syntax]

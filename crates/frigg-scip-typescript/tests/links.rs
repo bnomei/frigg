@@ -1,0 +1,1379 @@
+//! What names are linked to. The code says it itself: `// run = Base#run().` behind a line means that
+//! the first `run` in it refers to that symbol, wherever its file is. Several symbols have a `&`
+//! between them, `?` is a name that stays open, and `-` one from outside of the project.
+
+use std::collections::BTreeSet;
+
+use frigg_scip::check::{self, Run, Texts};
+use frigg_scip::{OPEN_PREFIX, OUTSIDE_PREFIX};
+use frigg_scip_typescript::TypeScript;
+
+fn texts(files: &[(&str, &str)]) -> Texts {
+    let files = files.iter();
+    files
+        .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+        .collect()
+}
+
+/// The symbols of a name by its place, without what is the same for all.
+fn said(run: &Run, path: &str, line: usize, column: usize) -> BTreeSet<String> {
+    let document = &run.documents[path];
+    let here = document.occurrences.iter().filter(|one| {
+        let place = one.place;
+        (place.start_line, place.start_column) == (line as u32, column as u32)
+            && place.start_column != place.end_column
+    });
+    here.map(|one| {
+        let symbol = &document.symbols[one.symbol as usize];
+        match symbol.split_once(" . . ") {
+            Some((_, name)) => name
+                .rsplit_once("`/")
+                .map_or(name, |(_, name)| name)
+                .to_owned(),
+            None if symbol.starts_with(OPEN_PREFIX) => "?".to_owned(),
+            None if symbol.starts_with(OUTSIDE_PREFIX) => "-".to_owned(),
+            None => symbol.clone(),
+        }
+    })
+    .collect()
+}
+
+fn links(files: &[(&str, &str)]) {
+    let texts = texts(files);
+    let run = check::run(&TypeScript, &texts, None);
+    assert_eq!(run.summary.unfinished, 0);
+    let mut checked = 0;
+    for (path, text) in &texts {
+        for (number, line) in text.lines().enumerate() {
+            let Some((code, expected)) = line.split_once(" // ") else {
+                continue;
+            };
+            for (name, expected) in expected.split(", ").filter_map(|one| one.split_once(" = ")) {
+                let is_part = |sign: Option<char>| sign.is_some_and(char::is_alphanumeric);
+                let column = code.match_indices(name).map(|(at, _)| at).find(|at| {
+                    !is_part(code[..*at].chars().next_back())
+                        && !is_part(code[at + name.len()..].chars().next())
+                });
+                assert!(column.is_some(), "no {name} in {code}");
+                let column = column.unwrap_or_default();
+                let expected = expected.split(" & ").map(str::to_owned).collect();
+                let said = said(&run, path, number, column);
+                assert_eq!(said, expected, "{name} in {path}: {code}");
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 0, "nothing was checked");
+}
+
+const LIB: (&str, &str) = (
+    "src/lib.ts",
+    "\
+export interface Item { id: number; next: Item }
+export interface Shape { area(): number }
+export class Base implements Shape { item!: Item; area() { return 1 } static of() { return new Base() } }
+export function wrap<T>(value: T): { value: T } { return { value } }
+export const list: Item[] = [];
+export default Base;
+",
+);
+
+#[test]
+fn modules_are_found_like_the_settings_say() {
+    links(&[
+        LIB,
+        (
+            "src/index.ts",
+            "export * from './lib';\nexport { wrap as pack } from './lib';\nexport * as all from './lib';\n",
+        ),
+        (
+            "tsconfig.json",
+            r#"{ "compilerOptions": { "paths": { "~/*": ["./src/*"] } } } // comment"#,
+        ),
+        (
+            "package.json",
+            r#"{ "name": "root", "workspaces": ["packages/*"] }"#,
+        ),
+        (
+            "packages/acme/package.json",
+            r#"{ "name": "@acme/core", "exports": { ".": "./src/main.ts", "./x/*": { "types": "./dist/more/*.d.ts" } } }"#,
+        ),
+        (
+            "packages/acme/tsconfig.json",
+            r#"{ "compilerOptions": { "rootDir": "src", "outDir": "dist" } }"#,
+        ),
+        (
+            "packages/acme/src/main.ts",
+            "export const main = { deep: 1 };\n",
+        ),
+        (
+            "packages/acme/src/more/one.ts",
+            "export const one = { deep: 1 };\n",
+        ),
+        (
+            "packages/app/package.json",
+            r#"{ "name": "app", "dependencies": { "@acme/core": "workspace:*" } }"#,
+        ),
+        (
+            "packages/app/a.ts",
+            "\
+import { main } from '@acme/core'; // main = main.
+import { one } from '@acme/core/x/one'; // one = one.
+main.deep; one.deep; // main = main., deep = main.deep.
+",
+        ),
+        (
+            "app/a.ts",
+            "\
+import { list, pack, all } from '../src/index.js'; // list = list., pack = wrap().
+import Start, { Base } from '~/lib'; // Base = Base#
+import { nothing } from './missing'; // nothing = ?
+import { from } from 'installed'; // from = -
+list[0].next.id; // next = Item#next., id = Item#id.
+all.Base.of().item; // Base = Base#, of = Base#of()., item = Base#item.
+new Start().item; // item = Base#item.
+nothing.id; nothing.unheard; // nothing = ?, id = ?, unheard = -
+from.id; // from = -, id = -
+",
+        ),
+    ]);
+}
+
+#[test]
+fn conditions_and_settings_of_an_import_count() {
+    let one = "export const which = { x: 1 };\n";
+    let bundler = r#"{ "compilerOptions": { "module": "esnext", "moduleResolution": "bundler" } }"#;
+    let node = r#"{ "compilerOptions": { "module": "nodenext" } }"#;
+    let suffixes = r#"{ "compilerOptions": { "moduleSuffixes": [".ios", ""] } }"#;
+    let manifest = r##"{
+        "name": "self", "type": "module",
+        "imports": { "#own": { "node": "./one.ts", "default": "./two.ts" } },
+        "exports": { ".": { "require": "./one.ts", "import": "./two.ts" } }
+    }"##;
+    links(&[
+        // Only bundlers leave `node` and `require` out.
+        ("a/tsconfig.json", bundler),
+        ("a/package.json", manifest),
+        ("a/one.ts", one),
+        ("a/two.ts", "export const which = { y: 1 };\n"),
+        (
+            "a/use.ts",
+            "\
+import { which as own } from '#own';
+import { which } from 'self';
+own.y; which.y; // y = which.y.
+which.y; // which = which., y = which.y.
+",
+        ),
+        // It depends on the kind of the file that imports.
+        ("b/tsconfig.json", node),
+        ("b/package.json", manifest),
+        ("b/one.ts", one),
+        ("b/two.ts", one),
+        (
+            "b/use.ts",
+            "import { which } from 'self'; // which = ?\nwhich.x; // x = ?\n",
+        ),
+        // A file with a suffix comes first, and which one is not known here.
+        ("c/tsconfig.json", suffixes),
+        ("c/one.ts", one),
+        ("c/one.ios.ts", one),
+        ("c/two.ts", one),
+        (
+            "c/use.ts",
+            "\
+import { which } from './one'; // which = ?
+import { which as other } from './two'; // which = which.
+",
+        ),
+        // The second base has a name that nobody looks for, and it could have other paths.
+        (
+            "d/tsconfig.json",
+            r#"{ "extends": ["./tsconfig.base.json", "./strict.json"] }"#,
+        ),
+        (
+            "d/tsconfig.base.json",
+            r#"{ "compilerOptions": { "paths": { "lib": ["./one.ts"] } } }"#,
+        ),
+        (
+            "d/strict.json",
+            r#"{ "compilerOptions": { "paths": { "lib": ["./two.ts"] } } }"#,
+        ),
+        ("d/one.ts", one),
+        ("d/two.ts", one),
+        ("d/use.ts", "import { which } from 'lib'; // which = ?\n"),
+        // The same for a base in a package that is not here. It could also have conditions.
+        (
+            "e/tsconfig.json",
+            r#"{ "extends": ["../d/tsconfig.base.json", "settings/tsconfig.json"] }"#,
+        ),
+        ("e/use.ts", "import { which } from 'lib'; // which = ?\n"),
+        (
+            "f/tsconfig.json",
+            r#"{
+                "extends": "expo/tsconfig.base",
+                "compilerOptions": { "module": "preserve", "moduleResolution": "bundler" }
+            }"#,
+        ),
+        (
+            "f/package.json",
+            r#"{ "name": "phone", "exports": {
+                ".": { "react-native": "./one.ts", "default": "./two.ts" },
+                "./same": { "types": "./two.ts", "react-native": "./one.ts" }
+            } }"#,
+        ),
+        ("f/one.ts", one),
+        ("f/two.ts", one),
+        (
+            "f/use.ts",
+            "\
+import { which } from 'phone'; // which = ?
+import { which as same } from 'phone/same'; // which = which.
+",
+        ),
+    ]);
+}
+
+#[test]
+fn members_are_found_through_types_that_nobody_wrote() {
+    links(&[
+        LIB,
+        ("a.ts", "\
+import { Base, Item, list, wrap } from './src/lib';
+const wrapped = wrap(Base.of());
+wrapped.value.item.id; // value = wrap().value., item = Base#item., id = Item#id.
+list.map(one => one.next).filter(Boolean)[0].id; // next = Item#next., id = Item#id.
+list.map(({ next: { id } }) => id); // next = Item#next.
+const [first, ...others] = list;
+first.id; others.pop()!.next; // id = Item#id., next = Item#next.
+export async function load() { return { base: new Base() } }
+load().then(all => all.base.area()); // base = load().base., area = Base#area().
+async function run() { for await (const one of [load()]) one.base.item; } // base = load().base., item = Base#item.
+class Own extends Base { get far() { return this.item.next } } // item = Base#item., next = Item#next.
+new Own().far.id; // far = Own#far., id = Item#id.
+type Named = { [K in 'one' | 'two']: Item };
+declare const named: Named & Partial<Base>;
+named.one.id; named.item?.next; // id = Item#id., item = Base#item., next = Item#next.
+type Result<F> = F extends (...all: any[]) => Promise<infer R> ? R : never;
+declare const result: Result<typeof load>;
+result.base.item; // base = load().base., item = Base#item.
+const item: Item = { id: 1, next: null! }; // id = Item#id., next = Item#next.
+interface Loose { [key: string]: any } interface Late extends Loose, Item { own: 1 }
+declare const late: Late;
+late.id; late.own; late.other; // id = Item#id., own = Late#own., other = -
+const byName = new Map<string, Item>();
+byName.values().next().value?.id; // id = Item#id.
+type Without<T = unknown> = keyof T extends never ? Item : Base;
+declare const without: Without, not: Without<Item>;
+without.next; not.item; // next = Item#next., item = Base#item.
+"),
+    ]);
+}
+
+#[test]
+fn members_belong_to_the_object_that_they_are_used_on() {
+    links(&[
+        ("a.ts", "\
+class One { x = 1; self(): this { return this } }
+class Two extends One { x = 2; go() { super.self().x } } // self = One#self()., x = Two#x.
+const opts = new One();
+export function body(first = opts.x) { // opts = opts., x = One#x.
+  var opts = new Two();
+  return opts.x; // x = Two#x.
+}
+declare function one(): Promise<One>;
+declare function two(): Promise<Two>;
+export async function all(both: Readonly<[One, Two]>) {
+  const [a, b] = await Promise.all([one(), two()]);
+  a.x; // x = One#x.
+  b.x; // x = Two#x.
+  const [c, d] = both;
+  c.x; // x = One#x.
+  d.x; // x = Two#x.
+}
+interface Add { type: 'add'; payload: { n: 1 } }
+interface Remove { type: 'remove'; payload: { n: 2 } }
+declare function dispatch(action: Add | Remove): void;
+dispatch({ type: 'add', payload: { n: 1 } }); // type = Add#type., payload = Add#payload., n = Add#payload.n.
+"),
+        // Nothing says where the member comes from.
+        ("menu.tsx", "export function Item() { return <a /> }\nexport function Menu() { return <a /> }\nMenu.Item = Item;\n"),
+        ("b.tsx", "import { Menu } from './menu';\nexport const one = <Menu.Item />; // Menu = Menu()., Item = ?\n"),
+    ]);
+}
+
+#[test]
+fn conditions_say_which_type_is_left() {
+    links(&[(
+        "a.ts",
+        "\
+interface One { kind: 'one'; of: { x: 1 } }
+interface Two { kind: 'two'; of: { x: 2 } }
+class Three { of = { x: 3 } }
+declare function isOne(it: unknown): it is One;
+export function f(it: One | Two, other: Two | Three | string) {
+  it.of; // of = One#of. & Two#of.
+  if (it.kind === 'one') it.of; else // of = One#of.
+    it.of; // of = Two#of.
+  switch (it.kind) {
+    case 'two': it.of; break; // of = Two#of.
+    default: it.of; // of = One#of.
+  }
+  switch (true) {
+    case isOne(it): it.of; break; // of = One#of.
+    default: it.of; // of = Two#of.
+  }
+  if (typeof other === 'string') return;
+  if (other instanceof Three) return other.of; // of = Three#of.
+  other.of; // of = Two#of.
+  if (isOne(it)) return;
+  [1].map(() => it.of); // of = Two#of.
+  function early() { return it.of } // of = One#of. & Two#of.
+  class Early { field = 1; method() { return it.of } } // of = One#of. & Two#of.
+  it.of; // of = Two#of.
+}
+export function named(it: One | Two, other: One | Two) {
+  const is = it.kind === 'one', not = !is;
+  if (is) it.of; // of = One#of.
+  if (not) it.of; // of = Two#of.
+  let later = it.kind === 'one';
+  if (later) it.of; // of = One#of. & Two#of.
+  const changed = other.kind === 'one';
+  if (changed) other.of; // of = One#of. & Two#of.
+  other = it;
+}
+",
+    )]);
+}
+
+#[test]
+fn a_test_keeps_the_stricter_type() {
+    links(&[(
+        "a.ts",
+        "\
+class One { constructor(public value: number) {} }
+class Two { constructor(public value: string) {} }
+class Three { constructor(public value: number) {} }
+export function classes(it: One | Two | Three) {
+  if (it instanceof One) return it.value; // value = One#value.
+  if (it instanceof Two) return it.value; // value = Two#value.
+  return it.value; // value = Three#value.
+}
+interface Draft { id?: string }
+interface Saved extends Draft { id: string }
+interface Named { id?: string; name?: string }
+declare function isSaved(it: Draft): it is Saved;
+declare function isNamed(it: any): it is Named;
+export function drafts(it: Draft, other: Named) {
+  if (isSaved(it)) it.id; // id = Saved#id.
+  if (isNamed(it)) it.id; else // id = Named#id.
+    it.id; // id = Draft#id.
+  if (isNamed(other)) other.id; // id = Named#id.
+}
+interface P { kind: 'p'; of: 1 }
+interface Q { kind: 'q'; of: 2 }
+type Both = P | Q;
+type Same<T> = { [K in keyof T]: T[K] };
+export function unions(a: Both | One, b: { id: 1 } & (P | Q), c: Same<P | Q>) {
+  if ('kind' in a && a.kind === 'p') a.of; // of = P#of.
+  if (b.kind === 'p') b.of; else // of = P#of.
+    b.of; // of = Q#of.
+  if (c.kind === 'q') c.of; // of = Q#of.
+}
+declare function isRecord(it: unknown): it is Record<string, any>;
+export function records(it: string | P) {
+  if (isRecord(it)) it.of; // of = P#of.
+}
+",
+    )]);
+}
+
+#[test]
+fn what_leads_out_of_a_statement_stays_true_behind_it() {
+    links(&[(
+        "a.ts",
+        "\
+interface One { kind: 'one'; of: { x: 1 } }
+interface Two { kind: 'two'; of: { x: 2 } }
+interface Six { kind: 'six'; of: { x: 6 } }
+type Any = One | Two | Six;
+declare function isOne(it: unknown): it is One;
+declare function assert(it: unknown): asserts it;
+declare function next(): Any;
+export function f(it: Any, two: Any, six: Any, all: Any, last: Any, some: boolean) {
+  for (;;) { if (isOne(it)) break; it = next(); }
+  it.of; // of = One#of.
+  while (isOne(two) || two.kind === 'six') { if (some) two = next(); }
+  two.of; // of = Two#of.
+  switch (six.kind) { case 'one': return; case 'two': throw six; }
+  six.of; // of = Six#of.
+  outer: do { while (some) { if (isOne(all)) break outer; } } while (some);
+  all.of; // of = One#of. & Two#of. & Six#of.
+  assert(last.kind === 'two');
+  try { next(); } finally { some = !some; }
+  last.of; // of = Two#of.
+  try { last = next(); } finally { some = !some; }
+  last.of; // of = One#of. & Two#of. & Six#of.
+}
+",
+    )]);
+}
+
+#[test]
+fn calls_and_functions_change_what_is_known() {
+    links(&[
+        (
+            "end.ts",
+            "\
+export declare function fail(why?: string): never;
+export declare function warn(): void;
+",
+        ),
+        (
+            "a.ts",
+            "\
+import { fail, warn } from './end';
+interface One { of: { x: 1 } }
+interface Two { of: { x: 2 } }
+declare function isOne(it: unknown): it is One;
+export function f(it: One | Two, two: One | Two, all: One | Two) {
+  if (!isOne(it)) { warn(); fail('no'); }
+  it.of; // of = One#of.
+  if (!isOne(two)) two.of; else fail(); // of = Two#of.
+  two.of; // of = Two#of.
+  if (!isOne(all)) warn();
+  all.of; // of = One#of. & Two#of.
+}
+export function g(it: One | Two, now: One | Two, two: Two) {
+  if (!isOne(it) || !isOne(now)) return;
+  const later = () => { it = two; };
+  it.of; // of = One#of.
+  (() => { now = two; })();
+  now.of; // of = One#of. & Two#of.
+}
+",
+        ),
+    ]);
+}
+
+#[test]
+fn an_empty_list_has_what_is_put_into_it() {
+    links(&[
+        LIB,
+        (
+            "a.ts",
+            "\
+import { Item, Base, Shape } from './src/lib';
+export function f(items: Item[], some: boolean) {
+  const one = [], both = [], never = [];
+  let other = [];
+  one.push(...items);
+  one[0].id; // id = Item#id.
+  both.push({} as Shape);
+  if (some) both[1] = new Base();
+  both[0].area(); // area = Shape#area(). & Base#area().
+  other = [new Base()];
+  other[0].item.next; // item = Base#item., next = Item#next.
+  never[0].id; // id = ?
+  const made = [];
+  for (const it of items) made.push({ deep: it });
+  return made;
+}
+f([], true)[0].deep.id; // deep = f().deep., id = Item#id.
+const seen = [], fill = () => seen.push(new Base());
+seen.push({ item: 1 });
+seen[0].item; // item = ?
+const rows: { item: Item }[] = [];
+rows.concat([{ item: {} as Item }]); // item = rows.item.
+",
+        ),
+    ]);
+}
+
+#[test]
+fn a_function_gets_what_all_signatures_around_it_pass() {
+    links(&[(
+        "a.ts",
+        "\
+interface Text { of: 1 } interface Digits { of: 2; more: 3 }
+declare const run: { (it: (from: Text) => void): void } | { (it: (from: Digits) => void): void };
+run(it => it.of); // of = Text#of. & Digits#of.
+declare const lists: Text[] | Digits[];
+lists.map(it => it.of); // of = Text#of. & Digits#of.
+declare const either: (((from: Text) => void) | ((from: Digits) => void))[];
+either[0] = it => it.of; // of = ?
+Object.values({ a: {} as Text, b: {} as Digits }).map(it => it.of); // of = Text#of. & Digits#of.
+",
+    )]);
+}
+
+#[test]
+fn templates_and_other_rare_code_have_types() {
+    links(&[
+        (
+            "a.tsx",
+            "\
+interface Props { size: number }
+const Props = 1;
+declare const styled: { div<P>(text: TemplateStringsArray, ...values: any[]): { size: P } };
+export const Box = styled.div<Props>`${Props}`; // styled = styled., div = styled.div()., Props = Props#
+Box.size.size; // Box = Box., size = styled.div().size.
+export const is = 1 < Props; // Props = Props.
+export const two = (styled.div<Props & Props>`a`).size.size; // Props = Props#, size = styled.div().size.
+declare namespace A { namespace B { interface C { size: 1 } } interface B { C: 2 } }
+declare const it: { of?: A.B.C }, x: A.B.C;
+export const sum = 1 + it.of!.size; // of = it.of., size = A/B/C#size.
+export const all = it as A.B.C; // it = it., A = A/, B = A/B/, C = A/B/C#
+all.size; // all = all., size = A/B/C#size.
+declare function open(): { size: Props };
+export async function f(many: Props[], later: AsyncIterable<Props>) {
+  using x = open();
+  x.size.size; // x = local 6, size = local 3
+  for (await using one of many) one.size; // one = local 7, size = Props#size.
+  for await (const one of later) one.size; // one = local 8, size = Props#size.
+}
+declare function isProps(it: unknown): it is Props;
+export function g(one: Props | string) {
+  if (isProps(one) && it.of!.size) // size = A/B/C#size.
+    one.size; // size = Props#size.
+}
+",
+        ),
+        ("b.ts", "export interface Item { id: import('./a').Props }\n"),
+        (
+            "c.ts",
+            "\
+type Item = import('./b').Item; // Item = Item#
+declare const item: Item, key: keyof import('./b').Item;
+item.id; // item = item., id = Item#id.
+class Box<in out T> { accessor held!: T; static accessor all: Box<Item>[] = [] }
+Box.all[0].held.id; // all = Box#all., held = Box#held., id = Item#id.
+",
+        ),
+    ]);
+}
+
+#[test]
+fn a_call_means_the_signature_that_fits() {
+    links(&[(
+        "a.ts",
+        "\
+interface Text { text: 1 } interface Digits { digits: 1 }
+declare function read(from: string): Text;
+declare function read(from: number): Digits;
+declare function read(from: { deep: Text }, run: (it: Text) => void): Text;
+read('a').text; read(1).digits; // text = Text#text., digits = Digits#digits.
+read({ deep: null! }, it => it.text); // text = Text#text.
+declare const either: string | number;
+read(either as any).text; // text = Text#text.
+read(either).text; // text = ?
+",
+    )]);
+}
+
+#[test]
+fn an_overload_takes_what_its_parameters_say() {
+    let code = "\
+interface One { one: 1; two: 3 } interface Two { two: 2 }
+interface Options { size?: number; depth?: number }
+declare function text(from: string): One;
+declare function text(from: string | undefined): Two;
+declare const from: { sure: string; maybe?: string };
+text(from.sure).one; // one = One#one.
+declare function list(all: string[]): One;
+declare function list(all: readonly string[]): Two;
+declare const fixed: readonly string[], free: string[];
+list(free).one; // one = One#one.
+list(fixed).two; // two = Two#two.
+declare function weak(with_: Options): One;
+declare function weak(with_: { other: number }): Two;
+weak({ size: 1 }).one; // one = One#one.
+weak({ other: 1 }).two; // two = Two#two.
+declare const other: { other: number };
+weak(other).two; // two = Two#two.
+declare function nested(all: { type: 'a'; with?: Options }): One;
+declare function nested(all: { type: 'b'; with?: Options & { more?: 1 } }): Two;
+nested({ type: 'b', with: { depth: 1 } }).two; // depth = Options#depth., two = Two#two.
+export const last = <T extends One>(all: readonly T[], start: Two) =>
+  all.reduce((sum, it) => sum, start).two; // two = Two#two.
+interface Wide { a: number } interface Narrow { a: 1 }
+declare const narrow: Narrow, see: (it: Wide) => unknown;
+declare function key<T>(all: readonly T[], by: (it: T) => unknown): T;
+";
+    let strict = "\
+text(from.maybe).two; // two = Two#two.
+key([narrow], see).a; // a = Narrow#a.
+";
+    let loose = "\
+text(from.maybe).two; // two = One#two.
+key([narrow], see).a; // a = Wide#a.
+";
+    links(&[
+        (
+            "strict/tsconfig.json",
+            r#"{ "compilerOptions": { "strict": true } }"#,
+        ),
+        ("strict/a.ts", &format!("export {{}};\n{code}{strict}")),
+        // Everything can be missing, so nobody has to say it.
+        (
+            "loose/tsconfig.json",
+            r#"{ "compilerOptions": { "strict": false } }"#,
+        ),
+        ("loose/a.ts", &format!("export {{}};\n{code}{loose}")),
+    ]);
+}
+
+#[test]
+fn of_types_with_the_same_members_one_counts() {
+    links(&[(
+        "a.ts",
+        "\
+interface One { v: number } interface Two { v: number }
+declare const one: One, two: Two;
+const own = { v: 1 };
+declare function pick<T>(a: T, b: T): T;
+pick(one, two).v; // v = Two#v.
+pick(two, own).v; // v = own.v.
+pick({ v: 1, w: 2 }, one).v; // v = One#v.
+const all = [one, { v: 2 }];
+all[0].v; // v = One#v.
+const many = [{ v: 1 }, { v: 2 }, { v: 3 }, { v: 4 }, { v: 5 }, { v: 6 }, { v: 7 }, { v: 8 }, { v: 9 }];
+many[8].v; // v = many.v.
+// The compiler takes the one that it met first anywhere, so both are named.
+[own, one][0].v; // v = own.v. & One#v.
+interface Late { v: string }
+declare const late: Late;
+[own, late][0].v; // v = own.v. & Late#v.
+interface Rest { id: string }
+type A = { type: 'a'; id: string };
+type B = { type: 'b' } & Rest;
+declare const a: (A | B) & { type: 'a' };
+declare const b: (A | B) & { type: 'b' };
+a.id; // id = A#id.
+b.id; // id = Rest#id.
+interface More { inner: A; more: 1 } interface Other { more: 2 }
+declare const c: (More & { inner: B }) | Other;
+c.more; // more = More#more. & Other#more.
+interface Word { kind: 'w'; more: 1 }
+declare const d: (Word & { kind: number }) | Other;
+d.more; // more = Other#more.
+",
+    )]);
+}
+
+#[test]
+fn a_key_is_its_own_where_nothing_declares_it() {
+    links(&[(
+        "a.ts",
+        "\
+interface Known { id: number }
+declare function save(known: Known, anything: unknown, more: any): void;
+save({ id: 1 }, null, null); // id = Known#id.
+save(null!, { id: 1 }, null); // id = local 3
+save(null!, null, { id: { id: 1 } }); // id = local 4
+save(null!, { it: { id: 1 } }, null); // it = local 6, id = local 7
+interface Action { payload: Known }
+type Reducers<S> = { [name: string]: (state: S, action: Action) => S };
+type Checked<S, R> = { [K in keyof R]: R[K] };
+declare function slice<S, R extends Reducers<S>>(from: { start: S; all: Checked<S, R> & R }): { [K in keyof R]: K };
+const made = slice({ start: 1, all: {
+  add(state, action) { return state + action.payload.id }, // payload = Action#payload., id = Known#id.
+  drop(state) { return state },
+} });
+made.add; // add = made.all.add().
+made.drop; // drop = made.all.drop().
+",
+    )]);
+}
+
+#[test]
+fn an_object_belongs_to_the_type_that_takes_it_in() {
+    links(&[(
+        "a.ts",
+        "\
+interface Word { kind: 'text'; value: string } interface Mix { kind: 'mix'; parts?: number }
+declare const all: (Word | Mix)[], found: Map<string, Word[]>;
+declare function put(one: Word | Mix | null): void;
+put({ kind: 'text', value: '' }); // value = Word#value.
+put({ kind: 'mix', parts: undefined }); // parts = Mix#parts.
+const words: Word[] = all.map(it => it.kind === 'mix' ? { kind: 'text', value: '' } : it); // value = Word#value.
+all.map(it => it.kind === 'mix' ? { kind: 'text' as const, value: '' } : it); // value = Word#value.
+all.map(it => it.kind === 'mix' ? { kind: 'text', extra: 1 } : it); // extra = local 5
+all.flatMap(it => it.kind === 'mix' ? [it] : [{ kind: 'mix' as const, parts: 1 }]); // parts = Mix#parts.
+all.flatMap(it => [{ extra: 1 }]); // extra = local 8
+const texts = found.get('a') ?? [];
+texts[0].value; // value = Word#value.
+texts.push({ kind: 'text', value: '' }); // value = Word#value.
+",
+    )]);
+}
+
+#[test]
+fn a_type_parameter_is_what_the_call_gives_it() {
+    links(&[(
+        "a.ts",
+        "\
+interface Base { id?: string }
+interface Settings { id?: string; enter?: (x: number) => void }
+declare function machine<T extends Base>(from: T & Settings): T;
+interface Narrow { a: 1 }
+declare const narrow: Narrow;
+const made = machine({ id: 'q', own: 1, enter(x) {} }); // id = Settings#id. & made.id., enter = Settings#enter. & made.enter().
+made.id; made.own; // id = made.id., own = made.own.
+declare function first<T extends any[]>(...all: T): T;
+first(narrow, made)[0].a; // a = Narrow#a.
+first(narrow, made)[1].own; // own = made.own.
+function copy<T extends Narrow, L extends Narrow[]>(given: Set<T>, more: L) {
+  [...given.values()][0].a; // a = Narrow#a.
+  [...given, ...more].map(one => one.a); // a = Narrow#a.
+}
+interface Entry { kind: 'open' | 'done'; n: number } interface Fixed { readonly n: number }
+declare const entries: Map<string, Entry>, fixed: Map<string, Fixed>;
+declare function insert<K, V>(into: Map<K, V>, key: K, make: () => V): V;
+const entry = insert(entries, 'a', () => ({ kind: 'open', n: 1 }));
+entry.n; // n = entry.n.
+const other = insert(fixed, 'a', () => ({ n: 1 }));
+other.n; // n = Fixed#n.
+",
+    )]);
+}
+
+/// Names that no type declares are only said to be from outside if they cannot mean the project.
+#[test]
+fn what_could_be_a_member_of_the_project_stays_open() {
+    links(&[(
+        "a.ts",
+        "\
+import { spy, cache } from 'installed';
+class Filter { catch() {} constructor(readonly own: number) {} name = '' }
+declare const filter: Filter, all: Record<string, Filter>;
+(filter as unknown as Record<string, unknown>).catch; // catch = ?
+all.own.own; all['own'].own; // own = ?
+all.x.own; const { own } = all; // own = Filter#own.
+all.unheard; // unheard = -
+spy().own; spy.own.own; // own = -
+spy().calls[0][0].own; // own = ?
+spy.calls.at(-1)[0].own; // own = ?
+for (const [one] of spy.calls) one.own; // own = ?
+cache(filter).own; // own = ?
+async function load() {
+  const answer = await fetch('');
+  (await answer.json()).own; // own = ?
+  answer.own; // own = -
+}
+declare function put(value: { [key: string]: any } | (() => string) | string[]): void;
+put({ name: 1 }); // name = local 4
+",
+    )]);
+}
+
+/// Whether `T` is something that a type gives or that it takes depends on all types in it.
+#[test]
+fn generic_types_can_lead_to_each_other() {
+    let mut code = "interface Item { id: number }\n".to_owned();
+    for at in 0..10 {
+        let others = [1, 3, 7].map(|next| (at + next) % 10);
+        let others = others.map(|next| format!("to{next}: Node{next}<T>"));
+        let others = others.join("; ");
+        code += &format!("interface Node{at}<T> {{ value: T; on: (it: T) => void; {others} }}\n");
+    }
+    code += "\
+declare function open<T>(node: Node0<T>): T;
+declare const node: Node0<Item>;
+open(node).id; // id = Item#id.
+";
+    links(&[("a.ts", &code)]);
+}
+
+/// Types that are compared often do not have to be taken apart for it.
+#[test]
+fn many_values_of_large_types_are_no_problem() {
+    let texts = (0..400).map(|at| format!("'{at}'")).collect::<Vec<_>>();
+    let mut code = format!("type Text = {};\n", texts.join(" | "));
+    code += "declare function take(from: { x: string }): 1;\n";
+    code += "declare function take(from: { x: number }): { found: 1 };\n";
+    for at in 0..1500 {
+        code += &format!("take(null! as Text & {{ x: {at} }}).found; // found = take().found.\n");
+    }
+    links(&[("a.ts", &code)]);
+}
+
+#[test]
+fn declarations_in_several_places_are_one() {
+    links(&[
+        LIB,
+        ("types.d.ts", "interface Shared { one: number }\ndeclare const shared: Shared;\ndeclare module '*.css' { const names: { root: string }; export default names }\n"),
+        ("more.ts", "import './src/lib';\ndeclare module './src/lib' { interface Item { added: Item } }\ndeclare global { interface Shared { two: Shared } }\n"),
+        ("a.ts", "\
+import { Item } from './src/lib';
+import names from './a.css';
+export const item = {} as Item;
+item.added.id; shared.two.one; names.root; // added = Item#added., id = Item#id., two = global/Shared#two., one = Shared#one.
+namespace Space { export const far = item }
+namespace Space { export const near = far.next } // far = Space/far., next = Item#next.
+Space.near.id; // near = Space/near., id = Item#id.
+"),
+    ]);
+}
+
+#[test]
+fn elements_are_calls_of_their_component() {
+    links(&[
+        ("card.tsx", "\
+export interface Props { title: string; onPick?: (one: Picked) => void }
+export interface Picked { id: number }
+export function Card({ title }: Props) { return <b>{title}</b> }
+"),
+        ("a.tsx", "\
+import * as parts from './card';
+import { Card } from './card';
+export const one = <Card title='a' onPick={it => it.id} />; // Card = Card()., title = Props#title., onPick = Props#onPick., id = Picked#id.
+export const two = <parts.Card title='a'><p id='b' /></parts.Card>; // Card = Card()., p = -, id = -
+"),
+    ]);
+}
+
+#[test]
+fn code_that_is_not_certain_stays_open() {
+    links(&[
+        LIB,
+        (
+            "a.ts",
+            "\
+import { Item } from './src/lib';
+declare const item: Item;
+export function f(some, key: string) {
+  some.id; item[key].id; // some = local 0, id = ?, key = local 1
+  item.area; // area = ?
+}
+",
+        ),
+        // `Kind` can have texts in it or not, and that decides what `kind` is.
+        (
+            "c.ts",
+            "\
+import { Kind } from './gone';
+declare function make<T extends Kind>(kind: T): T extends 'one' ? { same: 1 } : { same: 2 };
+make('one').same; // make = make()., same = ?
+",
+        ),
+        // `Kind` tells which of the two it is, and `Settings` can say more about `more`.
+        (
+            "d.ts",
+            "\
+import { Kind, Settings } from './gone';
+interface One { kind: Kind.One; value: number }
+interface Two { kind: Kind.Two; value: number }
+declare function take(message: One | Two): void;
+take({ kind: Kind.One, value: 1 }); // value = ? & local 2
+interface More { known?: 1 }
+declare function start<T>(options: T & Settings & { more?: More }): void;
+start({ more: { known: 1, other: 2 } }); // known = More#known. & local 7, other = ? & local 8
+start({ go: () => ({ to: 1 }) }); // to = ? & local 10
+",
+        ),
+        // Nobody knows what a name is that broken code could declare.
+        (
+            "b.ts",
+            "\
+import { list } from './src/lib';
+list[0].id; // list = list., id = Item#id.
+let own other;
+own.id; // own = ?, id = ?
+function twice() {
+  const once = list, same = list;
+  const same = list;
+  once[0].id; same[0].id; // once = local 0, same = ?
+}
+",
+        ),
+        // One of two packages with the same name is meant, and nothing says which one.
+        ("package.json", r#"{ "name": "root", "workspaces": ["*"] }"#),
+        ("one/package.json", r#"{ "name": "twice", "main": "a.ts" }"#),
+        ("one/a.ts", "export const same = 1;\n"),
+        ("two/package.json", r#"{ "name": "twice", "main": "a.ts" }"#),
+        ("two/a.ts", "export const same = 1;\n"),
+        ("three/a.ts", "import { same } from 'twice'; // same = ?\n"),
+    ]);
+}
+
+#[test]
+fn half_typed_code_says_nothing_wrong() {
+    links(&[
+        LIB,
+        ("own.ts", "\
+import { Base, Item } from './src/lib';
+export class Own extends Base { // Base = Base#
+  item!: Item; // Item = Item#
+  mak( {
+    const half = 1
+  }
+  use() { this.item.id; this.area; this.made; } // item = Own#item., id = Item#id., area = ?, made = ?
+}
+export const whole = new Own(); // Own = Own#
+"),
+        ("add.ts", "\
+declare global { interface Window { added?: string; half?: ( } }
+export function outer() { return 1; }
+export functio later() { return 1; }
+export function early(some: number): {
+  outer(some)
+  return outer()
+}
+"),
+        ("use.ts", "\
+import { whole, late } from './own'; // whole = whole., late = ?
+import { outer, later, early } from './add'; // outer = outer()., later = ?, early = ?
+whole.item.id; whole.area; whole.mak; // item = Own#item., id = Item#id., area = ?, mak = ?
+window.half; window.title; // half = ?, title = -
+"),
+        // The text goes on up to the next one, so it contains `area`.
+        (
+            "text.ts",
+            "\
+import { Base } from './src/lib';
+export class Text extends Base {
+  run(text: string) { this.area(); } // area = ?
+  skip() {
+    this.run(
+      `
+  }
+  area() { return 2; }
+  last() { this.run(`x`); }
+}
+",
+        ),
+    ]);
+}
+
+#[test]
+fn damaged_settings_say_nothing() {
+    links(&[
+        LIB,
+        (
+            "tsconfig.json",
+            r#"{ "compilerOptions": { "paths": { "~/*": ["./sr "#,
+        ),
+        (
+            "a.ts",
+            "\
+import { Base } from './src/lib'; // Base = Base#
+import { Item } from '~/lib'; // Item = ?
+import { other } from 'other'; // other = ?
+",
+        ),
+        // It can have the name that others use.
+        ("packages/half/package.json", r#"{ "name": "@acme/ha "#),
+        ("package.json", r#"{ "workspaces": ["packages/*"] }"#),
+        ("packages/app/package.json", r#"{ "name": "app" }"#),
+        ("packages/app/tsconfig.json", "{}"),
+        (
+            "packages/app/a.ts",
+            "\
+import { half } from '@acme/half'; // half = ?
+import { whole } from '@acme/whole'; // whole = whole.
+",
+        ),
+        (
+            "packages/whole/package.json",
+            r#"{ "name": "@acme/whole", "main": "a.ts" }"#,
+        ),
+        ("packages/whole/a.ts", "export const whole = 1;\n"),
+    ]);
+    // Nuxt writes the settings of its projects when it starts. No package is called `@/lib`.
+    links(&[
+        LIB,
+        (
+            "tsconfig.json",
+            r#"{ "files": [], "references": [{ "path": "./.nuxt/tsconfig.app.json" }] }"#,
+        ),
+        ("a.ts", "import { Item } from 'app/lib'; // Item = ?\n"),
+        ("tools/tsconfig.json", "{}"),
+        (
+            "tools/a.ts",
+            "\
+import { Item } from 'app/lib'; // Item = -
+import { list } from '@/lib'; // list = ?
+",
+        ),
+    ]);
+    // Only files that could use a package need its manifest.
+    links(&[
+        ("package.json", r#"{ "workspaces": ["packages/*"] }"#),
+        ("samples/half/package.json", r#"{ "name": "ha "#),
+        (
+            "packages/app/a.ts",
+            "import { other } from 'other'; // other = -\n",
+        ),
+    ]);
+}
+
+#[test]
+fn types_about_types_are_not_guessed() {
+    links(&[(
+        "a.ts",
+        "\
+import { Gone, Lost } from './gone'; // Gone = ?
+interface A { kind: 'a'; id: number; at: number }
+interface B { kind: 'b'; id: number; to: number }
+interface Odd { kind: Gone['kind']; id: number }
+type Rest<T, U> = { [K in keyof T as K extends keyof U ? never : K]: T[K] };
+type Both<T, U> = keyof T & keyof U extends never ? T & U : Rest<T, U> & { [K in keyof U]: U[K] };
+declare const over: Both<A, { id: B }>, apart: Both<A, { more: B }>, open: Both<A, Gone>;
+over.id.to; // id = over.id., to = B#to.
+over.at; // at = A#at.
+apart.more.to; // to = B#to.
+open.id; // id = ?
+declare function pick<M extends { [K in keyof A]?: true }>(mask: M): M;
+const mask = pick({ id: true });
+mask.id; // id = mask.id.
+declare function change<T extends A | B>(one: T, by: Partial<T>): T;
+declare const some: A | B, odd: A | B | Odd, part: Exclude<Gone, Lost>;
+const own = { ...some, id: 1 };
+change(own, { id: 2 }); // id = own.id.
+if (odd.kind === 'a') odd.id; // id = A#id.
+const given = change(part, { id: 4 }); // id = given.id. & ?
+declare function make<T extends Gone>(one: T): A;
+declare function make<T extends A | B>(one: T): B;
+make(some).id; // id = ?
+",
+    )]);
+}
+
+#[test]
+fn a_test_that_nobody_knows_could_say_anything() {
+    links(&[(
+        "a.ts",
+        "\
+import { isA, assertA, Gone } from './gone'; // isA = ?
+interface A { kind: 'a'; id: number }
+interface B { kind: 'b'; id: number }
+declare const one: A | B, all: (A | B)[], check: (one: any, other: any) => one is Gone;
+one.id; // id = A#id. & B#id.
+if (isA(one)) one.id; // id = ?
+if (!isA(one)) one.id; // id = ?
+if (check(one, 1)) one.id; // id = ?
+if (one.kind === isA.kind) one.id; // id = ?
+all.filter((each) => isA(each))[0].id; // id = ?
+export function f(other: A | B, register) {
+  register(other);
+  other.id; // id = A#id. & B#id.
+  assertA(!register);
+  other.id; // id = A#id. & B#id.
+  assertA(other);
+  other.id; // id = ?
+}
+// Which signature is called is not known, and one of them says what `far` is.
+declare function guard(one: A): (one: any) => one is B;
+declare function guard(one: Gone): (one: any) => boolean;
+declare const far: import('installed').Far;
+const isFar = guard(isA);
+if (isFar(far)) far.id; // id = ?
+",
+    )]);
+}
+
+#[test]
+fn declarations_say_what_they_implement() {
+    let texts = texts(&[
+        LIB,
+        (
+            "a.ts",
+            "\
+import { Base, Shape } from './src/lib';
+export interface Solid extends Shape { volume(): number }
+export class Cube extends Base implements Solid { area() { return 6 } volume() { return 1 } }
+",
+        ),
+    ]);
+    let run = check::run(&TypeScript, &texts, None);
+    let document = &run.documents["a.ts"];
+    let short = |number: u32| {
+        let symbol = &document.symbols[number as usize];
+        symbol
+            .rsplit_once('/')
+            .map_or("", |(_, name)| name)
+            .to_owned()
+    };
+    let all = document.declarations.iter();
+    let all = all.filter(|one| !one.implements.is_empty()).map(|one| {
+        let mut of = one
+            .implements
+            .iter()
+            .map(|one| short(*one))
+            .collect::<Vec<_>>();
+        of.sort();
+        format!("{} of {}", short(one.symbol), of.join(" "))
+    });
+    let mut all = all.collect::<Vec<_>>();
+    all.sort();
+    let expected = [
+        "Cube# of Base# Shape# Solid#",
+        "Cube#area(). of Base#area(). Shape#area().",
+        "Cube#volume(). of Solid#volume().",
+        "Solid# of Shape#",
+    ];
+    assert_eq!(all, expected);
+}
+
+#[test]
+fn an_edit_resolves_only_what_it_changes() {
+    let mut texts = texts(&[
+        LIB,
+        (
+            "uses.ts",
+            "import { list } from './src/lib';\nlist[0].next.id;\n",
+        ),
+        (
+            "other.ts",
+            "import { wrap } from './src/lib';\nwrap(1).value;\n",
+        ),
+        ("alone.ts", "export const alone = 1;\n"),
+    ]);
+    let first = check::run(&TypeScript, &texts, None);
+    assert_eq!((first.summary.read, first.summary.resolved), (4, 4));
+
+    let lib = texts.get_mut("src/lib.ts").expect("it is there");
+    *lib = lib.replace("return 1", "return 1 + 1");
+    let body = check::run(&TypeScript, &texts, Some(&first));
+    assert_eq!((body.summary.read, body.summary.resolved), (1, 1));
+
+    let lib = texts.get_mut("src/lib.ts").expect("it is there");
+    *lib = lib.replace("next: Item }", "next: Item; more: 1 }");
+    let member = check::run(&TypeScript, &texts, Some(&body));
+    assert_eq!((member.summary.read, member.summary.resolved), (1, 2));
+}
+
+/// What a small file asks for can be more than any machine has. It has to end, and to say so.
+#[test]
+fn a_file_that_asks_for_too_much_is_left_open() {
+    let mut code = "interface A0<T> { x: T }\n".to_owned();
+    for at in 0..200 {
+        let next = at + 1;
+        code += &format!("interface A{next}<T> extends A{at}<[T, T]>, A{at}<T[]> {{}}\n");
+    }
+    code += "declare const last: A200<1>;\nlast.gone;\n";
+    let texts = texts(&[
+        ("a.ts", &code),
+        LIB,
+        ("b.ts", "import { list } from './src/lib';\nlist[0].id;\n"),
+    ]);
+    let run = check::run(&TypeScript, &texts, None);
+    assert_eq!(run.summary.unfinished, 1);
+    let line = code.lines().count() - 1;
+    assert_eq!(
+        said(&run, "a.ts", line, 5),
+        BTreeSet::from(["?".to_owned()])
+    );
+    assert_eq!(
+        said(&run, "b.ts", 1, 8),
+        BTreeSet::from(["Item#id.".to_owned()])
+    );
+}
+
+#[test]
+fn an_addition_to_the_platform_does_not_hide_what_it_has() {
+    links(&[
+        (
+            "added.d.ts",
+            "interface Blob { name?: string; handle?: Handle }\ninterface Handle { id: number }\n\
+             interface Error { code?: Handle }\n",
+        ),
+        (
+            "a.ts",
+            "\
+export function f(blob: Blob, file: File, error: Error, other: NodeJS.ErrnoException) {
+  blob.name; // name = Blob#name.
+  file.name; // name = ?
+  blob.handle!.id; // handle = Blob#handle., id = Handle#id.
+  error.code!.id; // code = Error#code., id = Handle#id.
+  other.code; // code = -
+}
+new Blob(); new File([], ''); // Blob = Blob#, File = -
+const length = 1;
+Array.from({ length }); // from = -, length = length.
+",
+        ),
+    ]);
+}
+
+#[test]
+fn additions_count_where_the_settings_include_them() {
+    links(&[
+        ("tsconfig.json", r#"{ "include": ["app"] }"#),
+        ("tools/tsconfig.json", r#"{ "include": ["."] }"#),
+        (
+            "tools/a.ts",
+            "declare global { interface Window { tool: 1 } interface Own { tool: 1 } }\n\
+             window.tool; // tool = global/Window#tool.\nexport {};\n",
+        ),
+        (
+            "app/a.ts",
+            "declare const own: Own, other: Window; // Own = global/Own#, Window = -\n\
+             own.tool; // tool = global/Own#tool.\nother.tool; // tool = ?\nexport {};\n",
+        ),
+        // The same for a module that is not in the repository.
+        (
+            "tools/b.ts",
+            "import { Request } from 'express'; // Request = express/Request#\n\
+             declare module 'express' { interface Request { tool: 1 } }\n\
+             declare const request: Request;\nrequest.tool; // tool = express/Request#tool.\n",
+        ),
+        (
+            "app/b.ts",
+            "import { Request } from 'express'; // Request = -\n\
+             declare const request: Request; // Request = -\nrequest.tool; // tool = ?\n",
+        ),
+        // Who imports the file with the block sees it as well, also through others.
+        ("web/tsconfig.json", "{}"),
+        (
+            "web/a.ts",
+            "import './b';\nimport { Request } from 'express'; // Request = express/Request#\n",
+        ),
+        ("web/b.ts", "import '../tools/b';\n"),
+    ]);
+}
+
+/// TypeScript checks a file with the settings around it, also what it imports from elsewhere.
+#[test]
+fn a_file_sees_one_set_of_globals() {
+    links(&[
+        ("tools/tsconfig.json", "{}"),
+        ("tools/global.d.ts", "interface Window { tool: 1 }\n"),
+        (
+            "tools/a.ts",
+            "export declare const main: { window: Window }; // Window = Window#\n\
+             main.window.tool; // tool = Window#tool.\n",
+        ),
+        ("app/tsconfig.json", "{}"),
+        ("app/global.d.ts", "interface Window { app: 1 }\n"),
+        (
+            "app/a.ts",
+            "import { main } from '../tools/a';\n\
+             main.window.app; // app = Window#app.\n\
+             main.window.tool; // tool = ?\n\
+             window.app; // app = Window#app.\n",
+        ),
+        // `types` can name files. What a damaged project somewhere else says does not matter.
+        ("half/tsconfig.json", r#"{ "include": ["#),
+        (
+            "web/tsconfig.json",
+            r#"{ "include": ["src"], "references": [{ "path": "../half" }],
+                 "compilerOptions": { "types": ["node", "./own.d.ts", "./more"] } }"#,
+        ),
+        ("web/own.d.ts", "interface Response { own: 1 }\n"),
+        ("web/more/index.d.ts", "interface Response { more: 1 }\n"),
+        ("web/other.d.ts", "interface Response { other: 1 }\n"),
+        (
+            "web/src/a.ts",
+            "declare const response: Response; // Response = Response#\n\
+             response.own; // own = Response#own.\n\
+             response.more; // more = Response#more.\n",
+        ),
+    ]);
+}
+
+/// The names that are open in a file, and where they are.
+fn open_names(run: &Run, path: &str, text: &str) -> Vec<String> {
+    let document = &run.documents[path];
+    let mut names = document.occurrences.iter().map(|one| {
+        assert!(!one.is_definition, "{document}");
+        let symbol = &document.symbols[one.symbol as usize];
+        let name = symbol.strip_prefix("frigg open typescript . ");
+        let name = name.and_then(|name| name.strip_suffix('.'));
+        let name = name.unwrap_or(symbol).trim_matches('`');
+        let line = text.lines().nth(one.place.start_line as usize);
+        let place = one.place.start_column as usize..one.place.end_column as usize;
+        match &line.unwrap_or_default()[place] {
+            written if written == name => name.to_owned(),
+            written => format!("{name} at {written}"),
+        }
+    });
+    let mut names = names.by_ref().collect::<Vec<_>>();
+    names.sort();
+    names
+}
+
+#[test]
+fn files_in_other_languages_can_use_every_name() {
+    let project = [
+        (
+            "cart.ts",
+            "\
+export class UserCard { clear() {} }
+export function total() {}
+export { total as sum };
+export const texts = { 'aria-label': 1, 404: 2 };
+",
+        ),
+        ("shop/index.ts", "export { default } from './start';\n"),
+        ("shop/start.ts", "export default function begin() {}\n"),
+        (
+            "shop/package.json",
+            r#"{ "name": "@acme/shop", "main": "start.ts" }"#,
+        ),
+        ("shop/config.ts", "export default { open: true };\n"),
+    ];
+    let cases: &[(&str, &str, &[&str])] = &[
+        // Only the first place counts, and nothing is said about names that nobody declares.
+        (
+            "a.js",
+            "import { total } from './cart';\ntotal(); total.unheard();\n",
+            &["total"],
+        ),
+        // The compiler of Vue accepts both ways to write a name.
+        (
+            "a.vue",
+            "<user-card @click=\"clear\" />",
+            &["UserCard at user-card", "clear"],
+        ),
+        ("a.mdx", "<user-card />", &[]),
+        // Comments, texts and names that are no words count too.
+        (
+            "a.svelte",
+            "<!-- “total” --> {t('clear')}",
+            &["clear", "total"],
+        ),
+        (
+            "a.mjs",
+            "all['aria-label'] = all[404];",
+            &["404", "aria-label"],
+        ),
+        // Others can know something by another name.
+        (
+            "a.cjs",
+            "const { sum } = require('./cart');",
+            &["sum", "total at sum"],
+        ),
+        ("a.jsx", "import go from './shop';", &["begin at ./shop"]),
+        ("shop/a.astro", "import go from '.';", &["begin at ."]),
+        (
+            "b.js",
+            "import go from '@acme/shop';",
+            &["begin at @acme/shop"],
+        ),
+        (
+            "c.js",
+            "import own from './shop/config.js';",
+            &["default at ./shop/config.js"],
+        ),
+    ];
+    let others = cases.iter().map(|(path, text, _)| (*path, *text));
+    let all = texts(&project.into_iter().chain(others).collect::<Vec<_>>());
+    let run = check::run(&TypeScript, &all, None);
+    assert_eq!(run.summary.unfinished, 0);
+    for (path, text, expected) in cases {
+        assert_eq!(open_names(&run, path, text), *expected, "{path}");
+    }
+    // The files of the project say the same without them.
+    let alone = check::run(&TypeScript, &texts(&project), None);
+    for (path, document) in &alone.documents {
+        assert_eq!(&run.documents[path], document);
+    }
+    // What is new in the project only matters to the files that have such a name.
+    let mut changed = all.clone();
+    changed.insert("new.ts".into(), "export const unheard = 1;\n".into());
+    let next = check::run(&TypeScript, &changed, Some(&run));
+    assert_eq!(open_names(&next, "a.js", cases[0].1), ["total", "unheard"]);
+    assert_eq!(next.summary.resolved, 2);
+}
