@@ -1773,7 +1773,6 @@ impl FriggMcpServer {
                 }
                 server.invalidate_repository_navigation_caches(&workspace.repository_id);
                 server.forget_whether_own_indexes_are_current(&workspace.repository_id);
-                server.maybe_spawn_workspace_runtime_prewarm(&workspace);
                 let detail = Some(format!(
                     "generators={} succeeded={} failed={}",
                     succeeded + failed.len(),
