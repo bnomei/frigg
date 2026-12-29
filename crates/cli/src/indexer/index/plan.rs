@@ -533,6 +533,13 @@ pub(crate) fn build_index_plan_for_tests(
         .map(|manifest| manifest.entries.as_slice())
         .unwrap_or(&[]);
 
+    let previous_checked_at_ns = match &previous_snapshot_id {
+        Some(snapshot_id) => Storage::new(db_path)
+            .open_session()?
+            .load_files_checked_at(snapshot_id)?,
+        None => None,
+    };
+
     let manifest_builder = ManifestBuilder::default();
     let manifest_output = match mode {
         IndexMode::Full => manifest_builder.build_with_diagnostics(workspace_root)?,
@@ -540,6 +547,7 @@ pub(crate) fn build_index_plan_for_tests(
             .build_changed_only_with_hints_and_diagnostics(
                 workspace_root,
                 previous_entries,
+                previous_checked_at_ns,
                 dirty_path_hints,
             )?,
         IndexMode::ChangedOnly => manifest_builder.build_with_diagnostics(workspace_root)?,

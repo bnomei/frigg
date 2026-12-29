@@ -625,7 +625,17 @@ fn files_of_an_index_run_count_as_checked_while_every_change_is_reported() {
     fs::remove_dir_all(&root).expect("workspace root should be removable");
 }
 
-/// Only a watcher can report such an edit.
+/// As if the clock was set back after the last index run. The next runs then miss an edit that keeps
+/// the size and the time of a file, and only a watcher can report it.
+fn set_clock_back(db_path: &Path) {
+    let year_2200_ns = 7_258_118_400_000_000_000_i64;
+    rusqlite::Connection::open(db_path)
+        .and_then(|index| {
+            index.execute("UPDATE snapshot SET files_checked_at = ?1", [year_2200_ns])
+        })
+        .expect("the index should be writable");
+}
+
 fn edit_keeping_size_and_time(file: &Path, text: &str) {
     let written_at = fs::metadata(file).and_then(|metadata| metadata.modified());
     fs::write(file, text).expect("source should be writable");
@@ -662,6 +672,7 @@ fn files_whose_changes_nobody_reported_are_read_after_an_index_run() {
         cache().end_index_run(&root, &before, false);
         assert!(question().is_some());
 
+        set_clock_back(&db_path);
         edit_keeping_size_and_time(&file, text);
         lose_changes(&root);
         let after = index_changed_files(&root, &db_path, &[]);
@@ -700,6 +711,7 @@ fn an_index_run_on_an_index_that_was_put_back_does_not_count_as_checked() {
     cache().set_watched(&root, true);
     let first = index_changed_files(&root, &db_path, &[]);
     cache().end_index_run(&root, &first, false);
+    set_clock_back(&db_path);
     let older_index = fs::read(&db_path).expect("the index should be readable");
 
     edit_keeping_size_and_time(&file, "fn two() {}\n");

@@ -334,6 +334,11 @@ fn index_repository_with_semantic_executor_and_dirty_paths(
         .with_duration_ms(load_manifest_started_at.elapsed().as_millis()),
     );
 
+    let previous_checked_at_ns = match &previous_snapshot_id {
+        Some(snapshot_id) => storage_session.load_files_checked_at(snapshot_id)?,
+        None => None,
+    };
+
     let manifest_builder = ManifestBuilder::default();
     let build_manifest_started_at = Instant::now();
     on_progress(IndexProgressEvent::new(
@@ -348,11 +353,13 @@ fn index_repository_with_semantic_executor_and_dirty_paths(
             .build_changed_only_with_hints_and_diagnostics(
                 workspace_root,
                 previous_entries,
+                previous_checked_at_ns,
                 dirty_path_hints,
             )?,
         IndexMode::ChangedOnly => manifest_builder.build_with_diagnostics(workspace_root)?,
     };
     let current_manifest = manifest_output.entries;
+    let files_checked_at_ns = manifest_output.files_checked_at_ns;
     let diagnostics = IndexDiagnostics {
         entries: manifest_output.diagnostics,
     };
@@ -412,6 +419,8 @@ fn index_repository_with_semantic_executor_and_dirty_paths(
 
     on_plan(&plan)?;
 
+    let has_stored_time = previous_snapshot_id.as_deref() == Some(plan.snapshot_plan.snapshot_id())
+        && files_checked_at_ns == previous_checked_at_ns;
     let found_during_run = execute_index_plan(
         &mut storage_session,
         repository_id,
@@ -419,6 +428,7 @@ fn index_repository_with_semantic_executor_and_dirty_paths(
         db_path,
         &plan,
         previous_manifest.as_ref(),
+        files_checked_at_ns.filter(|_| !has_stored_time),
         semantic_runtime,
         credentials,
         executor,

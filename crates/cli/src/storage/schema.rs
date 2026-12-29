@@ -30,7 +30,8 @@ pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
       created_at TEXT NOT NULL,
       files TEXT NOT NULL DEFAULT '[]',
       files_hash BLOB NOT NULL DEFAULT x'',
-      kept_facts TEXT
+      kept_facts TEXT,
+      files_checked_at INTEGER
     );
 
     CREATE INDEX IF NOT EXISTS idx_snapshot_repository_created_snapshot

@@ -14,6 +14,9 @@ use std::fs::Metadata;
 use std::iter::Peekable;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+/// The clock of a file system can be a little behind that of the system.
+const FILE_CLOCK_TOLERANCE_NS: i64 = 2_000_000_000;
+
 /// What tells one state of a file from another. Programs can set a modification time back, but not
 /// the time of the last change of any kind. On macOS, text written through a memory map changes
 /// neither until the program syncs or closes the map, so searches miss it for as long as the index.
@@ -41,6 +44,16 @@ impl FileState {
     #[cfg(not(unix))]
     pub(crate) fn of(_metadata: &Metadata) -> Option<Self> {
         None
+    }
+
+    /// Whether nothing about the file has changed since `time_ns`, a Unix time in nanoseconds.
+    fn is_unchanged_since(&self, time_ns: u64) -> bool {
+        let (seconds, nanoseconds) = self.changed;
+        let changed_ns = seconds
+            .saturating_mul(1_000_000_000)
+            .saturating_add(nanoseconds);
+        let latest_ns = changed_ns.saturating_add(FILE_CLOCK_TOLERANCE_NS);
+        i64::try_from(time_ns).is_ok_and(|time_ns| latest_ns < time_ns)
     }
 }
 
@@ -75,6 +88,7 @@ impl ManifestBuilder {
             )));
         }
 
+        let started_at_ns = system_time_to_unix_nanos(SystemTime::now());
         let (paths, mut diagnostics) = walk_manifest_files(root, self.follow_symlinks, Ok);
         let mut entries = Vec::new();
         for result in paths
@@ -93,6 +107,7 @@ impl ManifestBuilder {
 
         Ok(ManifestBuildOutput {
             entries,
+            files_checked_at_ns: started_at_ns,
             diagnostics,
         })
     }
@@ -165,18 +180,34 @@ impl ManifestBuilder {
         &self,
         root: &Path,
         previous_entries: &[FileDigest],
+        previous_checked_at_ns: Option<u64>,
     ) -> FriggResult<ManifestBuildOutput> {
-        self.build_changed_only_with_hints_and_diagnostics(root, previous_entries, &[])
+        self.build_changed_only_with_hints_and_diagnostics(
+            root,
+            previous_entries,
+            previous_checked_at_ns,
+            &[],
+        )
     }
 
     /// Rehashes metadata-changed files and any paths listed in `dirty_path_hints`.
+    ///
+    /// A file can be replaced by another one of the same size and date. So files that changed in any
+    /// way after `previous_checked_at_ns`, the time of `previous_entries`, are hashed as well. Without
+    /// that time all files are.
     pub fn build_changed_only_with_hints_and_diagnostics(
         &self,
         root: &Path,
         previous_entries: &[FileDigest],
+        previous_checked_at_ns: Option<u64>,
         dirty_path_hints: &[PathBuf],
     ) -> FriggResult<ManifestBuildOutput> {
-        let metadata_output = self.build_metadata_with_diagnostics(root)?;
+        let started_at_ns = system_time_to_unix_nanos(SystemTime::now());
+        let (metadata_output, states) = self.build_metadata_with_states(root)?;
+        let is_unchanged = |state: Option<FileState>| {
+            previous_checked_at_ns
+                .is_some_and(|time| state.is_none_or(|state| state.is_unchanged_since(time)))
+        };
         let hinted_paths = dirty_path_hints
             .iter()
             .filter_map(|path| normalize_dirty_hint_path(root, path))
@@ -192,7 +223,7 @@ impl ManifestBuilder {
 
         let previous_entries = in_path_order(previous_entries);
         let mut previous_entries = previous_entries.into_iter().peekable();
-        for metadata in metadata_output.entries {
+        for (metadata, state) in metadata_output.entries.into_iter().zip(states) {
             let previous = next_with_path(
                 &mut previous_entries,
                 &metadata.path,
@@ -208,6 +239,7 @@ impl ManifestBuilder {
             if let Some(previous) = previous
                 && !is_hinted
                 && metadata_matches_previous_digest(&metadata, previous)
+                && is_unchanged(state)
             {
                 entries.push(FileDigest {
                     path: metadata.path,
@@ -228,6 +260,11 @@ impl ManifestBuilder {
             });
         }
 
+        // Without a file to hash, the previous time still holds, and nobody has to store a new one.
+        let mut files_checked_at_ns = match hash_jobs.is_empty() {
+            true => previous_checked_at_ns,
+            false => started_at_ns,
+        };
         let hashed = hash_jobs
             .into_par_iter()
             .map(|(index, previous, is_hinted)| {
@@ -249,7 +286,10 @@ impl ManifestBuilder {
                         message: err.to_string(),
                     });
                     match previous {
-                        Some(previous) if !is_hinted => entry.clone_from(previous),
+                        Some(previous) if !is_hinted => {
+                            entry.clone_from(previous);
+                            files_checked_at_ns = previous_checked_at_ns;
+                        }
                         _ => return Err(FriggError::Io(err)),
                     }
                 }
@@ -259,6 +299,7 @@ impl ManifestBuilder {
 
         Ok(ManifestBuildOutput {
             entries,
+            files_checked_at_ns,
             diagnostics,
         })
     }

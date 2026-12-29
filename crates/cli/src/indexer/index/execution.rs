@@ -121,6 +121,7 @@ pub(super) fn execute_index_plan(
     db_path: &Path,
     plan: &IndexPlan,
     previous_manifest: Option<&RepositoryManifest>,
+    new_files_checked_at_ns: Option<u64>,
     semantic_runtime: &SemanticRuntimeConfig,
     credentials: &SemanticRuntimeCredentials,
     executor: &dyn crate::indexer::semantic::SemanticRuntimeEmbeddingExecutor,
@@ -137,7 +138,12 @@ pub(super) fn execute_index_plan(
     );
     let manifest_snapshot_started_at = Instant::now();
     on_before_commit()?;
-    let manifest_written = execute_manifest_snapshot_phase(storage_session, workspace_root, plan)?;
+    let manifest_written = execute_manifest_snapshot_phase(
+        storage_session,
+        workspace_root,
+        plan,
+        new_files_checked_at_ns,
+    )?;
     on_progress(
         index_execution_progress_event(
             plan,
@@ -339,9 +345,10 @@ fn execute_manifest_snapshot_phase(
     storage_session: &mut StorageSession,
     workspace_root: &Path,
     plan: &IndexPlan,
+    new_files_checked_at_ns: Option<u64>,
 ) -> FriggResult<bool> {
-    match &plan.snapshot_plan {
-        ManifestSnapshotPlan::ReuseExisting { .. } => Ok(false),
+    let is_new = match &plan.snapshot_plan {
+        ManifestSnapshotPlan::ReuseExisting { .. } => false,
         ManifestSnapshotPlan::PersistNew { snapshot_id, .. } => {
             storage_session
                 .upsert_repository(&plan.repository_id, workspace_root, &plan.repository_id)
@@ -358,9 +365,13 @@ fn execute_manifest_snapshot_phase(
                 .map_err(|err| {
                     wrap_index_phase_error(IndexExecutionPhase::PersistManifestSnapshot, err)
                 })?;
-            Ok(true)
+            true
         }
+    };
+    if let Some(time_ns) = new_files_checked_at_ns {
+        storage_session.save_files_checked_at(plan.snapshot_plan.snapshot_id(), time_ns)?;
     }
+    Ok(is_new)
 }
 
 fn execute_retrieval_projection_phase(

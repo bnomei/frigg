@@ -174,6 +174,36 @@ impl StorageSession {
         load_manifest_for_snapshot_on_connection(&self.conn, snapshot_id)
     }
 
+    /// Loads the Unix time in nanoseconds at which, or after which, the files of a snapshot had the
+    /// hashes in its list.
+    pub(crate) fn load_files_checked_at(&self, snapshot_id: &str) -> FriggResult<Option<u64>> {
+        let time_ns = self.conn.query_row(
+            "SELECT files_checked_at FROM snapshot WHERE snapshot_id = ?1",
+            [snapshot_id],
+            |row| row.get::<_, Option<i64>>(0),
+        );
+        let time_ns = time_ns.map_err(|err| {
+            FriggError::Internal(format!(
+                "failed to load when the files of snapshot '{snapshot_id}' were checked: {err}"
+            ))
+        })?;
+        Ok(time_ns.and_then(|time_ns| u64::try_from(time_ns).ok()))
+    }
+
+    pub(crate) fn save_files_checked_at(&self, snapshot_id: &str, time_ns: u64) -> FriggResult<()> {
+        self.conn
+            .execute(
+                "UPDATE snapshot SET files_checked_at = ?2 WHERE snapshot_id = ?1",
+                (snapshot_id, i64::try_from(time_ns).ok()),
+            )
+            .map(|_| ())
+            .map_err(|err| {
+                FriggError::Internal(format!(
+                    "failed to save when the files of snapshot '{snapshot_id}' were checked: {err}"
+                ))
+            })
+    }
+
     /// Session-scoped latest-manifest lookup without reopening storage.
     pub(crate) fn load_latest_manifest_for_repository(
         &self,
@@ -314,6 +344,7 @@ fn encode_files(files: &[ManifestEntry]) -> FriggResult<(Vec<Block>, [u8; 32])> 
 }
 
 /// Changes the stored files of all snapshots, such as their folder after a copy of the database.
+/// The next index run hashes all files, because their change times can come from another computer.
 ///
 /// A damaged list stays as it is, so the next index run still takes every file as new.
 pub fn rewrite_snapshot_files(
@@ -335,7 +366,8 @@ pub fn rewrite_snapshot_files(
         let (blocks, files_hash) = encode_files(&files)?;
         let files = store_blocks(tx, &blocks).map_err(failed)?;
         tx.execute(
-            "UPDATE snapshot SET files = ?2, files_hash = ?3 WHERE snapshot_id = ?1",
+            "UPDATE snapshot SET files = ?2, files_hash = ?3, files_checked_at = NULL
+             WHERE snapshot_id = ?1",
             (snapshot_id, files, files_hash),
         )
         .map_err(failed)?;

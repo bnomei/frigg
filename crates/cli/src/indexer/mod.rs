@@ -213,6 +213,8 @@ pub struct ManifestBuildDiagnostic {
 /// walk.
 pub struct ManifestBuildOutput {
     pub entries: Vec<FileDigest>,
+    /// Unix time in nanoseconds. Each entry has the hash that its file had at this time or later.
+    pub files_checked_at_ns: Option<u64>,
     pub diagnostics: Vec<ManifestBuildDiagnostic>,
 }
 

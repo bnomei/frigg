@@ -1689,7 +1689,16 @@ fn changed_only_reuses_previous_digests_for_unchanged_unreadable_files() -> Frig
     assert_eq!(second.files_scanned, 2);
     assert_eq!(second.files_changed, 0);
     assert_eq!(second.files_deleted, 0);
-    assert_eq!(second.diagnostics.total_count(), 0);
+    // It could have another text of the same size by now.
+    let unread = second.diagnostics.entries.iter();
+    let unread = unread.map(|diagnostic| (diagnostic.kind, diagnostic.path.as_deref()));
+    assert_eq!(
+        unread.collect::<Vec<_>>(),
+        [(
+            ManifestDiagnosticKind::Read,
+            Some(unreadable_path.as_path())
+        )]
+    );
 
     set_file_mode(&unreadable_path, 0o644)?;
     cleanup_workspace(&workspace_root);

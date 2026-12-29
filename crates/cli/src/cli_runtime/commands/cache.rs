@@ -1042,6 +1042,15 @@ mod tests {
                 &embeddings,
             )
             .expect("store embeddings");
+        // The clock of the other computer is ahead.
+        Connection::open(database(&source))
+            .and_then(|index| {
+                index.execute(
+                    "UPDATE snapshot SET files_checked_at = 7258118400000000000",
+                    [],
+                )
+            })
+            .expect("set the time of the last index run");
         let archive = base.join("frigg-cache.zip");
         make_archive(&source, &database(&source), &archive, &scratch("make")).expect("make cache");
 
@@ -1061,22 +1070,28 @@ mod tests {
         fs::write(other.join("fixture.rs"), "pub struct Fixture;\n").expect("write fixture");
         fs::remove_file(other.join("src/removed.rs")).expect("remove file");
         fs::write(other.join("src/edited.rs"), "pub fn edited() -> u8 { 2 }\n").expect("edit file");
-        let archived_time = fs::metadata(source.join("src/edited.rs"))
-            .and_then(|metadata| metadata.modified())
-            .expect("time of the archived file");
-        File::options()
-            .write(true)
-            .open(other.join("src/edited.rs"))
-            .and_then(|file| file.set_modified(archived_time))
-            .expect("set file time");
+        let set_time_of = |path: &str, original: &Path| {
+            let time = fs::metadata(original).and_then(|metadata| metadata.modified());
+            File::options()
+                .write(true)
+                .open(other.join(path))
+                .and_then(|file| file.set_modified(time?))
+                .expect("set file time");
+        };
+        set_time_of("src/edited.rs", &source.join("src/edited.rs"));
         load_archive(&other, &archive, &scratch("load-other")).expect("load cache");
+        // So is one after loading.
+        let same = base.join("copy of same.rs");
+        fs::rename(other.join("src/same.rs"), &same).expect("move file");
+        fs::write(other.join("src/same.rs"), "pub fn sane() {}\n").expect("write file");
+        set_time_of("src/same.rs", &same);
         let summary = index(
             &stable_repository_id_for_root(&other).0,
             &other,
             IndexMode::ChangedOnly,
             &Default::default(),
         );
-        assert_eq!(summary.changed_paths, ["src/edited.rs"]);
+        assert_eq!(summary.changed_paths, ["src/edited.rs", "src/same.rs"]);
         assert_eq!(summary.deleted_paths, ["src/removed.rs"]);
 
         let _ = fs::remove_dir_all(base);

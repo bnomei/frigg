@@ -285,6 +285,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - `duration_ms` in the last line of `frigg index` is the time of the whole run. It left out the
   precise generators, and Frigg's own indexes with them. `without_precise_ms` has the time without
   them.
+- `frigg index --changed` and the watcher see a file that was replaced by another one of the same size
+  and date, as `mv` and `rsync` can do. On Windows they still miss it.
 - The index no longer depends on how the root is written. After `frigg index` inside a repository, a
   server or a command with the full path or a symlink took every unchanged file for a new one.
 - After `frigg cache load`, `frigg index --changed` reads and embeds only the files that differ from

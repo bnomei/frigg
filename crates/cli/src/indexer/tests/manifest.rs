@@ -51,7 +51,7 @@ fn changed_only_retains_previous_entry_when_digest_read_fails() -> FriggResult<(
     fs::write(&file_path, "pub fn modified_with_a_longer_body() {}\n").map_err(FriggError::Io)?;
     set_file_mode(&file_path, 0o000)?;
 
-    let output = builder.build_changed_only_with_diagnostics(&root, &previous)?;
+    let output = builder.build_changed_only_with_diagnostics(&root, &previous, Some(5))?;
 
     set_file_mode(&file_path, 0o644)?;
 
@@ -76,6 +76,11 @@ fn changed_only_retains_previous_entry_when_digest_read_fails() -> FriggResult<(
         diff(&previous, &output.entries).deleted.is_empty(),
         "a still-present file must not be classified as deleted after a read failure"
     );
+    assert_eq!(
+        output.files_checked_at_ns,
+        Some(5),
+        "the retained digest is no newer than before"
+    );
 
     cleanup_workspace(&root);
     Ok(())
@@ -98,6 +103,7 @@ fn changed_only_fails_when_hinted_existing_file_digest_read_fails() -> FriggResu
         .build_changed_only_with_hints_and_diagnostics(
             &root,
             &previous,
+            None,
             &[PathBuf::from("src/lib.rs")],
         )
         .expect_err("hinted unreadable files must fail instead of reusing stale digests");
@@ -126,7 +132,7 @@ fn changed_only_fails_when_new_file_digest_read_fails() -> FriggResult<()> {
     set_file_mode(&new_file_path, 0o000)?;
 
     let err = builder
-        .build_changed_only_with_diagnostics(&root, &previous)
+        .build_changed_only_with_diagnostics(&root, &previous, None)
         .expect_err("new files with unreadable content must fail changed-only manifest build");
 
     set_file_mode(&new_file_path, 0o644)?;
@@ -165,9 +171,13 @@ fn changed_only_directory_hint_rehashes_child_with_matching_metadata() -> FriggR
         ..current_entry.clone()
     };
 
+    let edited_at_ns = current_entry.mtime_ns.expect("the file should have a time");
+    let next_second_ns = edited_at_ns + 1_000_000_000;
+    let next_minute_ns = edited_at_ns + 60_000_000_000;
     let unchanged_without_hint = builder.build_changed_only_with_hints_and_diagnostics(
         &root,
-        &[stale_metadata_entry],
+        std::slice::from_ref(&stale_metadata_entry),
+        Some(next_minute_ns),
         &[],
     )?;
     assert_eq!(
@@ -178,10 +188,25 @@ fn changed_only_directory_hint_rehashes_child_with_matching_metadata() -> FriggR
         Some(original_entry.hash_blake3_hex.as_str()),
         "matching metadata without a dirty hint should reuse the previous digest"
     );
+    assert_eq!(
+        unchanged_without_hint.files_checked_at_ns,
+        Some(next_minute_ns)
+    );
+    // The clock of a file system can be behind by a little, and an older index has no time.
+    for checked_at_ns in [Some(next_second_ns), None] {
+        let checked = builder.build_changed_only_with_diagnostics(
+            &root,
+            std::slice::from_ref(&stale_metadata_entry),
+            checked_at_ns,
+        )?;
+        assert_eq!(checked.entries.first(), Some(&current_entry));
+        assert!(checked.files_checked_at_ns >= Some(edited_at_ns));
+    }
 
     let changed_with_directory_hint = builder.build_changed_only_with_hints_and_diagnostics(
         &root,
         &[unchanged_without_hint.entries[0].clone()],
+        Some(next_minute_ns),
         &[PathBuf::from("src")],
     )?;
     assert_eq!(
@@ -2120,6 +2145,50 @@ fn incremental_roundtrip_changed_only_detects_modified_added_and_deleted_files()
     assert_eq!(renamed_summary.changed_paths, ["src/now.rs"]);
     assert_eq!(renamed_summary.deleted_paths, ["src/new.rs"]);
     assert_ne!(renamed_summary.snapshot_id, changed_summary.snapshot_id);
+
+    cleanup_workspace(&workspace_root);
+    cleanup_db(&db_path);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn changed_only_index_sees_a_file_replaced_by_another_of_the_same_size_and_time() -> FriggResult<()>
+{
+    let db_path = temp_db_path("index-replaced-file");
+    let workspace_root = temp_workspace_root("index-replaced-file");
+    let (file, next) = (workspace_root.join("a.rs"), workspace_root.join("next.rs"));
+    prepare_workspace(&workspace_root, &[("a.rs", "fn one() {}\n")])?;
+    let index =
+        |mode| index_repository_without_semantic("repo-001", &workspace_root, &db_path, mode);
+    let first = index(IndexMode::Full)?;
+    fs::write(&next, "fn next() {}\n").map_err(FriggError::Io)?;
+    let second = index(IndexMode::ChangedOnly)?;
+
+    // The hashes are those of the second snapshot, so the time of another one says nothing.
+    rusqlite::Connection::open(&db_path)
+        .and_then(|index| {
+            let times = "SELECT count(files_checked_at) FROM snapshot";
+            assert_eq!(index.query_row(times, [], |row| row.get(0)), Ok(2));
+            index.execute(
+                "UPDATE snapshot SET files_checked_at = 7258118400000000000 WHERE snapshot_id = ?1",
+                [&first.snapshot_id],
+            )
+        })
+        .expect("the index should be writable");
+    let written_at = fs::metadata(&file).and_then(|metadata| metadata.modified());
+    fs::write(&next, "fn two() {}\n").map_err(FriggError::Io)?;
+    fs::File::options()
+        .write(true)
+        .open(&next)
+        .and_then(|next| next.set_modified(written_at?))
+        .map_err(FriggError::Io)?;
+    fs::rename(&next, &file).map_err(FriggError::Io)?;
+
+    let third = index(IndexMode::ChangedOnly)?;
+    assert_eq!(third.previous_snapshot_id, Some(second.snapshot_id));
+    assert_eq!(third.changed_paths, ["a.rs"]);
+    assert_eq!(third.deleted_paths, ["next.rs"]);
 
     cleanup_workspace(&workspace_root);
     cleanup_db(&db_path);
