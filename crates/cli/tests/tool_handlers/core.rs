@@ -2003,6 +2003,48 @@ async fn core_search_hybrid_puts_exact_hits_first_only_for_code_shaped_queries()
     cleanup_workspace_root(&workspace_root);
 }
 
+/// Files with a name from the question are ranked, and the others only fill the rows after them.
+#[tokio::test]
+async fn core_search_hybrid_says_when_it_leaves_out_files_without_the_name() {
+    let workspace_root = temp_workspace_root("search-hybrid-left-out-files");
+    fs::create_dir_all(workspace_root.join(".git")).expect("failed to create git dir");
+    fs::write(workspace_root.join("limits.conf"), "MAX_TABLE_SIZE = 9\n")
+        .expect("failed to seed fixture file");
+    for number in 0..5 {
+        let path = workspace_root.join(format!("note{number}.md"));
+        fs::write(path, "How the parser reads a file.\n").expect("failed to seed fixture file");
+    }
+
+    let server = server_for_workspace_root(&workspace_root).await;
+    for (limit, returned, is_cut) in [(3, 3, true), (6, 6, false), (20, 6, false)] {
+        let response = server
+            .search_hybrid(Parameters(SearchHybridParams {
+                query: "Which parser reads MAX_TABLE_SIZE?".to_owned(),
+                repository_id: Some("repo-001".to_owned()),
+                language: None,
+                limit: Some(limit),
+                weights: None,
+                semantic: Some(false),
+                response_mode: Some(ResponseMode::Full),
+                include_context_efficiency: None,
+            }))
+            .await
+            .expect("search_hybrid should succeed")
+            .0;
+        let paths = response.matches.iter().map(|matched| &matched.path);
+        let paths = paths.collect::<Vec<_>>();
+        assert_eq!(paths[0], "limits.conf", "{paths:?}");
+        assert_eq!(paths.len(), returned, "{paths:?}");
+        let completeness = serde_json::to_value(&response.completeness).expect("completeness");
+        assert_eq!(
+            completeness["truncated"], is_cut,
+            "limit {limit}: {completeness}"
+        );
+    }
+
+    cleanup_workspace_root(&workspace_root);
+}
+
 #[tokio::test]
 async fn core_search_hybrid_rejects_empty_query_with_typed_invalid_params() {
     let server = server_for_fixture().await;

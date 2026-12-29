@@ -553,6 +553,14 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
         matches.truncate(query.limit);
     }
     witness_recall.name_witness_sources(&mut matches);
+    let listed = matches.iter().map(|entry| file_of(&entry.document));
+    let listed = listed.collect::<BTreeSet<_>>();
+    let omits_files = lexical_hits
+        .iter()
+        .chain(&witness_hits)
+        .chain(&graph_hits)
+        .chain(&semantic_channel_result.hits)
+        .any(|hit| !listed.contains(&file_of(&hit.document)));
     let mut diagnostics = lexical_output.diagnostics.clone();
     merge_execution_diagnostics(&mut diagnostics, witness_output.diagnostics.clone());
     let lexical_match_count = lexical_output.matches.len();
@@ -585,6 +593,7 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
 
     Ok(SearchHybridExecutionOutput {
         matches,
+        omits_files,
         ranked_anchors: fusion_result.ranked_anchors,
         coverage_grouped_pool: fusion_result.coverage_grouped_pool,
         diagnostics,
@@ -709,6 +718,11 @@ fn files_that_define(
     defining_files
 }
 
+/// The repository and path of the file that a hit is in.
+fn file_of(document: &HybridDocumentRef) -> (&str, &str) {
+    (&document.repository_id, &document.path)
+}
+
 /// Puts all files that contain a named symbol before the others, also those that the answer lacks.
 ///
 /// The best ranked file that defines each symbol comes first of all. Only one file per symbol does.
@@ -725,9 +739,7 @@ fn lead_with_named_files(
         .iter()
         .map(|found| (found.repository_id.as_str(), found.path.as_str()))
         .collect::<BTreeSet<_>>();
-    let has_name = |document: &HybridDocumentRef| {
-        named_files.contains(&(document.repository_id.as_str(), document.path.as_str()))
-    };
+    let has_name = |document: &HybridDocumentRef| named_files.contains(&file_of(document));
     let listed = matches.iter().map(file_key).collect::<BTreeSet<_>>();
     let anchors = anchors
         .iter()

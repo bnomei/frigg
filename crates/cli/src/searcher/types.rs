@@ -436,6 +436,8 @@ impl Default for HybridExecutionNote {
 pub struct SearchHybridExecutionOutput {
     /// Final diversified matches delivered to callers.
     pub matches: Vec<HybridRankedEvidence>,
+    /// Whether the search found files that `matches` lacks, so that a higher limit shows more.
+    pub(crate) omits_files: bool,
     /// Pre-diversification ranked anchors retained for inspection and tooling.
     pub ranked_anchors: Vec<HybridRankedEvidence>,
     #[allow(dead_code)]

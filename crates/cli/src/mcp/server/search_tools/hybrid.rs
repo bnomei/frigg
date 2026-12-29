@@ -214,8 +214,10 @@ impl FriggMcpServer {
 
                     // Diversification receives a fixed-cap pool, so its stage input can equal
                     // the returned page even while higher-ranked anchors were omitted. The
-                    // pre-diversification ranked set is the truthful top-k bound witness.
+                    // pre-diversification ranked set is the truthful top-k bound witness. It lacks
+                    // the files that only fill rows after those with a name from the question.
                     let ranked_candidate_count = search_output.ranked_anchors.len();
+                    let omits_files = search_output.omits_files;
                     let mut matches = search_output
                         .matches
                         .into_iter()
@@ -337,7 +339,7 @@ impl FriggMcpServer {
                         )
                     };
                     let returned = matches.len();
-                    let ranked_truncated = ranked_candidate_count > returned;
+                    let ranked_truncated = omits_files || ranked_candidate_count > returned;
                     let mut incomplete_reasons = vec![ResultIncompleteReason::RankedDiscovery];
                     incomplete_reasons.extend(index_gap.map(|(_, gap)| match gap {
                         IndexGap::BeingWritten => ResultIncompleteReason::IndexIsBeingWritten,
