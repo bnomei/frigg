@@ -60,14 +60,17 @@ impl Lower<'_> {
             }
             if symbol.k() == Kind::Infix {
                 let mut given = FxHashSet::default();
-                self.given_names(symbol, &mut given);
+                let is_arrow = self.given_names(symbol, &mut given);
                 for (name, _) in given {
                     match parameters.get(&name) {
                         Some(position) => {
                             found.insert(name);
                             declared.push((*position, self.reach(symbol, body, &mut whens)));
                         }
-                        None if is_dirty && found.insert(name) => routine.injects.push(name),
+                        // The code that the template puts after `=>` sees them in any case.
+                        None if (is_dirty || is_arrow) && found.insert(name) => {
+                            routine.injects.push(name);
+                        }
                         None => {}
                     }
                 }

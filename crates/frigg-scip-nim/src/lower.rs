@@ -449,11 +449,15 @@ impl<'a> Lower<'a> {
     }
 
     /// The names that `(a, b) => code` and `except Type as name` declare.
-    pub(crate) fn given_names(&self, node: Node<'_>, found: &mut FxHashSet<(Name, bool)>) {
-        let side = match node.field("operator").map(|sign| sign.text(self.text)) {
+    ///
+    /// Returns whether they are the parameters in `x => code`.
+    pub(crate) fn given_names(&self, node: Node<'_>, found: &mut FxHashSet<(Name, bool)>) -> bool {
+        let sign = node.field("operator").map(|sign| sign.text(self.text));
+        let is_arrow = sign == Some("=>");
+        let side = match sign {
             Some("=>") => node.field("left"),
             Some("as") => node.field("right"),
-            _ => return,
+            _ => return false,
         };
         let all = side.into_iter().flat_map(|side| {
             let parts = side.parts().map(|part| part.field("left").unwrap_or(part));
@@ -461,10 +465,11 @@ impl<'a> Lower<'a> {
         });
         for name in all.filter(|name| name.is_name()) {
             if !self.budget.spend(8 + name.byte_range().len() / 16) {
-                return;
+                break;
             }
             found.insert((name_of(name.text(self.text)), false));
         }
+        is_arrow
     }
 
     /// Counts one more copy of what so many bytes of code say. False says to stop.

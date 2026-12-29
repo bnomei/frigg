@@ -21,6 +21,8 @@
 //! - A template can declare its arguments. If it is called at the top of a module, other modules do
 //!   not see them. What they see instead is linked, for example a routine that fits less well. The
 //!   same happens in a template that looks a name up again around its call.
+//! - A template can put the code that it gets into another one that declares a name in it, such as
+//!   `mapIt(code)`. An `it` in that code leads to what has the name around the call.
 //! - A pragma is not seen if `push` gives it to several routines, such as `dirty`.
 //! - `export name` leads to the first module that has the name, although one that only hands it on
 //!   can have another routine. `export module` in one file of a module does not see an `import` in

@@ -1611,3 +1611,18 @@ echo f(natural-1) #= f a.nim:1
 echo f(number-1'i64) #= f a.nim:3
 echo f(number-2147483648) #= f a.nim:3
 echo f(small-1'i8) #= f a.nim:2
+=== code that a template puts into a lambda
+==> a.nim
+import std/sugar
+proc run(f: (string, string) -> string): string = f("lambda", "lambda")
+template one(code: untyped): string = run((a, b) => code)
+template two(code: untyped): string = one(code)
+proc main() =
+  let a = ""
+  let c = ""
+  echo one(c) #= c a.nim:7
+  echo one(a) #? a a.nim:3
+  block:
+    let b = ""
+    echo two(b) #? b a.nim:3
+main()
