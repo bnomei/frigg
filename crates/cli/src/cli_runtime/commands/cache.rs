@@ -7,12 +7,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
-use std::ffi::c_int;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
 use frigg::domain::model::stable_repository_id_for_root;
 use frigg::indexer::ManifestBuilder;
@@ -113,7 +111,7 @@ fn make_archive(
     scratch: &Path,
 ) -> Result<(), Box<dyn Error>> {
     let backup_path = scratch.join(CACHE_DB_PATH);
-    backup_database(db_path, &backup_path)?;
+    Storage::new(db_path).backup_to(&backup_path)?;
 
     let storage = Storage::new(&backup_path);
     storage.verify_portable_cache()?;
@@ -435,24 +433,6 @@ fn single_workspace_root(config: &FriggConfig) -> io::Result<&Path> {
     }
 }
 
-/// Copies a database in one step. Between two steps SQLite would sleep, and start again when another
-/// process has written to the source. A copy that fails leaves the destination as it was.
-fn backup_database(source_path: &Path, destination_path: &Path) -> rusqlite::Result<()> {
-    let source = Connection::open(source_path)?;
-    let mut destination = Connection::open(destination_path)?;
-    rusqlite::backup::Backup::new(&source, &mut destination)?.run_to_completion(
-        c_int::MAX,
-        Duration::from_millis(10),
-        None,
-    )?;
-    // The write-ahead log holds the whole copy, and a running server keeps SQLite from removing it.
-    // The copy has committed. Don't wait for active readers or report a failed install to rollback.
-    if destination.busy_timeout(Duration::ZERO).is_ok() {
-        let _ = destination.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
-    }
-    Ok(())
-}
-
 fn sole_repository_id(connection: &Connection) -> io::Result<String> {
     let mut statement = connection
         .prepare("SELECT repository_id FROM repository ORDER BY repository_id")
@@ -679,7 +659,11 @@ fn rebase_file_manifests(
 /// The database uses SQLite online backup so open WAL-mode connections remain valid. This protects
 /// against reported I/O errors; it is not a crash-atomic filesystem transaction.
 fn install_payloads(root: &Path, loaded_db: &Path, loaded_scip: Option<&Path>) -> io::Result<()> {
-    install_payloads_with(root, loaded_db, loaded_scip, copy_database)
+    install_payloads_with(root, loaded_db, loaded_scip, |source, destination| {
+        Storage::new(source)
+            .backup_to(destination)
+            .map_err(io::Error::other)
+    })
 }
 
 fn install_payloads_with<F>(
@@ -704,7 +688,6 @@ where
         )));
     }
 
-    let had_database = destination_db.is_file();
     let frigg_dir = destination_db
         .parent()
         .ok_or_else(|| io::Error::other("storage destination has no parent"))?;
@@ -728,14 +711,9 @@ where
     }
 
     if let Err(install_error) = install_database(loaded_db, &destination_db) {
-        let database_rollback = if had_database {
-            // The copy was one transaction, so the database is as it was before.
-            Ok(())
-        } else {
-            remove_sqlite_database_files(&destination_db)
-        };
-        let scip_rollback = rollback_scip(&destination_scip, &previous_scip, had_scip);
-        if let Err(rollback_error) = database_rollback.and(scip_rollback) {
+        // A failed backup leaves the database as it was. A newly visible file may be another
+        // writer's, even when the destination was missing before the backup started.
+        if let Err(rollback_error) = rollback_scip(&destination_scip, &previous_scip, had_scip) {
             return Err(io::Error::other(format!(
                 "cache installation failed ({install_error}); rollback also failed ({rollback_error})"
             )));
@@ -765,26 +743,6 @@ fn remove_path(path: &Path) -> io::Result<()> {
     } else {
         fs::remove_file(path)
     }
-}
-
-fn remove_sqlite_database_files(db_path: &Path) -> io::Result<()> {
-    for path in [
-        db_path.to_path_buf(),
-        PathBuf::from(format!("{}-wal", db_path.display())),
-        PathBuf::from(format!("{}-shm", db_path.display())),
-        PathBuf::from(format!("{}-journal", db_path.display())),
-    ] {
-        match fs::remove_file(path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
-}
-
-fn copy_database(source: &Path, destination: &Path) -> io::Result<()> {
-    backup_database(source, destination).map_err(io::Error::other)
 }
 
 #[cfg(test)]
@@ -1211,6 +1169,27 @@ mod tests {
                 .join(PROVENANCE_STORAGE_DIR)
                 .join("scip/new.scip")
                 .exists()
+        );
+
+        // A different process can initialize the missing database while the cache is loading.
+        fs::remove_dir_all(root.join(PROVENANCE_STORAGE_DIR)).expect("remove storage directory");
+        install_payloads_with(&root, &loaded_db, None, |_, destination| {
+            let other = Storage::new(destination);
+            other
+                .initialize()
+                .expect("another writer initialized storage");
+            other
+                .upsert_repository("concurrent", &root, "concurrent")
+                .expect("another writer committed");
+            Err(io::Error::other("injected database install failure"))
+        })
+        .expect_err("install failed");
+        assert_eq!(
+            storage
+                .sole_repository_id()
+                .expect("read other writer")
+                .as_deref(),
+            Some("concurrent")
         );
 
         let _ = fs::remove_dir_all(base);

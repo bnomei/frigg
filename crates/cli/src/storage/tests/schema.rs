@@ -24,6 +24,27 @@ fn initialize_applies_base_schema_and_version() -> FriggResult<()> {
 }
 
 #[test]
+fn initialize_leaves_a_missing_database_and_its_journals_alone() -> FriggResult<()> {
+    let db = temp_db_path("missing-database");
+    let storage = Storage::new(&db);
+    for extension in ["sqlite3-wal", "sqlite3-shm", "sqlite3-journal"] {
+        let sidecar = db.with_extension(extension);
+        fs::write(&sidecar, b"old contents")?;
+        let err = storage
+            .initialize()
+            .expect_err("journal without a database");
+        assert!(err.to_string().contains(extension), "{err}");
+        assert!(!db.exists());
+        assert_eq!(fs::read(&sidecar)?, b"old contents");
+        fs::remove_file(sidecar)?;
+    }
+    storage.initialize()?;
+    storage.require_current_schema()?;
+    cleanup_db(&db);
+    Ok(())
+}
+
+#[test]
 fn storage_connections_install_busy_timeout() -> FriggResult<()> {
     let db_path = temp_db_path("connection-busy-timeout");
     let storage = Storage::new(&db_path);

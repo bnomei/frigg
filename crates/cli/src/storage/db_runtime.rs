@@ -165,13 +165,6 @@ pub(super) fn load_semantic_head_snapshot_ids_for_repository(
         })
 }
 
-pub(super) fn open_connection(path: &Path) -> FriggResult<Connection> {
-    open_connection_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
-    )
-}
-
 /// A connection that the request on this thread uses again after it is dropped. To open one, SQLite
 /// reads the whole schema, and closing the last one removes the files of the write-ahead log. A
 /// question reads the database in about six places.
@@ -239,7 +232,7 @@ pub(super) fn open_existing_connection(path: &Path) -> FriggResult<RequestConnec
     let database = match idle {
         Some(database) => database,
         None => OpenDatabase {
-            conn: open_connection_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?,
+            conn: open_connection(path)?,
             path: path.to_owned(),
             file,
         },
@@ -295,15 +288,18 @@ fn existing_db_file(path: &Path) -> FriggResult<std::fs::Metadata> {
     }
 }
 
-fn open_connection_with_flags(path: &Path, flags: OpenFlags) -> FriggResult<Connection> {
+/// Never recreate a file that disappeared after the path check. Only storage initialization and
+/// backup may create a database, and both publish it after the write has finished.
+pub(super) fn open_connection(path: &Path) -> FriggResult<Connection> {
     #[cfg(test)]
     record_semantic_open_connection();
-    let mut conn = Connection::open_with_flags(path, flags).map_err(|err| {
-        FriggError::Internal(format!(
-            "failed to open sqlite db '{}': {err}",
-            path.display()
-        ))
-    })?;
+    let mut conn =
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(|err| {
+            FriggError::Internal(format!(
+                "failed to open sqlite db '{}': {err}",
+                path.display()
+            ))
+        })?;
     // A transaction that has read something and then wants to write does not wait for another writer:
     // SQLite fails at once, whatever the busy timeout is. So transactions take the write lock first.
     conn.set_transaction_behavior(TransactionBehavior::Immediate);

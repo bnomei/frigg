@@ -26,19 +26,83 @@ impl Storage {
     ///
     /// A newer schema, or a database that is not Frigg's, is refused and left as it is.
     pub fn initialize(&self) -> FriggResult<()> {
-        let mut conn = open_connection(&self.db_path)?;
+        self.write_database(|conn| {
+            conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
+                .map_err(|err| {
+                    FriggError::Internal(format!("failed to configure sqlite pragmas: {err}"))
+                })?;
+            self.ensure_current_schema(conn)
+        })
+    }
 
-        conn.execute_batch(
-            r#"
-            PRAGMA journal_mode = WAL;
-            PRAGMA synchronous = NORMAL;
-            "#,
-        )
-        .map_err(|err| {
-            FriggError::Internal(format!("failed to configure sqlite pragmas: {err}"))
-        })?;
+    /// Copies the database in a single SQLite backup step, so writes to the source don't restart
+    /// the copy and readers of an existing destination can finish on their original snapshot.
+    pub fn backup_to(&self, destination: &Path) -> FriggResult<()> {
+        let source = open_existing_connection(&self.db_path)?;
+        Storage::new(destination).write_database(|conn| {
+            rusqlite::backup::Backup::new(&source, conn)
+                .and_then(|backup| {
+                    backup.run_to_completion(std::ffi::c_int::MAX, Duration::from_millis(10), None)
+                })
+                .map_err(|err| {
+                    FriggError::Internal(format!("failed to copy sqlite database: {err}"))
+                })?;
+            // A running server can keep the entire copy in the WAL. The copy has committed:
+            // don't wait for active readers or report a failed install to rollback.
+            let _ = checkpoint_wal_truncate_on_connection(conn, destination);
+            Ok(())
+        })
+    }
 
-        self.ensure_current_schema(&mut conn)
+    /// A search can use the source tree without an index, but must never see half a schema.
+    /// Stage new databases beside the destination. Existing ones keep their inode and SQLite locks.
+    fn write_database(
+        &self,
+        write: impl Fn(&mut Connection) -> FriggResult<()>,
+    ) -> FriggResult<()> {
+        let db = &self.db_path;
+        if db.try_exists()? {
+            return write(&mut open_connection(db)?);
+        }
+
+        let mut builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Match SQLite's default permissions before the process umask.
+            builder.permissions(fs::Permissions::from_mode(0o644));
+        }
+        let temporary = builder
+            .prefix(".storage-")
+            .tempfile_in(db.parent().unwrap_or_else(|| Path::new(".")))?
+            .into_temp_path();
+        // Do not lend this connection to a request. Closing it checkpoints the private database.
+        write(&mut open_connection(&temporary)?)?;
+        if let Some(path) = sqlite_sidecar(&temporary)? {
+            return Err(FriggError::Internal(format!(
+                "unfinished SQLite backup or initialization: '{}' remains",
+                path.display()
+            )));
+        }
+        // A reader can still have the deleted database open. Never replay its WAL or remove
+        // a journal by name: another process may already be using that name for a new index.
+        if let Some(path) = sqlite_sidecar(db)? {
+            if !db.try_exists()? {
+                return Err(FriggError::InvalidInput(format!(
+                    "missing database '{}' still has '{}'; stop all processes using the index, move the remaining SQLite files aside, then run `frigg index`",
+                    db.display(),
+                    path.display()
+                )));
+            }
+        } else {
+            match temporary.persist_noclobber(db) {
+                Ok(()) => return Ok(()),
+                Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(err) => return Err(err.error.into()),
+            }
+        }
+        // Another writer published its database first. Use SQLite's normal locking on it.
+        write(&mut open_connection(db)?)
     }
 
     fn incompatible_schema_error(&self, found_version: i64) -> FriggError {
@@ -470,6 +534,19 @@ impl Storage {
 
         Ok(())
     }
+}
+
+fn sqlite_sidecar(db: &Path) -> std::io::Result<Option<PathBuf>> {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut path = db.as_os_str().to_owned();
+        path.push(suffix);
+        match fs::symlink_metadata(&path) {
+            Ok(_) => return Ok(Some(path.into())),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(None)
 }
 
 impl StorageSession {

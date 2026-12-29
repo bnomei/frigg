@@ -19,6 +19,10 @@ use crate::cli_runtime::storage_paths::{
 use crate::cli_runtime::{CliOutput, OutputLevel, field, format_output_event_line, reported_error};
 
 fn storage_failure_next_step(command_name: &str, error: &str, db_path: &Path) -> String {
+    if error.contains("move the remaining SQLite files aside") {
+        return "stop all processes using the index before moving any SQLite files".to_owned();
+    }
+
     if error.contains("storage db file is missing") {
         return format!(
             "run `frigg init` or `frigg index` to create current storage at {}",
