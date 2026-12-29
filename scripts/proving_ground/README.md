@@ -151,17 +151,30 @@ tools have no such deadline and never answer.
 A hang needs an unlucky moment, so `--rounds` and `--repeats` decide how likely the check is to find
 one. After a hang the check kills the server and goes on with the next repository.
 
-## Ask two tools at the same places
+## Check the navigation tools against each other
 
 ```bash
 uv run $P places --binary target/release/frigg --corpus bat
 ```
 
-`go_to_definition` and `find_declarations` must name the same lines at every place. This asks both at
-200 names per language, taken from anywhere in the code, and fails when they disagree. Recorded
-answers only show that a tool still says what it said before. Up to `baeac57`, `find_declarations`
-named another line at 51 of 200 places in luacheck, and at 157 of 200 in bat with its SCIP files, but
-every comparison passed. The gate runs this on the quick tier, which has no Blood.
+This asks every navigation tool at 200 names per language, taken from anywhere in the code, and fails
+when the answers break one of these rules. A repository with SCIP files is asked with and without
+them.
+
+- `find_declarations` names the same lines as `go_to_definition`.
+- Every other tool answers about the symbol that `go_to_definition` names. An empty answer counts too,
+  because a tool also says which symbol it chose.
+- An answer called precise or complete names no file of another language. PHP and Blade are one
+  language here, and so are TypeScript and JavaScript.
+- An answer about a bare `symbol` is not called precise and complete if a language without precise data
+  has a symbol with this name too. This asks only names that two languages of the repository define. It
+  goes by the symbols that Frigg knows, and a name in a `declare function` of a `.d.ts` file is none.
+
+Recorded answers only show that a tool still says what it said before. Up to `baeac57`,
+`find_declarations` named another line at 51 of 200 places in luacheck, but every comparison passed.
+`go_to_definition` is the reference here, so a place where every tool is wrong in the same way passes.
+The gate runs this on the quick tier, which takes about six minutes and has no Blood. `--show` sets
+how many examples it prints per rule.
 
 ## Time a patch
 

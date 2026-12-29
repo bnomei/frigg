@@ -376,7 +376,7 @@ def ask_at_once(args) -> int:
 
 
 def ask_places(args) -> int:
-    """Two tools must name the same lines at the same places, with and without SCIP files."""
+    """The navigation tools must agree with each other, with and without SCIP files."""
     binary = args.binary.expanduser().resolve(strict=True)
     failed = False
     for corpus in select(args):
@@ -384,18 +384,19 @@ def ask_places(args) -> int:
         artifacts = sorted((HOME / "scip" / directory(corpus["slug"])).glob("*.scip"))
         for files in ([], artifacts) if artifacts else ([],):
             for language, found in places.run(binary, root, HOME, files, args.count).items():
-                failed |= bool(found["apart"])
+                failed |= bool(found["faults"])
+                asked = f"{found['places']} places, {found['precise']} precise"
+                if found["names"]:
+                    asked += f", {found['names']} names"
                 print(
-                    f"{'FAIL' if found['apart'] else 'pass'}  {corpus['slug']}  {language}  "
-                    f"{'with' if files else 'without'} SCIP files  {found['asked']} places, "
-                    f"{found['answered']} with an answer, {len(found['apart'])} apart",
+                    f"{'FAIL' if found['faults'] else 'pass'}  {corpus['slug']}  {language}  "
+                    f"{'with' if files else 'without'} SCIP files  {asked}",
                     flush=True,
                 )
-                for place, *named in found["apart"][:5]:
-                    print(f"    {place}")
-                    for tool, lines in zip(places.TOOLS, named):
-                        shown = ", ".join(f"{path}:{line}" for path, line in lines[:3])
-                        print(f"      {tool:<18} {shown or '-'}")
+                for rule, broken in found["faults"].items():
+                    print(f"  {len(broken)}  {places.RULES[rule]}")
+                    for question, said in broken[: args.show]:
+                        print(f"    {question}", *said, sep="\n      ", flush=True)
     print("FAIL" if failed else "PASS")
     return 1 if failed else 0
 
@@ -539,9 +540,10 @@ def main() -> int:
                      help="times all sessions ask at once per set, each with new content")
     sub.add_argument("--limit", type=float, default=20,
                      help="seconds to wait for one answer; Frigg gives up on a search after 30")
-    sub = command("places", ask_places, "check that go_to_definition and find_declarations agree")
+    sub = command("places", ask_places, "check that the navigation tools agree with each other")
     sub.add_argument("--binary", type=pathlib.Path, required=True)
     sub.add_argument("--count", type=int, default=200, help="places asked per language")
+    sub.add_argument("--show", type=int, default=5, help="examples printed per broken rule")
     sub = command("bench", benchmark, "time one binary; run nothing else meanwhile")
     sub.add_argument("--binary", type=pathlib.Path, required=True)
     sub.add_argument("--out", type=pathlib.Path, required=True, help="JSON file, resumed if present")

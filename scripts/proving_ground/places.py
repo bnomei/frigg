@@ -1,9 +1,10 @@
-"""Ask go_to_definition and find_declarations at the same places. Both must name the same lines.
+"""Ask every navigation tool at the same places and check the answers against each other.
 
-Recorded answers show only that a tool still says what it said before. This check also finds a tool
+Recorded answers show only that a tool still says what it said before. These rules also find a tool
 that has always been wrong at a kind of place that no recorded question asks about.
 """
 
+import collections
 import pathlib
 import re
 
@@ -11,7 +12,17 @@ import client
 import golden
 import plan
 
-TOOLS = ("go_to_definition", "find_declarations")
+# Files of one family use each other's names, so a precise answer may lead from one to the other.
+FAMILY = {"blade": "php"}
+JAVASCRIPT = {".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"}
+
+RULES = {
+    "lines": "find_declarations names other lines than go_to_definition",
+    "symbol": "a tool answers about another symbol than go_to_definition",
+    "language": "an answer called precise or complete names a file of another language",
+    "name": "an answer is called precise and complete, but a language without precise data has a "
+    "symbol with this name too",
+}
 
 
 def names_in(files: dict[str, str], count: int) -> list[tuple[str, int, int, str]]:
@@ -32,8 +43,119 @@ def lines_named(answer: dict) -> set[tuple[str, int]]:
     return {(row["path"], row["line"]) for row in answer.get("matches") or []}
 
 
+def family(path: str) -> str | None:
+    if pathlib.PurePosixPath(path).suffix in JAVASCRIPT:
+        return "typescript"
+    language = plan.language_of(path)
+    return FAMILY.get(language, language)
+
+
+def is_precise(answer: dict) -> bool:
+    return answer.get("mode") in ("precise", "precise_partial")
+
+
+def is_complete(answer: dict) -> bool:
+    return bool((answer.get("completeness") or {}).get("complete"))
+
+
+def shown(lines) -> str:
+    return ", ".join(f"{path}:{line}" for path, line in sorted(lines)[:3]) or "-"
+
+
+class Asker:
+    """Asks one server and keeps where each chosen symbol is defined."""
+
+    def __init__(self, server, sources: dict[str, dict[str, str]]):
+        self.server = server
+        self.files = {path: text for files in sources.values() for path, text in files.items()}
+        self.defined = {}
+
+    def ask(self, tool: str, arguments: dict) -> dict:
+        return self.server.call(tool, {**arguments, "limit": 50})[0]
+
+    def everywhere(self, arguments: dict) -> dict[str, dict]:
+        return {tool: self.ask(tool, arguments) for tool in plan.NAVIGATION_TOOLS}
+
+    def chosen(self, answer: dict) -> str | None:
+        return (answer.get("target_selection") or {}).get("selected_stable_symbol_id")
+
+    def definitions_of(self, symbol: str | None) -> list[dict]:
+        if symbol and symbol not in self.defined:
+            answer = self.ask("go_to_definition", {"symbol": symbol})
+            self.defined[symbol] = answer.get("matches") or []
+        return self.defined.get(symbol, [])
+
+    def is_among(self, row: dict, rows: list[dict]) -> bool:
+        """Whether `rows` has this definition. For Frigg's own symbols a PHP class starts at its
+        attributes, for an index at its name.
+        """
+        path, line = row["path"], row["line"]
+        text = self.files.get(path, "").split("\n")[line - 1 : line]
+        has_attribute = "".join(text).lstrip().startswith("#[")
+        return any(
+            path == other["path"]
+            and (
+                line == other["line"]
+                or has_attribute
+                and line < other["line"]
+                and row["symbol"] == other["symbol"]
+            )
+            for other in rows
+        )
+
+    def faults_at(self, path: str, answers: dict[str, dict]) -> dict[str, list[str]]:
+        """Return per broken rule what the tools say at one place in `path`."""
+        faults = collections.defaultdict(list)
+        definition = answers["go_to_definition"]
+        lines = lines_named(definition)
+        declared = lines_named(answers["find_declarations"])
+        if declared != lines:
+            faults["lines"] = [f"find_declarations: {shown(declared)}"]
+        named = definition.get("matches") or []
+        for tool, answer in answers.items():
+            # The same symbol can have an ID of an index and one of Frigg, so its lines decide. They
+            # need not be all lines: at `Server { port }` go_to_definition names the field and the
+            # variable, and the other tools stay with the field.
+            symbol = self.chosen(answer)
+            is_other = symbol != self.chosen(definition)
+            about = self.definitions_of(symbol) if is_other else []
+            is_unknown = is_other and not about
+            if tool == "find_references":
+                rows = answer.get("matches") or []
+                about = about + [row for row in rows if row["match_kind"] == "definition"]
+            if is_unknown or not all(self.is_among(row, named) for row in about):
+                said = shown({(row["path"], row["line"]) for row in about})
+                faults["symbol"].append(f"{tool}: {said}")
+            if is_precise(answer) or is_complete(answer):
+                others = {
+                    row for row in lines_named(answer) if family(row[0]) not in (None, family(path))
+                }
+                if others:
+                    faults["language"].append(f"{tool}: {shown(others)}")
+        for rule in ("lines", "symbol"):
+            if rule in faults:
+                faults[rule].insert(0, f"go_to_definition: {shown(lines)}")
+        return faults
+
+    def faults_of_name(self, name: str, language: str) -> list[str]:
+        """Return the tools that call an answer about `name` precise and complete, if `language`,
+        which has no precise data, has a symbol with this name.
+        """
+        answers = self.everywhere({"symbol": name})
+        sure = [tool for tool, a in answers.items() if is_precise(a) and is_complete(a)]
+        if not sure:
+            return []
+        files = {"path_regex": plan.LANGUAGE_PATH_REGEX[language], "path_class": "any"}
+        symbols = self.ask("search_symbol", {"query": name, **files})
+        also = {(r["path"], r["line"]) for r in symbols.get("matches") or [] if r["symbol"] == name}
+        if not also:
+            return []
+        said = [f"{tool}: {shown(lines_named(answers[tool]))}" for tool in sure]
+        return [f"in {language}: {shown(also)}", *said]
+
+
 def run(binary, root: pathlib.Path, home, artifacts, count: int) -> dict:
-    """Return per language how many places were asked and answered, and where the tools disagree."""
+    """Return per language how many questions were asked, and per broken rule what was said."""
     env = client.sealed_environment(home)
     found = {}
     with golden.corpus_lock(root):
@@ -41,16 +163,40 @@ def run(binary, root: pathlib.Path, home, artifacts, count: int) -> dict:
         golden.full_index(binary, root, env, artifacts=artifacts)
         sources = plan._load(root)
         with client.StdioServer(binary, root, env) as server:
+            asker = Asker(server, sources)
+            definitions = {
+                language: plan._definitions(language, files) for language, files in sources.items()
+            }
             for language in plan.languages_of(sources):
                 if language == "blade":
                     continue
-                result = found[language] = {"asked": 0, "answered": 0, "apart": []}
+                result = found[language] = {
+                    "places": 0,
+                    "precise": 0,
+                    "names": 0,
+                    "faults": collections.defaultdict(list),
+                }
                 for path, line, column, name in names_in(sources[language], count):
-                    place = {"path": path, "line": line, "column": column, "limit": 50}
-                    named = [lines_named(server.call(tool, place)[0]) for tool in TOOLS]
-                    result["asked"] += 1
-                    result["answered"] += any(named)
-                    if named[0] != named[1]:
-                        spot = f"{path}:{line}:{column} {name}"
-                        result["apart"].append((spot, *map(sorted, named)))
+                    answers = asker.everywhere({"path": path, "line": line, "column": column})
+                    definition = answers["go_to_definition"]
+                    result["places"] += 1
+                    result["precise"] += is_precise(definition) and any(
+                        family(path) == family(other) for other, _ in lines_named(definition)
+                    )
+                    for rule, said in asker.faults_at(path, answers).items():
+                        result["faults"][rule].append((f"{path}:{line}:{column} {name}", said))
+                if result["precise"]:
+                    continue
+                # No place has a precise answer, so nothing precise is known about this language.
+                # Only a name that another language defines too can tempt a tool to say otherwise.
+                others = [
+                    set(names)
+                    for other, names in definitions.items()
+                    if FAMILY.get(other, other) != language
+                ]
+                shared = set(definitions[language]) & set().union(*others)
+                for name in plan._pick(shared, count):
+                    result["names"] += 1
+                    if said := asker.faults_of_name(name, language):
+                        result["faults"]["name"].append((name, said))
     return found
