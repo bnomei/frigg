@@ -36,6 +36,12 @@ pub(crate) struct ProjectionBase {
     heads: BTreeMap<String, StoredHead>,
 }
 
+impl ProjectionBase {
+    pub(crate) fn has_scip_files(&self) -> bool {
+        self.heads.values().any(|head| !head.scip_key.is_empty())
+    }
+}
+
 impl Storage {
     /// Atomically replaces all retrieval projection families for a manifest snapshot.
     pub fn replace_retrieval_projection_bundle_for_repository_snapshot(
@@ -288,7 +294,7 @@ impl StorageSession {
     /// storing anything if rows of `base` are damaged, or another process replaced them.
     ///
     /// `bundle` has the heads and rows of the families that were built again, the search terms and
-    /// anchors of `files`, and unless it has a head for them the relations from `sources`. A removed
+    /// anchors of `files`, and unless it has a head for them the relations from some sources. A removed
     /// file has none.
     pub(crate) fn change_retrieval_projections_of_snapshot(
         &mut self,
@@ -296,7 +302,6 @@ impl StorageSession {
         base: &ProjectionBase,
         snapshot_id: &str,
         files: &BTreeSet<&str>,
-        sources: &BTreeSet<&str>,
         mut bundle: RetrievalProjectionBundle,
     ) -> FriggResult<bool> {
         let failed = |err: rusqlite::Error| {
@@ -316,15 +321,7 @@ impl StorageSession {
             let Ok(row_count) = usize::try_from(head.row_count) else {
                 return Ok(false);
             };
-            let changed = change_family(
-                &self.conn,
-                family,
-                blocks,
-                row_count,
-                files,
-                sources,
-                &mut bundle,
-            )?;
+            let changed = change_family(&self.conn, family, blocks, row_count, files, &mut bundle)?;
             let Some((blocks, row_count)) = changed else {
                 return Ok(false);
             };
@@ -352,19 +349,19 @@ impl StorageSession {
         Ok(true)
     }
 
-    /// Loads the links from `tests` to the files that they are about. Returns `None` if the rows of
-    /// `base` are damaged, or another process deleted them.
-    pub(crate) fn load_test_subjects_of(
+    /// Loads the links from the tests that satisfy `wanted` to the files that they are about. Returns
+    /// `None` if the rows of `base` are damaged, or another process deleted them.
+    pub(crate) fn load_test_subjects(
         &self,
         base: &ProjectionBase,
-        tests: &BTreeSet<String>,
+        wanted: impl Fn(&str) -> bool + Sync,
     ) -> FriggResult<Option<Vec<TestSubjectProjection>>> {
         let rows = load_listed_rows(
             &self.conn,
             &ROWS_OF_HEAD,
             "owner.snapshot_id = ?1 AND owner.family = ?2",
             (&base.snapshot_id, TestSubjectProjection::FAMILY),
-            |row: &TestSubjectProjection| tests.contains(&row.test_path),
+            |row: &TestSubjectProjection| wanted(&row.test_path),
         )?;
         Ok(rows.map(|(_, rows)| rows))
     }

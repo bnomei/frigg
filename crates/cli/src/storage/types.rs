@@ -3,6 +3,8 @@
 //! Serde-stable record shapes exchanged between indexing, storage replace paths, and searcher
 //! projection loads; no runtime policy lives here.
 
+use std::collections::BTreeSet;
+
 use super::*;
 
 /// Single file row in a repository manifest snapshot.
@@ -213,6 +215,9 @@ pub struct RetrievalProjectionBundle {
     /// Files that changed after the file list of the snapshot was made and before they were read, so
     /// their rows are of another text.
     pub outdated_paths: Vec<String>,
+    /// Files whose relations are in `path_relations`, if these have no head because they are not those
+    /// of all files.
+    pub relation_sources: BTreeSet<String>,
     pub heads: Vec<RetrievalProjectionHeadRecord>,
     pub path_witness: Vec<PathWitnessProjection>,
     pub test_subject: Vec<TestSubjectProjection>,

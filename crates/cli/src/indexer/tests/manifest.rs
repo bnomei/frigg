@@ -3,7 +3,6 @@
 //! Regression tests for manifest diff classification, builder diagnostics, and file-digest ordering invariants.
 
 use super::support::*;
-use crate::searcher::changed_links;
 
 #[test]
 fn manifest_diff_classifies_added_modified_deleted_in_path_order() {
@@ -942,32 +941,129 @@ fn an_edited_name_changes_the_relations_of_files_that_use_it() -> FriggResult<()
         assert_eq!(from_symbols(&format!("undo {edits:?}"))?, all, "{edits:?}");
     }
 
+    // SCIP files relate a file also after it was away.
+    let relates_report = |step: &str| {
+        let mut rows = relations(step)?.into_iter();
+        let ends = ("app/Invoice.php", "app/Report.php");
+        FriggResult::Ok(rows.any(|row| (row.src_path.as_str(), row.dst_path.as_str()) == ends))
+    };
+    let report = workspace_root.join("app/Report.php");
+    let text = fs::read_to_string(&report).map_err(FriggError::Io)?;
+    fs::remove_file(&report).map_err(FriggError::Io)?;
+    assert!(!relates_report("a file of the SCIP files is gone")?);
+    fs::write(&report, text).map_err(FriggError::Io)?;
+    assert!(relates_report("it is back")?);
+
     cleanup_workspace(&workspace_root);
     cleanup_db(&db_path);
     Ok(())
 }
 
 #[test]
-fn relations_are_not_kept_for_a_file_that_changed_since_it_was_listed() -> FriggResult<()> {
-    let db_path = temp_db_path("index-links-of-another-text");
-    let workspace_root = temp_workspace_root("index-links-of-another-text");
-    let text = "<?php\nclass Invoice {}\n";
-    prepare_workspace(&workspace_root, &[("Invoice.php", text)])?;
-    index_repository_without_semantic("repo-001", &workspace_root, &db_path, IndexMode::Full)?;
-    let facts = Storage::new(&db_path)
-        .open_session()?
-        .load_source_facts("repo-001", |_| true)?
-        .into_iter()
-        .map(|record| (record.path.clone(), record))
-        .collect();
+fn new_and_removed_files_change_the_relations_of_other_files() -> FriggResult<()> {
+    let db_path = temp_db_path("index-relations-by-file");
+    let workspace_root = temp_workspace_root("index-relations-by-file");
+    let mailer = "<?php\nnamespace App;\nclass Mailer {}\n";
+    let invoice = "<?php\nnamespace App;\nclass Invoice { function mail() { return [Mailer::class, Queue::class]; } }\n";
+    // As many classes as a file keeps relations, so nothing is left for those that follow from paths.
+    let kits = (0..8).map(|number| {
+        let text = format!("<?php\nnamespace Kits;\nclass Kit{number} {{}}\n");
+        (format!("kits/Kit{number}.php"), text)
+    });
+    let kits = kits.collect::<Vec<_>>();
+    let references = (0..8).map(|number| format!("\\Kits\\Kit{number}::class, "));
+    let composer = format!(
+        "<?php\nclass Composer {{ function all() {{ return [{}]; }} }}\n",
+        references.collect::<String>()
+    );
+    let mut files = vec![
+        ("app/Mailer.php", mailer),
+        ("app/Invoice.php", invoice),
+        ("app/composer.php", &composer),
+        ("app/composer.json", "{}\n"),
+        ("tests/MailerTest.php", "<?php\nclass MailerTest {}\n"),
+        ("README.md", "# App\n"),
+    ];
+    let kits = kits.iter();
+    files.extend(kits.map(|(path, text)| (path.as_str(), text.as_str())));
+    prepare_workspace(&workspace_root, &files)?;
 
-    for (listed, is_other_text) in [(text, false), ("<?php\nclass Bill {}\n", true)] {
-        let hash = blake3::hash(listed.as_bytes()).to_hex();
-        let hashes = [("Invoice.php", hash.as_str())].into();
-        let paths = ["Invoice.php".to_owned()];
-        let links = changed_links(&workspace_root, &paths, &hashes, &facts);
-        assert_eq!(links.is_none(), is_other_text, "{listed}");
-    }
+    // The relations from the invoice, and those from the composer that follow from paths.
+    let relations = |step: &str| {
+        let run = assert_changed_run_equals_new_index(&workspace_root, &db_path, step)?;
+        let rows = Storage::new(&db_path)
+            .load_path_relation_projections_for_repository_snapshot("repo-001", &run.snapshot_id)?;
+        let to = |source: &str, evidence: &str| {
+            let rows = rows.iter();
+            rows.filter(|row| row.src_path == source && row.evidence_source == evidence)
+                .map(|row| row.dst_path.clone())
+                .collect::<Vec<_>>()
+        };
+        let targets = [to("app/Invoice.php", "ast"), to("app/composer.php", "path")].concat();
+        FriggResult::Ok((run.snapshot_id, targets))
+    };
+    let write = |path: &str, text: &str| {
+        let file = workspace_root.join(path);
+        fs::create_dir_all(file.parent().expect("folder of the file")).map_err(FriggError::Io)?;
+        fs::write(file, text).map_err(FriggError::Io)
+    };
+    let remove = |path: &str| fs::remove_file(workspace_root.join(path)).map_err(FriggError::Io);
+
+    let queue = "<?php\nnamespace App;\nclass Queue {}\n";
+    assert_eq!(relations("first index")?.1, ["app/Mailer.php"]);
+    write("app/Queue.php", queue)?;
+    assert_eq!(
+        relations("a class that a file already refers to")?.1,
+        ["app/Mailer.php", "app/Queue.php"]
+    );
+    write("lib/Queue.php", queue)?;
+    assert_eq!(relations("the same class again")?.1, ["app/Mailer.php"]);
+    remove("app/Queue.php")?;
+    assert_eq!(
+        relations("only the second one is left")?.1,
+        ["app/Mailer.php", "lib/Queue.php"]
+    );
+    remove("lib/Queue.php")?;
+    remove("app/Mailer.php")?;
+    write("app/mail/Mailer.php", mailer)?;
+    assert_eq!(relations("a moved class")?.1, ["app/mail/Mailer.php"]);
+
+    remove("kits/Kit3.php")?;
+    assert_eq!(
+        relations("one relation less")?.1,
+        ["app/mail/Mailer.php", "app/composer.json"]
+    );
+    write("app/kit/composer.json", "{}\n")?;
+    assert_eq!(
+        relations("a file with a relation that follows from its path")?.1,
+        ["app/mail/Mailer.php", "app/composer.json"]
+    );
+    remove("app/composer.json")?;
+    assert_eq!(
+        relations("the next one gets its place")?.1,
+        ["app/mail/Mailer.php", "app/kit/composer.json"]
+    );
+    write("tests/InvoiceTest.php", "<?php\nclass InvoiceTest {}\n")?;
+    write("docs/invoice.md", "# Invoices\n")?;
+    relations("a test and a text")?;
+
+    // The run after the edit stores the facts, but no rows. Then the file is removed.
+    write("app/mail/Mailer.php", queue)?;
+    let (edited, targets) = relations("a class in place of another")?;
+    assert_eq!(targets, ["app/mail/Mailer.php", "app/kit/composer.json"]);
+    rusqlite::Connection::open(&db_path)
+        .and_then(|conn| {
+            conn.execute(
+                "DELETE FROM retrieval_projection_head WHERE snapshot_id = ?1",
+                [&edited],
+            )
+        })
+        .expect("drop the rows");
+    remove("app/mail/Mailer.php")?;
+    assert_eq!(
+        relations("removed after a run that stored no rows")?.1,
+        ["app/kit/composer.json"]
+    );
 
     cleanup_workspace(&workspace_root);
     cleanup_db(&db_path);

@@ -41,7 +41,7 @@ const PIECES_PER_THREAD: usize = 4;
 const FILES_PER_BATCH: usize = 256;
 
 /// A PHP or Blade file, with what links it to other files.
-pub(super) struct LinkedSource {
+pub(crate) struct LinkedSource {
     path: String,
     symbols: Vec<SymbolDefinition>,
     evidence: SourceEvidence,
@@ -57,7 +57,7 @@ pub(crate) struct KnownFiles<'a> {
 }
 
 /// What reading files yields.
-pub(super) struct ReadSources {
+pub(crate) struct ReadSources {
     pub(super) rows: Vec<FileRows>,
     pub(super) linked: Vec<LinkedSource>,
     /// Files that no longer had the text of the file list.
@@ -138,7 +138,7 @@ pub(super) fn read_sources(
 }
 
 /// Links of the files among `paths` that have stored facts of their current content.
-pub(super) fn stored_links(
+pub(crate) fn stored_links(
     workspace_root: &Path,
     paths: &[String],
     known: &KnownFiles<'_>,
@@ -346,39 +346,34 @@ pub(crate) struct ChangedLinks {
     pub(crate) files: BTreeSet<String>,
     /// Names that a file declares now and did not before, or the other way around.
     pub(crate) declared: HashSet<u32>,
-    /// All names that the files refer to now.
-    pub(crate) used: HashSet<u32>,
 }
 
-/// Finds the files among `paths` with other names or references than `earlier_facts` say.
+/// Finds the files among `paths` that had other names or references before they were read.
 ///
-/// Returns `None` if a file has no earlier facts, or no longer has the text of the file list: it can
-/// get that text back before its rows are built.
+/// `earlier_facts` has the facts of those that are not new. Files that were not read are gone. Returns
+/// `None` if this build cannot read the earlier facts of a file.
 pub(crate) fn changed_links(
     workspace_root: &Path,
     paths: &[String],
-    hashes: &HashMap<&str, &str>,
     earlier_facts: &HashMap<String, SourceFactsRecord>,
+    read: &ReadSources,
 ) -> Option<ChangedLinks> {
+    let read = read.linked.iter();
+    let read = read
+        .map(|source| (source.path.as_str(), source))
+        .collect::<HashMap<_, _>>();
     let compare = |path: &String| {
-        if !has_symbol_relations(path) {
-            return Some(None);
-        }
-        let earlier = decode_facts(workspace_root, earlier_facts.get(path)?)?;
-        let source = fs::read_to_string(workspace_root.join(path)).ok()?;
-        let hash = blake3::hash(source.as_bytes()).to_hex();
-        if hashes.get(path.as_str()) != Some(&hash.as_str()) {
-            return None;
-        }
-        let current = parse_facts(workspace_root, path, &source)?;
-        let used = link_names(&current).used;
-        let [earlier, current] = [earlier, current].map(|facts| linked_source(path, Some(facts)));
-        let [earlier, current] = [&earlier, &current].map(|source| source.as_ref().map(Links::of));
-        if earlier == current {
+        let earlier = match earlier_facts.get(path) {
+            Some(record) => linked_source(path, Some(decode_facts(workspace_root, record)?)),
+            None => None,
+        };
+        let now = read.get(path.as_str()).copied();
+        let [earlier, now] = [earlier.as_ref(), now].map(|source| source.map(Links::of));
+        if earlier == now {
             return Some(None);
         }
         let mut more_than_before = BTreeMap::<_, isize>::new();
-        for (links, count) in [(earlier, -1), (current, 1)] {
+        for (links, count) in [(earlier, -1), (now, 1)] {
             for symbol in links.into_iter().flat_map(|links| links.symbols) {
                 *more_than_before.entry(symbol).or_default() += count;
             }
@@ -388,14 +383,13 @@ pub(crate) fn changed_links(
             .filter(|(_, count)| *count != 0)
             .filter_map(|((_, _, full_name), _)| Some(name_hash(&[full_name?])))
             .collect::<Vec<_>>();
-        Some(Some((path.clone(), declared, used)))
+        Some(Some((path.clone(), declared)))
     };
     let mut changed = ChangedLinks::default();
     for links in in_pieces(paths, |path| (compare(path), None::<()>), |_| ()) {
-        if let Some((path, declared, used)) = links? {
+        if let Some((path, declared)) = links? {
             changed.files.insert(path);
             changed.declared.extend(declared);
-            changed.used.extend(used);
         }
     }
     Some(changed)

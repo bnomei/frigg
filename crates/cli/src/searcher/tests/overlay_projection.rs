@@ -336,6 +336,7 @@ fn projected_path_witness_candidates_treat_partial_test_subject_rows_as_read_onl
         crate::storage::RetrievalProjectionBundle {
             scip_key: String::new(),
             outdated_paths: Vec::new(),
+            relation_sources: Default::default(),
             heads: vec![crate::storage::RetrievalProjectionHeadRecord {
                 family: "test_subject".to_owned(),
                 heuristic_version: TEST_SUBJECT_PROJECTION_HEURISTIC_VERSION,
@@ -614,6 +615,7 @@ fn projected_path_witness_candidates_apply_relation_overlay_boosts_from_snapshot
         crate::storage::RetrievalProjectionBundle {
             scip_key: String::new(),
             outdated_paths: Vec::new(),
+            relation_sources: Default::default(),
             heads: vec![
                 crate::storage::RetrievalProjectionHeadRecord {
                     family: "path_witness".to_owned(),
@@ -912,14 +914,7 @@ fn hybrid_search_finds_the_same_text_with_and_without_scip_files() -> FriggResul
     prepare_workspace(&root, &files)?;
     seed_manifest_snapshot(&root, "repo-001", "snapshot-001", &paths)?;
     let texts_found = || -> FriggResult<Vec<String>> {
-        let bundle = crate::searcher::retrieval_projection::build_retrieval_projection_bundle(
-            "repo-001",
-            &root,
-            &paths.map(str::to_owned),
-            &Default::default(),
-            None,
-            |_| (),
-        )?;
+        let bundle = projections_of_all_files(&root, &paths.map(str::to_owned))?;
         Storage::new(resolve_provenance_db_path(&root)?)
             .replace_retrieval_projection_bundle_for_repository_snapshot(
                 "repo-001",
@@ -1216,15 +1211,7 @@ fn path_relations_include_scip_rows_whether_stored_or_rebuilt() -> FriggResult<(
     fs::write(&artifact, json).map_err(FriggError::Io)?;
     seed_manifest_snapshot(&root, "repo-001", "snapshot-001", &paths)?;
 
-    let stored = crate::searcher::retrieval_projection::build_retrieval_projection_bundle(
-        "repo-001",
-        &root,
-        &paths.map(str::to_owned),
-        &Default::default(),
-        None,
-        |_| (),
-    )?
-    .path_relations;
+    let stored = projections_of_all_files(&root, &paths.map(str::to_owned))?.path_relations;
     // Two symbols link two of the files, and still they share one row. `local 0`, a symbol with two
     // defining files and a Go package link none.
     let scip_rows = stored

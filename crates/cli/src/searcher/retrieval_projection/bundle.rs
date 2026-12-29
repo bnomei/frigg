@@ -3,7 +3,7 @@
 //! Orchestrates path-, AST-, and SCIP-backed builders into one `RetrievalProjectionBundle` with
 //! versioned heuristic metadata for each projection family.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use rayon::prelude::*;
@@ -24,9 +24,7 @@ use super::super::path_witness_projection::{
     PATH_WITNESS_PROJECTION_HEURISTIC_VERSION, StoredPathWitnessProjection,
     build_path_witness_projection_records_from_paths, decode_path_witness_projection_records,
 };
-use super::ast::{
-    KnownFiles, has_symbol_relations, push_symbol_relations, read_sources, stored_links,
-};
+use super::ast::{KnownFiles, LinkedSource, ReadSources, push_symbol_relations, read_sources};
 use super::{
     ENTRYPOINT_SURFACE_PROJECTION_HEURISTIC_VERSION,
     PATH_ANCHOR_SKETCH_PROJECTION_HEURISTIC_VERSION, PATH_RELATION_PROJECTION_HEURISTIC_VERSION,
@@ -40,200 +38,277 @@ use super::{
     normalize_path_relation_projection_records,
 };
 
-/// Rows that follow from the paths of all files.
-#[derive(Default)]
-struct PathRows {
+/// What follows from the paths of files.
+pub(crate) struct PathRows {
+    path_witness: Vec<StoredPathWitnessProjection>,
+    relations: Vec<PathRelationProjection>,
+    /// Rows of the families that follow from the list of files alone, if they are needed.
+    families: Option<PathFamilies>,
+}
+
+struct PathFamilies {
     path_witness: Vec<PathWitnessProjection>,
-    decoded_path_witness: Vec<StoredPathWitnessProjection>,
     test_subject: Vec<TestSubjectProjection>,
     entrypoint_surface: Vec<EntrypointSurfaceProjection>,
-    path_relations: Vec<PathRelationProjection>,
     subtree_coverage: Vec<SubtreeCoverageProjection>,
 }
 
-fn build_path_rows(paths: &[String]) -> FriggResult<PathRows> {
-    let path_witness = build_path_witness_projection_records_from_paths(paths);
-    let decoded_path_witness = decode_path_witness_projection_records(&path_witness);
-    let test_links = link_tests_to_subjects(&decoded_path_witness);
-    let entrypoint_surface = build_entrypoint_surface_projection_records_from_paths(paths);
-    let path_relations = build_path_relation_projection_records(
-        Sources::All,
-        &decoded_path_witness,
-        &test_links,
-        &decode_entrypoint_surface_projection_records(&entrypoint_surface)?,
-    );
-    let subtree_coverage = build_subtree_coverage_projection_records(&decoded_path_witness);
-    Ok(PathRows {
-        path_witness,
-        decoded_path_witness,
-        test_subject: encode_test_subject_projection_records(&test_links),
-        entrypoint_surface,
-        path_relations,
-        subtree_coverage,
-    })
+impl PathRows {
+    /// Builds everything that follows from the list of all files.
+    pub(crate) fn of_all_files(paths: &[String]) -> FriggResult<Self> {
+        let path_witness = build_path_witness_projection_records_from_paths(paths);
+        let decoded_path_witness = decode_path_witness_projection_records(&path_witness);
+        let test_links = link_tests_to_subjects(&decoded_path_witness);
+        let entrypoint_surface = build_entrypoint_surface_projection_records_from_paths(paths);
+        let relations = build_path_relation_projection_records(
+            Sources::All,
+            &decoded_path_witness,
+            &test_links,
+            &decode_entrypoint_surface_projection_records(&entrypoint_surface)?,
+        );
+        let mut test_subject = encode_test_subject_projection_records(&test_links);
+        test_subject.par_sort_by(|left, right| {
+            (&left.test_path, &left.subject_path).cmp(&(&right.test_path, &right.subject_path))
+        });
+        let subtree_coverage = build_subtree_coverage_projection_records(&decoded_path_witness);
+        Ok(Self {
+            path_witness: decoded_path_witness,
+            relations,
+            families: Some(PathFamilies {
+                path_witness,
+                test_subject,
+                entrypoint_surface,
+                subtree_coverage,
+            }),
+        })
+    }
+
+    /// Builds only the relations from `sources`. `test_subjects` are the links from those of them
+    /// that are tests.
+    pub(crate) fn of_sources(
+        paths: &[String],
+        sources: &BTreeSet<String>,
+        test_subjects: &[TestSubjectProjection],
+    ) -> FriggResult<Self> {
+        Self::relations_from(Sources::Only(sources), paths, test_subjects)
+    }
+
+    fn relations_from(
+        sources: Sources<'_>,
+        paths: &[String],
+        test_subjects: &[TestSubjectProjection],
+    ) -> FriggResult<Self> {
+        let source_paths = match sources {
+            Sources::All => paths,
+            Sources::Only(sources) => &sources.iter().cloned().collect::<Vec<_>>(),
+        };
+        let entrypoint_surface =
+            build_entrypoint_surface_projection_records_from_paths(source_paths);
+        let path_witness = paths
+            .par_iter()
+            .map(|path| StoredPathWitnessProjection::from_path(path))
+            .collect::<Vec<_>>();
+        let relations = build_path_relation_projection_records(
+            sources,
+            &path_witness,
+            &decode_test_subject_projection_records(test_subjects)?,
+            &decode_entrypoint_surface_projection_records(&entrypoint_surface)?,
+        );
+        Ok(Self {
+            path_witness,
+            relations,
+            families: None,
+        })
+    }
+
+    /// Files with other relations here than among `earlier_paths`, whose tests had the links
+    /// `earlier_test_subjects`.
+    pub(crate) fn sources_that_differ(
+        &self,
+        earlier_paths: &[String],
+        earlier_test_subjects: &[TestSubjectProjection],
+    ) -> FriggResult<BTreeSet<String>> {
+        let earlier = Self::relations_from(Sources::All, earlier_paths, &[])?;
+        // The links of tests take the most time to find, so the stored ones stand for the earlier.
+        let without_tests = |rows: &Self| {
+            let rows = rows.relations.iter();
+            let rows = rows.filter(|row| row.relation_kind != "test_subject");
+            rows.cloned().collect::<Vec<_>>()
+        };
+        let test_subjects = (self.families.as_ref()).map_or(&[][..], |rows| &rows.test_subject);
+        let mut sources = BTreeSet::new();
+        add_groups_that_differ(
+            [&earlier.relations, &without_tests(self)],
+            |row| &row.src_path,
+            &mut sources,
+        );
+        add_groups_that_differ(
+            [earlier_test_subjects, test_subjects],
+            |row| &row.test_path,
+            &mut sources,
+        );
+        Ok(sources)
+    }
 }
 
-/// Like [`build_path_rows`], with only the relations from some files.
-fn build_path_relations(paths: &[String], affected: &AffectedRelations) -> FriggResult<PathRows> {
-    let sources = affected.sources.iter().cloned().collect::<Vec<_>>();
-    let entrypoint_surface = build_entrypoint_surface_projection_records_from_paths(&sources);
-    let decoded_path_witness = paths
-        .par_iter()
-        .map(|path| StoredPathWitnessProjection::from_path(path))
-        .collect::<Vec<_>>();
-    let path_relations = build_path_relation_projection_records(
-        Sources::Only(&affected.sources),
-        &decoded_path_witness,
-        &decode_test_subject_projection_records(&affected.test_subjects)?,
-        &decode_entrypoint_surface_projection_records(&entrypoint_surface)?,
-    );
-    Ok(PathRows {
-        decoded_path_witness,
-        path_relations,
-        ..PathRows::default()
-    })
+/// Adds the files that do not have the same rows on both sides. The rows of a file stand together.
+fn add_groups_that_differ<R: PartialEq>(
+    sides: [&[R]; 2],
+    file: impl Fn(&R) -> &String,
+    files: &mut BTreeSet<String>,
+) {
+    let mut rows_by_file = HashMap::<&String, [&[R]; 2]>::new();
+    for (side, rows) in sides.into_iter().enumerate() {
+        for rows in rows.chunk_by(|left, right| file(left) == file(right)) {
+            rows_by_file.entry(file(&rows[0])).or_default()[side] = rows;
+        }
+    }
+    let differ = rows_by_file
+        .into_iter()
+        .filter(|(_, [left, right])| left != right);
+    files.extend(differ.map(|(file, _)| file.clone()));
 }
 
-/// Relations that an edit can change although it adds and removes no files.
-pub(crate) struct AffectedRelations {
-    /// PHP and Blade files whose names or references changed, and those that refer to a name that a
-    /// file declares now and did not before, or the other way around.
-    pub(crate) sources: BTreeSet<String>,
-    /// Unchanged files among the sources, and those that declare a name that a source refers to.
-    pub(crate) linked: Vec<String>,
-    /// Stored links from those sources that are tests. They follow from the list of files.
-    pub(crate) test_subjects: Vec<TestSubjectProjection>,
+/// What the relations between files are built from.
+pub(crate) struct RelationInputs {
+    /// Files whose relations are built, if not those of all files.
+    pub(crate) sources: Option<BTreeSet<String>>,
+    pub(crate) path_rows: PathRows,
+    /// PHP and Blade files that were not read, among them all that declare a name to which a source
+    /// refers.
+    pub(crate) linked: Vec<LinkedSource>,
 }
 
-pub(crate) enum ChangedRelations {
-    None,
-    Affected(AffectedRelations),
-    All,
-}
-
-/// How the files of a new snapshot differ from those of an earlier one.
-pub(crate) struct FileChanges {
-    /// New files, and files whose stored rows or facts came from another text.
-    pub(crate) to_read: Vec<String>,
-    pub(crate) removed: Vec<String>,
-    /// Whether files were added or removed.
-    pub(crate) other_paths: bool,
-    /// A file keeps only a few relations, chosen from those of all kinds, so a new file of any
-    /// language can also displace those between PHP files.
-    pub(crate) relations: ChangedRelations,
-    /// Files whose stored facts are not those of their listed content.
-    pub(crate) outdated_facts: HashSet<String>,
-}
-
-/// Builds the projections of a snapshot.
-///
-/// With `changes`, the result has heads and rows only of the families that can differ from those of
-/// the earlier snapshot. Without a head it has the search terms and anchors of the files that it read,
-/// and the relations from the sources if only some of them are affected.
+/// Reads `to_read` and builds the rows that follow from the paths of `all_files` at the same time.
 ///
 /// The facts of parsed files go to `on_parsed` a batch at a time, so they can be stored for other
 /// requests and the next run meanwhile.
-pub(crate) fn build_retrieval_projection_bundle(
-    repository_id: &str,
+pub(crate) fn read_files(
     workspace_root: &Path,
-    manifest_paths: &[String],
+    to_read: &[String],
     known: &KnownFiles<'_>,
-    changes: Option<&FileChanges>,
+    all_files: Option<&[String]>,
     on_parsed: impl FnMut(Vec<(SourceFactsRecord, LinkNames)>),
-) -> FriggResult<RetrievalProjectionBundle> {
-    let to_read = changes.map_or(manifest_paths, |changes| &changes.to_read);
-    let relations = changes.map_or(&ChangedRelations::All, |changes| &changes.relations);
-    let relation_sources = match relations {
-        ChangedRelations::Affected(affected) => Sources::Only(&affected.sources),
-        _ => Sources::All,
-    };
+) -> FriggResult<(ReadSources, Option<PathRows>)> {
     // Neither of the two runs on a thread of the pool. They give it one piece of work after the
     // other, and it takes those of other requests in between.
-    let (path_rows, mut sources) = std::thread::scope(|scope| {
-        let path_rows = match relations {
-            ChangedRelations::None => None,
-            ChangedRelations::Affected(affected) => {
-                Some(scope.spawn(|| build_path_relations(manifest_paths, affected)))
-            }
-            ChangedRelations::All => Some(scope.spawn(|| build_path_rows(manifest_paths))),
-        };
-        let mut sources = read_sources(workspace_root, to_read, known, on_parsed);
-        let all_linked;
-        let linked = match relations {
-            ChangedRelations::Affected(affected) => affected.linked.as_slice(),
-            ChangedRelations::All if changes.is_some() => {
-                let read = to_read.iter().collect::<HashSet<_>>();
-                let linked = manifest_paths.iter();
-                all_linked = linked
-                    .filter(|path| has_symbol_relations(path) && !read.contains(path))
-                    .cloned()
-                    .collect::<Vec<_>>();
-                &all_linked
-            }
-            _ => &[],
-        };
-        let links = stored_links(workspace_root, linked, known);
-        sources.linked.extend(links);
+    std::thread::scope(|scope| {
+        let path_rows = all_files.map(|paths| scope.spawn(|| PathRows::of_all_files(paths)));
+        let read = read_sources(workspace_root, to_read, known, on_parsed);
         let path_rows = path_rows.map(|path_rows| {
             path_rows
                 .join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
         });
-        (path_rows, sources)
-    });
-    let mut path_rows = path_rows.transpose()?;
-    if let Some(path_rows) = &mut path_rows {
-        push_symbol_relations(
-            std::mem::take(&mut sources.linked),
-            relation_sources,
-            &path_rows.decoded_path_witness,
-            &mut path_rows.path_relations,
-        );
-    }
-    let mut path_surface_terms = Vec::with_capacity(sources.rows.len());
+        Ok((read, path_rows.transpose()?))
+    })
+}
+
+/// Builds the projections of a snapshot from the files that were read.
+///
+/// `read_paths` names them if they are not all files. Rows that replace only those of some files have
+/// no head: the search terms and anchors of these files, and the relations from some sources.
+pub(crate) fn build_retrieval_projection_bundle(
+    repository_id: &str,
+    workspace_root: &Path,
+    read_paths: Option<&[String]>,
+    read: ReadSources,
+    relations: Option<RelationInputs>,
+) -> RetrievalProjectionBundle {
+    let mut path_surface_terms = Vec::with_capacity(read.rows.len());
     let mut path_anchor_sketches = Vec::new();
-    for rows in sources.rows {
+    for rows in read.rows {
         path_surface_terms.push(rows.surface_terms);
         path_anchor_sketches.extend(rows.anchors);
     }
+    let mut bundle = RetrievalProjectionBundle {
+        outdated_paths: read.outdated_paths,
+        path_surface_terms,
+        ..Default::default()
+    };
+
+    let mut path_witness = Vec::new();
+    let mut path_relations = None;
+    if let Some(relations) = relations {
+        let sources = relations
+            .sources
+            .as_ref()
+            .map_or(Sources::All, Sources::Only);
+        let mut rows = relations.path_rows.relations;
+        path_witness = relations.path_rows.path_witness;
+        let mut linked = read.linked;
+        linked.extend(relations.linked);
+        push_symbol_relations(linked, sources, &path_witness, &mut rows);
+        path_relations = Some((rows, relations.sources));
+        if let Some(families) = relations.path_rows.families {
+            bundle.path_witness = families.path_witness;
+            bundle.test_subject = families.test_subject;
+            bundle.entrypoint_surface = families.entrypoint_surface;
+            bundle.subtree_coverage = families.subtree_coverage;
+            bundle.heads.extend([
+                head(
+                    RETRIEVAL_PROJECTION_FAMILY_PATH_WITNESS,
+                    PATH_WITNESS_PROJECTION_HEURISTIC_VERSION,
+                    bundle.path_witness.len(),
+                ),
+                head(
+                    RETRIEVAL_PROJECTION_FAMILY_TEST_SUBJECT,
+                    TEST_SUBJECT_PROJECTION_HEURISTIC_VERSION,
+                    bundle.test_subject.len(),
+                ),
+                head(
+                    RETRIEVAL_PROJECTION_FAMILY_ENTRYPOINT_SURFACE,
+                    ENTRYPOINT_SURFACE_PROJECTION_HEURISTIC_VERSION,
+                    bundle.entrypoint_surface.len(),
+                ),
+                head(
+                    RETRIEVAL_PROJECTION_FAMILY_SUBTREE_COVERAGE,
+                    SUBTREE_COVERAGE_PROJECTION_HEURISTIC_VERSION,
+                    bundle.subtree_coverage.len(),
+                ),
+            ]);
+        }
+    }
 
     let scip_artifacts = super::scip::read_scip_artifact_inputs(workspace_root);
-    let scip_key = super::scip::scip_input_key(&scip_artifacts);
+    bundle.scip_key = super::scip::scip_input_key(&scip_artifacts);
     if !scip_artifacts.is_empty() {
-        let witness_of_read_files;
-        let (path_witness, path_relations) = match &mut path_rows {
-            Some(path_rows) => (
-                &path_rows.decoded_path_witness,
-                Some(&mut path_rows.path_relations),
-            ),
-            None => {
-                witness_of_read_files = to_read
-                    .iter()
-                    .map(|path| StoredPathWitnessProjection::from_path(path))
-                    .collect::<Vec<_>>();
-                (&witness_of_read_files, None)
-            }
-        };
-        let read = changes.map(|_| to_read.iter().map(String::as_str).collect::<HashSet<_>>());
+        if path_relations.is_none() {
+            let read_paths = read_paths.unwrap_or_default().iter();
+            path_witness = read_paths
+                .map(|path| StoredPathWitnessProjection::from_path(path))
+                .collect();
+        }
+        let read = read_paths.map(|paths| paths.iter().map(String::as_str).collect::<HashSet<_>>());
         super::scip::apply_scip_projection_contributions(
             repository_id,
             scip_artifacts,
-            path_witness,
-            path_relations,
+            &path_witness,
+            path_relations.as_mut().map(|(rows, _)| rows),
             |path| read.as_ref().is_none_or(|read| read.contains(path)),
             &mut path_anchor_sketches,
         );
         normalize_path_anchor_sketch_projection_records(&mut path_anchor_sketches);
     }
+    bundle.path_anchor_sketches = path_anchor_sketches;
 
-    let mut bundle = RetrievalProjectionBundle {
-        scip_key,
-        outdated_paths: sources.outdated_paths,
-        path_surface_terms,
-        path_anchor_sketches,
-        ..Default::default()
-    };
-    if changes.is_none() {
+    if let Some((mut rows, sources)) = path_relations {
+        if let Some(sources) = &sources {
+            // Paths and SCIP files relate all files.
+            rows.retain(|relation| sources.contains(&relation.src_path));
+        }
+        normalize_path_relation_projection_records(&mut rows);
+        match sources {
+            Some(sources) => bundle.relation_sources = sources,
+            None => bundle.heads.push(head(
+                RETRIEVAL_PROJECTION_FAMILY_PATH_RELATION,
+                PATH_RELATION_PROJECTION_HEURISTIC_VERSION,
+                rows.len(),
+            )),
+        }
+        bundle.path_relations = rows;
+    }
+    if read_paths.is_none() {
         bundle.heads.extend([
             head(
                 RETRIEVAL_PROJECTION_FAMILY_PATH_SURFACE_TERM,
@@ -247,51 +322,7 @@ pub(crate) fn build_retrieval_projection_bundle(
             ),
         ]);
     }
-    let Some(path_rows) = path_rows else {
-        return Ok(bundle);
-    };
-    bundle.path_relations = path_rows.path_relations;
-    // SCIP files relate all files.
-    let relations = &mut bundle.path_relations;
-    relations.retain(|relation| relation_sources.contains(&relation.src_path));
-    normalize_path_relation_projection_records(relations);
-    if matches!(relation_sources, Sources::Only(_)) {
-        return Ok(bundle);
-    }
-    bundle.heads.push(head(
-        RETRIEVAL_PROJECTION_FAMILY_PATH_RELATION,
-        PATH_RELATION_PROJECTION_HEURISTIC_VERSION,
-        bundle.path_relations.len(),
-    ));
-    if changes.is_none_or(|changes| changes.other_paths) {
-        bundle.path_witness = path_rows.path_witness;
-        bundle.test_subject = path_rows.test_subject;
-        bundle.entrypoint_surface = path_rows.entrypoint_surface;
-        bundle.subtree_coverage = path_rows.subtree_coverage;
-        bundle.heads.extend([
-            head(
-                RETRIEVAL_PROJECTION_FAMILY_PATH_WITNESS,
-                PATH_WITNESS_PROJECTION_HEURISTIC_VERSION,
-                bundle.path_witness.len(),
-            ),
-            head(
-                RETRIEVAL_PROJECTION_FAMILY_TEST_SUBJECT,
-                TEST_SUBJECT_PROJECTION_HEURISTIC_VERSION,
-                bundle.test_subject.len(),
-            ),
-            head(
-                RETRIEVAL_PROJECTION_FAMILY_ENTRYPOINT_SURFACE,
-                ENTRYPOINT_SURFACE_PROJECTION_HEURISTIC_VERSION,
-                bundle.entrypoint_surface.len(),
-            ),
-            head(
-                RETRIEVAL_PROJECTION_FAMILY_SUBTREE_COVERAGE,
-                SUBTREE_COVERAGE_PROJECTION_HEURISTIC_VERSION,
-                bundle.subtree_coverage.len(),
-            ),
-        ]);
-    }
-    Ok(bundle)
+    bundle
 }
 
 fn head(family: &str, heuristic_version: i64, row_count: usize) -> RetrievalProjectionHeadRecord {

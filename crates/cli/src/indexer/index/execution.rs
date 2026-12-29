@@ -11,12 +11,15 @@ use std::time::Instant;
 use crate::domain::{FriggError, FriggResult};
 use crate::languages::SymbolLanguage;
 use crate::searcher::{
-    AffectedRelations, ChangedLinks, ChangedRelations, FileChanges, KnownFiles,
-    build_retrieval_projection_bundle, changed_links, current_scip_key, has_symbol_relations,
-    required_retrieval_projection_versions,
+    KnownFiles, PathRows, ReadSources, RelationInputs, build_retrieval_projection_bundle,
+    changed_links, current_scip_key, has_symbol_relations, read_files,
+    required_retrieval_projection_versions, stored_links,
 };
 use crate::settings::{SemanticRuntimeConfig, SemanticRuntimeCredentials};
-use crate::storage::{ProjectionBase, RetrievalProjectionBundle, Storage, StorageSession};
+use crate::storage::{
+    ProjectionBase, RetrievalProjectionBundle, SourceFactsRecord, Storage, StorageSession,
+    TestSubjectProjection,
+};
 use tracing::warn;
 
 use super::super::manifest::{
@@ -456,7 +459,6 @@ pub(crate) fn refresh_projections_after_scip_change(
         workspace_root,
         &files,
         true,
-        None,
         &mut storage_session,
     )?;
     // An edit during the build may have reached the rows.
@@ -520,21 +522,15 @@ fn refresh_snapshot_projections(
         None
     };
     if let Some((base, changes)) = changes {
-        let bundle = build_snapshot_projections(
+        let bundle = build_changed_projections(
             repository_id,
             workspace_root,
             &files,
-            reuse_facts,
-            Some(&changes),
+            &base,
+            &changes,
             storage_session,
         )?;
         let changed_files = changes.to_read.iter().chain(&changes.removed);
-        let sources = match &changes.relations {
-            ChangedRelations::Affected(affected) => {
-                affected.sources.iter().map(String::as_str).collect()
-            }
-            _ => BTreeSet::new(),
-        };
         // Someone may have written SCIP files in the meantime.
         if bundle.scip_key == scip_key
             && storage_session.change_retrieval_projections_of_snapshot(
@@ -542,7 +538,6 @@ fn refresh_snapshot_projections(
                 &base,
                 snapshot_id,
                 &changed_files.map(String::as_str).collect(),
-                &sources,
                 bundle,
             )?
         {
@@ -554,7 +549,6 @@ fn refresh_snapshot_projections(
         workspace_root,
         &files,
         reuse_facts,
-        None,
         storage_session,
     )?;
     storage_session.replace_retrieval_projection_bundle_for_repository_snapshot(
@@ -562,6 +556,20 @@ fn refresh_snapshot_projections(
         snapshot_id,
         bundle,
     )
+}
+
+/// How the files of a new snapshot differ from those of an earlier one.
+struct FileChanges {
+    /// New files, and files whose stored rows or facts came from another text.
+    to_read: Vec<String>,
+    removed: Vec<String>,
+    /// Files whose stored facts are not those of their listed content.
+    outdated_facts: HashSet<String>,
+    /// The paths of all files of the earlier snapshot, if files were added or removed.
+    earlier_paths: Option<Vec<String>>,
+    /// Facts of the PHP and Blade files among those to read and the removed ones, as they were in the
+    /// earlier snapshot. New files have none. `None` if those of another file are not stored.
+    earlier_facts: Option<HashMap<String, SourceFactsRecord>>,
 }
 
 /// Compares `files` with those of the newest snapshot whose rows can be taken over, if there is one.
@@ -603,76 +611,42 @@ fn changes_since_searchable_snapshot(
         &base.outdated_paths,
         storage_session.load_source_facts_keys(repository_id)?,
     );
-    if !changes.other_paths {
-        let hashes = base_files.hashes();
-        let mut earlier_facts = HashMap::new();
-        for path in &changes.to_read {
-            if !has_symbol_relations(path) {
-                continue;
-            }
-            let Some(record) = storage_session.load_file_source_facts(repository_id, path)? else {
-                continue;
-            };
-            // A stopped run can have stored newer facts than those that the rows came from.
-            let hash = hashes.get(path.as_str());
-            if hash.is_some_and(|hash| source_facts_key(hash) == record.content_key)
-                && !base.outdated_paths.contains(path)
-            {
-                earlier_facts.insert(path.clone(), record);
-            }
-        }
-        let links = changed_links(
-            workspace_root,
-            &changes.to_read,
-            &files.hashes(),
-            &earlier_facts,
-        );
-        if let Some(links) = links {
-            changes.relations =
-                changed_relations(repository_id, &base, &changes, links, storage_session)?;
-        }
-    }
+    changes.earlier_facts = load_earlier_facts(
+        repository_id,
+        &changes,
+        &base_files.hashes(),
+        &base.outdated_paths,
+        storage_session,
+    )?;
     Ok(Some((base, changes)))
 }
 
-/// Finds the files whose relations can change with `links`, and the files that these refer to.
-fn changed_relations(
+fn load_earlier_facts(
     repository_id: &str,
-    base: &ProjectionBase,
     changes: &FileChanges,
-    links: ChangedLinks,
+    base_hashes: &HashMap<&str, &str>,
+    outdated_paths: &[String],
     storage_session: &StorageSession,
-) -> FriggResult<ChangedRelations> {
-    if links.files.is_empty() {
-        return Ok(ChangedRelations::None);
-    }
-    // The names of a file that was edited and has the same links are still right.
-    let names_by_path = storage_session.load_link_names(repository_id)?;
-    let contains_any =
-        |names: &HashSet<u32>, of_file: &[u32]| of_file.iter().any(|name| names.contains(name));
-    let mut sources = links.files;
-    let mut used = links.used;
-    for (path, names) in &names_by_path {
-        if contains_any(&links.declared, &names.used) && sources.insert(path.clone()) {
-            used.extend(&names.used);
+) -> FriggResult<Option<HashMap<String, SourceFactsRecord>>> {
+    let mut earlier_facts = HashMap::new();
+    for path in changes.to_read.iter().chain(&changes.removed) {
+        let Some(hash) = base_hashes.get(path.as_str()) else {
+            continue;
+        };
+        if !has_symbol_relations(path) {
+            continue;
         }
+        let record = storage_session.load_file_source_facts(repository_id, path)?;
+        // A stopped run can have stored newer facts than those that the rows came from.
+        let record = record.filter(|record| {
+            record.content_key == source_facts_key(hash) && !outdated_paths.contains(path)
+        });
+        let Some(record) = record else {
+            return Ok(None);
+        };
+        earlier_facts.insert(path.clone(), record);
     }
-    let Some(test_subjects) = storage_session.load_test_subjects_of(base, &sources)? else {
-        return Ok(ChangedRelations::All);
-    };
-    let read = changes.to_read.iter().collect::<HashSet<_>>();
-    let linked = names_by_path
-        .into_iter()
-        .filter(|(path, names)| {
-            !read.contains(path) && (sources.contains(path) || contains_any(&used, &names.declared))
-        })
-        .map(|(path, _)| path)
-        .collect();
-    Ok(ChangedRelations::Affected(AffectedRelations {
-        sources,
-        linked,
-        test_subjects,
-    }))
+    Ok(Some(earlier_facts))
 }
 
 /// Finds the files whose rows or facts are not those of their listed content.
@@ -690,12 +664,12 @@ fn file_changes(
         }
     }
     let mut to_read = Vec::new();
-    let mut other_paths = false;
+    let mut has_new_files = false;
     let mut outdated_facts = HashSet::new();
     for (path, file) in files.paths.iter().zip(files.files) {
         let hash = file.hash_blake3_hex.as_str();
         let base_hash = base_hashes.remove(path.as_str());
-        other_paths |= base_hash.is_none();
+        has_new_files |= base_hash.is_none();
         let facts_key = facts_keys.remove(path);
         let has_outdated_facts =
             (facts_key.as_ref()).is_some_and(|key| *key != source_facts_key(hash));
@@ -718,17 +692,17 @@ fn file_changes(
         .into_keys()
         .map(str::to_owned)
         .collect::<Vec<_>>();
+    let has_other_paths = has_new_files || !removed.is_empty();
     FileChanges {
         to_read,
-        other_paths: other_paths || !removed.is_empty(),
-        relations: ChangedRelations::All,
-        outdated_facts,
         removed,
+        outdated_facts,
+        earlier_paths: has_other_paths.then(|| base_files.paths.clone()),
+        earlier_facts: None,
     }
 }
 
-/// Builds the projections of a snapshot, or only the rows that `changes` can affect, and stores the
-/// facts of the files that it parsed.
+/// Builds the projections of a snapshot and stores the facts of the files that it parsed.
 ///
 /// With `reuse_facts` only files without current facts are parsed. Without it everything is, which
 /// also replaces facts that should not be trusted.
@@ -737,81 +711,264 @@ fn build_snapshot_projections(
     workspace_root: &Path,
     files: &ListedFiles<'_>,
     reuse_facts: bool,
-    changes: Option<&FileChanges>,
     storage_session: &mut StorageSession,
 ) -> FriggResult<RetrievalProjectionBundle> {
     let hashes = files.hashes();
     let is_current = |path: &str, key: &str| {
         reuse_facts && (hashes.get(path)).is_some_and(|hash| source_facts_key(hash) == key)
     };
-    let outdated_paths = match changes {
-        Some(changes) => changes.outdated_facts.clone(),
-        None => (storage_session
-            .load_source_facts_keys(repository_id)?
-            .into_iter())
+    let outdated_facts = storage_session
+        .load_source_facts_keys(repository_id)?
+        .into_iter()
         .filter(|(path, key)| !is_current(path, key))
         .map(|(path, _)| path)
-        .collect(),
-    };
-    let facts = match changes {
-        _ if !reuse_facts => Vec::new(),
-        None => storage_session
-            .load_source_facts(repository_id, |path| !outdated_paths.contains(path))?,
-        Some(changes) => {
-            let to_read = changes.to_read.iter().map(String::as_str);
-            let to_read = to_read.collect::<HashSet<_>>();
-            let linked = match &changes.relations {
-                ChangedRelations::Affected(affected) => affected.linked.as_slice(),
-                _ => &[],
-            };
-            if matches!(changes.relations, ChangedRelations::All) {
-                storage_session.load_source_facts(repository_id, |path| {
-                    !outdated_paths.contains(path)
-                        && (has_symbol_relations(path) || to_read.contains(path))
-                })?
-            } else {
-                let current = to_read
-                    .into_iter()
-                    .chain(linked.iter().map(String::as_str))
-                    .filter(|path| !outdated_paths.contains(*path));
-                current
-                    .filter_map(|path| {
-                        let facts = storage_session.load_file_source_facts(repository_id, path);
-                        facts.transpose()
-                    })
-                    .collect::<FriggResult<_>>()?
-            }
-        }
+        .collect::<HashSet<_>>();
+    let facts = if reuse_facts {
+        storage_session.load_source_facts(repository_id, |path| !outdated_facts.contains(path))?
+    } else {
+        Vec::new()
     };
     let known = KnownFiles {
         hashes,
-        facts: facts
-            .into_iter()
-            .map(|record| (record.path.clone(), record))
-            .collect(),
+        facts: by_path(facts),
     };
+    let (read, path_rows) = read_and_store_facts(
+        repository_id,
+        workspace_root,
+        &files.paths,
+        &known,
+        Some(&files.paths),
+        outdated_facts,
+        storage_session,
+    )?;
+    let relations = path_rows.map(|path_rows| RelationInputs {
+        sources: None,
+        path_rows,
+        linked: Vec::new(),
+    });
+    Ok(build_retrieval_projection_bundle(
+        repository_id,
+        workspace_root,
+        None,
+        read,
+        relations,
+    ))
+}
 
-    // SQLite writes with one thread, so it starts while the other threads still parse.
+/// Builds the rows of a snapshot that can differ from those of `base`, and stores the facts of the
+/// files that it parsed.
+fn build_changed_projections(
+    repository_id: &str,
+    workspace_root: &Path,
+    files: &ListedFiles<'_>,
+    base: &ProjectionBase,
+    changes: &FileChanges,
+    storage_session: &mut StorageSession,
+) -> FriggResult<RetrievalProjectionBundle> {
+    let to_read = changes.to_read.iter();
+    let current = to_read.filter(|path| !changes.outdated_facts.contains(*path));
+    let mut known = KnownFiles {
+        hashes: files.hashes(),
+        facts: load_facts_of(repository_id, current, storage_session)?,
+    };
+    let (read, path_rows) = read_and_store_facts(
+        repository_id,
+        workspace_root,
+        &changes.to_read,
+        &known,
+        changes
+            .earlier_paths
+            .as_ref()
+            .map(|_| files.paths.as_slice()),
+        changes.outdated_facts.clone(),
+        storage_session,
+    )?;
+    let affected = affected_relations(
+        repository_id,
+        workspace_root,
+        files,
+        base,
+        changes,
+        &read,
+        path_rows.as_ref(),
+        storage_session,
+    )?;
+    let has_been_read = changes.to_read.iter().collect::<HashSet<_>>();
+    let relations = match affected {
+        Some(affected) if affected.sources.is_empty() && path_rows.is_none() => None,
+        Some(affected) => {
+            let mut linked = affected.linked;
+            linked.retain(|path| !has_been_read.contains(path));
+            known.facts = load_facts_of(repository_id, linked.iter(), storage_session)?;
+            let path_rows = match path_rows {
+                Some(path_rows) => path_rows,
+                None => {
+                    PathRows::of_sources(&files.paths, &affected.sources, &affected.test_subjects)?
+                }
+            };
+            Some(RelationInputs {
+                sources: Some(affected.sources),
+                path_rows,
+                linked: stored_links(workspace_root, &linked, &known),
+            })
+        }
+        None => {
+            let mut linked = files.paths.clone();
+            linked.retain(|path| has_symbol_relations(path) && !has_been_read.contains(path));
+            if !linked.is_empty() {
+                let wanted = linked.iter().map(String::as_str).collect::<HashSet<_>>();
+                let facts = storage_session
+                    .load_source_facts(repository_id, |path| wanted.contains(path))?;
+                known.facts = by_path(facts);
+            }
+            Some(RelationInputs {
+                sources: None,
+                path_rows: path_rows.map_or_else(|| PathRows::of_all_files(&files.paths), Ok)?,
+                linked: stored_links(workspace_root, &linked, &known),
+            })
+        }
+    };
+    Ok(build_retrieval_projection_bundle(
+        repository_id,
+        workspace_root,
+        Some(&changes.to_read),
+        read,
+        relations,
+    ))
+}
+
+/// Relations that can differ from those of an earlier snapshot.
+struct AffectedRelations {
+    sources: BTreeSet<String>,
+    /// PHP and Blade files among the sources, and those that declare a name to which a source refers.
+    linked: Vec<String>,
+    /// Links from the sources that are tests, unless the list of files has changed.
+    test_subjects: Vec<TestSubjectProjection>,
+}
+
+/// Finds the files whose relations can differ from those of `base`:
+///
+/// - PHP and Blade files with other names or references than before,
+/// - those that refer to a name that a file declares now and did not before, or the other way around,
+/// - files with other relations that follow from paths.
+///
+/// A file keeps only a few relations, chosen from those of all kinds, so all relations from these files
+/// have to be built. Returns `None` if that is so for all files, because it is not known what changed
+/// or because it saves nothing.
+#[allow(clippy::too_many_arguments)]
+fn affected_relations(
+    repository_id: &str,
+    workspace_root: &Path,
+    files: &ListedFiles<'_>,
+    base: &ProjectionBase,
+    changes: &FileChanges,
+    read: &ReadSources,
+    path_rows: Option<&PathRows>,
+    storage_session: &StorageSession,
+) -> FriggResult<Option<AffectedRelations>> {
+    let changed_files = changes.to_read.iter().chain(&changes.removed);
+    let linked_files = changed_files.filter(|path| has_symbol_relations(path));
+    let linked_files = linked_files.cloned().collect::<Vec<_>>();
+    let links = changes
+        .earlier_facts
+        .as_ref()
+        .and_then(|earlier| changed_links(workspace_root, &linked_files, earlier, read));
+    let Some(links) = links else {
+        return Ok(None);
+    };
+    let mut affected = AffectedRelations {
+        sources: links.files,
+        linked: Vec::new(),
+        test_subjects: Vec::new(),
+    };
+    if affected.sources.is_empty() && path_rows.is_none() {
+        return Ok(Some(affected));
+    }
+    // A new file can also get relations from SCIP files, and without PHP there is little to save.
+    let has_php = || files.paths.iter().any(|path| has_symbol_relations(path));
+    if path_rows.is_some() && (base.has_scip_files() || !has_php()) {
+        return Ok(None);
+    }
+
+    // The files that were read have their new names here, and the removed ones are gone.
+    let names_by_path = storage_session.load_link_names(repository_id)?;
+    if let Some((path_rows, earlier_paths)) = path_rows.zip(changes.earlier_paths.as_ref()) {
+        let Some(earlier) = storage_session.load_test_subjects(base, |_| true)? else {
+            return Ok(None);
+        };
+        affected
+            .sources
+            .extend(path_rows.sources_that_differ(earlier_paths, &earlier)?);
+    }
+    let contains_any =
+        |names: &HashSet<u32>, of_file: &[u32]| of_file.iter().any(|name| names.contains(name));
+    let mut used = HashSet::new();
+    for (path, names) in &names_by_path {
+        if contains_any(&links.declared, &names.used) {
+            affected.sources.insert(path.clone());
+        }
+        if affected.sources.contains(path) {
+            used.extend(&names.used);
+        }
+    }
+    let sources = &affected.sources;
+    if path_rows.is_none() {
+        let wanted = |test: &str| sources.contains(test);
+        let Some(test_subjects) = storage_session.load_test_subjects(base, wanted)? else {
+            return Ok(None);
+        };
+        affected.test_subjects = test_subjects;
+    }
+    affected.linked = names_by_path
+        .into_iter()
+        .filter(|(path, names)| sources.contains(path) || contains_any(&used, &names.declared))
+        .map(|(path, _)| path)
+        .collect();
+    Ok(Some(affected))
+}
+
+fn by_path(facts: Vec<SourceFactsRecord>) -> HashMap<String, SourceFactsRecord> {
+    let facts = facts.into_iter();
+    facts.map(|record| (record.path.clone(), record)).collect()
+}
+
+fn load_facts_of<'a>(
+    repository_id: &str,
+    paths: impl Iterator<Item = &'a String>,
+    storage_session: &StorageSession,
+) -> FriggResult<HashMap<String, SourceFactsRecord>> {
+    let facts = paths.filter_map(|path| {
+        let facts = storage_session.load_file_source_facts(repository_id, path);
+        facts.transpose()
+    });
+    facts.collect::<FriggResult<_>>().map(by_path)
+}
+
+/// Reads files and stores the facts of those that it parsed. SQLite writes with one thread, so it
+/// starts while the other threads still parse.
+fn read_and_store_facts(
+    repository_id: &str,
+    workspace_root: &Path,
+    to_read: &[String],
+    known: &KnownFiles<'_>,
+    all_files: Option<&[String]>,
+    outdated_facts: HashSet<String>,
+    storage_session: &mut StorageSession,
+) -> FriggResult<(ReadSources, Option<PathRows>)> {
     let (parsed, to_store) = mpsc::sync_channel(PARSED_BATCHES_IN_QUEUE);
     std::thread::scope(|scope| {
         let writer = scope.spawn(move || {
-            storage_session.update_source_facts(repository_id, outdated_paths, to_store)
+            storage_session.update_source_facts(repository_id, outdated_facts, to_store)
         });
-        let bundle = build_retrieval_projection_bundle(
-            repository_id,
-            workspace_root,
-            &files.paths,
-            &known,
-            changes,
-            // Sending fails once writing has failed, and that error is returned below.
-            |facts| _ = parsed.send(facts),
-        );
+        // Sending fails once writing has failed, and that error is returned below.
+        let on_parsed = |facts| _ = parsed.send(facts);
+        let read = read_files(workspace_root, to_read, known, all_files, on_parsed);
         drop(parsed);
         let stored = writer
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         stored?;
-        bundle
+        read
     })
 }
 

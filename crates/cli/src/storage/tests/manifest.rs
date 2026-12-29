@@ -551,6 +551,7 @@ fn retrieval_projection_bundle_replace_and_load_roundtrip() -> FriggResult<()> {
     let bundle = RetrievalProjectionBundle {
         scip_key: String::new(),
         outdated_paths: Vec::new(),
+        relation_sources: Default::default(),
         heads: vec![
             RetrievalProjectionHeadRecord {
                 family: "path_witness".to_owned(),
@@ -708,6 +709,7 @@ fn delete_snapshot_removes_retrieval_projection_bundle_rows() -> FriggResult<()>
         RetrievalProjectionBundle {
             scip_key: String::new(),
             outdated_paths: Vec::new(),
+            relation_sources: Default::default(),
             heads: vec![RetrievalProjectionHeadRecord {
                 family: "path_anchor_sketch".to_owned(),
                 heuristic_version: 1,
@@ -843,6 +845,7 @@ fn stale_or_missing_retrieval_projection_families_flags_version_mismatch() -> Fr
         RetrievalProjectionBundle {
             scip_key: String::new(),
             outdated_paths: Vec::new(),
+            relation_sources: Default::default(),
             heads: vec![RetrievalProjectionHeadRecord {
                 family: "path_anchor_sketch".to_owned(),
                 heuristic_version: 1,
