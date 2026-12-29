@@ -62,6 +62,8 @@ pub(crate) struct ChangedFiles {
     changes: FileChanges,
     /// Rows of each changed file, once a question needed them.
     files: BTreeMap<String, OnceLock<ChangedFile>>,
+    /// A bulk read loads the saved parses before the per-file locks can share the rows.
+    bulk_read: Mutex<()>,
     /// Only row ids, so a question does not keep the parse results of files it never reads.
     kept: OnceLock<FxHashMap<String, i64>>,
     scip_anchors: OnceLock<BTreeMap<String, Vec<PathAnchorSketchProjection>>>,
@@ -154,7 +156,13 @@ impl ChangedFiles {
         others.into_iter().map(|(path, _)| path.clone()).collect()
     }
 
-    fn read_files(&self, files: Vec<(&String, &OnceLock<ChangedFile>)>) {
+    fn read_files(&self, mut files: Vec<(&String, &OnceLock<ChangedFile>)>) {
+        // Concurrent searches can select the same thousands of unread files. Let the first
+        // batch finish before loading more from SQLite. Rayon workers must never wait here:
+        // the reader needs them to fill the rows.
+        let _bulk = (files.len() >= MANY_CHANGED_FILES && rayon::current_thread_index().is_none())
+            .then(|| lock(&self.bulk_read));
+        files.retain(|(_, rows)| rows.get().is_none());
         // A narrow question can need just one file even after a big switch. Reading the keys
         // of older branches only pays when this question would parse many files at once.
         let kept = if files.len() >= MANY_CHANGED_FILES {
@@ -450,7 +458,7 @@ mod tests {
             format!(r#"{{"documents": [{{"relative_path": "0.rs", "symbols": [{symbols}]}}]}}"#);
         fs::write(root.join(".frigg/scip/index.json"), index).expect("the index should be written");
         let changes = FileChanges {
-            changed: (0..rayon::current_num_threads() * 8)
+            changed: (0..(rayon::current_num_threads() * 8).max(MANY_CHANGED_FILES))
                 .map(|n| (format!("{n}.rs"), String::new()))
                 .collect(),
             ..FileChanges::default()
