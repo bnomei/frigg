@@ -115,6 +115,13 @@ const PARTS: &[(&str, &[&[&str]])] = &[
             &["type Square\n  size : Square\n"],
         ],
     ),
+    (
+        "home.page",
+        &[
+            &["Circle grow \n", "Text gr-ow \n"],
+            &["Loop missing \n", "si-ze trim \n"],
+        ],
+    ),
 ];
 
 #[test]
@@ -125,6 +132,47 @@ fn an_edit_leads_to_the_same_as_a_fresh_run() {
 #[test]
 fn code_that_only_moves_changes_nothing_elsewhere() {
     check::moves(&Toy, &project());
+}
+
+/// A page can use what the project declares, and declares nothing itself.
+#[test]
+fn files_in_another_language_leave_the_names_of_the_project_open() {
+    let mut texts = project();
+    let without = run(&Toy, &texts, None);
+    let page = "Circle gr-ow Text\nCircle missing\n";
+    texts.insert("home.page".to_owned(), page.to_owned());
+    let run_all = run(&Toy, &texts, Some(&without));
+    assert_eq!(
+        document(&run_all, "home.page"),
+        "\
+1:1-7 -> frigg open toy . Circle.
+1:8-13 -> frigg open toy . grow.
+2:1-7 -> frigg open toy . Circle.
+"
+    );
+    assert_eq!(run_all.documents["home.page"].declarations, []);
+    assert_eq!((run_all.summary.files, run_all.summary.read), (3, 1));
+    assert_eq!(run_all.summary.resolved, 1);
+    for (path, document) in &without.documents {
+        assert_eq!(run_all.documents[path], *document);
+    }
+    // Only a name that it has matters to a page. The other two files are the one with the edit, and
+    // one that uses the module.
+    let edited = |line: &str| {
+        let mut texts = texts.clone();
+        if let Some(text) = texts.get_mut("shapes.toy") {
+            text.push_str(line);
+        }
+        run(&Toy, &texts, Some(&run_all))
+    };
+    assert_eq!(edited("type Other\n").summary.resolved, 2);
+    let next = edited("type missing\n");
+    assert_eq!(next.summary.resolved, 3);
+    assert_eq!(links(&next, "home.page"), "Circle? grow? Circle? missing?");
+
+    check::moves(&Toy, &texts);
+    check::unreadable_files(&Toy, &texts, &[]);
+    check::broken_states(&Toy, &texts, 200);
 }
 
 /// The names of all symbols that a file refers to, with a question mark if they are open.
@@ -185,6 +233,17 @@ fn a_spent_budget_leaves_names_open() {
         in_project,
         expected("other? Circle? start? size? start? size?", 3, 2)
     );
+
+    // Then a page could mean anything with each of its words.
+    let page = |other: &str, page: &str| {
+        let texts = texts(&[("home.page", page), ("other.toy", other)]);
+        let run = run(&Toy, &texts, None);
+        (links(&run, "home.page"), run.summary.unfinished)
+    };
+    let known = page("type Circle\n", "Circle missing");
+    assert_eq!(known, ("Circle?".to_owned(), 0));
+    let unknown = page("waste project 9000000\ntype Circle\n", "Circle missing");
+    assert_eq!(unknown, ("Circle? missing?".to_owned(), 2));
 
     // Whatever comes from the other file can be something else then.
     let in_declarations = run_with("", "waste declare 3000000\n");

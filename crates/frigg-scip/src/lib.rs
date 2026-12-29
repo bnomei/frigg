@@ -176,6 +176,13 @@ pub enum Role {
     Source,
     /// Something else that says how files fit together, such as `go.mod`.
     Manifest,
+    /// Code in another language that can use what this one declares, such as a Vue component for
+    /// TypeScript. It declares nothing, so [`declare`](Language::declare) and
+    /// [`project`](Language::project) do not see it, and a project of only such files has no index.
+    ///
+    /// Its document has no symbol for the file. Without it, a list of all uses would look complete,
+    /// so `resolve` marks every name in it as open that the project could have.
+    Consumer,
 }
 
 /// A file and what it declares.

@@ -79,13 +79,19 @@ type Bytes<'a> = Option<Cow<'a, [u8]>>;
 /// A file in this run.
 struct Current<'a> {
     file: &'a File,
-    is_source: bool,
+    role: Role,
     /// The hash of the text, or `None` if it cannot be read.
     text: Option<u64>,
     facts: Bytes<'a>,
     /// How much memory the facts take.
     memory: Option<usize>,
     is_new: bool,
+}
+
+impl Current<'_> {
+    fn has_document(&self) -> bool {
+        self.role != Role::Manifest
+    }
 }
 
 /// What a file leaves for the next run besides its facts.
@@ -239,7 +245,7 @@ impl<T, F: FnMut(usize, T) -> io::Result<()>> InOrder<T, F> {
 /// `read` returns the text of a file. If it returns `None`, nobody knows what the file declares, and
 /// the next run reads it again whatever its signature is.
 ///
-/// `encode` is called on several threads for every [`Role::Source`] that was resolved. `take` then
+/// `encode` is called on several threads for the document of every file that was resolved. `take` then
 /// gets the results in the order of `files`, and `None` for a file about which everything said
 /// earlier is still true. When that is so for all files because no text changed, `take` is not called
 /// at all, and [`Summary::is_unchanged`] tells.
@@ -287,15 +293,20 @@ where
         self.earlier?.files.get(path).copied()
     }
 
-    /// Reads what a file declares, from the earlier run if that is still true.
-    fn current(&self, file: &'a File) -> Option<(Current<'a>, Source<L::Facts>)> {
-        let is_source = self.language.role(&file.path)? == Role::Source;
-        let source = |facts| Source {
-            path: file.path.clone(),
-            facts,
+    /// Reads what a file declares, from the earlier run if that is still true. A
+    /// [`Role::Consumer`] is no source, because it declares nothing.
+    fn current(&self, file: &'a File) -> Option<(Current<'a>, Option<Source<L::Facts>>)> {
+        let role = self.language.role(&file.path)?;
+        let can_declare = role != Role::Consumer;
+        let source = |facts| {
+            can_declare.then(|| Source {
+                path: file.path.clone(),
+                facts,
+            })
         };
         let same = |record: Record<'a>| {
             let facts = match record.facts {
+                Some(_) if !can_declare => return None,
                 // Facts that cannot be read are read from the source again.
                 Some(bytes) => Some(read_facts::<L>(bytes, file.bytes)?),
                 None => None,
@@ -303,7 +314,7 @@ where
             let (facts, memory) = facts.unzip();
             let current = Current {
                 file,
-                is_source,
+                role,
                 text: Some(record.text),
                 facts: record.facts.map(Cow::Borrowed),
                 memory,
@@ -321,7 +332,7 @@ where
             // Without the file, others would look as if they were the whole project.
             let current = Current {
                 file,
-                is_source,
+                role,
                 text: None,
                 facts: None,
                 memory: None,
@@ -336,13 +347,14 @@ where
             return Some(same);
         }
         // The next run only has the bytes, so this one uses nothing else.
-        let bytes = declare(self.language, &file.path, &text);
+        let bytes = can_declare.then(|| declare(self.language, &file.path, &text));
+        let bytes = bytes.flatten();
         let facts = bytes.as_deref();
         let facts = facts.and_then(|bytes| read_facts::<L>(bytes, text.len() as u64));
         let (facts, memory) = facts.unzip();
         let current = Current {
             file,
-            is_source,
+            role,
             text: Some(hash),
             facts: bytes.filter(|_| facts.is_some()).map(Cow::Owned),
             memory,
@@ -412,9 +424,10 @@ where
             .filter(|file| self.language.role(&file.path).is_some());
         let with_role = with_role.collect::<Vec<_>>();
         if let Some(state) = self.state_of_same_texts(&with_role) {
-            let is_source = |file: &&&File| self.language.role(&file.path) == Some(Role::Source);
+            let has_document =
+                |file: &&&File| self.language.role(&file.path) != Some(Role::Manifest);
             let summary = Summary {
-                files: with_role.iter().filter(is_source).count(),
+                files: with_role.iter().filter(has_document).count(),
                 is_unchanged: true,
                 ..Summary::default()
             };
@@ -427,7 +440,7 @@ where
             .collect::<Vec<_>>()
             .into_iter()
             .unzip();
-        sources.extend(facts);
+        sources.extend(facts.into_iter().flatten());
 
         // Without another fact there is no other answer.
         let is_same_project = self.earlier.is_some_and(|earlier| {
@@ -441,7 +454,8 @@ where
         let mut symbols = Symbols::new(L::NAME);
         let count = |facts: &Bytes<'_>| facts.as_ref().map_or(0, |facts| facts.len() as u64);
         let own = files.iter().map(|current| count(&current.facts));
-        let text = files.iter().map(|current| current.file.bytes).sum::<u64>();
+        let with_facts = files.iter().filter(|file| file.role != Role::Consumer);
+        let text = with_facts.map(|current| current.file.bytes).sum::<u64>();
         // They have less than the text in real projects, but many times as much for small files
         // that are made for it.
         let own = own.sum::<u64>().min(text);
@@ -477,7 +491,7 @@ where
         };
 
         let mut summary = Summary {
-            files: files.iter().filter(|current| current.is_source).count(),
+            files: files.iter().filter(|file| file.has_document()).count(),
             read: files
                 .iter()
                 .filter(|current| current.is_new && current.text.is_some())
@@ -491,10 +505,13 @@ where
             take: |number: usize, (value, state): (Option<T>, Resolved)| {
                 let current: &Current<'_> = &files[number];
                 summary.resolved += usize::from(value.is_some());
-                let is_unreadable = current.is_new && current.facts.is_none();
-                summary.unfinished += usize::from(state.is_unfinished || is_unreadable);
+                let is_unknown = match current.role {
+                    Role::Consumer => current.text.is_none(),
+                    Role::Source | Role::Manifest => current.is_new && current.facts.is_none(),
+                };
+                summary.unfinished += usize::from(state.is_unfinished || is_unknown);
                 resolved.push(state);
-                match current.is_source {
+                match current.has_document() {
                     true => take(&current.file.path, value),
                     false => Ok(()),
                 }
@@ -645,7 +662,7 @@ where
             is_current: true,
             is_unfinished: false,
         };
-        if !current.is_source {
+        if !current.has_document() {
             return (None, leaves);
         }
         if let Some(asked) = self.settled(current) {
@@ -657,7 +674,8 @@ where
         let language = self.run.language;
         let can_link = self.can_link;
         let budget = Budget::for_text(text.len() as u64);
-        let mut out = Writer::new(language, self.symbols, &budget, can_link, path, &text);
+        let file = (path.as_str(), current.role);
+        let mut out = Writer::new(language, self.symbols, &budget, can_link, file, &text);
         if Some(hash_bytes(text.as_bytes())) != current.text {
             // Places in another text would be wrong. The next run reads the file again.
             leaves.is_current = false;

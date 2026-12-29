@@ -6,14 +6,15 @@ use std::ops::Range;
 use rustc_hash::FxHashMap;
 
 use crate::symbols::{Key, Symbols, file_symbol, outside_symbol, symbol_in_package};
-use crate::{Budget, Language, Name, open_symbol};
+use crate::{Budget, Language, Name, Role, open_symbol};
 
 /// One file. Symbols are numbers in `symbols`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Document {
     pub path: String,
     pub symbols: Vec<String>,
-    /// Sorted by place. The first one defines the file itself, or its module, at its start.
+    /// Sorted by place. The first one defines the file itself, or its module, at its start. A
+    /// [`Role::Consumer`] has none like that.
     pub occurrences: Vec<Occurrence>,
     /// Everything that the file declares.
     pub declarations: Vec<Declaration>,
@@ -151,6 +152,7 @@ pub struct Writer<'a, L> {
     budget: &'a Budget,
     /// False if the project is not known completely. Then no link is certain.
     can_link: bool,
+    role: Role,
     text: &'a str,
     /// Where lines start.
     lines: Vec<u32>,
@@ -171,7 +173,7 @@ impl<'a, L: Language> Writer<'a, L> {
         symbols: &'a Symbols,
         budget: &'a Budget,
         can_link: bool,
-        path: &str,
+        (path, role): (&str, Role),
         text: &'a str,
     ) -> Self {
         let breaks = text.bytes().enumerate().filter(|(_, byte)| *byte == b'\n');
@@ -180,6 +182,7 @@ impl<'a, L: Language> Writer<'a, L> {
             symbols,
             budget,
             can_link,
+            role,
             text,
             lines: std::iter::once(0)
                 .chain(breaks.map(|(at, _)| at as u32 + 1))
@@ -283,6 +286,16 @@ impl<'a, L: Language> Writer<'a, L> {
         }
     }
 
+    /// The place could mean something with this name, which the text writes in another way, such as
+    /// `<user-card>` for `UserCard`.
+    pub fn open_as(&mut self, at: Range<usize>, name: &str) {
+        let known = self.open.get(name).copied();
+        let symbol = known.or_else(|| self.push(open_symbol(self.language, name)));
+        if let Some(symbol) = symbol {
+            self.add(at, symbol, false);
+        }
+    }
+
     fn is_certain(&self) -> bool {
         self.can_link && !self.budget.is_spent()
     }
@@ -357,7 +370,8 @@ impl<'a, L: Language> Writer<'a, L> {
             end_column: 0,
         };
         let first = self.out.occurrences.first();
-        if first.is_none_or(|first| first.place != start || !first.is_definition) {
+        let is_named = first.is_some_and(|first| first.place == start && first.is_definition);
+        if !is_named && self.role != Role::Consumer {
             let symbol = self.out.symbols.len() as u32;
             self.out.symbols.push(file_symbol(L::NAME, &self.out.path));
             self.out.occurrences.insert(

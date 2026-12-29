@@ -11,6 +11,8 @@
 //! make() : Circle
 //!   do make().grow().size
 //! ```
+//!
+//! A `.page` is a text in another language that can use these names, and break them with a `-`.
 
 use std::ops::Range;
 
@@ -18,7 +20,7 @@ use frigg_scip::{
     Budget, Definition, Key, Language, Name, Role, Source, Suffix, SymbolKind, Symbols, View,
     Writer, stored, written,
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 pub(crate) struct Toy;
 
@@ -55,6 +57,8 @@ stored! {
         Member { of: Key, name: Name },
         /// What a declaration says about itself.
         Declared(Key),
+        /// Whether anything in the project can have a name.
+        Exists(Name),
     }
 }
 
@@ -67,6 +71,7 @@ written! {
         /// Several things have the name.
         Unclear,
         Declared(&'p Declared),
+        Yes,
     }
 
     pub(crate) struct Declared {
@@ -83,6 +88,9 @@ pub(crate) struct Project {
     scopes: FxHashMap<(Key, Name), Vec<Key>>,
     members: FxHashMap<(Key, Name), Vec<Key>>,
     declared: FxHashMap<Key, Declared>,
+    names: FxHashSet<Name>,
+    /// There can be more names than these.
+    is_incomplete: bool,
 }
 
 /// A part of a line: a name or a sign.
@@ -208,6 +216,7 @@ impl Language for Toy {
         match path.rsplit_once('.')?.1 {
             "toy" => Some(Role::Source),
             "project" => Some(Role::Manifest),
+            "page" => Some(Role::Consumer),
             _ => None,
         }
     }
@@ -280,6 +289,7 @@ impl Language for Toy {
             // not known, so names from it stay open.
             let Some(facts) = &source.facts else {
                 project.modules.remove(&module_name(&source.path));
+                project.is_incomplete = true;
                 continue;
             };
             if !budget.spend(facts.waste as usize + 1) {
@@ -304,6 +314,9 @@ impl Language for Toy {
                 let place = if around.is_some() { around_key } else { module };
                 let key = symbols.add(place, suffix, &item.name);
                 let name = Name::of(&item.name);
+                if number >= self.library().len() {
+                    project.names.insert(name);
+                }
                 let names = match around {
                     Some(_) => &mut project.members,
                     None => &mut project.scopes,
@@ -319,6 +332,7 @@ impl Language for Toy {
             project.modules.insert(name, (module, keys));
             project.waste.insert(name, facts.answer_waste);
         }
+        project.is_incomplete |= budget.is_spent();
         // All names are known now, so types can refer to later files.
         let modules = sources.iter().map(|source| {
             let facts = source.facts.iter();
@@ -377,10 +391,17 @@ impl Language for Toy {
                 None
             }
             Question::Declared(key) => project.declared.get(&key).map(Answer::Declared),
+            Question::Exists(name) => {
+                let exists = project.is_incomplete || project.names.contains(&name);
+                exists.then_some(Answer::Yes)
+            }
         }
     }
 
     fn resolve(&self, path: &str, text: &str, view: &View<'_, Self>, out: &mut Writer<'_, Self>) {
+        if self.role(path) == Some(Role::Consumer) {
+            return resolve_page(text, view, out);
+        }
         let Some(Answer::Module((module, keys))) = view.ask(Question::Module(module_name(path)))
         else {
             return;
@@ -442,6 +463,25 @@ impl Language for Toy {
                 Statement::Panics => unreachable!("a file says so"),
                 _ => {}
             }
+        }
+    }
+}
+
+/// Every name in a page could be one of the project, and nothing says which.
+fn resolve_page(text: &str, view: &View<'_, Toy>, out: &mut Writer<'_, Toy>) {
+    let mut start = 0;
+    for word in text.split_inclusive(char::is_whitespace) {
+        let at = start..start + word.trim_end().len();
+        start += word.len();
+        let name = word.trim_end().replace('-', "");
+        // Nobody answers any more when the budget is spent.
+        let exists = view.ask(Question::Exists(Name::of(&name))).is_some();
+        if name.is_empty() || !exists && !view.budget().is_spent() {
+            continue;
+        }
+        match at.len() == name.len() {
+            true => out.open(at),
+            false => out.open_as(at, &name),
         }
     }
 }
