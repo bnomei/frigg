@@ -410,8 +410,9 @@ For a clean `ready` snapshot, use indexed Frigg tools on both HTTP and stdio; do
 watch. For known dirty paths, use `wait_for_refresh` only when a leased watch is actually
 `debouncing` or `refreshing`. In `mode_off`, `no_lease`, `retry_backoff`, `blocked`, or
 `notify_degraded`, waiting is not a recovery: use live-disk reads for touched paths while keeping
-the snapshot for unaffected paths. Missing, uninitialized, or erroneous storage requires the
-operator/CLI command `frigg index`; MCP exposes no reindex or other public write tool.
+the snapshot for unaffected paths. If a watcher sees `.frigg/` or its database disappear, it
+queues one rebuild after the usual debounce delay. If storage stays missing, is uninitialized,
+or reports an error, run `frigg index` from the CLI. MCP exposes no public reindex tool.
 When a requested tool or path has a capability row, use that row as the more specific decision
 instead of inferring safety from the aggregate state alone.
 
@@ -986,6 +987,10 @@ SQLite reports `database is locked`:
 1. Stop duplicate Frigg processes that are writing the same `.frigg/storage.sqlite3`.
 2. Increase `FRIGG_SQLITE_BUSY_TIMEOUT_MS` for test-heavy local workflows.
 3. Disable watch with `--watch-mode off` if another process already maintains the index.
+
+If `.frigg/storage.sqlite3` is missing but its `-wal`, `-shm` or `-journal` file remains,
+Frigg refuses to recreate the database. Stop all processes using this index before moving
+the remaining SQLite files aside. Then run `frigg index`.
 
 A repository fails with `failed to register watcher` and has more directories than the system lets a program watch:
 
