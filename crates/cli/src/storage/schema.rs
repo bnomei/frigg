@@ -5,7 +5,7 @@
 //! again instead of running migrations. A newer version is rejected.
 
 /// Latest durable storage schema version written to empty SQLite databases.
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 17;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 18;
 
 /// Full SQLite DDL for the current durable storage schema.
 pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"

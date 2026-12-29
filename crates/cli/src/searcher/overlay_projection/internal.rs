@@ -1622,8 +1622,6 @@ mod tests {
                     dst_path: "src/shared.rs".to_owned(),
                     relation_kind: "companion_surface".to_owned(),
                     evidence_source: evidence_source.to_owned(),
-                    src_symbol_id: None,
-                    dst_symbol_id: None,
                     src_family_bits: 0,
                     dst_family_bits: 0,
                     shared_terms: Vec::new(),

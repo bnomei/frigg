@@ -3,6 +3,7 @@
 //! Regression tests for manifest diff classification, builder diagnostics, and file-digest ordering invariants.
 
 use super::support::*;
+use crate::searcher::links_differ;
 
 #[test]
 fn manifest_diff_classifies_added_modified_deleted_in_path_order() {
@@ -610,7 +611,7 @@ fn changed_only_index_stores_the_same_projections_as_a_fresh_full_index() -> Fri
             ("app/Mailer.php", original_mailer),
             (
                 "app/Invoice.php",
-                "<?php\nnamespace App;\nclass Invoice {\n    public function mail() { return [new Mailer(), [Mailer::class, 'send'], Queue::class]; }\n}\n",
+                "<?php\nnamespace App;\nclass Invoice {\n    public function mail() { return [new Mailer(), [Mailer::class, 'send'], Queue::class, \\Bill::class]; }\n}\n",
             ),
             (
                 "resources/views/layout.blade.php",
@@ -621,31 +622,24 @@ fn changed_only_index_stores_the_same_projections_as_a_fresh_full_index() -> Fri
                 "@extends('layout')\n@section('body')\n@include('layout')\n@endsection\n",
             ),
             ("src/lib.rs", "pub struct Ledger;\npub fn main() {}\n"),
+            (
+                "app/Report.php",
+                "<?php\nnamespace Reports {\n    class Report {}\n    class Bill {}\n}\n",
+            ),
         ],
     )?;
 
-    let assert_same_as_fresh_index = |step: &str| -> FriggResult<()> {
+    let assert_same_as_fresh_index = |step: &str| {
         let changed = assert_changed_run_equals_new_index(&workspace_root, &db_path, step)?;
-        // The index computes the ids of symbols only where a relation can name them.
         let relations = Storage::new(&db_path)
             .load_path_relation_projections_for_repository_snapshot(
                 "repo-001",
                 &changed.snapshot_id,
             )?;
-        let symbol_ids = relations
-            .iter()
-            .filter(|row| row.evidence_source == "ast")
-            .flat_map(|row| [&row.src_symbol_id, &row.dst_symbol_id])
-            .collect::<Vec<_>>();
         // Without the class nothing is left to refer to.
-        assert_eq!(symbol_ids.is_empty(), step == "delete", "{step}");
-        assert!(
-            symbol_ids
-                .iter()
-                .all(|id| id.as_ref().is_some_and(|id| id.starts_with("sym-"))),
-            "{step}: {symbol_ids:?}"
-        );
-        Ok(())
+        let refers_to_symbols = relations.iter().any(|row| row.evidence_source == "ast");
+        assert_eq!(refers_to_symbols, step != "delete", "{step}");
+        FriggResult::Ok((changed.snapshot_id, relations))
     };
     let mailer = workspace_root.join("app/Mailer.php");
     let queue = workspace_root.join("app/Queue.php");
@@ -656,6 +650,65 @@ fn changed_only_index_stores_the_same_projections_as_a_fresh_full_index() -> Fri
     assert_same_as_fresh_index("edit")?;
     fs::write(&mailer, original_mailer).map_err(FriggError::Io)?;
     assert_same_as_fresh_index("undo")?;
+    // Edits that move names and references, and edits that change them.
+    for (path, from, to, relates_to_report) in [
+        ("app/Mailer.php", "class", "// Sends mail.\nclass", false),
+        ("app/Invoice.php", "class", "// Bills.\nclass", false),
+        ("app/Invoice.php", "Queue::", "\\Reports\\Report::", true),
+        ("app/Invoice.php", "new Mailer(), ", "", false),
+        (
+            "app/Report.php",
+            "Reports {\n    class Report",
+            "App {\n    class Queue",
+            true,
+        ),
+        // The names and their order stay, but the class leaves its namespace.
+        (
+            "app/Report.php",
+            "    class Bill",
+            "}\nnamespace {\n    class Bill",
+            true,
+        ),
+        (
+            "resources/views/invoice.blade.php",
+            "@include('layout')",
+            "@include('Reports')",
+            true,
+        ),
+        (
+            "resources/views/invoice.blade.php",
+            "@include('layout')",
+            "",
+            false,
+        ),
+    ] {
+        let file = workspace_root.join(path);
+        let text = fs::read_to_string(&file).map_err(FriggError::Io)?;
+        assert!(text.contains(from), "{path}: {from}");
+        fs::write(&file, text.replace(from, to)).map_err(FriggError::Io)?;
+        let step = format!("{path}: {from} -> {to}");
+        let (edited, relations) = assert_same_as_fresh_index(&step)?;
+        let mut from_symbols = relations.iter().filter(|row| row.evidence_source == "ast");
+        let to_report = from_symbols.any(|row| row.dst_path == "app/Report.php");
+        assert_eq!(to_report, relates_to_report, "{step}");
+
+        let conn = rusqlite::Connection::open(&db_path).expect("open index database");
+        let stopped = "DELETE FROM retrieval_projection_head WHERE snapshot_id = ?1";
+        conn.execute(stopped, [&edited]).expect("drop the rows");
+        assert_same_as_fresh_index(&format!("{step}, after a run that stored no rows"))?;
+
+        fs::write(&file, text).map_err(FriggError::Io)?;
+        let (undone, _) = assert_same_as_fresh_index(&format!("undo {step}"))?;
+        let rows_of_the_edit = "UPDATE retrieval_projection_head AS head
+             SET (row_count, blocks, blocks_hash, outdated_paths) =
+                 (SELECT row_count, blocks, blocks_hash, json_array(?1)
+                  FROM retrieval_projection_head
+                  WHERE snapshot_id = ?2 AND family = head.family)
+             WHERE snapshot_id = ?3";
+        conn.execute(rows_of_the_edit, [path, &edited, &undone])
+            .expect("store the rows of the edit for the undone text");
+        assert_same_as_fresh_index(&format!("undo {step}, after a run that read the edit"))?;
+    }
     let guide = workspace_root.join("app/Invoice.md");
     fs::write(&guide, "# Invoice\n").map_err(FriggError::Io)?;
     assert_same_as_fresh_index("add a file without symbols")?;
@@ -689,6 +742,78 @@ fn changed_only_index_stores_the_same_projections_as_a_fresh_full_index() -> Fri
     drop(conn);
     fs::write(&mailer, original_mailer).map_err(FriggError::Io)?;
     assert_same_as_fresh_index("facts of another extractor version")?;
+
+    cleanup_workspace(&workspace_root);
+    cleanup_db(&db_path);
+    Ok(())
+}
+
+#[test]
+fn a_file_keeps_the_same_relations_when_its_code_only_moves() -> FriggResult<()> {
+    let db_path = temp_db_path("index-relations-of-moved-code");
+    let workspace_root = temp_workspace_root("index-relations-of-moved-code");
+    // More classes in one file than a file keeps relations to.
+    let names = (0..12)
+        .rev()
+        .map(|number| format!("Kit{number:02}"))
+        .collect::<Vec<_>>();
+    let classes = names.iter().map(|name| format!("class {name} {{}}\n"));
+    let kits = format!("<?php\nnamespace App;\n{}", classes.collect::<String>());
+    let references = names.iter().map(|name| format!("{name}::class, "));
+    let hub = format!(
+        "<?php\nnamespace App;\nclass Hub {{ function all() {{ return [{}]; }} }}\n",
+        references.collect::<String>()
+    );
+    prepare_workspace(&workspace_root, &[("Hub.php", &hub), ("Kits.php", &kits)])?;
+    let kept_classes = |step: &str| {
+        let run = assert_changed_run_equals_new_index(&workspace_root, &db_path, step)?;
+        let relations = Storage::new(&db_path)
+            .load_path_relation_projections_for_repository_snapshot("repo-001", &run.snapshot_id)?;
+        let from_symbols = relations
+            .into_iter()
+            .filter(|row| row.evidence_source == "ast");
+        let terms = from_symbols.map(|row| row.shared_terms.join(" "));
+        FriggResult::Ok(terms.collect::<Vec<_>>())
+    };
+
+    let first_eight = (0..8).map(|number| format!("kit{number:02}"));
+    let first_eight = first_eight.collect::<Vec<_>>();
+    assert_eq!(kept_classes("first index")?, first_eight);
+    for (file, text) in [("Kits.php", kits), ("Hub.php", hub)] {
+        let moved = text.replacen("<?php\n", "<?php\n// Moved down.\n", 1);
+        fs::write(workspace_root.join(file), moved).map_err(FriggError::Io)?;
+        assert_eq!(kept_classes(file)?, first_eight);
+    }
+
+    cleanup_workspace(&workspace_root);
+    cleanup_db(&db_path);
+    Ok(())
+}
+
+#[test]
+fn relations_are_not_kept_for_a_file_that_changed_since_it_was_listed() -> FriggResult<()> {
+    let db_path = temp_db_path("index-links-of-another-text");
+    let workspace_root = temp_workspace_root("index-links-of-another-text");
+    let text = "<?php\nclass Invoice {}\n";
+    prepare_workspace(&workspace_root, &[("Invoice.php", text)])?;
+    index_repository_without_semantic("repo-001", &workspace_root, &db_path, IndexMode::Full)?;
+    let facts = Storage::new(&db_path)
+        .open_session()?
+        .load_source_facts("repo-001", |_| true)?
+        .into_iter()
+        .map(|record| (record.path.clone(), record))
+        .collect();
+
+    for (listed, other_links) in [(text, false), ("<?php\nclass Bill {}\n", true)] {
+        let hash = blake3::hash(listed.as_bytes()).to_hex();
+        let hashes = [("Invoice.php", hash.as_str())].into();
+        let paths = ["Invoice.php".to_owned()];
+        assert_eq!(
+            links_differ(&workspace_root, &paths, &hashes, &facts),
+            other_links,
+            "{listed}"
+        );
+    }
 
     cleanup_workspace(&workspace_root);
     cleanup_db(&db_path);

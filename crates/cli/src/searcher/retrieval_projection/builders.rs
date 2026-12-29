@@ -50,8 +50,6 @@ pub(crate) fn build_path_relation_projection_records(
             dst_path: record.subject_path.clone(),
             relation_kind: "test_subject".to_owned(),
             evidence_source: RETRIEVAL_PROJECTION_INPUT_MODE_PATH.to_owned(),
-            src_symbol_id: None,
-            dst_symbol_id: None,
             src_family_bits: witness_by_path
                 .get(record.test_path.as_str())
                 .map(|projection| family_bits_for_projection(projection))
@@ -101,8 +99,6 @@ pub(crate) fn build_path_relation_projection_records(
             dst_path: dst.path.clone(),
             relation_kind: relation_kind.to_owned(),
             evidence_source: RETRIEVAL_PROJECTION_INPUT_MODE_PATH.to_owned(),
-            src_symbol_id: None,
-            dst_symbol_id: None,
             src_family_bits: family_bits_for_projection(src),
             dst_family_bits: family_bits_for_projection(dst),
             shared_terms: shared_terms_between(

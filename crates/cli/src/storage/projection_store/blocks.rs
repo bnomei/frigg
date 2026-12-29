@@ -72,8 +72,8 @@ projection_row!(TestSubjectProjection, "test_subject",
 projection_row!(EntrypointSurfaceProjection, "entrypoint_surface",
     path, path_class, source_class, path_terms, surface_terms; path);
 projection_row!(PathRelationProjection, "path_relation",
-    src_path, dst_path, relation_kind, evidence_source, src_symbol_id, dst_symbol_id,
-    src_family_bits, dst_family_bits, shared_terms, score_hint; src_path);
+    src_path, dst_path, relation_kind, evidence_source, src_family_bits, dst_family_bits,
+    shared_terms, score_hint; src_path);
 projection_row!(SubtreeCoverageProjection, "subtree_coverage",
     subtree_root, family, path_count, exemplar_path, exemplar_score_hint; subtree_root);
 projection_row!(PathSurfaceTermProjection, "path_surface_term",

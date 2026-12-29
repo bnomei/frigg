@@ -149,8 +149,6 @@ pub struct PathRelationProjection {
     pub dst_path: String,
     pub relation_kind: String,
     pub evidence_source: String,
-    pub src_symbol_id: Option<String>,
-    pub dst_symbol_id: Option<String>,
     pub src_family_bits: u64,
     pub dst_family_bits: u64,
     pub shared_terms: Vec<String>,

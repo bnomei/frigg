@@ -164,8 +164,6 @@ fn damaged_projection_rows_count_as_missing_until_they_are_stored_again() -> Fri
             dst_path: "src/lib.rs".to_owned(),
             relation_kind: "calls".to_owned(),
             evidence_source: "ast".to_owned(),
-            src_symbol_id: None,
-            dst_symbol_id: None,
             src_family_bits: 0,
             dst_family_bits: 0,
             shared_terms: Vec::new(),
@@ -519,26 +517,24 @@ fn retrieval_projection_bundle_replace_and_load_roundtrip() -> FriggResult<()> {
         ],
     )?;
 
-    let path_relation = |dst_path: &str, evidence_source: &str, dst_symbol_id: Option<&str>| {
-        PathRelationProjection {
+    let path_relation =
+        |dst_path: &str, evidence_source: &str, term: &str| PathRelationProjection {
             src_path: "src/main.rs".to_owned(),
             dst_path: dst_path.to_owned(),
             relation_kind: "refers_to".to_owned(),
             evidence_source: evidence_source.to_owned(),
-            src_symbol_id: None,
-            dst_symbol_id: dst_symbol_id.map(str::to_owned),
             src_family_bits: 1,
             dst_family_bits: 4,
-            shared_terms: vec!["main".to_owned()],
+            shared_terms: vec![term.to_owned()],
             score_hint: 110,
-        }
-    };
-    // Rows that differ only in evidence or symbols are distinct, and their order is significant.
+        };
+    // Rows of different symbols can be equal. All of them count, and their order is significant.
     let path_relations = vec![
-        path_relation("src/zeta.rs", "ast", Some("zeta-2")),
-        path_relation("src/zeta.rs", "ast", Some("zeta-1")),
-        path_relation("src/zeta.rs", "scip", Some("zeta-1")),
-        path_relation("Cargo.toml", "path", None),
+        path_relation("src/zeta.rs", "ast", "zeta"),
+        path_relation("src/zeta.rs", "ast", "alpha"),
+        path_relation("src/zeta.rs", "ast", "alpha"),
+        path_relation("src/zeta.rs", "scip", "zeta"),
+        path_relation("Cargo.toml", "path", "main"),
     ];
 
     let test_subject = |test_path: &str, subject_path: &str| {
@@ -725,8 +721,6 @@ fn delete_snapshot_removes_retrieval_projection_bundle_rows() -> FriggResult<()>
                 dst_path: "src/main.rs".to_owned(),
                 relation_kind: "companion_surface".to_owned(),
                 evidence_source: "path".to_owned(),
-                src_symbol_id: None,
-                dst_symbol_id: None,
                 src_family_bits: 1,
                 dst_family_bits: 1,
                 shared_terms: vec!["main".to_owned()],

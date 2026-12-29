@@ -3,16 +3,17 @@
 //! One pass reads every file and builds the rows that follow from it alone. PHP and Blade files also
 //! relate to each other through symbols, which are resolved once all of them are read.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
 use crate::graph::RelationKind;
 use crate::indexer::{
-    SourceEvidence, SourceFacts, SymbolDefinition, SymbolKind, SymbolsByFullName, SymbolsByName,
-    order_by_name, source_facts_key,
+    SourceEvidence, SourceFacts, StableSymbolId, SymbolDefinition, SymbolKind, SymbolsByFullName,
+    SymbolsByName, order_by_name, source_facts_key,
 };
 use crate::languages::{
     SymbolLanguage, resolve_blade_relation_evidence_edges, resolve_php_target_evidence_edges,
@@ -211,9 +212,13 @@ fn stored_facts(
     if record.content_key != content_key {
         return None;
     }
-    let absolute_path = workspace_root.join(path);
-    let language = SymbolLanguage::from_path(&absolute_path)?;
-    SourceFacts::decode(&record.facts, language, &absolute_path, identity_path(path))
+    decode_facts(workspace_root, record)
+}
+
+fn decode_facts(workspace_root: &Path, record: &SourceFactsRecord) -> Option<SourceFacts> {
+    let path = workspace_root.join(&record.path);
+    let language = SymbolLanguage::from_path(&path)?;
+    SourceFacts::decode(&record.facts, language, &path, identity_path(&record.path))
 }
 
 /// Returns `None` for files that are not parsed.
@@ -238,6 +243,91 @@ fn linked_source(path: &str, facts: Option<SourceFacts>) -> Option<LinkedSource>
         symbols,
         evidence: evidence?,
     })
+}
+
+/// The names and references of a file. Its relations and those of other files to it follow from
+/// nothing else, so they stay when an edit keeps these.
+#[derive(PartialEq, Eq)]
+struct Links<'a> {
+    /// Kind, name and canonical name of the symbols, in their order in the file.
+    symbols: Vec<(SymbolKind, &'a str, Option<&'a str>)>,
+    /// Position of the symbol that refers, and the name, member and kind that it refers to.
+    references: BTreeSet<(usize, &'a str, Option<&'a str>, Option<SymbolKind>)>,
+}
+
+impl<'a> Links<'a> {
+    fn of(source: &'a LinkedSource) -> Self {
+        let canonical_names = match &source.evidence {
+            SourceEvidence::Php(evidence) => Some(&evidence.canonical_names_by_stable_id),
+            SourceEvidence::Blade(_) => None,
+        };
+        let canonical_name = |id: &StableSymbolId| {
+            canonical_names.and_then(|names| names.get(id).map(String::as_str))
+        };
+        let symbols = source.symbols.iter().map(|symbol| {
+            let canonical_name = canonical_name(&symbol.stable_id);
+            (symbol.kind, symbol.name.as_str(), canonical_name)
+        });
+        let positions = source.symbols.iter().enumerate();
+        let positions = positions
+            .map(|(position, symbol)| (symbol.stable_id, position))
+            .collect::<HashMap<_, _>>();
+        let position = |owner: &Option<StableSymbolId>| positions.get(owner.as_ref()?).copied();
+        let references = match &source.evidence {
+            SourceEvidence::Php(evidence) => (evidence.target_evidence.iter())
+                .filter_map(|target| {
+                    let name = target.target_canonical_name.as_str();
+                    let member = target.target_member_name.as_deref();
+                    Some((position(&target.owner_symbol_id)?, name, member, None))
+                })
+                .collect(),
+            SourceEvidence::Blade(evidence) => (evidence.relations.iter())
+                .filter_map(|relation| {
+                    let name = relation.target_name.as_str();
+                    let kind = Some(relation.target_symbol_kind);
+                    Some((position(&relation.owner_symbol_id)?, name, None, kind))
+                })
+                .collect(),
+        };
+        Self {
+            symbols: symbols.collect(),
+            references,
+        }
+    }
+}
+
+/// Whether a PHP or Blade file among `paths` has other names or references than `earlier_facts` say.
+/// A file without earlier facts counts, and so does one that no longer has the text of the file list:
+/// it can get that text back before its rows are built.
+pub(crate) fn links_differ(
+    workspace_root: &Path,
+    paths: &[String],
+    hashes: &HashMap<&str, &str>,
+    earlier_facts: &HashMap<String, SourceFactsRecord>,
+) -> bool {
+    let has_same_links = |path: &String| {
+        let earlier = decode_facts(workspace_root, earlier_facts.get(path)?)?;
+        let source = fs::read_to_string(workspace_root.join(path)).ok()?;
+        let hash = blake3::hash(source.as_bytes()).to_hex();
+        if hashes.get(path.as_str()) != Some(&hash.as_str()) {
+            return None;
+        }
+        let [earlier, current] = [Some(earlier), parse_facts(workspace_root, path, &source)]
+            .map(|facts| linked_source(path, facts));
+        Some(earlier.as_ref().map(Links::of) == current.as_ref().map(Links::of))
+    };
+    let differ = AtomicBool::new(false);
+    let compare = |path: &String| {
+        if has_symbol_relations(path)
+            && !differ.load(Ordering::Relaxed)
+            && has_same_links(path) != Some(true)
+        {
+            differ.store(true, Ordering::Relaxed);
+        }
+        ((), None::<()>)
+    };
+    in_pieces(paths, compare, |_| ());
+    differ.into_inner()
 }
 
 /// Adds the relations of PHP and Blade files that follow from their symbols.
@@ -293,11 +383,7 @@ pub(super) fn push_symbol_relations(
         for (source, target, relation) in edges {
             let (src, dst) = (witness_by_symbol[source], witness_by_symbol[target]);
             if src.path != dst.path {
-                path_relations.push(symbol_relation(
-                    (&symbols[source], src),
-                    (&symbols[target], dst),
-                    relation,
-                ));
+                path_relations.push(symbol_relation(src, (&symbols[target], dst), relation));
             }
         }
     };
@@ -426,7 +512,7 @@ fn strongest_symbol_anchors(
 }
 
 fn symbol_relation(
-    (source, src): (&SymbolDefinition, &StoredPathWitnessProjection),
+    src: &StoredPathWitnessProjection,
     (target, dst): (&SymbolDefinition, &StoredPathWitnessProjection),
     relation: RelationKind,
 ) -> PathRelationProjection {
@@ -435,8 +521,6 @@ fn symbol_relation(
         dst_path: dst.path.clone(),
         relation_kind: relation.as_str().to_owned(),
         evidence_source: RETRIEVAL_PROJECTION_INPUT_MODE_AST.to_owned(),
-        src_symbol_id: Some(source.stable_id.to_string()),
-        dst_symbol_id: Some(target.stable_id.to_string()),
         src_family_bits: family_bits_for_projection(src),
         dst_family_bits: family_bits_for_projection(dst),
         shared_terms: symbol_projection_terms(&target.name),

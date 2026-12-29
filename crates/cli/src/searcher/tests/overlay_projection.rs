@@ -639,8 +639,6 @@ fn projected_path_witness_candidates_apply_relation_overlay_boosts_from_snapshot
                 dst_path: "packages/editor-ui/package.json".to_owned(),
                 relation_kind: "entrypoint_package".to_owned(),
                 evidence_source: "path".to_owned(),
-                src_symbol_id: None,
-                dst_symbol_id: None,
                 src_family_bits: family_bits_for_projection(
                     &StoredPathWitnessProjection::from_path("packages/editor-ui/src/main.ts"),
                 ),

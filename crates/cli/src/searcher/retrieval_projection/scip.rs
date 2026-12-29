@@ -185,8 +185,6 @@ fn push_scip_path_relations(
                 dst_path: reference.path.clone(),
                 relation_kind: "symbol_reference".to_owned(),
                 evidence_source: RETRIEVAL_PROJECTION_INPUT_MODE_SCIP.to_owned(),
-                src_symbol_id: Some(symbol_id.clone()),
-                dst_symbol_id: None,
                 src_family_bits: *src_family_bits,
                 dst_family_bits: family_bits_for_projection(dst_projection),
                 shared_terms: Vec::new(),
@@ -210,8 +208,6 @@ fn push_scip_path_relations(
                 dst_path: target_definition.path.clone(),
                 relation_kind: precise_relation_kind_name(relation.kind).to_owned(),
                 evidence_source: RETRIEVAL_PROJECTION_INPUT_MODE_SCIP.to_owned(),
-                src_symbol_id: Some(relation.from_symbol.clone()),
-                dst_symbol_id: Some(relation.to_symbol.clone()),
                 src_family_bits: *src_family_bits,
                 dst_family_bits: *dst_family_bits,
                 shared_terms: Vec::new(),
@@ -228,8 +224,6 @@ fn push_scip_path_relations(
             .then(left.dst_path.cmp(&right.dst_path))
             .then(left.relation_kind.cmp(&right.relation_kind))
             .then(right.score_hint.cmp(&left.score_hint))
-            .then(left.src_symbol_id.cmp(&right.src_symbol_id))
-            .then(left.dst_symbol_id.cmp(&right.dst_symbol_id))
     });
     relations.dedup_by(|later, kept| {
         later.src_path == kept.src_path

@@ -75,13 +75,15 @@ pub(crate) struct FileChanges {
     pub(crate) removed: Vec<String>,
     /// Whether files were added or removed.
     pub(crate) other_paths: bool,
+    /// Whether PHP or Blade files have other names or references.
+    pub(crate) other_links: bool,
 }
 
 impl FileChanges {
     /// Whether relations between files can differ. A file keeps only a few of them, chosen from
     /// those of all kinds, so a new file of any language can also displace those of PHP files.
     pub(crate) fn change_relations(&self) -> bool {
-        self.other_paths || self.to_read.iter().any(|path| has_symbol_relations(path))
+        self.other_paths || self.other_links
     }
 }
 

@@ -7,7 +7,9 @@ use std::cmp::Reverse;
 
 use rayon::prelude::*;
 
-use super::{RETRIEVAL_PROJECTION_INPUT_MODE_SCIP, insert_bounded};
+use super::{
+    RETRIEVAL_PROJECTION_INPUT_MODE_AST, RETRIEVAL_PROJECTION_INPUT_MODE_SCIP, insert_bounded,
+};
 use crate::storage::{
     PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection,
 };
@@ -16,6 +18,10 @@ const MAX_RELATIONS_PER_SOURCE: usize = 8;
 pub(super) const MAX_ANCHOR_SKETCHES_PER_PATH: usize = 3;
 const MAX_SURFACE_TERMS_PER_PATH: usize = 24;
 
+/// Sorts the relations and keeps the strongest of each source.
+///
+/// Ties are broken by what the rows say, never by where a symbol stands in its file. So an edit that
+/// keeps the names and references of a file keeps all relations.
 pub(crate) fn normalize_path_relation_projection_records(rows: &mut Vec<PathRelationProjection>) {
     rows.par_sort_by(|left, right| {
         left.src_path
@@ -24,16 +30,15 @@ pub(crate) fn normalize_path_relation_projection_records(rows: &mut Vec<PathRela
             .then(left.relation_kind.cmp(&right.relation_kind))
             .then(left.evidence_source.cmp(&right.evidence_source))
             .then(right.score_hint.cmp(&left.score_hint))
-            .then(left.src_symbol_id.cmp(&right.src_symbol_id))
-            .then(left.dst_symbol_id.cmp(&right.dst_symbol_id))
+            .then_with(|| left.shared_terms.cmp(&right.shared_terms))
     });
+    // Equal rows from symbols come from different symbols of the file, and ranking counts each.
     rows.dedup_by(|left, right| {
-        left.src_path == right.src_path
+        left.evidence_source != RETRIEVAL_PROJECTION_INPUT_MODE_AST
+            && left.src_path == right.src_path
             && left.dst_path == right.dst_path
             && left.relation_kind == right.relation_kind
             && left.evidence_source == right.evidence_source
-            && left.src_symbol_id == right.src_symbol_id
-            && left.dst_symbol_id == right.dst_symbol_id
     });
 
     let mut bounded = Vec::new();
@@ -177,8 +182,6 @@ mod tests {
                 dst_path: format!("src/{source}_{index}.rs"),
                 relation_kind: "symbol_reference".to_owned(),
                 evidence_source: source.to_owned(),
-                src_symbol_id: None,
-                dst_symbol_id: None,
                 src_family_bits: 0,
                 dst_family_bits: 0,
                 shared_terms: Vec::new(),

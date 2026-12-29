@@ -12,7 +12,7 @@ use crate::domain::{FriggError, FriggResult};
 use crate::languages::SymbolLanguage;
 use crate::searcher::{
     FileChanges, KnownFiles, build_retrieval_projection_bundle, current_scip_key,
-    has_symbol_relations, required_retrieval_projection_versions,
+    has_symbol_relations, links_differ, required_retrieval_projection_versions,
 };
 use crate::settings::{SemanticRuntimeConfig, SemanticRuntimeCredentials};
 use crate::storage::{ProjectionBase, RetrievalProjectionBundle, Storage, StorageSession};
@@ -589,12 +589,37 @@ fn changes_since_searchable_snapshot(
     let Ok(base_files) = ListedFiles::new(workspace_root, base_files) else {
         return Ok(None);
     };
-    let changes = file_changes(
+    let mut changes = file_changes(
         files,
         &base_files,
         &base.outdated_paths,
         &storage_session.load_source_facts_keys(repository_id)?,
     );
+    if !changes.other_paths {
+        let hashes = base_files.hashes();
+        let mut earlier_facts = HashMap::new();
+        for path in &changes.to_read {
+            if !has_symbol_relations(path) {
+                continue;
+            }
+            let Some(record) = storage_session.load_file_source_facts(repository_id, path)? else {
+                continue;
+            };
+            // A stopped run can have stored newer facts than those that the rows came from.
+            let hash = hashes.get(path.as_str());
+            if hash.is_some_and(|hash| source_facts_key(hash) == record.content_key)
+                && !base.outdated_paths.contains(path)
+            {
+                earlier_facts.insert(path.clone(), record);
+            }
+        }
+        changes.other_links = links_differ(
+            workspace_root,
+            &changes.to_read,
+            &files.hashes(),
+            &earlier_facts,
+        );
+    }
     Ok(Some((base, changes)))
 }
 
@@ -638,6 +663,7 @@ fn file_changes(
     FileChanges {
         to_read,
         other_paths: other_paths || !removed.is_empty(),
+        other_links: false,
         removed,
     }
 }
