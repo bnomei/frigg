@@ -1253,7 +1253,9 @@ impl<'v> Body<'v, '_, '_> {
                 && (self.view.has_accessor(name)
                     || targets.others == Others::Unknown && self.view.has_method(name))
         };
-        if is_open && (self.view.is_declared(space, space.name(name)) || is_made()) {
+        // Classes from outside get methods of the project too.
+        let is_macro = || space == Space::Method && targets.is_empty() && self.view.is_macro(name);
+        if is_open && (self.view.is_declared(space, space.name(name)) || is_made()) || is_macro() {
             self.link_open(place);
         } else if targets.found.is_empty() {
             self.link_outside(place);

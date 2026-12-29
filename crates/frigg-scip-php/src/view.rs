@@ -170,6 +170,11 @@ impl<'v, 'c> ProjectView<'v, 'c> {
         self.view.ask(Question::Declared((space, name))).is_some()
     }
 
+    /// Whether the project gives any class a method with this name while it runs.
+    pub(crate) fn is_macro(&self, method: &str) -> bool {
+        self.view.ask(Question::Macro(class_name(method))).is_some()
+    }
+
     /// Whether any class of the project has an accessor or a relation for a property.
     pub(crate) fn has_accessor(&self, property: &str) -> bool {
         self.is_declared(Space::Property, accessor(property))

@@ -283,6 +283,7 @@ impl<'c> Lowering<'c> {
                 Kind::FunctionCall => self.call(node, &context),
                 Kind::MemberCall | Kind::ScopedCall => {
                     self.out.code.setups.extend(reader.read(node));
+                    self.out.code.macros.extend(self.macro_name(node));
                 }
                 Kind::ArrayElement if has_aliases || has_views || has_users => {
                     let parts = node.parts();
@@ -523,6 +524,17 @@ impl<'c> Lowering<'c> {
             Some(alias) => self.out.code.aliases.push((alias, class)),
             None => self.has_unknown_alias = true,
         }
+    }
+
+    /// The name of the method that a call of `macro` adds to a class.
+    fn macro_name(&self, node: Node<'_>) -> Option<Name> {
+        let name = node.field("name")?.text(self.source);
+        if !name.eq_ignore_ascii_case("macro") {
+            return None;
+        }
+        let first = node.field("arguments")?.parts().into_iter().next()?;
+        let text = literal(first.parts().into_iter().last()?, self.source)?;
+        Some(class_name(&text))
     }
 
     /// Any text of the file can be the name that a class gets with a variable in `class_alias`.

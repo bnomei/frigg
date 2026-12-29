@@ -593,6 +593,10 @@ const LARAVEL: Parts<'_> = &[
             &[
                 "class Clock extends \\Illuminate\\Support\\Facades\\Facade { protected static function getFacadeAccessor() { return App\\Models\\Post::class; } }\n",
             ],
+            &[
+                "\\Illuminate\\Support\\Str::macro('later', fn () => 1);\n",
+                "\\Illuminate\\Support\\Str::macro('sooner', fn () => 1);\n",
+            ],
         ],
     ),
     (
@@ -623,6 +627,7 @@ const LARAVEL: Parts<'_> = &[
             &[
                 "auth()->user()->run(); Auth::user()->run(); Auth::find(1)->run(); Clock::run()->author; app(User::class)->run(); Post::find(1)->run();\n",
             ],
+            &["\\Illuminate\\Support\\Str::later()->sooner();\n"],
         ],
     ),
 ];

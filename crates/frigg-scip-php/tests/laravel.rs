@@ -273,6 +273,32 @@ function f($some, Model $model, Builder $query, User $user) { //= App/Models/Use
     ]);
 }
 
+/// Laravel lets a project add methods to most of its classes.
+#[test]
+fn methods_that_the_project_adds_to_a_class_are_open() {
+    expect(&[
+        COMPOSER,
+        MODELS,
+        (
+            "app/Providers/MacroServiceProvider.php",
+            r"use Illuminate\Support\{Collection, Str}; use Vendor\Column;
+Str::macro('initials', fn () => 1); $query->macro('recent', fn () => 1); Column::macro($name, fn () => 1);
+Column::macro('money', fn () => 1); Collection::macro('first', fn () => 1); Column::other('plain', fn () => 1);
+",
+        ),
+        (
+            "app/use.php",
+            r"use Illuminate\Support\Str; use Vendor\Column;
+function f(Column $column, \Illuminate\Http\Request $request, \ArrayObject $list) {
+    Str::initials(); Str::upper(); Column::make()->Money()->money; //= initials? money?
+    $column->plain(); $column->other(); $column?->money(); $request->recent(); //= money? recent?
+    collect([1])->first(); $list->count();
+}
+",
+        ),
+    ]);
+}
+
 /// Facades have names without a namespace. A project can give such a name to another class, and
 /// `app('auth')` is about something else.
 #[test]

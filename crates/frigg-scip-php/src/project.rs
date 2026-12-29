@@ -47,6 +47,8 @@ stored! {
         ReplacedBelow { of: Key, space: Space, name: Name },
         /// Whether any class has a member with this name, or one that Laravel gives this name to.
         Declared((Space, Name)),
+        /// Whether any code gives a class a method with this name while it runs.
+        Macro(Name),
         /// The classes that use the trait with a key. Traits are among them if they use it
         /// themselves.
         Users(Key),
@@ -199,6 +201,8 @@ pub struct Project {
     aliases: FxHashMap<Name, SmallVec<[Name; 1]>>,
     /// The members that classes of the project have.
     declared: FxHashSet<(Space, Name)>,
+    /// The methods that code gives to classes while it runs.
+    macros: FxHashSet<Name>,
     /// The numbers of the classes that name a class as their parent, interface or trait.
     below: FxHashMap<Name, Vec<u32>>,
     autoload: Autoload,
@@ -527,6 +531,7 @@ impl Project {
             });
         }
         self.broken.extend(code.broken);
+        self.macros.extend(code.macros);
         for (alias, class) in code.aliases {
             if !budget.spend(1) {
                 break;
@@ -821,6 +826,7 @@ impl Project {
                 let is_declared = self.declared.contains(&member) || !self.unknown.is_empty();
                 is_declared.then_some(Answer::Yes)
             }
+            Question::Macro(name) => self.macros.contains(&name).then_some(Answer::Yes),
         }
     }
 }

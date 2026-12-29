@@ -27,6 +27,8 @@ stored! {
         pub broken: Vec<(Global, Name)>,
         /// What it says about the names of templates.
         pub setups: Vec<Setup>,
+        /// Methods that it gives to a class while it runs, as `Str::macro('initials', ...)` does.
+        pub macros: Vec<Name>,
     }
 
     /// Whether running the file declares something.
