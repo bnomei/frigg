@@ -28,9 +28,9 @@ interface KCallable<out R> : KAnnotatedElement {
 interface KFunction<out R> : KCallable<R>
 interface KProperty<out V> : KCallable<V>
 interface KMutableProperty<V> : KProperty<V>
-interface KProperty0<out V> : KProperty<V> { fun get(): V; operator fun invoke(): V }
+interface KProperty0<out V> : KProperty<V> { fun get(): V }
 interface KMutableProperty0<V> : KProperty0<V>, KMutableProperty<V> { fun set(value: V) }
-interface KProperty1<T, out V> : KProperty<V> { fun get(receiver: T): V; operator fun invoke(receiver: T): V }
+interface KProperty1<T, out V> : KProperty<V> { fun get(receiver: T): V }
 interface KMutableProperty1<T, V> : KProperty1<T, V>, KMutableProperty<V> { fun set(receiver: T, value: V) }
 interface KParameter : KAnnotatedElement { val index: Int; val name: String?; val type: KType; val isOptional: Boolean }
 interface KType : KAnnotatedElement { val classifier: KClassifier?; val arguments: List<KTypeProjection>; val isMarkedNullable: Boolean }

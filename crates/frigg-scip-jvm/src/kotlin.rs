@@ -796,7 +796,7 @@ impl<'s> Reader<'s> {
         };
         self.eat(";");
         self.b.check_path(path.len());
-        self.b.import(&path, alias, is_star, false);
+        self.b.import(&path, alias, is_star, false, self.text);
     }
 
     // Modifiers and annotations.
@@ -845,11 +845,13 @@ impl<'s> Reader<'s> {
                     continue;
                 }
                 "expect" => Flags::EXPECT,
+                "final" => Flags::FINAL,
                 "infix" => Flags::INFIX,
                 "inner" => {
                     modifiers.is_inner = true;
                     continue;
                 }
+                "open" | "sealed" => Flags::OPEN,
                 "operator" => Flags::OPERATOR,
                 "override" => Flags::OVERRIDE,
                 "private" => Flags::PRIVATE,
@@ -918,9 +920,11 @@ impl<'s> Reader<'s> {
                 }
                 let start = self.at;
                 arguments = self.placed(false, Self::arguments);
-                let mut tokens = self.tokens[start..self.at].iter().rev();
-                let last = tokens.find(|lexeme| lexeme.token == Token::Word);
-                if name == "Deprecated" && last.is_some_and(|last| self.text_of(*last) == "HIDDEN")
+                let mut tokens = self.tokens[start..self.at].iter();
+                if name == "Deprecated"
+                    && tokens.any(|lexeme| {
+                        lexeme.token == Token::Word && self.text_of(*lexeme) == "HIDDEN"
+                    })
                 {
                     modifiers.flags.add(Flags::HIDDEN);
                 }
@@ -928,6 +932,7 @@ impl<'s> Reader<'s> {
             match name {
                 "JvmStatic" => modifiers.flags.add(Flags::JVM_STATIC),
                 "JvmField" => modifiers.flags.add(Flags::JVM_FIELD),
+                "LowPriorityInOverloadResolution" => modifiers.flags.add(Flags::LAST),
                 _ => {}
             }
             self.b.annotation(owner, ty, arguments);
@@ -1102,7 +1107,10 @@ impl<'s> Reader<'s> {
         }
         while !self.at(">") && !self.is_close() {
             self.annotations();
+            let (mut is_in, mut is_out) = (false, false);
             while self.at_any(&["in", "out", "reified"]) && !self.is_at(1, ",") {
+                is_in |= self.at("in");
+                is_out |= self.at("out");
                 self.bump();
             }
             let Some(name) = self.name() else {
@@ -1113,7 +1121,12 @@ impl<'s> Reader<'s> {
                 false => Box::default(),
             };
             let name = self.word(name);
-            parameters.push(TypeParameter { name, bounds });
+            parameters.push(TypeParameter {
+                name,
+                bounds,
+                is_out,
+                is_in,
+            });
             if !self.eat(",") {
                 break;
             }
@@ -1307,6 +1320,7 @@ impl<'s> Reader<'s> {
         let no_lambda = std::mem::replace(&mut self.no_lambda, false);
         let ignores_lines = std::mem::replace(&mut self.ignores_lines, false);
         let kind = self.b.class_mut(index).kind;
+        let breaks = self.b.breaks;
         let mut parameters = self.placed(true, Self::type_parameters);
         if is_named && !matches!(kind, ClassKind::Interface | ClassKind::Object) {
             let start = self.after_modifiers();
@@ -1322,6 +1336,7 @@ impl<'s> Reader<'s> {
         self.placed(true, |reader| reader.constraints(&mut parameters));
         let class = self.b.class_mut(index);
         class.parameters = parameters.into();
+        let is_broken = self.b.breaks != breaks;
         if self.eat("{") {
             if kind == ClassKind::Enum {
                 self.constants();
@@ -1331,6 +1346,10 @@ impl<'s> Reader<'s> {
         self.no_lambda = no_lambda;
         self.ignores_lines = ignores_lines;
         self.b.leave(around);
+        if is_broken {
+            // `class A(` can contain the next declarations, too.
+            self.b.broken();
+        }
     }
 
     fn class_body(&mut self) {
@@ -1496,6 +1515,9 @@ impl<'s> Reader<'s> {
                 self.b.leave(around);
             } else if self.eat("by") {
                 self.no_lambda = true;
+                self.b.ast.facts.classes[index.at()]
+                    .flags
+                    .add(Flags::DELEGATED);
                 let before = self.b.enter(Owner::Class(index));
                 let member = self.b.member(Member {
                     kind: MemberKind::Initializer,
@@ -1672,6 +1694,14 @@ impl<'s> Reader<'s> {
         if self.eat("=") {
             self.member_code(member, ty.is_none(), Self::expr);
         } else if self.at("{") {
+            if self.is_at(1, "contract") && self.is_at(2, "{") {
+                // Most say how often a lambda runs, and only `implies` is about types.
+                let ends = |at: &usize| self.is_at(*at, "}") || self.is_at(*at, "implies");
+                let end = (3..MAX_LOOK_AHEAD).find(ends);
+                if end.is_none_or(|end| self.is_at(end, "implies")) {
+                    self.b.flag(member, Flags::CONTRACT);
+                }
+            }
             self.member_code(member, false, Self::block);
         }
         self.b.expr(Expr::Function(member))
@@ -1814,7 +1844,11 @@ impl<'s> Reader<'s> {
                     reader.expect("=");
                     let on = reader.expr();
                     match ty {
-                        Some(ty) => reader.b.expr(Expr::Cast { on, ty }),
+                        Some(ty) => reader.b.expr(Expr::Cast {
+                            on,
+                            ty,
+                            is_safe: false,
+                        }),
                         None => on,
                     }
                 }));
@@ -1867,7 +1901,10 @@ impl<'s> Reader<'s> {
                 None
             };
             match (is_getter, body) {
-                (true, body) => getter = body,
+                (true, body) => {
+                    flags.add(Flags::GETTER);
+                    getter = body;
+                }
                 (false, Some(body)) => {
                     setter = Some(Box::new(Setter {
                         value: parameter,
@@ -1913,6 +1950,7 @@ impl<'s> Reader<'s> {
 
     /// `val pattern = value` in code.
     fn variable(&mut self) -> ExprId {
+        let is_fixed = self.at("val");
         self.bump();
         if self.at("<") {
             self.placed(true, Self::type_parameters);
@@ -1930,6 +1968,7 @@ impl<'s> Reader<'s> {
             pattern,
             value,
             is_delegated,
+            is_fixed,
         })))
     }
 
@@ -2038,6 +2077,7 @@ impl<'s> Reader<'s> {
                 pattern,
                 value,
                 is_delegated: false,
+                is_fixed: false,
             }))));
         }
         if self.is_label() {
@@ -2164,7 +2204,10 @@ impl<'s> Reader<'s> {
         if self.at(";") {
             return self.nothing();
         }
-        // Declarations in it are not known behind it.
+        if self.is_declaration(false) {
+            // Kotlin does not allow that. Somebody is still writing what belongs in front of it.
+            self.b.broken();
+        }
         self.statement_or_missing()
     }
 
@@ -2236,11 +2279,12 @@ impl<'s> Reader<'s> {
             left = match (operator, level) {
                 (None, 11) => {
                     let is_safe = self.eat("?");
-                    let mut ty = self.ty();
-                    if is_safe {
-                        ty = self.b.ty(TypeRef::Nullable(ty));
-                    }
-                    self.b.expr(Expr::Cast { on: left, ty })
+                    let ty = self.ty();
+                    self.b.expr(Expr::Cast {
+                        on: left,
+                        ty,
+                        is_safe,
+                    })
                 }
                 (None, 5) => {
                     let ty = self.ty();
@@ -2625,8 +2669,7 @@ impl<'s> Reader<'s> {
         match text {
             "true" | "false" => {
                 self.bump();
-                let boolean = Literal::Primitive(Primitive::Boolean);
-                self.b.expr(Expr::Literal(boolean))
+                self.b.expr(Expr::Literal(Literal::Boolean(text == "true")))
             }
             "null" => {
                 self.bump();

@@ -1,8 +1,8 @@
 //! What names lead to in small projects.
 //!
 //! `§` and a word follow some names. All places with one word are about one thing, whose
-//! declaration is among them. `§?` follows names that are open, and `§-` those that nothing in the
-//! project declares.
+//! declaration is among them. `§?` follows names that are open, `§-` those that are from outside of
+//! the project, and `§_` those that nothing is said about.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -99,7 +99,12 @@ fn check_unfinished(files: &[(&str, &str)], count: usize) {
         let is_open = |symbol: &String| symbol.contains("open jvm");
         match word.as_str() {
             "?" => assert!(symbols.iter().any(is_open), "{at}: {symbols:?}"),
-            "-" => assert!(symbols.is_empty(), "{at}: {symbols:?}"),
+            "-" => {
+                let is_outside = |symbol: &String| symbol.starts_with("frigg outside ");
+                let is_right = !symbols.is_empty() && symbols.iter().all(is_outside);
+                assert!(is_right, "{at}: {symbols:?}");
+            }
+            "_" => assert!(symbols.is_empty(), "{at}: {symbols:?}"),
             _ => {
                 let declared = declared.entry(word.clone()).or_default();
                 let is_right = !symbols.is_empty() && symbols.is_subset(declared);
@@ -166,7 +171,8 @@ fn check_typing(files: &[(&str, &str)]) {
                 let found = now.get(&(file.clone(), line, *column));
                 // What comes later in the file is not declared without its rest.
                 let is_right = found.map_or(rest.is_empty(), |found| {
-                    found == symbols || found.iter().any(|symbol| symbol.contains("open jvm"))
+                    let is = |prefix| found.iter().any(|symbol| symbol.starts_with(prefix));
+                    found == symbols || is("frigg open ") || rest.is_empty() && is("frigg outside ")
                 });
                 let state = &part[..end];
                 assert!(
@@ -632,11 +638,11 @@ fn what_may_not_run_says_nothing_about_types() {
 class B : A() { fun own§b() {}; fun only§only() {} }
 fun stop(): Nothing = throw Error()
 fun f(a: A, b: Any, c: Any, d: Any, e: Any, maybe: A?) {
-  val x = maybe ?: (b as A); b.own§-()
-  maybe?.with(c as A); c.own§-()
-  if (d !is A) maybe?.let { stop() }; d.own§-()
+  val x = maybe ?: (b as A); b.own§?()
+  maybe?.with(c as A); c.own§?()
+  if (d !is A) maybe?.let { stop() }; d.own§?()
   if (e !is A) stop(); e.own§a()
-  val g: Any = a; if (g !is B) { if (maybe == null) null else return }; g.only§-()
+  val g: Any = a; if (g !is B) { if (maybe == null) null else return }; g.only§?()
   a.with(maybe as A); maybe.own§a()
 }",
     )]);
@@ -1542,6 +1548,47 @@ class D(val a: A) { fun three() { assertTrue(a is B); a.go§a() } }";
 }
 
 #[test]
+fn a_check_that_is_open_says_nothing_about_a_value() {
+    let main = "package p
+open class A { open fun go§a() = 1 }
+class B : A() { override fun go§b() = 2; fun own() = 3 }
+class C(val a: A) {
+  fun one() { require(a is B) { \"not $a\" }; a.go§b() }
+}";
+    let open = "package p
+import q§_.*
+class D(val a: A) {
+  fun one() { a.go§a(); check§?(a is B); a.go§?(); a.own§?() }
+  fun two() { check§?(a is B) { \"not $a\" }; a.go§?(); a.own§?() }
+}";
+    let half = "package q\nfun check(one: Boolean";
+    let files = [
+        ("src/Main.kt", main),
+        ("src/Open.kt", open),
+        ("src/q/Half.kt", half),
+    ];
+    check_unfinished(&files, 1);
+}
+
+#[test]
+fn a_loop_without_a_body_leaves_what_is_behind_it_open() {
+    let text = "package p
+class A(val all: List<Int>) {
+  fun f(): Int {
+    for (one in all)
+    val text = 1
+    return text§?
+  }
+  fun g(): Int {
+    for (one in all) print(one)
+    val other§other = 1
+    return other§other
+  }
+}";
+    check(&[("src/A.kt", text)]);
+}
+
+#[test]
 fn a_test_of_coroutines_knows_what_is_around_it() {
     let text = "package p
 import kotlinx.coroutines.test.*
@@ -1557,10 +1604,6 @@ fun other(size: Int, scope: Int, a: () -> Unit) {}";
 fn a_class_above_that_somebody_types_can_have_what_fits_better() {
     let files = [
         (
-            "src/Top.java",
-            "package p; class Top { void d(boolean[] c) {} }",
-        ),
-        (
             "src/Mid.java",
             "package p; class Mid extends Top { void d§mid(Object c) {} }",
         ),
@@ -1568,9 +1611,50 @@ fn a_class_above_that_somebody_types_can_have_what_fits_better() {
             "src/Low.java",
             "package p; class Low extends Mid { void f(boolean[] c, Object o) { d§?(c); d§mid(o); } }",
         ),
-        ("src/Half.java", "package p; class Half { void f() { Top"),
+        (
+            "src/Top.java",
+            "package p; class Top { void d(boolean[] c) {} void f() { Top",
+        ),
     ];
     check_unfinished(&files, 1);
+}
+
+#[test]
+fn a_file_with_mistakes_only_matters_where_it_can_declare_something() {
+    let near = "package p; public class Near§near { Known§known known; Lost§? lost; void f() { known.run§run(); } }";
+    let far = "package q; import p.*;
+class Far { Near§near near; Known§known known; Lost§? lost; Data§? data; }";
+    let files = [
+        (
+            "a/src/main/java/p/Known.java",
+            "package p; public class Known§known { public void run§run() {} }",
+        ),
+        ("a/src/main/java/p/Near.java", near),
+        ("a/src/main/java/q/Far.java", far),
+        (
+            "a/src/main/java/p/Half.java",
+            "package p; class Half { Known known; Lost lost; Data data; void f() {",
+        ),
+        // Nothing is in the package of a template, and nothing sees the files that a test reads.
+        (
+            "a/src/main/templates/Template.java",
+            "package ${package}; class Other { Near near; Far far; void f() {",
+        ),
+        (
+            "a/src/test/resources/p/Near.java",
+            "package p; class Near { Known known; Other other; void f() {",
+        ),
+        (
+            "a/testData/Known.java",
+            "package p; public class Known { public void run(int more) {} }",
+        ),
+        // Without a package, others with one cannot use it.
+        (
+            "a/testing/Plain.java",
+            "class Other { Near near; void f() {",
+        ),
+    ];
+    check_unfinished(&files, 4);
 }
 
 #[test]
@@ -1709,4 +1793,753 @@ fun t() { Plain§class { 1 }; Fun§fun { } }";
 class Plain§class(val f: () -> Int)
 class Fun(val f: () -> Int)";
     check(&[("src/p/A.kt", text), ("src/q/B.kt", other)]);
+}
+
+#[test]
+fn a_property_of_an_unknown_type_does_not_win_over_a_function() {
+    let text = "package p
+import lib.Source
+interface Channel { val buffer§value: Source; val known§known: Int; val made§made: () -> Int }
+fun Channel.buffer(): String = \"\"
+fun Channel.known§function(): String = \"\"
+fun use(c: Channel) { c.buffer§?(); c.buffer§value; c.known§function(); c.made§made() }";
+    check(&[("src/A.kt", text)]);
+}
+
+#[test]
+fn a_safe_cast_says_something_only_where_it_worked() {
+    let text = "package p
+open class Call { open val name§call = 1 }
+class Routing : Call() { override val name§routing = 2; val route§route = 1 }
+fun plain(call: Call) { val r = (call as? Routing)?.route§route; call.name§call }
+fun left(call: Call) { call as? Routing ?: return; call.name§routing }
+fun compared(call: Call) { if ((call as? Routing) != null) call.name§routing else call.name§call }
+fun cast(call: Call) { call as Routing; call.name§routing }";
+    check(&[("src/A.kt", text)]);
+}
+
+#[test]
+fn main_code_does_not_see_its_tests() {
+    let main = "package q
+fun f§main(x: Any) = 1
+fun g() = f§main(\"\")";
+    let test = "package q
+fun f§test(x: String) = 2
+fun h() = f§test(\"\")";
+    let benchmark = "package q; class Speed { Helper§helper of; }";
+    let helper = "package q; class Helper§helper { }";
+    check(&[
+        ("a/src/main/kotlin/q/A.kt", main),
+        ("a/src/test/kotlin/q/T.kt", test),
+        ("tests/benchmark/q/Speed.java", benchmark),
+        ("tests/test/q/Helper.java", helper),
+    ]);
+}
+
+#[test]
+fn a_platform_does_not_see_another_one() {
+    let common = "package q
+fun here§here() = 1
+fun f() { only§?(); here§here() }";
+    let jvm = "package q
+fun only§jvm() = 1
+fun t() { only§jvm(); here§here() }";
+    let js = "package q
+fun only§js() = 1
+fun t() { only§js(); here§here() }";
+    let layouts = [
+        ("commonMain/kotlin", "jvmMain/kotlin", "jsMain/kotlin"),
+        ("common/src", "jvm/src", "js/src"),
+    ];
+    for (one, two, three) in layouts {
+        let path = |set: &str, name: &str| {
+            format!("m/src/{set}/q/{name}.kt").replace("m/src/j", "m/src/j")
+        };
+        let paths = [path(one, "A"), path(two, "B"), path(three, "C")];
+        check(&[(&paths[0], common), (&paths[1], jvm), (&paths[2], js)]);
+    }
+}
+
+#[test]
+fn what_lombok_makes_can_be_meant_instead_of_what_is_written() {
+    let user = "package p;
+@lombok.Data class User { final int id; User(String text) { this§?(1); } User(int a, int b) { id = a; } }";
+    let made = "package p;
+import lombok.*;
+@AllArgsConstructor(staticName = \"of\") class Made { int one; static Made of(String text) { return null; } }
+class Base { int getSize§base() { return 1; } int getOther§other() { return 1; } }
+class Below extends Base { @Getter int size; }";
+    let using = "package p;
+class Main {
+  Object u = new User§?(1); Object m = Made.of§?(1);
+  void f(Base base, Below below) {
+    base.getSize§base(); below.getSize§?(); below.getOther§other();
+  }
+}";
+    check(&[
+        ("src/User.java", user),
+        ("src/Made.java", made),
+        ("src/Main.java", using),
+    ]);
+}
+
+#[test]
+fn type_arguments_fit_only_as_far_as_the_types_say() {
+    let java = "package p;
+import java.util.*;
+class A {} class B extends A {}
+class Main {
+  void f(List<A> a) {} void f(Object a) {}
+  void g§gWild(List<? extends A> a) {} void g(Object a) {}
+  void h§hOwn(Collection<B> a) {} void h(Object a) {}
+  void k§kUp(List<? super B> a) {} void k(Object a) {}
+  void t(List<B> bs, List<A> as) { f§?(bs); g§gWild(bs); h§hOwn(bs); k§kUp(as); }
+}";
+    let kotlin = "package q
+open class A; class B : A()
+class Box<T>(val t: T); class Out<out T>(val t: T)
+fun f(x: Box<A>) = 1
+fun f(x: Any) = 1
+fun g§gOut(x: Out<A>) = 1
+fun g(x: Any) = 1
+fun h§hUse(x: Box<out A>) = 1
+fun h(x: Any) = 1
+fun k§kList(x: List<A>) = 1
+fun k(x: Any) = 1
+fun m(x: MutableList<A>) = 1
+fun m(x: Any) = 1
+fun t(box: Box<B>, out: Out<B>, list: MutableList<B>) {
+  f§?(box); g§gOut(out); h§hUse(box); k§kList(list); m§?(list)
+}";
+    check(&[("src/p/Main.java", java), ("src/q/A.kt", kotlin)]);
+}
+
+#[test]
+fn a_class_that_is_generated_into_a_package_can_be_anything() {
+    let shape = "package lib; public class Shape { }";
+    let other = "package gen; public class Other { }";
+    let main = "package p;
+import gen.AutoShape;
+import other.lib.Foreign;
+import lib.Shape;
+class Main {
+  static void f§any(Object o) { }
+  static void f(Shape s) { }
+  void t() { f§?(new AutoShape§?()); f§any(\"\"); }
+}";
+    check(&[
+        ("src/lib/Shape.java", shape),
+        ("src/gen/Other.java", other),
+        ("src/p/Main.java", main),
+    ]);
+}
+
+#[test]
+fn a_value_that_can_be_null_needs_an_extension_that_takes_null() {
+    let text = "package p
+class A
+fun A.f§value() = 1
+fun Any?.f§null() = 2
+fun t(some: A?, a: A) { some.f§null(); a.f§value(); if (some != null) some.f§value() }";
+    check(&[("src/A.kt", text)]);
+}
+
+#[test]
+fn what_takes_a_function_as_it_is_comes_first() {
+    let java = "package p;
+import java.util.function.*;
+public class J {
+  public void a§javaMade(Predicate<J> z) {} public <T> T a(T y) { return y; }
+  public void b§javaRun(Runnable z) {} public void b(Object y) {}
+}";
+    let kotlin = "package p
+class A { fun size() = 1; fun nothing() {} }
+fun size(a: A): Int = 1
+fun made(a: Runnable) {}
+fun made§any(a: Any) {}
+fun lost§lostAny(a: Any) {}
+fun lost§lostUnit(a: (A) -> Unit) {}
+fun many(vararg a: () -> Int) {}
+fun many§one(a: (A) -> Unit) {}
+fun t(j: J, run: () -> Unit) {
+  j.a§javaMade { true }; j.b§javaRun { }; j.b§javaRun(run); made§any(run)
+  lost§lostAny(::size); lost§lostAny(A::size); lost§lostUnit(A::nothing); many§one { it }
+}";
+    check(&[("src/J.java", java), ("src/A.kt", kotlin)]);
+}
+
+#[test]
+fn a_reference_needs_an_object_that_is_not_null() {
+    let text = "package p
+class Near { val c§near = 1 }
+open class Far(val c§far: String) {
+  fun Near.a(): Any = run(::c§near)
+  fun Near?.b(): Any = run(::c§?)
+}";
+    check(&[("src/A.kt", text)]);
+}
+
+#[test]
+fn an_assignment_has_the_type_of_what_it_changes() {
+    let text = "package p;
+import java.util.concurrent.Callable;
+class A {
+  int size; boolean is;
+  void f§int(int x) { } void f(boolean x) { } void f(Object x) { }
+  void g(Callable<A> x) { } <T> void g(Callable<T>... x) { }
+  <T extends Comparable<T>> void h§closer(T... x) { } void h(Object... x) { }
+  void t() { f§int(size = 1); g§?(is ? () -> 1 : () -> 2); h§closer(); }
+}";
+    check(&[("src/A.java", text)]);
+}
+
+#[test]
+fn a_property_is_not_what_its_own_value_calls() {
+    let text = "package p
+import org.lib.Table
+import org.lib.make
+fun text§function(name: String) = 1
+object Users : Table() {
+  val name = name§?(\"\")
+  val made§users = make()
+  val block§block: () -> Int = { 1 }
+  fun t() { name§?(1); made§?(); block§block(); made§users }
+}
+class Plain {
+  val text = text§function(\"\")
+  val made§plain = make()
+  fun t() { made§plain() }
+}
+fun t(p: Plain) { p.made§plain(); Users.made§?() }";
+    check(&[("src/A.kt", text)]);
+}
+
+#[test]
+fn an_escape_can_be_a_part_of_a_name() {
+    let escaped =
+        r"package \u0061; class Tool { void \u0066(int b) {} void f(long c) {} void text() {} }";
+    let text = r#"package a; class Text§text { String mark§mark = "\u0041\\u0066";
+  // \u0061 is no name here
+  void use(Tool§? tool) { tool.f§?(1); mark§mark.length§-(); } }"#;
+    let files = [("a/Tool.java", escaped), ("a/Text.java", text)];
+    check_unfinished(&files, 1);
+}
+
+#[test]
+fn a_platform_can_have_more_than_is_known_while_somebody_edits_it() {
+    let sink = "package p
+expect interface Sink§sink { fun flush§flush(); fun close§close() }";
+    let common = "package p
+expect interface Buffered§buffered : Sink§sink { override fun flush§flush() }";
+    let native = "package p
+actual interface Buffered : Sink§sink { fun nothing() }";
+    // It is not certain that code for the JVM does not have this one.
+    let others = "package p
+actual interface Sink { actual fun flush(); actual fun close() }";
+    let jvm = "package p
+fun use(b: Buffered§buffered) { b.flush§flush(); b.close§?(); b.more§?() }";
+    let unfinished = "package p /* Buffered { flush close more }";
+    let files = [
+        ("src/commonMain/kotlin/p/Sink.kt", sink),
+        ("src/commonMain/kotlin/p/Buffered.kt", common),
+        ("src/nonAppleMain/kotlin/p/Sink.kt", others),
+        ("src/nativeMain/kotlin/p/Buffered.kt", native),
+        ("src/jvmMain/kotlin/p/Buffered.kt", unfinished),
+        ("src/jvmMain/kotlin/p/Use.kt", jvm),
+    ];
+    check_unfinished(&files, 1);
+
+    let native = "package p
+actual interface Buffered§buffered : Sink§sink { fun nothing() }
+fun use(b: Buffered§buffered) { b.flush§?() }";
+    let files = [
+        ("src/commonMain/kotlin/p/Sink.kt", sink),
+        (
+            "src/commonMain/kotlin/p/Buffered.kt",
+            "package p /* Buffered",
+        ),
+        ("src/nativeMain/kotlin/p/Buffered.kt", native),
+    ];
+    check_unfinished(&files, 1);
+}
+
+#[test]
+fn only_what_nothing_here_declares_is_from_outside() {
+    let table = "package data.idn\nclass Table§table(val rows§rows: Int)";
+    let kotlin = "package data§_.idn§_
+import data§_.idn§_.Table§table as Rows§table
+import data§_.idn§_.BuildConfig§?
+import org§-.junit§-.Timeout§-
+import data§_.idn§_.find§find as search§find
+fun find§find(name: String): Table§table? = null
+fun use(all: List<Rows§table>) {
+  all.size§-; all.forEach§- each@§_ { if (it§_.rows§rows > 1) return@each§_ }
+  data§_.idn§_.Table§table(1); Timeout§-(); GENERATED§-.rows§?; TODO().rows§?
+  search§find(\"\")?.rows§rows; unknown().search§?()
+}";
+    // An annotation cannot be called, so the class beside this file could be meant.
+    let timeout = "package data.idn\nimport org.junit.Rule\nimport org.junit.Timeout
+@Timeout§-(5) fun test() { Timeout§?() }";
+    let java = "package app§_;
+import data§_.idn§_.Table§table;
+class Use {
+  class Shop§shop<T> {}
+  Object make() { return new Use().new Shop§shop<Table§table>() {}; }
+  void run(Later§? later, String§- text) { later.go§-(); text.isEmpty§-(); }
+}";
+    check(&[
+        ("src/main/kotlin/data/idn/Table.kt", table),
+        ("src/main/kotlin/data/idn/Use.kt", kotlin),
+        (
+            "src/test/kotlin/data/idn/Timeout.kt",
+            "package data.idn\nclass Timeout",
+        ),
+        ("src/test/kotlin/data/idn/Test.kt", timeout),
+        ("src/main/java/app/Use.java", java),
+        (
+            "src/main/java/other/Later.java",
+            "package other; class Later {}",
+        ),
+    ]);
+}
+
+#[test]
+fn a_file_that_does_not_say_its_package_hides_only_what_it_can_have() {
+    let broken = "packate com.example;\nclass Adapter { static final = com.lib.Reader; }";
+    let reader =
+        "package com.lib; public class Reader§reader { Adapter§? own; Writer§writer other; }";
+    let main = "package app; import com§_.lib§_.Reader§?; import com§_.lib§_.Writer§writer;
+class Main { Reader§? reader; Writer§writer writer; }";
+    let files = [
+        ("test/src/main/java/com/example/Adapter.java", broken),
+        ("lib/src/main/java/com/lib/Reader.java", reader),
+        (
+            "lib/src/main/java/com/lib/Writer.java",
+            "package com.lib; public class Writer§writer { Reader§reader same; }",
+        ),
+        ("app/src/main/java/app/Main.java", main),
+    ];
+    check_unfinished(&files, 1);
+}
+
+#[test]
+fn what_somebody_edits_is_not_from_outside() {
+    let known = "package p; public class Known§known { public void start§start() {} }";
+    let half = "package p; public class Half§half { int size; int hashCode( { } String toString( }";
+    let unread = "package p; public class Unread { class Inner {} void go() { ";
+    let calls = "package p\nfun call() {}\noperator fun Any.invoke() { ( }";
+    let cut = "package p
+class Cut {
+  private class Part(size:
+
+  companion object { fun make() = 1 }
+}
+object Lost { val x = foo(";
+    let java = "package q; import p§_.Half§half; import p§_.Unread§?;
+class Use extends Unread§? {
+  Inner§? inner; String§- text;
+  void f(Half§half half) { half.toString§?(); half.size§?; new Object§-().toString§-(); }
+  Object lost = p.Lost§?.INSTANCE§?;
+}";
+    let kotlin = "package q
+import p§_.Half§half
+import p§_.Half§half.size§?
+import p§_.Known§known
+import p§_.invoke§?
+class Own§own { val size§size = 1 }
+fun use(known: Known§known, half: Half§half, own: Own§own) {
+  val local = known; local§?(); known.start§start(); half.hashCode§?(); own.hashCode§-(); own.size§size
+  p.Cut.make§?()
+}";
+    let files = [
+        ("a/src/main/java/p/Known.java", known),
+        ("a/src/main/java/p/Half.java", half),
+        ("a/src/main/java/p/Unread.java", unread),
+        ("a/src/main/kotlin/p/Calls.kt", calls),
+        ("a/src/main/kotlin/p/Cut.kt", cut),
+        ("b/src/main/java/q/Use.java", java),
+        ("b/src/main/kotlin/q/Use.kt", kotlin),
+    ];
+    check_unfinished(&files, 3);
+}
+
+#[test]
+fn an_enum_can_have_functions_named_like_those_of_all_enums() {
+    let kotlin = "package p
+enum class E { A; fun f() { valueOf§-(\"A\"); valueOf§int(1); values§-() }
+  companion object { fun valueOf§int(i: Int) = A; fun values§one(i: Int) = 1 } }
+enum class H { A; companion object }
+fun H.Companion.valueOf§extended(i: Int) = 7
+enum class P { A }
+fun f(s: String, a: Any) {
+  E.valueOf§int(1); E.valueOf§-(s); E.valueOf§-(value = s); E.valueOf§int(i = 1); E.valueOf§?(a as T)
+  E.values§-(); E.values§one(1); H.valueOf§extended(1); H.valueOf§-(s); P.valueOf§-(s)
+  listOf(1).map(E::valueOf§?); listOf(s).map(P::valueOf§-)
+}";
+    let java = "package q;
+enum J { A { void g() { valueOf§-(\"A\"); valueOf§int(1); } }, B;
+  static J valueOf§int(int i) { return A; }
+  static J valueOf§object(Object o) { return A; }
+  void g() { valueOf§-(\"A\"); valueOf§int(2); valueOf§object(this); values§-(); }
+}
+class Use { void f(String s) { J.valueOf§-(s); J.valueOf§int(3); J.valueOf§object(this); J.values§-(); } }";
+    check(&[("src/A.kt", kotlin), ("src/q/J.java", java)]);
+}
+
+#[test]
+fn what_data_classes_and_records_have_competes_with_what_they_declare() {
+    let kotlin = "package p
+data class D(val a: Int, val b: String = \"\") { fun copy§any(a: Any) = 1; fun copy§none() = 2 }
+data class B(val a: Int)
+fun B.copy(a: Int) = 3
+fun B.copy§text(a: String) = 4
+fun B.component1() = 5
+fun f(d: D, b: B) {
+  d.copy§any(\"x\"); d.copy§none(); d.copy§?(1); d.copy§-(b = \"z\"); with(d) { copy§?(2); copy§none() }
+  b.copy§-(1); b.copy§text(\"s\"); b.copy§-(); b.component1§-(); d.component1§-()
+}";
+    let java = "package q;
+import java.util.function.Function;
+record R(Object a§a, int b§b) {
+  static Object a§other(int x) { return x; }
+  int c§c() { return b§b; }
+  void f(R r) {
+    Function<R, Object> g = R::a§a; g = R::b§b; g = R::c§c;
+    Function<Integer, Object> h = R::a§?;
+    java.util.function.Supplier<Object> s = r::b§b;
+  }
+}
+record W(int size) {
+  public int size§written() { return size; }
+  void f() { Function<W, Object> g = W::size§written; }
+}";
+    check(&[("src/A.kt", kotlin), ("src/q/R.java", java)]);
+}
+
+#[test]
+fn kotlin_does_not_call_what_is_hidden() {
+    let text = "package p
+@Deprecated(\"x\", level = DeprecationLevel.HIDDEN) fun f(a: Int) = 1
+fun f§f(a: Int, b: Int = 2) = 2
+class C {
+  @Deprecated(level = DeprecationLevel.HIDDEN, message = \"x\") fun g(a: Int) = 1
+  fun g§g(a: Int, b: Int = 2) = 2
+}
+data class D(val a: Int, val b: Int) {
+  @Deprecated(level = DeprecationLevel.HIDDEN, message = \"x\") fun copy(a: Int = this.a) = D(a, b)
+}
+@Deprecated(level = DeprecationLevel.WARNING, message = \"HIDDEN\") fun w§w(a: Int) = 1
+fun w(a: Int, b: Int = 2) = 2
+fun use(c: C, d: D) { f§f(1); c.g§g(1); d.copy§-(a = 2); w§w(1) }";
+    check(&[("src/A.kt", text)]);
+}
+
+#[test]
+fn kotlin_calls_some_functions_only_if_nothing_else_fits() {
+    let text = "package p
+@kotlin.internal.LowPriorityInOverloadResolution fun f(a: Int) = 1
+fun f§any(a: Any) = 2
+@kotlin.internal.LowPriorityInOverloadResolution fun only§only(a: Int) = 1
+open class Ex<T>
+@kotlin.internal.LowPriorityInOverloadResolution infix fun <T> Ex<T>.eq§value(t: T) = 1
+infix fun <T> Ex<T>.eq§ex(o: Ex<T>) = 2
+class K {
+  @kotlin.internal.LowPriorityInOverloadResolution fun h(a: Int) = 1
+  @kotlin.internal.LowPriorityInOverloadResolution fun i§i(a: Int) = 1
+}
+fun K.h(a: Int) = 3
+fun use(k: K, c: Ex<Int>) { f§any(1); only§only(1); c eq§value 1; c eq§ex c; k.h§?(1); k.i§i(1) }";
+    check(&[("src/A.kt", text)]);
+}
+
+#[test]
+fn a_receiver_has_to_fit_what_type_parameters_extend() {
+    let text = "package p
+open class Id<T>
+class Col<T>
+@kotlin.internal.LowPriorityInOverloadResolution infix fun <T> Col<T>.eq§value(t: T) = 1
+infix fun <T : Any, E : Id<T>?, V : T?> Col<E>.eq§id(t: V) = 2
+fun <T : Number> List<T>.sum§numbers() = 1
+fun Any.sum§any() = 2
+interface Cmp<in T>
+fun <T : Number> Cmp<T>.x() = 1
+fun Any.x§any() = 2
+fun <T : Number> Col<T>.y§y() = 1
+fun <T : Number> Col<T>.z() = 1
+fun Any.z() = 2
+fun use(s: Col<String>, i: Col<Id<Int>>, id: Id<Int>, a: Cmp<Any>, c: Col<lib.Num>) {
+  c.y§y(); c.z§?()
+  s eq§value \"a\"; i eq§id 1; i eq§? id
+  listOf(\"a\").sum§any(); listOf(1).sum§numbers(); a.x§?(); 1.x§any()
+}";
+    check(&[("src/A.kt", text)]);
+}
+
+#[test]
+fn what_any_does_not_have_says_that_the_type_is_another_one() {
+    let text = "package p
+class Foo { fun bar§bar() = 1; val prop = 2; fun toString§string() = 3 }
+fun foo() = Foo()
+fun use(any: Any) {
+  var y: Any = 1
+  y = Foo()
+  y.bar§bar()
+  try { y = foo() } catch (e: Exception) { y.bar§?(); y.prop§?; y::bar§? }
+  any.hashCode§-(); any.nobody§-(); any::hashCode§-
+}
+fun <T> of(t: T) { t.bar§?() }
+fun <T : lib.Bar> of(t: T) { t.bar§-() }";
+    check(&[("src/A.kt", text)]);
+}
+
+#[test]
+fn arguments_for_a_class_that_is_open_are_open_too() {
+    let broken = "package p
+open class Body(delegate: Int)
+fun log() {
+  if (
+}
+class Other { val x = 1";
+    let text = "package p
+class Mine { val delegate = 1 }
+val a = object : Body§?(delegate§? = 1) {}
+class B : Body§? { constructor() : super(delegate§? = 2) }
+val c = object : lib.Body§-(delegate§- = 3) {}
+class D : lib.Body§- { constructor() : super(delegate§- = 4) }";
+    check_unfinished(&[("src/Broken.kt", broken), ("src/A.kt", text)], 1);
+}
+
+#[test]
+fn a_class_that_another_one_does_not_have_is_no_type_of_a_library() {
+    let kotlin = "package p
+class Json { interface Factory }
+class B {
+  fun add§json(f: Json.Factory) = 1
+  fun add§any(a: Any) = 2
+}
+fun make(): Json.Fac§? = TODO()
+fun library(): x.Json.Fac§- = TODO()
+fun use(b: B) { b.add§?(make()); b.add§any(library()) }";
+    let java = "package q;
+class Own { static class Factory {} }
+class Map extends java.util.HashMap<String, String> {}
+class C {
+  void add§json(Own.Factory f) {}
+  void add§any(Object o) {}
+  void use(Own.Fac§? a, Own.Factory b, Map.SimpleEntry§- c) { add§?(a); add§json(b); add§any(c); }
+}";
+    check(&[("src/A.kt", kotlin), ("src/q/C.java", java)]);
+}
+
+#[test]
+fn what_something_unknown_could_have_is_not_from_outside() {
+    let kotlin = "package p
+import lib.assertThat
+data class Tab(val id: Int, val history: String)
+class Helper { val String.dump: Int get() = 1; var Int.size: Int get() = 1; set(v) {} }
+class Mine {
+  fun has() { assertThat§?(lib.size()); assertThat§-(1); assertThat§mine(this) }
+  companion object { fun assertThat§mine(actual: Mine) = 1 }
+}
+fun use(style: lib.Style) {
+  lib.make().copy§-(history§? = 1, nobody§- = 2)
+  style.copy§-(history§- = 1)
+  lib.around<Helper> { \"42\".dump§?; 1.size§? = 2; 1.nobody§- }
+}";
+    // With such a long comment, the grammar puts the second constant into the first one.
+    let policy = "package q;
+/** What to do with it. */
+public enum Policy {
+  /** The first one. */
+  D
+  /**
+   * Serializes a long value as a quoted string. For example, assume an object has a long field
+   * <p>A {@code null} value is serialized as {@link JsonNull}.
+   */
+  STRING() {
+    TypeAdapter<Number> typeAdapter() {
+    }
+  };
+  /** Returns the corresponding {@link TypeAdapter} for this policy. */
+}";
+    let java = "package q;
+class C { Policy a = Policy.STRING§?; }";
+    let files = [
+        ("src/A.kt", kotlin),
+        ("src/q/Policy.java", policy),
+        ("src/q/C.java", java),
+    ];
+    check(&files);
+}
+
+#[test]
+fn an_operator_on_a_number_can_be_a_function_of_the_project() {
+    let text = "package p
+import kotlin.experimental.and
+class Unit2 { fun go§own() = 1 }
+fun Int.go§number() = 2
+fun Byte.go§byte() = 3
+fun IntRange.go§range() = 4
+operator fun Int.times§times(v: Unit2): Unit2 = v
+operator fun Int.rangeTo§to(v: Unit2): Unit2 = v
+fun use(v: Unit2, b: Byte) {
+  (3 *§times v).go§own(); (3 * 4).go§number()
+  (3 ..§to v).go§own(); (3 .. 4).go§range(); (3 until b).go§range()
+  (b and b).go§byte()
+  (3 * lib.make()).go§?()
+}";
+    check(&[("src/A.kt", text)]);
+}
+
+#[test]
+fn what_an_unknown_function_returns_is_not_the_value_in_front() {
+    let known = "package p\nfun <A, B> Pair<A, B>.both§both() = 1";
+    let shadow = "package p\nfun use() { (1 to 2).both§both(); (1 with§- 2).both§?() }";
+    // The line without an end is a comment for the rest of the class.
+    let half = "package p
+class Half(val a: Int) {
+  fun path(): String {
+    return
+
+  fun write(out: String) = 1
+}";
+    let import = "package p
+import lib.write
+import lib.other
+fun Half§?.go() { lib.make().use(::write§?); write§?(1); other§-(1) }
+fun whole() { lib.make().use(::write§-) }";
+    let files = [
+        ("src/Known.kt", known),
+        ("src/Use.kt", shadow),
+        ("src/Half.kt", half),
+        ("src/Import.kt", import),
+    ];
+    check_unfinished(&files, 1);
+}
+
+#[test]
+fn a_text_without_an_end_does_not_hide_the_next_method() {
+    let watch = "package p;
+public class Watch {
+  int state;
+  long first() {
+    if (state != 1) {
+      throw new IllegalStateException(\"must be split
+
+  public String next() {
+    if (state != 2) {
+      throw new IllegalStateException(\"has not been split.\");
+    }
+    return \"\";
+  }
+}";
+    let java = "package p;
+class Use { void f(Watch w) { w.next§?(); w.nobody§-(); } }";
+    let files = [("src/p/Watch.java", watch), ("src/p/Use.java", java)];
+    check_unfinished(&files, 1);
+}
+
+#[test]
+fn a_class_of_a_library_has_what_an_interface_declares_again() {
+    let java = "package p;
+import java.util.*;
+interface Bi<K, V> extends Map<K, V> {
+  void putAll§bi(Map<? extends K, ? extends V> map);
+  V force§force(K key);
+}
+class Hash<K, V> extends AbstractMap<K, V> implements Bi<K, V> {
+  public Set<Map.Entry<K, V>> entrySet() { return null; }
+  public V force§hash(K key) { return null; }
+}
+interface Row<E> extends List<E> { int size§row(); }
+class Rows<E> extends ArrayList<E> implements Row<E> {}
+abstract class Part<E> extends AbstractList<E> implements Row<E> {}
+class Use {
+  void f(Hash<String, String> h, Bi<String, String> b, Rows<String> r, Part<String> p, Row<String> w) {
+    h.putAll§-(b); b.putAll§bi(h); h.force§hash(null); b.force§force(null);
+    r.size§-(); p.size§?(); w.size§row();
+  }
+}";
+    let kotlin = "package q
+interface Sized<E> : MutableCollection<E> {
+  override val size§size: Int
+  override fun clear§clear()
+  fun only§only()
+}
+open class All : ArrayList<String>(), Sized<String> {
+  override fun only§all() { clear§-(); super.clear§-() }
+}
+class By(c: Sized<String>) : Sized<String> by c
+interface First : java.io.Serializable { fun go() }
+interface Next : First { override fun go§next() {} }
+class Both : ArrayList<String>(), Next
+fun f(a: All, b: By, s: Sized<String>, l: ArrayList<String>) {
+  Both().go§next()
+  a.size§-; a.clear§-(); a.only§all()
+  b.size§size; b.clear§clear(); s.size§size
+  if (l is Sized<*>) l.clear§clear()
+}";
+    check(&[("src/p/Use.java", java), ("src/q/Use.kt", kotlin)]);
+}
+
+#[test]
+fn a_method_overrides_what_every_class_above_declares() {
+    let java = "package p;
+import java.util.*;
+interface Row<E> extends Collection<E> { int size(); void only(); }
+interface Wide<E> extends Row<E> { int size(); }
+class Rows<E> extends ArrayList<E> implements Wide<E> {
+  public int size() { return 1; }
+  public void only() {}
+  public void own() {}
+}";
+    let kotlin = "package p
+abstract class More : AbstractMutableList<Int>(), Row<Int> {
+  override fun clear() {}
+  override fun only() {}
+}";
+    let texts = [("src/p/Row.java", java), ("src/p/More.kt", kotlin)];
+    let texts = texts.map(|(path, text)| (path.to_owned(), text.to_owned()));
+    let run = run(&Jvm, &Texts::from(texts), None);
+    let mut found = BTreeSet::new();
+    for document in run.documents.values() {
+        let symbol = |number: u32| {
+            let symbol = &document.symbols[number as usize];
+            symbol.rsplit('/').next().unwrap_or_default().to_owned()
+        };
+        for declaration in &document.declarations {
+            let above = declaration.implements.iter();
+            found.extend(above.map(|above| (symbol(declaration.symbol), symbol(*above))));
+        }
+    }
+    let wanted = [
+        ("More#", "Row#"),
+        ("More#only().", "Row#only()."),
+        ("Rows#", "Row#"),
+        ("Rows#", "Wide#"),
+        ("Rows#only().", "Row#only()."),
+        ("Rows#size().", "Row#size()."),
+        ("Rows#size().", "Wide#size()."),
+        ("Wide#", "Row#"),
+        ("Wide#size().", "Row#size()."),
+    ];
+    let wanted = wanted.map(|(one, above)| (one.to_owned(), above.to_owned()));
+    assert_eq!(found, BTreeSet::from(wanted));
+}
+
+#[test]
+fn a_cast_to_a_class_that_cannot_be_read_leaves_the_members_open() {
+    let known = "package p\ninterface One { fun go() }\ninterface Two { fun go() }";
+    let half = "package p\nclass Half : Two { fun go( }";
+    let kotlin = "package p
+fun use(a: Any) {
+  if (a is One && a is Half) a.go§?()
+  if (a is Half && a is One) a.go§?()
+}";
+    let files = [
+        ("src/Known.kt", known),
+        ("src/Half.kt", half),
+        ("src/Use.kt", kotlin),
+    ];
+    check(&files);
 }

@@ -16,7 +16,7 @@ use crate::project::{
     AboutMember, Above, Answer, Blank, CONSTRUCTOR, ClassInfo, ClassTypes, FileKeys, Found, Known,
     MemberInfo, Named, Own, Places, Question, Signature, deeper,
 };
-use crate::types::{Args, Likely, Null, Path, PathId, Ty};
+use crate::types::{Args, Likely, Null, Path, PathId, Ty, Wild};
 
 /// Who answers questions.
 #[derive(Clone, Copy)]
@@ -53,6 +53,8 @@ pub(crate) enum Link {
     Local(u32),
     /// Certainly something that the repository does not declare.
     Outside,
+    /// A part of the project that nothing declares, like a package, a label or `it`.
+    Nothing,
     /// The code does not tell.
     Open,
 }
@@ -86,13 +88,6 @@ pub(crate) enum Meaning {
     Open,
 }
 
-/// Where something at the top of a package can be.
-enum Spot {
-    At(PathId),
-    /// A file that cannot be read could have it, and does not say its package.
-    Anywhere,
-}
-
 /// A place in a file, which decides what names mean.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Place {
@@ -124,6 +119,32 @@ pub(crate) struct Candidate<'p> {
     pub args: Args,
     /// See [`Found::is_doubtful`].
     pub is_doubtful: bool,
+    /// Whether the code could be unable to use it, because it is in another module.
+    pub is_far: bool,
+    /// Whether it is from a library, and a class of the project that is not known completely could
+    /// declare it again.
+    pub is_veiled: bool,
+}
+
+/// Functions, properties and aliases at the top of files.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Functions {
+    pub near: Vec<Key>,
+    /// Those that the code could be unable to use, because they are in other modules.
+    pub far: Arc<[Key]>,
+    /// Whether there can be others.
+    pub is_open: bool,
+}
+
+impl Functions {
+    pub(crate) fn all(&self) -> impl Iterator<Item = Key> {
+        self.near.iter().chain(&*self.far).copied()
+    }
+
+    /// Whether there is nothing with the name, and cannot be.
+    pub(crate) fn is_empty(&self) -> bool {
+        !self.is_open && self.all().next().is_none()
+    }
 }
 
 /// What a type has under a name.
@@ -187,6 +208,15 @@ pub(crate) struct Star {
 static IN_ANY: LazyLock<[Name; 3]> =
     LazyLock::new(|| ["equals", "hashCode", "toString"].map(Name::of));
 
+/// The members of `String` that Kotlin code can use. The others are extensions there, which come
+/// after those of the project that are nearer.
+static IN_TEXT: LazyLock<[Name; 9]> = LazyLock::new(|| {
+    let of_any = ["equals", "hashCode", "toString"];
+    let others = ["length", "get", "plus", "subSequence", "compareTo", "chars"];
+    let names = [&of_any[..], &others].concat();
+    std::array::from_fn(|at| Name::of(names[at]))
+});
+
 /// Packages whose names Kotlin files know without an import.
 /// Members of classes of Kotlin for which a class of Java stands.
 pub(crate) const BUILTIN: &str = "kotlin.builtin";
@@ -204,6 +234,23 @@ const KOTLIN_PACKAGES: &[&str] = &[
     "kotlin.jvm",
     "java.lang",
 ];
+
+static REFLECT: LazyLock<Path> = LazyLock::new(|| path_of("kotlin.reflect"));
+
+/// The types there that references to functions and properties have.
+static REFLECTED: LazyLock<[Name; 8]> = LazyLock::new(|| {
+    [
+        "KCallable",
+        "KFunction",
+        "KProperty",
+        "KMutableProperty",
+        "KProperty0",
+        "KMutableProperty0",
+        "KProperty1",
+        "KMutableProperty1",
+    ]
+    .map(Name::of)
+});
 
 static BUILTINS: LazyLock<FxHashMap<Name, Builtin>> = LazyLock::new(|| {
     let mut all = FxHashMap::default();
@@ -243,6 +290,8 @@ pub(crate) struct Cache {
     implicit: OnceCell<Vec<Path>>,
     /// The main constructors of classes.
     primary: OnceCell<FxHashMap<ClassIndex, MemberIndex>>,
+    /// See [`View::with_aliases`].
+    aliased: RefCell<FxHashMap<Key, Arc<Above>>>,
     /// Whether some code was nested too deep to be followed.
     is_cut: Cell<bool>,
     /// Whether a list was too long to look at all of it.
@@ -351,7 +400,7 @@ impl<'a, 'p> View<'a, 'p> {
 
     pub(crate) fn ask(&self, question: Question) -> Option<Answer<'p>> {
         // To look for something takes longer than a step.
-        let answer = self.spend(14).then(|| self.world.ask(question))?;
+        let answer = self.spend(2).then(|| self.world.ask(question))?;
         if let Some(Answer::Cut) = answer {
             self.cache.is_unfinished.set(true);
         }
@@ -384,6 +433,8 @@ impl<'a, 'p> View<'a, 'p> {
     }
 
     pub(crate) fn member(&self, member: Key) -> Option<AboutMember<'p>> {
+        // Whoever asks compares it with others, or copies parts of it.
+        let _ = self.spend(10);
         if let World::Complete(_) = self.world
             && let Some(own) = self.own.member(member, self.file)
         {
@@ -414,7 +465,10 @@ impl<'a, 'p> View<'a, 'p> {
                 if above.is_cut && above.classes.len() > MAX_ABOVE {
                     self.cache.is_unfinished.set(true);
                 }
-                above
+                match above.is_expected {
+                    true => self.with_actuals(class, above),
+                    false => above,
+                }
             }
             _ => Arc::new(Above {
                 is_open: true,
@@ -425,13 +479,160 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
+    /// Adds the classes of libraries that this file sees in the place of `expect` ones, and says
+    /// whether what the platform adds to one is not known.
+    fn with_actuals(&self, class: Key, above: Arc<Above>) -> Arc<Above> {
+        if let Some(known) = self.cache.aliased.borrow().get(&class) {
+            return known.clone();
+        }
+        let from = self.keys.set;
+        let is_seen = |(class, _): &&(Key, Ty)| {
+            let key = *class;
+            match self.ask(Question::Actuals { from, key }) {
+                Some(Answer::Keys(keys)) => keys.iter().any(|key| self.info(*key).is_none()),
+                other => other.is_some(),
+            }
+        };
+        let seen = above.aliased.iter().filter(is_seen).collect::<Vec<_>>();
+        let is_unknown = |key: Key| {
+            self.flags_of(key).has(Flags::EXPECT)
+                && above.aliased.iter().all(|(own, _)| *own != key)
+                && match self.ask(Question::Actuals { from, key }) {
+                    Some(Answer::Yes) => true,
+                    Some(Answer::Keys(keys)) => {
+                        let mut flags = keys.iter().map(|key| self.flags_of(*key));
+                        flags.any(|flags| flags.has(Flags::BROKEN))
+                    }
+                    _ => false,
+                }
+        };
+        let unknown = above
+            .classes
+            .iter()
+            .position(|(class, _)| is_unknown(*class));
+        let is_same = seen.is_empty() && unknown.is_none();
+        let above = match is_same || !self.spend(above.classes.len() * 4) {
+            true => above.clone(),
+            false => {
+                let mut with = (*above).clone();
+                with.is_open |= unknown.is_some();
+                with.is_unknown |= unknown.is_some();
+                let unknown = unknown.map(|index| index as u32 + 1);
+                with.certain = with.certain.into_iter().chain(unknown).min();
+                for (class, ty) in seen {
+                    match ty {
+                        Ty::Class(other, args) => self.add_alias(&mut with, *other, args),
+                        ty => {
+                            with.is_open = true;
+                            match ty {
+                                Ty::Outside(path, _) => with.outside.push(path.clone()),
+                                _ => with.is_unknown = true,
+                            }
+                            let mut classes = above.classes.iter();
+                            let first = classes.position(|(other, _)| other == class);
+                            let certain = first.map(|first| first as u32 + 1);
+                            with.certain = with.certain.into_iter().chain(certain).min();
+                        }
+                    }
+                }
+                Arc::new(with)
+            }
+        };
+        let mut aliased = self.cache.aliased.borrow_mut();
+        aliased.insert(class, above.clone());
+        above
+    }
+
+    /// Adds everything that a class is to what another one is.
+    fn add_alias(&self, with: &mut Above, class: Key, args: &Args) {
+        let Some(Answer::Above(above)) = self.ask(Question::Above(class)) else {
+            with.is_open = true;
+            with.is_unknown = true;
+            return;
+        };
+        with.is_open |= above.is_open;
+        with.is_unknown |= above.is_unknown;
+        with.has_more |= above.has_more;
+        with.is_cut |= above.is_cut || with.classes.len() + above.classes.len() > MAX_ABOVE;
+        if with.is_cut || !self.spend(above.classes.len() * (4 + with.classes.len() / 4)) {
+            return;
+        }
+        for (other, own) in &above.classes {
+            if !with.classes.iter().any(|(known, _)| known == other) {
+                with.classes
+                    .push((*other, own.with(&above.parameters, args)));
+            }
+        }
+        with.outside.extend(above.outside.iter().cloned());
+    }
+
     pub(crate) fn has_package(&self, path: &[Name]) -> bool {
         self.ask(Question::Package(PathId::of(path))).is_some()
     }
 
-    /// Whether anything in the project has this name.
+    /// Whether a class at the top of a file could be out of sight.
+    pub(crate) fn is_far(&self, class: Key) -> bool {
+        let Some(info) = self.info(class).filter(|info| info.owner.is_none()) else {
+            return false;
+        };
+        let at = PathId::at(&info.package, info.name);
+        let question = Question::Class {
+            from: self.keys.set,
+            at,
+            is_in_gap: false,
+        };
+        matches!(self.ask(question), Some(Answer::Far(_)))
+    }
+
+    /// Whether files of the project are in a package. Then what nobody declares there could still
+    /// be a part of the project, because a tool generates it.
+    pub(crate) fn is_own(&self, package: &[Name]) -> bool {
+        !package.is_empty() && {
+            let answer = self.ask(Question::Package(PathId::of(package)));
+            matches!(answer, Some(Answer::Package { is_own: true }))
+        }
+    }
+
+    /// The same for the package that an import is about.
+    pub(crate) fn imports_own(&self, index: usize) -> bool {
+        let import = &self.facts.imports[index];
+        self.is_own(&import.path[..usize::from(import.packages).min(import.path.len())])
+    }
+
+    /// What a path means that leads to nothing in the project.
+    fn elsewhere(&self, path: &[Name], is_own: bool) -> Meaning {
+        match is_own {
+            true => Meaning::Open,
+            false => Meaning::Outside(path.into()),
+        }
+    }
+
+    /// Whether anything in the project has this name, or what an import calls by it.
     pub(crate) fn declares(&self, name: Name) -> bool {
-        self.ask(Question::Declared(name)).is_some()
+        // Java finds the value of an object, and a companion without a name, by names that no file
+        // has to contain.
+        let is_implicit =
+            !self.is_kotlin() && ["INSTANCE", "Companion"].map(Name::of).contains(&name);
+        let is_declared = |name| self.ask(Question::Declared(name)).is_some();
+        let mut imports = self.imports_of(name).iter().map(|index| *index as usize);
+        is_implicit
+            || is_declared(name)
+            || imports.any(|index| {
+                let import = &self.facts.imports[index];
+                import.alias.is_some() && import.path.last().is_some_and(|name| is_declared(*name))
+            })
+    }
+
+    /// The links of names that are packages, one inside of the other.
+    pub(crate) fn package_links(&self, names: &[Name]) -> impl Iterator<Item = Link> {
+        let mut is_own = true;
+        (1..=names.len()).map(move |count| {
+            is_own = is_own && self.has_package(&names[..count]);
+            match is_own {
+                true => Link::Nothing,
+                false => Link::Outside,
+            }
+        })
     }
 
     /// Where packages and classes can have something with this name.
@@ -442,19 +643,17 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
-    /// The same for the top of one package.
-    fn place_in(&self, package: &[Name], name: Name) -> Option<Spot> {
+    /// The same for the top of one package, and whether a file could have it that cannot be read and
+    /// does not say its package.
+    fn place_in(&self, package: &[Name], name: Name) -> Option<(PathId, bool)> {
         let places = self.places(name)?;
-        if places.is_anywhere {
-            return Some(Spot::Anywhere);
-        }
         let id = PathId::of(package);
         let is_there = match &places.packages {
             Some(packages) => packages.contains(&id),
             None => true,
         };
         let at = PathId::at(package, name);
-        (is_there || places.is_in_gap).then_some(Spot::At(at))
+        (is_there || places.is_in_gap).then_some((at, places.is_anywhere))
     }
 
     /// Whether something could be at the top of a package that nobody knows. `has_functions` says
@@ -497,6 +696,16 @@ impl<'a, 'p> View<'a, 'p> {
         })
     }
 
+    /// The companion of a class. Common code need not say that a class has one on a platform.
+    pub(crate) fn companion(&self, class: Key) -> Option<Key> {
+        let info = self.info(class)?;
+        info.companion.or_else(|| {
+            let actuals = info.flags.has(Flags::EXPECT).then(|| self.actuals(class))?;
+            let mut companions = actuals.iter().map(|class| self.info(*class)?.companion);
+            companions.find_map(|companion| companion)
+        })
+    }
+
     /// The `actual` declarations that this file can use for an `expect` one.
     pub(crate) fn actuals(&self, key: Key) -> Arc<[Key]> {
         let from = self.keys.set;
@@ -516,6 +725,17 @@ impl<'a, 'p> View<'a, 'p> {
 
     /// The class or alias at the top of a package.
     pub(crate) fn class_in(&self, package: &Path, name: Name) -> Option<Meaning> {
+        self.class_and_sight(package, name).map(|(found, _)| found)
+    }
+
+    /// The same, and whether the file could be unable to use it.
+    fn class_and_sight(&self, package: &Path, name: Name) -> Option<(Meaning, bool)> {
+        let mut is_far = false;
+        let found = self.class_with(package, name, &mut is_far)?;
+        Some((found, is_far))
+    }
+
+    fn class_with(&self, package: &Path, name: Name, is_far: &mut bool) -> Option<Meaning> {
         // Others do not see the private ones.
         if *package == self.keys.package
             && let Some(Some(own)) = self.own().classes.get(&name)
@@ -525,24 +745,27 @@ impl<'a, 'p> View<'a, 'p> {
         }
         // Nobody declares a class twice, so what is known counts.
         let open = || self.is_blank(package, false).then_some(Meaning::Open);
-        let at = match self.place_in(package, name) {
-            None => return open(),
-            Some(Spot::At(at)) => at,
-            Some(Spot::Anywhere) => return Some(Meaning::Open),
+        let Some((at, is_in_gap)) = self.place_in(package, name) else {
+            return open();
         };
-        let from = self.keys.set;
-        let question = Question::Class { from, at };
+        let question = Question::Class {
+            from: self.keys.set,
+            at,
+            is_in_gap,
+        };
         let Some(answer) = self.ask(question) else {
             return open();
         };
+        *is_far = matches!(answer, Answer::Far(_));
         Some(match answer {
-            Answer::Key(key) => {
+            Answer::Key(key) | Answer::Far(key) => {
                 let info = self.info(key)?;
                 if self.is_kotlin() && info.kind == ClassKind::File {
                     return open();
                 }
+                let is_unclear = || *is_far || self.is_blank(package, true);
                 let is_lonely = || self.expected(key, info.flags).is_none();
-                match info.flags.has(Flags::ACTUAL) && self.is_blank(package, true) && is_lonely() {
+                match info.flags.has(Flags::ACTUAL) && is_unclear() && is_lonely() {
                     // The `expect` class is what code means.
                     true => Meaning::Open,
                     false => Meaning::Class(key),
@@ -562,24 +785,26 @@ impl<'a, 'p> View<'a, 'p> {
         })
     }
 
-    /// Functions and properties at the top of Kotlin files. The second value says whether there
-    /// can be others.
-    pub(crate) fn functions_in(&self, package: &Path, name: Name) -> (Vec<Key>, bool) {
+    /// Functions and properties at the top of Kotlin files.
+    pub(crate) fn functions_in(&self, package: &Path, name: Name) -> Functions {
         if !self.is_kotlin() {
-            return (Vec::new(), false);
+            return Functions::default();
         }
         let from = self.keys.set;
         let answer = match self.place_in(package, name) {
             _ if self.is_blank(package, true) => Some(Answer::Open),
-            Some(Spot::At(at)) => self.ask(Question::Functions { from, at }),
-            Some(Spot::Anywhere) => Some(Answer::Open),
+            Some((_, true)) => Some(Answer::Open),
+            Some((at, false)) => self.ask(Question::Functions { from, at }),
             None => None,
         };
-        let (mut keys, is_open) = match answer {
-            Some(Answer::Keys(keys)) => (keys.to_vec(), false),
-            Some(_) => (Vec::new(), true),
-            None => (Vec::new(), false),
-        };
+        let mut functions = Functions::default();
+        match answer {
+            Some(Answer::Tops { near, far }) => {
+                functions.near = near.to_vec();
+                functions.far = far;
+            }
+            other => functions.is_open = other.is_some(),
+        }
         if *package == self.keys.package
             && let Some(own) = self.own().members.get(&name)
             && self.spend(own.len())
@@ -587,11 +812,24 @@ impl<'a, 'p> View<'a, 'p> {
             for index in own {
                 let member = &self.facts.members[index.at()];
                 if member.flags.has(Flags::PRIVATE) && member.kind != MemberKind::Alias {
-                    keys.push(self.keys.members[index.at()]);
+                    functions.near.push(self.keys.members[index.at()]);
                 }
             }
         }
-        (keys, is_open)
+        functions
+    }
+
+    /// What is known about these functions.
+    pub(crate) fn plain_all(&self, functions: &Functions) -> Vec<Candidate<'p>> {
+        let near = functions.near.iter().map(|key| (*key, false));
+        let far = functions.far.iter().map(|key| (*key, true));
+        let all = near.chain(far).filter_map(|(key, is_far)| {
+            Some(Candidate {
+                is_far,
+                ..self.plain(key)?
+            })
+        });
+        all.collect()
     }
 
     fn own(&self) -> &Tops {
@@ -680,6 +918,8 @@ impl<'a, 'p> View<'a, 'p> {
 
     /// The class with this name in another one or in what that one extends.
     pub(crate) fn nested_type(&self, class: Key, name: Name) -> Option<Meaning> {
+        // Code asks this for every class around it.
+        let _ = self.spend(24);
         self.nested(class, name).or_else(|| {
             let above = self.above(class);
             let classes = above.classes.iter().skip(1).map(|(class, _)| *class);
@@ -849,9 +1089,10 @@ impl<'a, 'p> View<'a, 'p> {
                     }
                     return Some((Meaning::Class(class), names.len()));
                 }
+                // No class has the name of a package beside it.
+                Some(Meaning::Open) | None if self.has_package(&names[..=index]) => {}
                 Some(other) => return Some((other, index + 1)),
-                None if !self.has_package(&names[..=index]) => return None,
-                None => {}
+                None => return None,
             }
         }
         None
@@ -1119,7 +1360,7 @@ impl<'a, 'p> View<'a, 'p> {
 
     /// Only what the companion of a class declares itself, and nothing that is inherited.
     fn nested_in_companion(&self, class: Key, name: Name) -> Option<Meaning> {
-        self.nested(self.info(class)?.companion?, name)
+        self.nested(self.companion(class)?, name)
     }
 
     /// The type that an import is about. `None` if it is about something else.
@@ -1132,9 +1373,10 @@ impl<'a, 'p> View<'a, 'p> {
             // It can be about a method.
             _ if import.is_static => None,
             None => {
-                let (functions, is_open) = self.functions_in(&before.into(), *name);
-                let is_function = !functions.is_empty() || is_open;
-                (!is_function).then(|| Meaning::Outside(path.into()))
+                let functions = self.functions_in(&before.into(), *name);
+                functions
+                    .is_empty()
+                    .then(|| self.elsewhere(&path, self.imports_own(index)))
             }
             Some((Meaning::Open, _)) => Some(Meaning::Open),
             // Kotlin can import a member of an object. Otherwise it is a class that the project
@@ -1198,17 +1440,29 @@ impl<'a, 'p> View<'a, 'p> {
         if let Some(alias) = alias.filter(is_right) {
             return Some(alias);
         }
-        let own = self.class_in(&self.keys.package, name);
-        if let Some(found) = own.filter(is_right) {
+        let own = self.class_and_sight(&self.keys.package, name);
+        let own = own.filter(|(found, _)| is_right(found));
+        if let Some((found, false)) = own {
             return Some(found);
         }
+        // If it is not for this file, the name means something else.
+        let mut far = own.map(|(found, _)| found);
         let mut found = None;
         for star in self.stars() {
             let here = match self.class_of(star) {
                 Some(Meaning::Class(class)) => self.nested_behind(class, name),
                 Some(Meaning::Open) => Some(Meaning::Open),
                 Some(_) => None,
-                None => self.class_in(&star.path, name),
+                None => {
+                    let here = self.class_and_sight(&star.path, name);
+                    here.map(|(here, is_far)| {
+                        // Another one that could be out of sight tells nothing.
+                        match (far.is_some(), is_far) {
+                            (true, false) => Meaning::Open,
+                            _ => here,
+                        }
+                    })
+                }
             };
             let here = here.filter(|found| self.can_import(found));
             match (&found, here) {
@@ -1218,8 +1472,12 @@ impl<'a, 'p> View<'a, 'p> {
                 _ => return Some(Meaning::Open),
             }
         }
-        if let Some(found) = found.filter(is_right) {
-            return Some(found);
+        match (far.take(), found) {
+            (None, None) => {}
+            (Some(_), Some(Meaning::Open)) => return Some(Meaning::Open),
+            (Some(found), _) => return Some(found),
+            (None, Some(found)) if is_right(&found) => return Some(found),
+            (None, Some(_)) => {}
         }
         // `Long` is not the one of `java.lang`.
         if self.is_kotlin()
@@ -1240,7 +1498,8 @@ impl<'a, 'p> View<'a, 'p> {
             Meaning::Parameter(key) => Link::Key(*key),
             Meaning::Builtin(_) => Link::Outside,
             Meaning::Outside(path) => match &**path {
-                [name] if self.has_gap(*name) => Link::Open,
+                // Somebody can still have to import a class of the project.
+                [name] if self.has_gap(*name) || self.places(*name).is_some() => Link::Open,
                 _ => Link::Outside,
             },
             Meaning::Open => Link::Open,
@@ -1282,10 +1541,21 @@ impl<'a, 'p> View<'a, 'p> {
                         args = resolved;
                     }
                 }
-                let args = Args::new(args).unwrap_or_default();
+                let mut wild = Wild::default();
+                let written = parts.last().map_or(&[][..], |last| &last.arguments);
+                for (index, id) in written.iter().enumerate() {
+                    let ty = code.types.get(id.at());
+                    let own = Wild {
+                        outs: matches!(ty, Some(TypeRef::Out(_))).into(),
+                        ins: matches!(ty, Some(TypeRef::In(_))).into(),
+                    };
+                    wild.add(index, own);
+                }
+                let args = Args::new(args).unwrap_or_default().with_wild(wild);
                 self.named_type(place, code, parts, args, emit)
             }
-            TypeRef::Array(element) => Ty::array(part(*element, emit)),
+            // Kotlin takes an array of Java for `Array<T>` and for `Array<out T>`.
+            TypeRef::Array(element) => Ty::array_like(part(*element, emit), true),
             TypeRef::Out(ty) | TypeRef::In(ty) | TypeRef::Nullable(ty) => part(*ty, emit),
             TypeRef::Function {
                 has_receiver,
@@ -1340,15 +1610,19 @@ impl<'a, 'p> View<'a, 'p> {
             match self.class_at_path(&names) {
                 Some((class, count)) => {
                     let spans = parts[..count].iter().map(|part| part.name.span);
-                    self.emit_classes(&class, &spans.collect::<Vec<_>>(), emit);
+                    let spans = spans.collect::<Vec<_>>();
+                    self.emit_classes(&class, &names[..count], &spans, emit);
                     found = class;
                     used = count;
                 }
                 None => {
-                    for part in parts {
-                        emit(part.name.span, Link::Outside);
+                    let packages = &names[..names.len() - 1];
+                    let found = self.elsewhere(&names, self.is_own(packages));
+                    let links = self.package_links(packages).chain([self.link(&found)]);
+                    for (part, link) in parts.iter().zip(links) {
+                        emit(part.name.span, link);
                     }
-                    return Ty::Outside(names.into(), args);
+                    return self.type_with(&found, args);
                 }
             }
         } else {
@@ -1388,12 +1662,13 @@ impl<'a, 'p> View<'a, 'p> {
             }
             _ => None,
         };
+        let wild = args.wild();
         let args = args.as_slice().iter().enumerate().map(|(index, arg)| {
             let what = last.arguments.get(index).filter(|id| is_any(id));
             what.and_then(|_| what_of(index))
                 .unwrap_or_else(|| arg.clone())
         });
-        Args::new(args).unwrap_or_default()
+        Args::new(args).unwrap_or_default().with_wild(wild)
     }
 
     /// The companion of a class from the library of Kotlin, which functions can extend.
@@ -1422,7 +1697,16 @@ impl<'a, 'p> View<'a, 'p> {
             Meaning::Class(class) => {
                 let nested = self.nested_behind(*class, name);
                 nested.unwrap_or_else(|| {
-                    if !self.is_kotlin() && self.above(*class).is_unknown && self.declares(name) {
+                    let is_foreign = |class| class != self.known.object && self.is_std(class);
+                    let above = self.above(*class);
+                    // Java inherits classes from libraries, too. Without that something generates
+                    // this one, or somebody still types its name.
+                    let is_inherited = !self.is_kotlin()
+                        && (above.is_open
+                            || above.classes.iter().any(|(above, _)| is_foreign(*above)));
+                    if !is_foreign(*class) && !is_inherited
+                        || !self.is_kotlin() && above.is_unknown && self.declares(name)
+                    {
                         return Meaning::Open;
                     }
                     let companion = self.foreign_companion(*class);
@@ -1440,18 +1724,35 @@ impl<'a, 'p> View<'a, 'p> {
     }
 
     /// Reports the last names of a path that leads to a class. Those before it are packages.
-    pub(crate) fn emit_classes(&self, found: &Meaning, spans: &[Span], emit: &mut Emit<'_>) {
+    pub(crate) fn emit_classes(
+        &self,
+        found: &Meaning,
+        names: &[Name],
+        spans: &[Span],
+        emit: &mut Emit<'_>,
+    ) {
         let mut at = Some(found.clone());
-        for span in spans.iter().rev() {
-            let link = at.as_ref().map_or(Link::Outside, |found| self.link(found));
-            emit(*span, link);
-            at = match at {
-                Some(Meaning::Class(key)) => {
-                    let owner = self.info(key).and_then(|info| info.owner);
+        let mut left = spans;
+        while let (Some(found), [before @ .., span]) = (&at, left) {
+            emit(*span, self.link(found));
+            left = before;
+            at = match found {
+                Meaning::Class(key) => {
+                    let owner = self.info(*key).and_then(|info| info.owner);
                     owner.map(Meaning::Class)
                 }
                 _ => None,
             };
+        }
+        let names = &names[..left.len()];
+        if !matches!(found, Meaning::Class(_))
+            && let Some((before, used)) = self.class_at_path(names)
+            && used == names.len()
+        {
+            return self.emit_classes(&before, names, left, emit);
+        }
+        for (span, link) in left.iter().zip(self.package_links(names)) {
+            emit(*span, link);
         }
     }
 
@@ -1459,16 +1760,14 @@ impl<'a, 'p> View<'a, 'p> {
         match found {
             Meaning::Class(key) => match self.number(*key) {
                 Some(primitive) => Ty::Primitive(primitive),
-                None if *key == self.known.array => {
-                    Ty::array(args.get(0).cloned().unwrap_or_default())
-                }
+                None if *key == self.known.array => Ty::array_of(&args),
                 None => Ty::Class(*key, args),
             },
             Meaning::Alias(key) => self.expand(*key, &args),
             Meaning::Parameter(key) => Ty::Parameter(*key),
             Meaning::Builtin(builtin) => match builtin {
                 Builtin::Primitive(primitive) => Ty::Primitive(*primitive),
-                Builtin::Array => Ty::array(args.get(0).cloned().unwrap_or_default()),
+                Builtin::Array => Ty::array_of(&args),
                 Builtin::ArrayOf(primitive) => Ty::array(Ty::Primitive(*primitive)),
                 Builtin::Unit => Ty::Void,
                 Builtin::Nothing => Ty::Nothing,
@@ -1556,6 +1855,15 @@ impl<'a, 'p> View<'a, 'p> {
 
     /// Whether a value can be `null` if the file writes this type, which was resolved already.
     pub(crate) fn null_of(&self, place: Place, code: &Code, id: TypeId, ty: &Ty) -> Null {
+        match code.types.get(id.at()) {
+            // The library here does not promise anything.
+            Some(TypeRef::Nullable(_)) => self.written_null(place, code, id, ty),
+            _ if self.keys.is_std && self.is_kotlin() => Null::Unknown,
+            _ => self.written_null(place, code, id, ty),
+        }
+    }
+
+    fn written_null(&self, place: Place, code: &Code, id: TypeId, ty: &Ty) -> Null {
         let is_alias = |name: Name| match self.find_type(place, name) {
             // `String` is one for the class of Java.
             Meaning::Alias(key) => self.member(key).is_none_or(|(info, _)| !info.is_std),
@@ -1566,7 +1874,7 @@ impl<'a, 'p> View<'a, 'p> {
             _ if matches!(ty, Ty::Primitive(_)) && !self.is_kotlin() => Null::Never,
             _ if !self.is_kotlin() => Null::Unknown,
             Some(TypeRef::Nullable(_)) => Null::Can,
-            Some(TypeRef::Named(parts)) if !self.keys.is_std && matches!(ty, Ty::Parameter(_)) => {
+            Some(TypeRef::Named(parts)) if matches!(ty, Ty::Parameter(_)) => {
                 let bounds_of = |name: Name| self.bounds_of(place.owner, name);
                 let is_present = |bound: &TypeId| match self.facts.code.types.get(bound.at()) {
                     Some(TypeRef::Named(parts)) => matches!(&**parts,
@@ -1582,8 +1890,7 @@ impl<'a, 'p> View<'a, 'p> {
                     _ => Null::Unknown,
                 }
             }
-            // The library here does not promise anything.
-            _ if self.keys.is_std || matches!(ty, Ty::Unknown | Ty::Parameter(_)) => Null::Unknown,
+            _ if matches!(ty, Ty::Unknown | Ty::Parameter(_)) => Null::Unknown,
             Some(TypeRef::Named(parts)) => match &**parts {
                 [only] if !is_alias(only.name.name) => Null::Never,
                 // A class in another one has the name of it in front.
@@ -1673,9 +1980,18 @@ impl<'a, 'p> View<'a, 'p> {
             _ => None,
         };
         let null = match (member.ty, &ty) {
-            (Some(_), Some(ty)) => null_of(member.ty, ty),
+            (Some(id), Some(ty)) => match (null_of(member.ty, ty), code.types.get(id.at())) {
+                // What stands for the type parameter decides.
+                (Null::Can, Some(TypeRef::Named(_))) => Null::Unknown,
+                (null, _) => null,
+            },
             (None, Some(_)) => Null::Never,
             (_, None) => Null::Unknown,
+        };
+        let receiver_null = match (more.receiver, receiver.as_deref()) {
+            (Some(_), Some(_)) if member.flags.has(Flags::FOR_NULL) => Null::Can,
+            (Some(id), Some(ty)) => self.written_null(place, code, id, ty),
+            _ => Null::Unknown,
         };
         Signature {
             values,
@@ -1683,6 +1999,7 @@ impl<'a, 'p> View<'a, 'p> {
             ty,
             null,
             receiver,
+            receiver_null,
             bounds,
         }
     }
@@ -1697,7 +2014,7 @@ impl<'a, 'p> View<'a, 'p> {
 
     fn is_subtype_at(&self, one: &Ty, other: &Ty, depth: u32) -> Likely {
         use Likely::{Maybe, No, Yes};
-        if depth > 12 || !self.spend(4) {
+        if depth > 12 || !self.spend(2) {
             return Maybe;
         }
         let next = |one: &Ty, other: &Ty| self.is_subtype_at(one, other, depth + 1);
@@ -1735,7 +2052,7 @@ impl<'a, 'p> View<'a, 'p> {
             }
             (Ty::Class(class, _), Ty::Class(wanted, wanted_args)) => {
                 match self.as_class(one, *wanted) {
-                    Some(args) => self.are_args_like(&args, wanted_args, depth),
+                    Some(args) => self.are_args_like(Some(*wanted), &args, wanted_args, depth),
                     None if self.can_extend(&self.above(*class), *wanted) => Maybe,
                     None if self.info(*wanted).is_none_or(|info| info.has_alias) => Maybe,
                     None => No,
@@ -1766,14 +2083,16 @@ impl<'a, 'p> View<'a, 'p> {
                 }
             }
             (Ty::Outside(one, args), Ty::Outside(other, wanted)) => match one == other {
-                true => self.are_args_like(args, wanted, depth),
+                true => self.are_args_like(None, args, wanted, depth),
                 false if is_foreign_companion(one) || is_foreign_companion(other) => No,
                 false => Maybe,
             },
-            (Ty::Array(one), Ty::Array(other)) => match (one.get(0), other.get(0)) {
+            (Ty::Array(own), Ty::Array(wanted)) => match (own.get(0), wanted.get(0)) {
                 (Some(one), Some(other)) => match (one, other) {
                     (Ty::Primitive(_), Ty::Primitive(_)) => Likely::when(one == other),
                     (Ty::Primitive(_), Ty::Class(..)) | (Ty::Class(..), Ty::Primitive(_)) => No,
+                    (Ty::Primitive(_), Ty::Parameter(_)) if !self.is_kotlin() => No,
+                    _ if self.is_kotlin() => self.are_args_like(None, own, wanted, depth),
                     _ => next(one, other),
                 },
                 _ => Maybe,
@@ -1782,7 +2101,9 @@ impl<'a, 'p> View<'a, 'p> {
                 let (one, other) = (one.as_slice(), other.as_slice());
                 let mut pairs = one.iter().zip(other);
                 let result = pairs.next_back().map_or(Maybe, |(one, other)| match other {
-                    Ty::Void => Likely::when(one == other).or(Maybe),
+                    // Java ignores what comes back.
+                    Ty::Void if one.is_unknown() || !self.is_kotlin() => Yes.and(Maybe),
+                    Ty::Void => Likely::when(matches!(one, Ty::Void | Ty::Nothing)),
                     _ => next(one, other),
                 });
                 let takes = pairs.map(|(one, other)| match (one, other) {
@@ -1799,10 +2120,36 @@ impl<'a, 'p> View<'a, 'p> {
             (Ty::Function { .. }, Ty::Outside(..)) | (Ty::Outside(..), Ty::Function { .. }) => {
                 Maybe
             }
+            (Ty::Function { parts, .. }, Ty::Class(class, wanted))
+                if *class == self.known.function =>
+            {
+                match (parts.as_slice().last(), wanted.get(0)) {
+                    (Some(result), Some(wanted)) => next(result, wanted),
+                    _ => Yes,
+                }
+            }
+            (Ty::Function { .. }, Ty::Class(..)) if self.is_kotlin() => {
+                match self.function_type(other) {
+                    Some((values, result)) => next(
+                        one,
+                        &Ty::function(false, values.into_iter().chain([result])),
+                    ),
+                    None => No,
+                }
+            }
             (Ty::Function { parts, .. }, Ty::Class(..)) => match self.function_type(other) {
                 Some((values, _)) => Likely::when(values.len() + 1 == parts.len()),
                 None => No,
             },
+            (Ty::Class(..), Ty::Function { .. }) if self.is_reflected(one) => {
+                match self.function_type(one) {
+                    Some((values, result)) => next(
+                        &Ty::function(false, values.into_iter().chain([result])),
+                        other,
+                    ),
+                    None => Maybe,
+                }
+            }
             (Ty::Class(class, _), Ty::Function { .. }) => match self.above(*class).is_open {
                 true => Maybe,
                 false => No,
@@ -1839,13 +2186,30 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
-    /// Whether type arguments can stand for others. What the parameters allow is not looked at.
-    fn are_args_like(&self, args: &Args, wanted: &Args, depth: u32) -> Likely {
+    /// Whether type arguments of a class can stand for others.
+    fn are_args_like(&self, class: Option<Key>, args: &Args, wanted: &Args, depth: u32) -> Likely {
+        if args.as_slice().is_empty() || wanted.as_slice().is_empty() {
+            return Likely::Yes;
+        }
+        let parameters = class.and_then(|class| self.info(class));
+        let parameters = parameters.map_or(&[][..], |info| &info.parameters);
         let pairs = args.as_slice().iter().zip(wanted.as_slice());
         let mut all = Likely::Yes;
-        for (one, other) in pairs {
+        for (index, (one, other)) in pairs.enumerate() {
             // `?` takes everything.
-            if one == other && one.is_complete() || self.is_some(other) {
+            if self.is_some(other) {
+                continue;
+            }
+            let declared = parameters.get(index);
+            let wild = wanted.wild().at(index);
+            let is_out = wild.outs > 0 || declared.is_some_and(|own| own.is_out);
+            let is_in = wild.ins > 0 || declared.is_some_and(|own| own.is_in);
+            if one == other && one.is_complete() {
+                // `MutableList<A>` does not take a `List<out A>`.
+                let own = args.wild().at(index);
+                if !is_out && !is_in && own.outs != own.ins {
+                    all = Likely::Maybe;
+                }
                 continue;
             }
             if self.is_some(one) && !matches!(other, Ty::Parameter(_)) {
@@ -1854,13 +2218,44 @@ impl<'a, 'p> View<'a, 'p> {
             }
             let up = self.is_subtype_at(one, other, depth + 1);
             let down = self.is_subtype_at(other, one, depth + 1);
-            match up.or(down) {
-                Likely::No => return Likely::No,
-                Likely::Yes if up == Likely::Yes => {}
-                _ => all = Likely::Maybe,
+            if up.or(down) == Likely::No {
+                return Likely::No;
+            }
+            // What a type parameter in it stands for is not known yet.
+            let is_free = other.mentions(&|_| true);
+            let fits = match (is_out, is_in) {
+                (false, true) if is_free => up.or(down),
+                (false, true) => down,
+                (true, _) => up,
+                _ if is_free => up,
+                // Only the same type fits, but the code around the value can still decide that.
+                _ => Likely::Maybe,
+            };
+            if fits != Likely::Yes {
+                all = Likely::Maybe;
             }
         }
         all
+    }
+
+    /// Whether a part of a type takes everything above itself, as in `Comparator<in T>`.
+    pub(crate) fn has_in(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Class(class, args) => {
+                let parameters = self.info(*class).map_or(&[][..], |info| &info.parameters);
+                let mut parts = args.as_slice().iter().enumerate();
+                parts.any(|(index, part)| {
+                    args.wild().at(index).ins > 0
+                        || parameters.get(index).is_some_and(|own| own.is_in)
+                        || self.has_in(part)
+                })
+            }
+            Ty::Array(parts) | Ty::Outside(_, parts) => {
+                parts.as_slice().iter().any(|part| self.has_in(part))
+            }
+            Ty::Function { parts, .. } => parts.as_slice().len() > 1,
+            _ => false,
+        }
     }
 
     /// The parameters and the result of the only method that an interface asks for.
@@ -1871,17 +2266,58 @@ impl<'a, 'p> View<'a, 'p> {
                 Some((values.to_vec(), result.clone()))
             }
             Ty::Class(class, args) => {
+                if self.is_kotlin() {
+                    let info = self.info(*class)?;
+                    if self.is_reflected(ty) {
+                        // Properties are functions that take the object they are in.
+                        let is_one_of = |names: [&str; 2]| names.map(Name::of).contains(&info.name);
+                        let is_with_object = is_one_of(["KProperty1", "KMutableProperty1"]);
+                        let is_alone = is_one_of(["KProperty0", "KMutableProperty0"]);
+                        return match args.as_slice() {
+                            // `out` takes those of any class below it.
+                            [_, result] if is_with_object && args.wild().at(0).outs > 0 => {
+                                Some((vec![Ty::Unknown], result.clone()))
+                            }
+                            [on, result] if is_with_object => {
+                                Some((vec![on.clone()], result.clone()))
+                            }
+                            [result] if is_alone => Some((Vec::new(), result.clone())),
+                            _ => None,
+                        };
+                    }
+                    let is_fun = info.language == Language::Java || info.flags.has(Flags::FUN);
+                    // Kotlin has interfaces of its own for these.
+                    if !is_fun || [self.known.iterable, self.known.comparable].contains(class) {
+                        return None;
+                    }
+                }
                 let Some(Answer::Found(found)) = self.ask(Question::Function(*class)) else {
                     return None;
                 };
                 let method = self.candidate(found.first()?, *class, args)?;
                 let types = method.types?;
                 let with = |ty: &Ty| ty.with(method.parameters, &method.args);
-                let result = types.ty.as_ref().map(with).unwrap_or_default();
+                let result = match &types.ty {
+                    Some(ty) => with(ty),
+                    // A function of Kotlin without a type and without code.
+                    None if method.info.language == Language::Kotlin => Ty::Void,
+                    None => Ty::Unknown,
+                };
                 Some((types.values.iter().map(with).collect(), result))
             }
             _ => None,
         }
+    }
+
+    /// Whether a type is one that references to functions and properties have.
+    pub(crate) fn is_reflected(&self, ty: &Ty) -> bool {
+        let info = match ty {
+            Ty::Class(class, _) => self.info(*class),
+            _ => None,
+        };
+        info.is_some_and(|info| {
+            info.is_std && info.package == *REFLECT && REFLECTED.contains(&info.name)
+        })
     }
 
     /// Whether a type is known and has no part that the project declares.
@@ -1911,6 +2347,8 @@ impl<'a, 'p> View<'a, 'p> {
             args: found.args.with(own(class), args),
             parameters: own(found.class),
             is_doubtful: found.is_doubtful,
+            is_far: false,
+            is_veiled: false,
         })
     }
 
@@ -1924,6 +2362,8 @@ impl<'a, 'p> View<'a, 'p> {
             parameters: &[],
             args: Args::NONE,
             is_doubtful: false,
+            is_far: false,
+            is_veiled: false,
         })
     }
 
@@ -1945,6 +2385,7 @@ impl<'a, 'p> View<'a, 'p> {
         if info.flags.has(Flags::BROKEN) || !self.spend(keys.len() * 8) {
             return unknown();
         }
+        let is_open = keys.contains(&class);
         let is_expected = info.flags.has(Flags::EXPECT);
         let actuals = if is_expected {
             self.actuals(class)
@@ -1975,6 +2416,8 @@ impl<'a, 'p> View<'a, 'p> {
         });
         Candidates {
             found: all.filter(|found| self.is_visible(found.info)).collect(),
+            is_open,
+            is_unknown: is_open,
             ..Candidates::default()
         }
     }
@@ -2021,7 +2464,7 @@ impl<'a, 'p> View<'a, 'p> {
         let mut is_static = member.flags.has(Flags::STATIC);
         let around = self.info(owner).and_then(|info| info.owner);
         if let Some(around) = around
-            && self.info(around).and_then(|info| info.companion) == Some(owner)
+            && self.companion(around) == Some(owner)
         {
             owner = around;
             is_static = true;
@@ -2072,7 +2515,7 @@ impl<'a, 'p> View<'a, 'p> {
         let info = self.info(owner);
         let around = info.and_then(|info| info.owner);
         let is_companion = around
-            .and_then(|around| self.info(around)?.companion)
+            .and_then(|around| self.companion(around))
             .is_some_and(|companion| companion == owner);
         let mut wanted = match is_companion {
             true => around.unwrap_or(owner),
@@ -2125,15 +2568,19 @@ impl<'a, 'p> View<'a, 'p> {
         let mut out = Candidates::default();
         if self.spend(8) {
             self.add_class_members(class, &self.own_args(class), name, Reach::Object, &mut out);
+            self.leave_to_library(&[class], 0, &mut out);
         }
         out
     }
 
     pub(crate) fn members_on(&self, ty: &Ty, name: Name, on: Reach) -> Candidates<'p> {
         let mut out = Candidates::default();
-        if !self.spend(8) {
+        if !self.spend(24) {
             return out;
         }
+        // Of an object that has the types of two classes, Kotlin takes what is closest.
+        let is_cast = self.is_kotlin() && on == Reach::Object && matches!(ty, Ty::All(_));
+        let mut classes = Vec::new();
         for ty in self.flat(ty) {
             // Kotlin has one class for `int` and `Integer`.
             let ty = match self.unboxed(&ty) {
@@ -2141,7 +2588,14 @@ impl<'a, 'p> View<'a, 'p> {
                 _ => ty,
             };
             match ty {
-                Ty::Class(class, args) => self.add_class_members(class, &args, name, on, &mut out),
+                Ty::Class(class, args) => {
+                    let first = out.found.len();
+                    self.add_class_members(class, &args, name, on, &mut out);
+                    match is_cast {
+                        true => self.leave_to_library(&[class], first, &mut out),
+                        false => classes.push(class),
+                    }
+                }
                 Ty::Primitive(primitive) if self.is_kotlin() => {
                     let class = self.known.numbers.of(primitive);
                     self.add_class_members(class, &Args::NONE, name, on, &mut out);
@@ -2154,6 +2608,9 @@ impl<'a, 'p> View<'a, 'p> {
                 Ty::Outside(path, _) if path.len() > 1 => {}
                 _ => out.is_open = true,
             }
+        }
+        if on != Reach::Class {
+            self.leave_to_library(&classes, 0, &mut out);
         }
         out
     }
@@ -2180,10 +2637,18 @@ impl<'a, 'p> View<'a, 'p> {
         let found = match self.ask(question) {
             Some(Answer::Found(found)) => found,
             Some(_) => return out.cut(),
-            None => return,
+            None if above.aliased.is_empty() => return,
+            None => Arc::default(),
         };
+        let found = self.with_aliased(&above, name, found);
         let all = &*found;
-        if !self.spend(found.len() * (8 + (found.len() + out.found.len()) / 4)) {
+        // What a platform adds to an `expect` class can hide what is above that one.
+        let sure = match above.certain {
+            Some(certain) if above.is_expected => above.classes.get(..certain as usize),
+            _ => None,
+        };
+        let others = found.len() + out.found.len() + sure.map_or(0, <[_]>::len);
+        if !self.spend(found.len() * (8 + others / 4)) {
             return;
         }
         let mut value = None;
@@ -2194,6 +2659,7 @@ impl<'a, 'p> View<'a, 'p> {
             member.is_some_and(|(info, _)| info.flags.has(Flags::PROTECTED))
         };
         let has_protected = found.iter().any(is_protected);
+        let mut may_be_in = None;
         for (index, found) in found.iter().enumerate() {
             let above = match has_protected {
                 true => &all[index + 1..],
@@ -2202,12 +2668,36 @@ impl<'a, 'p> View<'a, 'p> {
             if out.found.iter().any(|other| other.key == found.member) {
                 continue;
             }
-            if !self.is_here(found.class) {
+            match self.is_here(found.class) {
+                Likely::Yes => {}
+                Likely::No => continue,
+                Likely::Maybe => {
+                    may_be_in = may_be_in.or(Some(found.class));
+                    out.is_open = true;
+                    out.is_unknown = true;
+                    continue;
+                }
+            }
+            // An annotation can add one, which hides those further up.
+            if found.member == found.class {
+                may_be_in = may_be_in.or(Some(found.class));
                 out.is_open = true;
+                out.is_unknown = true;
+                continue;
+            }
+            let is_library = || self.info(found.class).is_some_and(|info| info.is_std);
+            if may_be_in.is_some_and(|class| class != found.class) && !is_library() {
                 continue;
             }
             // `Any` has less than `Object`.
             if self.is_kotlin() && found.class == self.known.object && !IN_ANY.contains(&name) {
+                continue;
+            }
+            let is_text = self.is_kotlin() && found.class == self.known.text;
+            let is_java_only = |(info, _): (&MemberInfo, _)| {
+                !IN_TEXT.contains(&name) && !info.flags.has(Flags::STATIC)
+            };
+            if is_text && self.member(found.member).is_some_and(is_java_only) {
                 continue;
             }
             let is_own = found.class == class;
@@ -2215,9 +2705,12 @@ impl<'a, 'p> View<'a, 'p> {
                 && self
                     .info(found.class)
                     .is_some_and(|info| info.kind == ClassKind::Interface);
-            let Some(candidate) = self.candidate(found, class, args) else {
+            let Some(mut candidate) = self.candidate(found, class, args) else {
                 continue;
             };
+            let is_sure = |sure: &[(Key, Args)]| sure.iter().any(|(own, _)| *own == found.class);
+            candidate.is_doubtful |= !candidate.info.is_std && !sure.is_none_or(is_sure);
+            candidate.is_veiled = candidate.info.is_std && out.is_unknown;
             // Nobody inherits what is private.
             let is_from = |class: Key| {
                 let flags = self.flags_of(found.class);
@@ -2285,6 +2778,132 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
+    /// The descriptions of libraries do not say which methods of an interface a class has as well.
+    /// Where one does, code does not mean what an interface of the project declares again.
+    fn leave_to_library(&self, types: &[Key], first: usize, out: &mut Candidates<'p>) {
+        // Nothing is left when a class could not be read.
+        let own = out.found.iter().skip(first).filter(|found| {
+            let owner = found.info.owner.and_then(|owner| self.info(owner));
+            owner.is_some_and(|owner| !owner.is_std && owner.kind == ClassKind::Interface)
+        });
+        let own = own.collect::<Vec<_>>();
+        if own.is_empty() {
+            return;
+        }
+        let mut is_delegated = false;
+        let mut classes = Vec::<(Key, Arc<Above>)>::new();
+        for class in types {
+            let above = self.above(*class);
+            if !self.spend(above.classes.len()) {
+                return out.cut();
+            }
+            for (class, _) in &above.classes {
+                let Some(info) = self.info(*class) else {
+                    continue;
+                };
+                // What `by` adds is not known here.
+                is_delegated |= info.flags.has(Flags::DELEGATED);
+                if info.is_std && info.kind != ClassKind::Interface && *class != self.known.object {
+                    classes.push((*class, self.above(*class)));
+                }
+            }
+        }
+        if classes.is_empty() {
+            return;
+        }
+        let theirs = out.found.iter().filter(|found| found.info.is_std);
+        let theirs = theirs.collect::<Vec<_>>();
+        let steps = classes.iter().map(|(_, above)| above.classes.len());
+        if !self.spend(steps.sum::<usize>() * (own.len() * theirs.len() + 1)) {
+            return out.cut();
+        }
+        let above_theirs = classes.iter().flat_map(|(_, above)| &above.classes);
+        let above_theirs = above_theirs.map(|(class, _)| *class);
+        let above_theirs = above_theirs.filter(|class| *class != self.known.object);
+        let above_theirs = above_theirs.collect::<FxHashSet<_>>();
+        let is_abstract = |class: Key| self.flags_of(class).has(Flags::ABSTRACT);
+        let is_whole = matches!(types, [only] if !is_abstract(*only));
+        let all_own = &own;
+        let meant = own.iter().map(|own| {
+            let mut all = Likely::No;
+            // Without `abstract`, a class has everything that needs code from somewhere.
+            let is_missing = own.info.flags.has(Flags::ABSTRACT) && is_whole;
+            for their in &theirs {
+                let has_it = classes.iter().filter(|(_, above)| {
+                    let mut classes = above.classes.iter();
+                    classes.any(|(class, _)| Some(*class) == their.info.owner)
+                });
+                let mut has_it = has_it.map(|(class, _)| *class).peekable();
+                if has_it.peek().is_none() {
+                    continue;
+                }
+                let is_sure = their.info.flags.has(Flags::ABSTRACT)
+                    && (is_missing || has_it.any(|class| !is_abstract(class)));
+                all = all.or(match self.is_same_method(own, their) {
+                    Likely::Yes if is_sure && !is_delegated => Likely::Yes,
+                    Likely::No => Likely::No,
+                    _ => Likely::Maybe,
+                });
+            }
+            // Kotlin has other names for some of what classes in Java have, such as `size`. Something
+            // that says `override` is one of those, if it does not come from the project.
+            let is_first = |found: &Candidate<'p>| !found.info.flags.has(Flags::OVERRIDE);
+            let is_kotlin = own.info.language == Language::Kotlin;
+            if all == Likely::No && is_kotlin && !is_first(own) {
+                let above = own.info.owner.map(|owner| self.above(owner));
+                let mut above = above.iter().flat_map(|above| &above.classes);
+                let is_same = |other: &&Candidate<'p>| {
+                    is_first(other) && self.is_same_method(own, other) != Likely::No
+                };
+                if above.any(|(class, _)| self.spend(0) && above_theirs.contains(class))
+                    && !all_own.iter().any(is_same)
+                {
+                    all = Likely::when(is_missing && !is_delegated).or(Likely::Maybe);
+                }
+            }
+            (own.key, all)
+        });
+        let meant = meant.collect::<Vec<_>>();
+        out.found.retain_mut(|found| {
+            let meant = meant.iter().find(|(key, _)| *key == found.key);
+            let meant = meant.map_or(Likely::No, |(_, meant)| *meant);
+            found.is_doubtful |= meant == Likely::Maybe;
+            meant != Likely::Yes
+        });
+    }
+
+    /// Adds the members of classes that `actual typealias` puts in the place of others here.
+    fn with_aliased(&self, above: &Above, name: Name, found: Arc<[Found]>) -> Arc<[Found]> {
+        let mut all = Vec::new();
+        for (_, ty) in &above.aliased {
+            let Ty::Class(class, _) = ty else {
+                continue;
+            };
+            // Only what is in the list is there on this platform.
+            let Some((_, args)) = above.classes.iter().find(|(other, _)| other == class) else {
+                continue;
+            };
+            let question = Question::Find {
+                class: *class,
+                name,
+                language: self.facts.language,
+            };
+            let parameters = self.info(*class).map_or(&[][..], |info| &info.parameters);
+            if let Some(Answer::Found(more)) = self.ask(question)
+                && self.spend(more.len() * 4)
+            {
+                all.extend(more.iter().map(|found| Found {
+                    args: found.args.with(parameters, args),
+                    ..found.clone()
+                }));
+            }
+        }
+        match all.is_empty() {
+            true => found,
+            false => found.iter().cloned().chain(all).collect(),
+        }
+    }
+
     /// Whether a member of a class is `protected`. A Kotlin one that says only `override` is if the
     /// one `above` is that it overrides.
     fn is_protected(
@@ -2325,13 +2944,22 @@ impl<'a, 'p> View<'a, 'p> {
     }
 
     /// Whether a class is there for the platforms of this file. Only `actual` ones can be missing.
-    pub(crate) fn is_here(&self, class: Key) -> bool {
+    pub(crate) fn is_here(&self, class: Key) -> Likely {
         let flags = self.flags_of(class);
         let Some(expected) = self.expected(class, flags) else {
-            return true;
+            return Likely::Yes;
         };
-        self.info(class).is_some_and(|info| info.file == self.file)
-            || self.actuals(expected).contains(&class)
+        if self.info(class).is_some_and(|info| info.file == self.file) {
+            return Likely::Yes;
+        }
+        let from = self.keys.set;
+        let key = expected;
+        match self.ask(Question::Actuals { from, key }) {
+            Some(Answer::Keys(keys)) => Likely::when(keys.contains(&class)),
+            // The name of the source set does not tell its platforms.
+            Some(_) => Likely::Maybe,
+            None => Likely::No,
+        }
     }
 
     /// The methods and properties of the project above a class that one of its own members
@@ -2422,7 +3050,7 @@ impl<'a, 'p> View<'a, 'p> {
             let value = index.and_then(|index| found.info.values.get(index));
             let is_vararg = value.is_some_and(|value| value.is_vararg);
             match is_vararg && found.info.language == Language::Kotlin {
-                true => Ty::array(ty),
+                true => Ty::array_like(ty, false),
                 false => ty,
             }
         };

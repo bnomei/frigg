@@ -12,7 +12,7 @@ use crate::ast::{
     MemberKind, Owner, Primitive, TypeId, TypeRef,
 };
 use crate::builder::DECLARATION;
-use crate::types::{Args, Null, Path, PathId, Ty};
+use crate::types::{Args, Likely, Null, Path, PathId, Ty};
 
 stored! {
     /// What a file can want to know. A name of a file is its path.
@@ -24,8 +24,9 @@ stored! {
         Known,
         /// Whether there is a package.
         Package(PathId),
-        /// The class or alias at the top of a package that code in a source set means.
-        Class { from: Name, at: PathId },
+        /// The class or alias at the top of a package that code in a source set means. `is_in_gap`
+        /// says that a file could have it that cannot be read and does not say its package.
+        Class { from: Name, at: PathId, is_in_gap: bool },
         /// Functions, properties and aliases at the top of Kotlin files, for a source set.
         Functions { from: Name, at: PathId },
         /// The class directly in another one.
@@ -47,7 +48,7 @@ stored! {
         Bound(Key),
         /// The only method of an interface that somebody has to implement.
         Function(Key),
-        /// Whether anything in the project has this name.
+        /// Whether anything in the project has this name, or could have it.
         Declared(Name),
         /// Where something at the top of a package, or a class inside of another one, has this
         /// name. Most names in code have no such thing, and then nobody has to look for it in
@@ -78,7 +79,13 @@ written! {
         Cut,
         Key(Key),
         Alias(Key),
+        /// The same for something that the code may not be able to use. See [`SourceSet::sees`].
+        Far(Key),
         Keys(Arc<[Key]>),
+        /// Those that code can use come first, then those that it may not be able to use.
+        Tops { near: Arc<[Key]>, far: Arc<[Key]> },
+        /// Whether files of the project are directly in the package.
+        Package { is_own: bool },
         Found(Arc<[Found]>),
         File(Own<'p>),
         Known(&'p Known),
@@ -131,6 +138,8 @@ written! {
         pub key: Key,
         /// Whether it has to extend something.
         pub is_bounded: bool,
+        pub is_out: bool,
+        pub is_in: bool,
     }
 
     #[derive(Debug)]
@@ -161,13 +170,18 @@ written! {
     }
 
     /// A class with everything above it.
-    #[derive(Debug, Default)]
+    #[derive(Debug, Clone, Default)]
     pub struct Above {
         pub parameters: Box<[Named]>,
         /// With type arguments in terms of its own parameters. The class itself comes first.
         pub classes: Vec<(Key, Args)>,
         /// Supertypes that are not in the project.
         pub outside: Vec<Path>,
+        /// Those of the classes that `actual typealias` makes another one on some platform, and
+        /// that one. Code for other platforms does not know it.
+        pub aliased: Vec<(Key, Ty)>,
+        /// Whether one of the classes is an `expect` one, which platforms can add to.
+        pub is_expected: bool,
         /// Whether more can be above it than is listed here.
         pub is_open: bool,
         /// Whether that can be classes of the project. Those of libraries do not extend them.
@@ -238,6 +252,8 @@ written! {
         pub ty: Option<Ty>,
         pub null: Null,
         pub receiver: Option<Box<Ty>>,
+        /// Whether it extends values that can be `null` too.
+        pub receiver_null: Null,
         pub bounds: Box<[Ty]>,
     }
 
@@ -247,6 +263,8 @@ written! {
         pub object: Key,
         /// `?` and `*` in types.
         pub some: Key,
+        /// What every function of Kotlin is.
+        pub function: Key,
         pub text: Key,
         pub class: Key,
         pub kotlin_class: Key,
@@ -254,6 +272,7 @@ written! {
         pub record: Key,
         pub annotation: Key,
         pub iterable: Key,
+        pub comparable: Key,
         pub map: Key,
         pub entry: Key,
         pub throwable: Key,
@@ -302,11 +321,48 @@ struct SourceSet {
     module: Vec<Box<str>>,
     /// `main`, `test`, `commonMain`, or the name of the directory.
     name: Box<str>,
+    purpose: Purpose,
     platforms: Platforms,
+    /// Whether the directories have the names of the packages, or one with a known name was found.
+    is_certain: bool,
+    /// Whether these are the descriptions that come with this crate.
+    is_std: bool,
     /// Everything as one text, for symbols.
     root: Box<str>,
     /// The path to the module.
     place: Name,
+    /// The directory with files that no build compiles, if it is in one.
+    data: Option<Name>,
+}
+
+/// The part of a directory whose files are data, as in `src/test/resources` or `testData`. What
+/// they declare does not exist for other code.
+fn data_in(directory: &str) -> Option<Name> {
+    let mut before = ["", ""];
+    let mut end = 0;
+    directory.split('/').find_map(|name| {
+        end += name.len() + 1;
+        let is_data = match name {
+            "testData" | "testdata" | "test-data" | "test_data" => true,
+            "resources" => before[0] == "src",
+            _ => false,
+        };
+        before = [before[1], name];
+        is_data.then(|| Name::of(&directory[..end - 1]))
+    })
+}
+
+/// The same for a file.
+fn data_around(path: &str) -> Option<Name> {
+    data_in(path.rsplit_once('/')?.0)
+}
+
+/// What the code of a source set is for, as far as that is certain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Main,
+    Test,
+    Unknown,
 }
 
 /// The platforms that code of a multiplatform project is for, by the name of its source set.
@@ -321,21 +377,28 @@ enum Platforms {
 }
 
 impl Platforms {
+    const COMMON: Self = Self::Some(u8::MAX);
+
+    /// Those of `jvmMain` or `commonTest`.
     fn of(name: &str) -> Self {
-        const ALL: u8 = 0x7f;
-        let Some(name) = name.strip_suffix("Main").or(name.strip_suffix("Test")) else {
-            return Self::Plain;
-        };
-        let bits = |word: &str| match word {
+        let platform = name.strip_suffix("Main").or(name.strip_suffix("Test"));
+        platform.map_or(Self::Plain, Self::of_platform)
+    }
+
+    /// Those of `jvm` or `nonJs`.
+    fn of_platform(name: &str) -> Self {
+        let bits = |word: &str| match word.trim_end_matches(|char: char| char.is_ascii_digit()) {
             "jvm" => 1,
             "android" => 2,
             "js" => 4,
             "wasm" => 8,
-            "apple" | "ios" | "macos" | "tvos" | "watchos" => 16,
+            "web" => 12,
+            "apple" | "darwin" | "ios" | "macos" | "tvos" | "watchos" => 16,
             "linux" => 32,
             "mingw" | "windows" => 64,
             "unix" => 48,
-            "native" => 112,
+            "nix" => 176,
+            "native" | "posix" => 240,
             _ => 0,
         };
         // The words of `commonJvmAndroid` and `nonJs`.
@@ -348,23 +411,31 @@ impl Platforms {
             words.push(name[start..end].to_ascii_lowercase());
             start = end;
         }
-        let (mut some, mut others) = (0, 0);
-        let mut is_other = false;
+        let (mut some, mut others) = (0u8, 0u8);
+        let mut before = "";
         for word in &words {
-            match word.as_str() {
-                "non" => is_other = true,
+            match (before, word.as_str()) {
                 // `wasmJs` is not JavaScript.
-                "js" if some == 8 => {}
-                word if is_other => others |= bits(word),
-                word => some |= bits(word),
+                ("wasm", "js") => {}
+                // `androidNative` is not Android.
+                ("android", word) if word.starts_with("native") => some = some & !2 | 128,
+                ("non", word) => others |= bits(word),
+                (_, word) => some |= bits(word),
             }
+            before = word;
         }
         match (some, others) {
-            (0, 0) if words.first().is_some_and(|word| word == "common") => Self::Some(ALL),
+            (0, 0) if words.first().is_some_and(|word| word == "common") => Self::COMMON,
             (0, 0) => Self::Unknown,
-            (0, others) => Self::Some(ALL & !others),
-            (some, _) => Self::Some(some),
+            (0, others) => Self::Some(!others),
+            // `appleNonMacos` is still something of Apple.
+            (some, others) if some & !others == 0 => Self::Some(some),
+            (some, others) => Self::Some(some & !others),
         }
+    }
+
+    fn is_known(self) -> bool {
+        matches!(self, Self::Some(_))
     }
 
     /// How few platforms there are, so that code for one comes before code for many.
@@ -376,31 +447,125 @@ impl Platforms {
     }
 
     /// Whether code for these can use code for others.
-    fn see(self, others: Self) -> bool {
+    fn see(self, others: Self) -> Likely {
         match (self, others) {
-            (Self::Unknown, _) | (_, Self::Unknown | Self::Plain) => true,
-            (Self::Plain, Self::Some(others)) => others & 1 != 0,
-            (Self::Some(own), Self::Some(others)) => own & !others == 0,
+            (_, Self::Plain | Self::COMMON) => Likely::Yes,
+            // Common code uses nothing that is not for all platforms.
+            (Self::COMMON, _) => Likely::No,
+            (Self::Unknown, _) | (_, Self::Unknown) => Likely::Maybe,
+            (Self::Plain, Self::Some(others)) => Likely::when(others & 3 != 0),
+            (Self::Some(own), Self::Some(others)) => Likely::when(own & !others == 0),
         }
     }
 }
 
+/// The modules with directories such as `common/src` and `jvm/test`, by their paths.
+#[derive(Debug, Default)]
+struct ShortModules<'s> {
+    /// Whether it has common code, and code for some platforms.
+    found: FxHashMap<&'s str, (bool, bool)>,
+    /// Whether one has both. Then others that have only common code are the same kind of module.
+    is_used: bool,
+    /// The directories with a `build.gradle.kts`.
+    builds: FxHashSet<&'s str>,
+}
+
+impl<'s> ShortModules<'s> {
+    fn find(path: &str) -> impl Iterator<Item = (&str, &str, usize)> {
+        let ends = path.match_indices('/').map(|(end, _)| end);
+        ends.filter_map(move |end| {
+            let before = path[..end].strip_suffix("/src");
+            let before = before.or_else(|| path[..end].strip_suffix("/test"))?;
+            let (module, name) = before.rsplit_once('/').unwrap_or(("", before));
+            // `jvm/src/main/java` is not such a directory.
+            let is_long = path[end + 1..].split('/').nth(1).is_some_and(is_language);
+            (!is_long).then_some((module, name, end))
+        })
+    }
+
+    fn add(&mut self, path: &'s str) {
+        if path.ends_with(".gradle.kts") {
+            self.builds
+                .insert(path.rsplit_once('/').map_or("", |(place, _)| place));
+        }
+        for (module, name, _) in Self::find(path) {
+            let stem = name.strip_suffix("Main").or(name.strip_suffix("Test"));
+            let platforms = Platforms::of_platform(stem.unwrap_or(name));
+            if platforms != Platforms::Unknown {
+                let found = self.found.entry(module).or_default();
+                found.0 |= platforms == Platforms::COMMON;
+                found.1 |= platforms != Platforms::COMMON;
+                self.is_used |= *found == (true, true);
+            }
+        }
+    }
+
+    /// The module that a file is in, the name of the directory there, and where the packages start.
+    fn of<'t>(&self, path: &'t str) -> Option<(&'t str, &'t str, usize)> {
+        if !self.is_used {
+            return None;
+        }
+        let has_common = |module: &str| self.found.get(module).is_some_and(|found| found.0);
+        let with_common = Self::find(path).find(|(module, ..)| has_common(module));
+        // A module for one platform has only `darwin/src`, and `rx3/src` can be a module too.
+        let is_module = |place: &str| self.builds.contains(place);
+        with_common.or_else(|| {
+            Self::find(path).find(|(module, name, _)| {
+                let start = module.len() + usize::from(!module.is_empty());
+                is_module(module) && !is_module(&path[..start + name.len()])
+            })
+        })
+    }
+}
+
+/// Whether a directory below a source set has the name of a language.
+fn is_language(name: &str) -> bool {
+    matches!(name, "java" | "kotlin" | "groovy" | "scala")
+}
+
 impl SourceSet {
-    /// Finds `src/main/java` in the directories of a file.
-    fn marked(parts: &[&str]) -> Option<usize> {
-        let is_language = |name: &&str| matches!(*name, "java" | "kotlin" | "groovy" | "scala");
+    /// Finds `src/main/java` in the directories of a file, or `src/main` at their end if that is
+    /// not what the file calls its package.
+    fn marked(parts: &[&str], package: &[&str]) -> Option<usize> {
         (0..parts.len().saturating_sub(1)).rev().find(|at| {
-            let follows = parts.get(at + 2);
-            parts[*at] == "src" && (follows.is_none() || follows.is_some_and(is_language))
+            parts[*at] == "src"
+                && match parts.get(at + 2) {
+                    Some(follows) => is_language(follows),
+                    None => package.last() != parts.last(),
+                }
         })
     }
 
     /// Finds out where the packages start. `package` are the names in the declaration.
-    fn new(path: &str, package: &[&str]) -> Self {
+    fn new(path: &str, package: &[&str], modules: &ShortModules<'_>) -> Self {
         let mut parts = path.split('/').collect::<Vec<_>>();
         parts.pop();
+        let marked = Self::marked(&parts, package);
+        if marked.is_none_or(|at| at + 2 == parts.len())
+            && let Some((module, directory, end)) = modules.of(path)
+        {
+            let stem = directory.strip_suffix("Main");
+            let stem = stem.or(directory.strip_suffix("Test")).unwrap_or(directory);
+            let is_test = path[..end].ends_with("/test") || directory.ends_with("Test");
+            let (purpose, suffix) = match is_test {
+                true => (Purpose::Test, "Test"),
+                false => (Purpose::Main, "Main"),
+            };
+            return Self {
+                place: Name::of(module),
+                module: module.split('/').map(Into::into).collect(),
+                name: format!("{stem}{suffix}").into(),
+                purpose,
+                platforms: Platforms::of_platform(stem),
+                is_certain: true,
+                is_std: false,
+                root: path[..end].into(),
+                data: data_in(&path[..end]),
+            };
+        }
         // Below `src/main/java`, or else above the directories that repeat the package.
-        let (module, name, end) = match Self::marked(&parts) {
+        let mut is_certain = true;
+        let (module, name, end) = match marked {
             Some(at) => (at, parts[at + 1], at + 2),
             None => {
                 let mut end = parts.len();
@@ -420,47 +585,141 @@ impl SourceSet {
                 match end.checked_sub(1) {
                     Some(last) if is_plain(parts[last]) => (last, "main", end),
                     Some(last) if is_test(parts[last]) => (last, parts[last], end),
-                    _ => (end, "main", end),
+                    _ => {
+                        is_certain = end < parts.len();
+                        (end, "main", end)
+                    }
                 }
             }
         };
+        let platforms = Platforms::of(name);
+        let is_named = marked.is_some() || end > module;
+        let is_for_tests = |part: &&str| matches!(*part, "test" | "tests" | "testData");
+        let is_platform = platforms != Platforms::Plain && name.ends_with("Main");
+        let purpose = match name {
+            "testFixtures" => Purpose::Unknown,
+            "test" | "tests" | "testSrc" => Purpose::Test,
+            // `androidTest` and `testDebug`.
+            _ if marked.is_some() && (name.contains("Test") || name.starts_with("test")) => {
+                Purpose::Test
+            }
+            "main" if is_named => Purpose::Main,
+            // Such as projects that a test reads.
+            _ if marked.is_none() && parts[..module].iter().any(is_for_tests) => Purpose::Test,
+            _ if is_platform => Purpose::Main,
+            _ => Purpose::Unknown,
+        };
+        let root = parts[..end].join("/");
         Self {
             place: Name::of(&parts[..module].join("/")),
             module: parts[..module].iter().map(|part| (*part).into()).collect(),
-            platforms: Platforms::of(name),
             name: name.into(),
-            root: parts[..end].join("/").into(),
+            purpose,
+            platforms,
+            is_certain,
+            is_std: false,
+            data: data_in(&root),
+            root: root.into(),
         }
     }
 
+    /// Whether code can use what another set declares. Only the files for a build tool say which
+    /// modules one uses, and nobody reads those here.
+    fn sees(&self, other: &Self) -> Likely {
+        if self.root == other.root || other.is_std {
+            return Likely::Yes;
+        }
+        if other.data.is_some() && self.data != other.data {
+            return Likely::No;
+        }
+        let platforms = self.see_platforms(other);
+        match (self.purpose, other.purpose) {
+            (Purpose::Main, Purpose::Test) => Likely::No,
+            _ if self.module != other.module => platforms.and(Likely::Maybe),
+            // Tests for one platform use those for all, but `integrationTest` may not use `test`.
+            (Purpose::Test, Purpose::Test)
+                if self.platforms.is_known() && other.platforms.is_known() =>
+            {
+                platforms
+            }
+            (_, Purpose::Main) => platforms,
+            _ => platforms.and(Likely::Maybe),
+        }
+    }
+
+    fn see_platforms(&self, other: &Self) -> Likely {
+        let platform = |set: &'_ Self| {
+            let platform = set.name.strip_suffix("Main");
+            let platform = platform.or(set.name.strip_suffix("Test"));
+            platform.unwrap_or_default().to_owned()
+        };
+        // `concurrentTest` and `concurrentMain` are for the same ones, whatever those are.
+        match self.module == other.module && platform(self) == platform(other) {
+            true => Likely::Yes,
+            false => self.platforms.see(other.platforms),
+        }
+    }
+
+    /// Whether something in another set is certainly not meant because of one that is closer.
+    fn is_settled(&self, best: &Self, other: &Self) -> bool {
+        let is_own = |set: &Self| set.module == self.module;
+        if best.root == self.root || other.is_std || best.is_std {
+            return true;
+        }
+        match (is_own(best), is_own(other)) {
+            // `integrationTest` may use `test`, and then it is that one.
+            (true, true) => {
+                self.sees(other) == Likely::Yes
+                    || (best.purpose, other.purpose) != (Purpose::Main, Purpose::Test)
+            }
+            (true, false) => true,
+            (false, _) => {
+                best.module == other.module
+                    || best.is_certain && !other.is_certain
+                    || self.is_for(best)
+                    || self.module.starts_with(&best.module)
+                    // `android/guava` and `guava` are two copies.
+                    || best.module.last() == other.module.last()
+            }
+        }
+    }
+
+    /// `guava-tests` belongs to `guava`.
+    fn is_for(&self, other: &Self) -> bool {
+        let pairs = self.module.iter().zip(&other.module);
+        let shared = pairs.take_while(|(one, other)| one == other).count();
+        let next = |set: &Self| set.module.get(shared).cloned().unwrap_or_default();
+        let (own, theirs) = (next(self), next(other));
+        !theirs.is_empty()
+            && own
+                .strip_prefix(&*theirs)
+                .is_some_and(|rest| rest.starts_with(['-', '_', '.']))
+    }
+
     /// How well another set fits as the place that this one means. More is better.
-    fn closeness(&self, other: &Self, is_expected: bool) -> [usize; 8] {
+    fn closeness(&self, other: &Self, is_expected: bool) -> [usize; 10] {
         if self.root == other.root {
-            return [usize::MAX; 8];
+            return [usize::MAX; 10];
         }
         let pairs = self.module.iter().zip(&other.module);
         let shared = pairs.take_while(|(one, other)| one == other).count();
         let is_same = shared == self.module.len() && shared == other.module.len();
-        // `guava-tests` belongs to `guava`.
-        let next = |set: &Self| set.module.get(shared).cloned().unwrap_or_default();
-        let (own, theirs) = (next(self), next(other));
-        let is_related = !theirs.is_empty()
-            && own
-                .strip_prefix(&*theirs)
-                .is_some_and(|rest| rest.starts_with(['-', '_', '.']));
         let same_start = |one: &str, other: &str| {
             let pairs = one.bytes().zip(other.bytes());
             pairs.take_while(|(one, other)| one == other).count()
         };
-        let is_seen = self.platforms.see(other.platforms);
-        if !is_seen {
-            // Nothing says which platform is meant.
-            return [0, shared + usize::from(is_same), 0, 0, 0, 0, 0, 0];
-        }
         [
-            usize::from(is_seen),
+            usize::from(is_same),
+            // The library of coroutines describes itself better than this crate does. But what a
+            // project declares in the packages of Java stands for them only where it is.
+            match other.is_std {
+                true if &*other.root == LIBRARY => 2,
+                true => 0,
+                false => 1,
+            },
+            usize::from(self.see_platforms(other) == Likely::Yes),
             shared + usize::from(is_same),
-            usize::from(is_related),
+            usize::from(self.is_for(other)),
             // One next to it rather than a copy for something else further down.
             usize::MAX - other.module.len(),
             if is_same {
@@ -635,7 +894,8 @@ pub struct Project {
     pub files: FxHashMap<Name, FileKeys>,
     sets: Vec<SourceSet>,
     set_numbers: FxHashMap<Name, u32>,
-    packages: FxHashSet<PathId>,
+    /// Whether files of the project are directly in it.
+    packages: FxHashMap<PathId, bool>,
     classes_at: Lists<PathId, Spot>,
     functions_at: Lists<PathId, Spot>,
     pub classes: Table<ClassEntry>,
@@ -658,7 +918,7 @@ pub struct Project {
     extensions_named: Lists<Name, Key>,
     gaps: Gaps,
     /// The `expect` declaration for each `actual` one, and the other way around.
-    expected: FxHashMap<Key, Key>,
+    pub expected: FxHashMap<Key, Key>,
     pub actuals: FxHashMap<Key, Vec<Key>>,
     pub known: Option<Known>,
 }
@@ -683,8 +943,8 @@ struct Pairs {
 #[derive(Debug, Default)]
 struct Gaps {
     names: FxHashSet<Name>,
-    /// The same by package.
-    in_packages: FxHashSet<PathId>,
+    /// The same by package, and by the directory of [`data_in`].
+    in_packages: FxHashSet<(PathId, Option<Name>)>,
     /// The names of files that do not say their package.
     anywhere: FxHashSet<Name>,
     /// For files about which nothing is known at all. Sorted.
@@ -692,15 +952,18 @@ struct Gaps {
 }
 
 impl Gaps {
-    fn add(&mut self, facts: &Facts, gap: &Gap) {
+    fn add(&mut self, path: &str, facts: &Facts, gap: &Gap) {
+        let data = data_around(path);
         let package = facts.package.iter().map(|word| word.name);
         let package = package.collect::<Vec<_>>();
         for name in &gap.names {
             self.names.insert(*name);
-            match gap.has_package {
-                true => self.in_packages.insert(PathId::at(&package, *name)),
-                false => self.anywhere.insert(*name),
-            };
+            if gap.has_package {
+                let at = PathId::at(&package, *name);
+                self.in_packages.insert((at, data));
+            } else if data.is_none() {
+                self.anywhere.insert(*name);
+            }
         }
     }
 
@@ -708,9 +971,11 @@ impl Gaps {
         self.names.contains(&name)
     }
 
-    /// Whether one of them that says its package could declare this at the top of it.
-    fn can_declare(&self, at: PathId) -> bool {
-        self.in_packages.contains(&at)
+    /// Whether one of them that says its package could declare this at the top of it, for code in
+    /// a directory of [`data_in`].
+    fn can_declare(&self, at: PathId, data: Option<Name>) -> bool {
+        self.in_packages.contains(&(at, None))
+            || data.is_some() && self.in_packages.contains(&(at, data))
     }
 
     /// Whether one of them that does not say its package mentions a name.
@@ -746,6 +1011,16 @@ impl MemberInfo {
     /// Whether this is a part of a Java record, which has a method with the same name.
     pub(crate) fn is_component(&self) -> bool {
         self.kind == MemberKind::Field && self.flags.has(Flags::FROM_PARAMETER)
+    }
+}
+
+/// Where the descriptions of the languages are, and those of other libraries.
+const LIBRARY: &str = "library";
+
+fn library_of(path: &str) -> &'static str {
+    match path.contains("kotlinx/") {
+        true => "libraries/a",
+        false => "library/a",
     }
 }
 
@@ -792,6 +1067,13 @@ impl Project {
         let mut pairs = Pairs::default();
         let mut paths = FxHashMap::<Vec<Name>, Path>::default();
         let mut blanks = Vec::new();
+        let mut modules = ShortModules::default();
+        for source in &sources[library.min(sources.len())..] {
+            if !has_time(budget, source.path.len() / 8) {
+                break;
+            }
+            modules.add(&source.path);
+        }
         for (number, source) in sources.iter().enumerate() {
             let is_std = number < library;
             let Some(facts) = &source.facts else {
@@ -802,14 +1084,16 @@ impl Project {
                 if !has_time(budget, gap.names.len() * 32) {
                     break;
                 }
-                project.gaps.add(facts, gap);
+                project.gaps.add(&source.path, facts, gap);
                 let names = facts
                     .package
                     .iter()
                     .map(|word| word.name)
                     .collect::<Vec<_>>();
-                let packages = (1..=names.len()).map(|end| PathId::of(&names[..end]));
-                project.packages.extend(packages);
+                let is_data = data_around(&source.path).is_some();
+                for end in 1..=names.len() {
+                    project.add_package(&names[..end], end == names.len() && !is_data);
+                }
                 continue;
             }
             if !has_time(budget, facts.words.len() * 16) {
@@ -828,15 +1112,17 @@ impl Project {
             }
             let package = facts.package.iter().map(|word| &*word.text);
             let package = package.collect::<Vec<_>>();
-            let set = project.add_set(&source.path, &package, is_std);
+            let set = project.add_set(&source.path, &package, &modules, is_std);
             let mut place = symbols.package(match is_std {
                 true => "library",
                 false => &project.sets[set as usize].root,
             });
             let mut names = Vec::new();
+            let is_data = project.sets[set as usize].data.is_some();
             for word in &facts.package {
                 names.push(word.name);
-                project.packages.insert(PathId::of(&names));
+                let is_own = !is_std && !is_data && names.len() == facts.package.len();
+                project.add_package(&names, is_own);
                 place = symbols.share(place, Suffix::Namespace, &word.text);
             }
             let package = paths
@@ -911,13 +1197,13 @@ impl Project {
         let mut found = FxHashSet::default();
         for path in blanks {
             // Nobody else sees what a script declares.
-            if path.ends_with(".kts") {
+            if path.ends_with(".kts") || data_around(path).is_some() {
                 continue;
             }
             let is_kotlin = !path.ends_with(".java");
             let directory = directory(path);
             let texts = directory.split('/').collect::<Vec<_>>();
-            let marked = SourceSet::marked(&texts).filter(|at| at + 2 < texts.len());
+            let marked = SourceSet::marked(&texts, &[]).filter(|at| at + 2 < texts.len());
             let parts = texts.into_iter().map(Name::of).collect::<Vec<_>>();
             let starts = match marked {
                 Some(at) => at + 3..at + 4,
@@ -936,8 +1222,10 @@ impl Project {
             }
             for start in starts {
                 let package = &parts[start..];
-                let around = (1..=package.len()).map(|end| PathId::of(&package[..end]));
-                self.packages.extend(around);
+                for end in 1..=package.len() {
+                    let is_own = self.packages.entry(PathId::of(&package[..end]));
+                    *is_own.or_default() |= end == package.len();
+                }
                 add(package);
             }
             let similar = below.last().filter(|_| is_kotlin);
@@ -1005,8 +1293,8 @@ impl Project {
                     self.add_pair(expected, key);
                 }
             }
-            for (class, ty) in keys.classes.iter().zip(&keys.types) {
-                self.pair_parts(*class, *ty);
+            for class in &keys.classes {
+                self.pair_parts(*class);
             }
             self.files.insert(file, keys);
         }
@@ -1026,7 +1314,7 @@ impl Project {
     }
 
     /// Lets a class of a platform lead to what common code knows of the classes around it.
-    fn pair_parts(&mut self, class: Key, expected: Key) {
+    fn pair_parts(&mut self, class: Key) {
         let Some(info) = self.classes.get(&class).map(|class| &class.info) else {
             return;
         };
@@ -1038,9 +1326,6 @@ impl Project {
         if let Some(class) = self.classes.get_mut(&class) {
             class.info.owner = owner;
             class.info.companion = companion;
-        }
-        if let Some(class) = self.classes.get_mut(&expected) {
-            class.info.companion = class.info.companion.or(companion);
         }
     }
 
@@ -1115,10 +1400,23 @@ impl Project {
         }
     }
 
-    fn add_set(&mut self, path: &str, package: &[&str], is_std: bool) -> u32 {
+    fn add_package(&mut self, names: &[Name], is_own: bool) {
+        *self.packages.entry(PathId::of(names)).or_default() |= is_own;
+    }
+
+    fn add_set(
+        &mut self,
+        path: &str,
+        package: &[&str],
+        modules: &ShortModules<'_>,
+        is_std: bool,
+    ) -> u32 {
         let set = match is_std {
-            true => SourceSet::new("library/a", &[]),
-            false => SourceSet::new(path, package),
+            true => SourceSet {
+                is_std,
+                ..SourceSet::new(library_of(path), &[], modules)
+            },
+            false => SourceSet::new(path, package, modules),
         };
         let name = Name::of(&set.root);
         if let Some(number) = self.set_numbers.get(&name) {
@@ -1154,6 +1452,7 @@ impl Project {
         Some(Known {
             object: find("java.lang.Object")?,
             some: find("kotlin.builtin.Some")?,
+            function: find("kotlin.Function")?,
             text: find("java.lang.String")?,
             class: find("java.lang.Class")?,
             kotlin_class: find("kotlin.reflect.KClass")?,
@@ -1161,6 +1460,7 @@ impl Project {
             record: find("java.lang.Record")?,
             annotation: find("java.lang.annotation.Annotation")?,
             iterable: find("java.lang.Iterable")?,
+            comparable: find("java.lang.Comparable")?,
             map,
             entry: (*self.nested.get(&(map, Name::of("Entry")))?)?,
             throwable: find("java.lang.Throwable")?,
@@ -1173,38 +1473,64 @@ impl Project {
         })
     }
 
-    /// Those of several things that code in a source set means.
-    fn closest(&self, from: Name, spots: &[Spot], budget: &Budget) -> Vec<Spot> {
+    /// The directory of [`data_in`] around a source set.
+    fn data_of(&self, from: Name) -> Option<Name> {
+        self.sets[*self.set_numbers.get(&from)? as usize].data
+    }
+
+    /// Those of several things that code in a source set can mean, and whether each of them could
+    /// be out of its sight.
+    fn closest(&self, from: Name, spots: &[Spot], budget: &Budget) -> Vec<(Spot, bool)> {
         let Some(own) = self.set_numbers.get(&from) else {
             return Vec::new();
         };
-        if let [only] = spots {
-            return vec![*only];
-        }
         let own = &self.sets[*own as usize];
         if !has_time(budget, spots.len() * (own.module.len() + 8)) {
             return Vec::new();
         }
-        let rank = |spot: &Spot| own.closeness(&self.sets[spot.set as usize], spot.is_expected);
-        let mut best = FxHashMap::<(u64, bool), [usize; 8]>::default();
-        let ranks = spots.iter().map(rank).collect::<Vec<_>>();
-        for (spot, rank) in spots.iter().zip(&ranks) {
-            let best = best.entry((spot.shape, spot.is_alias)).or_insert(*rank);
-            *best = (*best).max(*rank);
-        }
-        let spots = spots.iter().zip(&ranks);
-        let spots = spots.filter(|(spot, rank)| best[&(spot.shape, spot.is_alias)] == **rank);
-        // Everybody means the `expect` declaration.
-        let mut seen = FxHashSet::default();
-        let spots = spots.map(|(spot, _)| match self.expected.get(&spot.key) {
-            Some(key) => Spot {
-                key: *key,
-                is_expected: true,
-                ..*spot
-            },
-            None => *spot,
+        let set_of = |spot: &Spot| &self.sets[spot.set as usize];
+        let seen = spots.iter().filter_map(|spot| {
+            let sight = own.sees(set_of(spot));
+            let rank = || own.closeness(set_of(spot), spot.is_expected);
+            (sight != Likely::No).then(|| (spot, rank(), sight == Likely::Maybe))
         });
-        spots.filter(|spot| seen.insert(spot.key)).collect()
+        let seen = seen.collect::<Vec<_>>();
+        let mut best = FxHashMap::<(u64, bool), (&Spot, [usize; 10])>::default();
+        for (spot, rank, _) in &seen {
+            let best = best.entry((spot.shape, spot.is_alias));
+            let best = best.or_insert((spot, *rank));
+            if best.1 < *rank {
+                *best = (spot, *rank);
+            }
+        }
+        let spots = seen.iter().filter(|(spot, rank, _)| {
+            let (best, best_rank) = best[&(spot.shape, spot.is_alias)];
+            best_rank == *rank || !own.is_settled(set_of(best), set_of(spot))
+        });
+        // Everybody means the `expect` declaration.
+        let mut known = FxHashMap::<Key, usize>::default();
+        let mut found = Vec::<(Spot, bool)>::new();
+        let spots = spots.map(|(spot, _, is_far)| {
+            let spot = match self.expected.get(&spot.key) {
+                Some(key) => Spot {
+                    key: *key,
+                    is_expected: true,
+                    ..**spot
+                },
+                None => **spot,
+            };
+            (spot, *is_far)
+        });
+        for (spot, is_far) in spots {
+            match known.entry(spot.key) {
+                Entry::Occupied(known) => found[*known.get()].1 &= is_far,
+                Entry::Vacant(free) => {
+                    free.insert(found.len());
+                    found.push((spot, is_far));
+                }
+            }
+        }
+        found
     }
 
     /// What there is to know without looking at code. Answers that take types return nothing until
@@ -1216,34 +1542,47 @@ impl Project {
                 all: &self.members,
             }),
             Question::Known => Answer::Known(self.known.as_ref()?),
-            Question::Package(path) => {
-                if !self.packages.contains(path) {
-                    return None;
-                }
-                Answer::Yes
-            }
-            Question::Class { from, at } => {
-                if self.gaps.can_declare(*at) {
-                    return Some(Answer::Open);
-                }
-                let spots = self.classes_at.get(at)?;
+            Question::Package(path) => Answer::Package {
+                is_own: *self.packages.get(path)?,
+            },
+            Question::Class {
+                from,
+                at,
+                is_in_gap,
+            } => {
+                let can_have_more = *is_in_gap || self.gaps.can_declare(*at, self.data_of(*from));
+                let Some(spots) = self.classes_at.get(at) else {
+                    return can_have_more.then_some(Answer::Open);
+                };
                 if spots.len() > MAX_SPOTS {
                     return Some(Answer::Cut);
                 }
                 let found = self.closest(*from, spots, budget);
-                let mut classes = found.iter().filter(|spot| !spot.is_alias);
+                // No module declares a class twice, so one that this code certainly sees counts.
+                let place = self.set_numbers.get(from);
+                let place = place.map(|set| self.sets[*set as usize].place);
+                let is_sure = |(spot, is_far): &(Spot, bool)| {
+                    !is_far && Some(self.sets[spot.set as usize].place) == place
+                };
+                if can_have_more && !found.iter().any(is_sure) {
+                    return Some(Answer::Open);
+                }
+                let mut classes = found.iter().filter(|(spot, _)| !spot.is_alias);
                 match (classes.next(), classes.next(), &*found) {
                     (None, _, []) => return None,
-                    (None, _, [alias]) => Answer::Alias(alias.key),
+                    (None, _, [(alias, _)]) => Answer::Alias(alias.key),
                     // Platforms can have an alias for it.
-                    (Some(only), None, all) if all.len() == 1 || only.is_expected => {
-                        Answer::Key(only.key)
+                    (Some((only, is_far)), None, all) if all.len() == 1 || only.is_expected => {
+                        match is_far {
+                            true => Answer::Far(only.key),
+                            false => Answer::Key(only.key),
+                        }
                     }
                     _ => Answer::Open,
                 }
             }
             Question::Functions { from, at } => {
-                if self.gaps.can_declare(*at) {
+                if self.gaps.can_declare(*at, self.data_of(*from)) {
                     return Some(Answer::Open);
                 }
                 let spots = self.functions_at.get(at)?;
@@ -1254,7 +1593,14 @@ impl Project {
                 if found.len() > MAX_SAME {
                     return Some(Answer::Cut);
                 }
-                Answer::Keys(found.iter().map(|spot| spot.key).collect())
+                let which = |wanted: bool| {
+                    let found = found.iter().filter(move |(_, is_far)| *is_far == wanted);
+                    found.map(|(spot, _)| spot.key).collect()
+                };
+                Answer::Tops {
+                    near: which(false),
+                    far: which(true),
+                }
             }
             Question::Nested { class, name } => {
                 let nested = *self.nested.get(&(*class, *name))?;
@@ -1332,10 +1678,10 @@ impl Project {
             }
             Question::Actuals { from, key } => {
                 let around = self.outermost(*key, budget)?;
-                let closest = self.closest_actuals(*from, around, budget)?;
-                if around == *key {
-                    return Some(Answer::Keys(closest));
-                }
+                let closest = match self.closest_actuals(*from, around, budget)? {
+                    Answer::Keys(closest) if around != *key => closest,
+                    answer => return Some(answer),
+                };
                 // The class around it decides. A class that lacks this, as somebody is still
                 // writing it, does not get it from other platforms.
                 let files = closest.iter().filter_map(|key| self.file_of(*key));
@@ -1373,7 +1719,8 @@ impl Project {
                 Answer::Places(places)
             }
             Question::Declared(name) => {
-                if !self.gaps.has(*name) && !self.declared.contains(name) {
+                let could_be = self.gaps.has(*name) || !self.gaps.blanks.is_empty();
+                if !could_be && !self.declared.contains(name) {
                     return None;
                 }
                 Answer::Yes
@@ -1407,26 +1754,62 @@ impl Project {
         class.or(self.members.get(&key).map(|member| member.info.file))
     }
 
-    /// The `actual` declarations for an `expect` one that suit the platforms of a set best.
-    fn closest_actuals(&self, from: Name, key: Key, budget: &Budget) -> Option<Arc<[Key]>> {
+    /// The source set that something is declared in.
+    fn set_of(&self, key: Key) -> Option<&SourceSet> {
+        let set = &self.files.get(&self.file_of(key)?)?.set;
+        Some(&self.sets[*self.set_numbers.get(set)? as usize])
+    }
+
+    /// The `actual` declarations for an `expect` one that suit the platforms of a set best. It is
+    /// [`Answer::Open`] if the name of the set does not tell its platforms, and [`Answer::Yes`] if a
+    /// file that cannot be read could have others.
+    fn closest_actuals(&self, from: Name, key: Key, budget: &Budget) -> Option<Answer<'static>> {
         let actuals = self.actuals.get(&key)?;
         if !has_time(budget, actuals.len() * 4) {
-            return None;
+            return Some(Answer::Open);
         }
         let own = &self.sets[*self.set_numbers.get(&from)? as usize];
-        let ranks = actuals.iter().filter_map(|key| {
-            let set = self
-                .set_numbers
-                .get(&self.files.get(&self.file_of(*key)?)?.set)?;
-            let set = &self.sets[*set as usize];
+        let sets = actuals.iter();
+        let sets = sets.filter_map(|key| Some((*key, self.set_of(*key)?)));
+        let mut is_vague = false;
+        let ranks = sets.filter_map(|(key, set)| {
             let is_certain = own.platforms != Platforms::Unknown || own.root == set.root;
-            let is_seen = is_certain && own.platforms.see(set.platforms);
-            is_seen.then(|| (own.closeness(set, false), *key))
+            is_vague |= !is_certain;
+            let is_seen = is_certain && own.sees(set) != Likely::No;
+            is_seen.then(|| (own.closeness(set, false), key))
         });
         let ranks = ranks.collect::<Vec<_>>();
-        let best = ranks.iter().map(|(rank, _)| *rank).max()?;
+        // A file that cannot be read could have one that is just for these platforms. Common code
+        // does not see any.
+        let info = |key: &Key| match self.members.get(key) {
+            Some(member) => Some((&member.info.package, member.info.name)),
+            None => self
+                .classes
+                .get(key)
+                .map(|class| (&class.info.package, class.info.name)),
+        };
+        let (package, name) = info(&key)?;
+        let can_have_more = own.platforms != Platforms::COMMON
+            && self.gaps.can_declare(PathId::at(package, name), own.data);
+        let best = ranks.iter().map(|(rank, _)| *rank).max();
+        let Some(best) = best else {
+            return match can_have_more {
+                true => Some(Answer::Yes),
+                false => is_vague.then_some(Answer::Open),
+            };
+        };
         let closest = ranks.iter().filter(|(rank, _)| *rank == best);
-        Some(closest.map(|(_, key)| *key).collect())
+        let is_exact = |(_, key): &(_, Key)| {
+            let set = self.set_of(*key);
+            set.is_some_and(|set| match own.platforms {
+                Platforms::Plain => matches!(set.platforms, Platforms::Some(1..=3)),
+                own => set.platforms == own,
+            })
+        };
+        if can_have_more && !closest.clone().all(is_exact) {
+            return Some(Answer::Yes);
+        }
+        Some(Answer::Keys(closest.map(|(_, key)| *key).collect()))
     }
 
     pub(crate) fn find(
@@ -1513,6 +1896,13 @@ impl Adder<'_> {
         for index in 0..self.facts.members.len() {
             self.member(MemberIndex(index as u32));
         }
+        // The class itself stands for members of it that nobody wrote.
+        for made in &self.facts.made {
+            if let Some(class) = self.classes[made.class.at()] {
+                let named = ((class, made.name), (class, Use::Both));
+                self.pairs.named.push(named);
+            }
+        }
         self.link();
     }
 
@@ -1571,6 +1961,8 @@ impl Adder<'_> {
                 name: parameter.name.name,
                 key: own,
                 is_bounded: !parameter.bounds.is_empty(),
+                is_out: parameter.is_out,
+                is_in: parameter.is_in,
             });
         }
         named.into()

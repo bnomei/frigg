@@ -486,19 +486,68 @@ pub(crate) fn has_whole_blocks(text: &str, tokens: &[Lexeme]) -> bool {
     }) && open == 0
 }
 
-/// The parts of the name of the package, if the file says one. Comments in Java cannot contain
-/// others, but where they seem to, only nothing is found.
+/// The parts of the name of the package, or `None` if nobody knows it. Comments in Java cannot
+/// contain others, but where they seem to, only nothing is found.
 fn package(text: &str) -> Option<Vec<Word>> {
     let tokens = lex(text);
     let word = |lexeme: &Lexeme| match lexeme.token {
         Token::Word | Token::Quoted => text.get(lexeme.start as usize..lexeme.end as usize),
         _ => None,
     };
-    let start = tokens.iter().position(|lexeme| {
-        lexeme.is_first && matches!(word(lexeme), Some("package" | "import" | "class" | "fun"))
-    })?;
-    if word(&tokens[start]) != Some("package") {
-        return None;
+    let is_known = |word: &str| {
+        crate::kotlin::is_reserved(word)
+            || KOTLIN_WORDS.contains(&word)
+            || JAVA_WORDS.binary_search(&word).is_ok()
+    };
+    // Whether a line can be what is left of the one with the package.
+    let is_like_package = |index: usize| {
+        let (mut words, mut dots, mut ends) = (0, 0, 0);
+        let rest = tokens[index + 1..].iter();
+        let line = rest.take_while(|lexeme| !lexeme.is_first && lexeme.token != Token::End);
+        let mut line = tokens[index..=index].iter().chain(line);
+        let has_more = line.any(|lexeme| {
+            match (word(lexeme), text.as_bytes().get(lexeme.start as usize)) {
+                (Some(_), _) => words += 1,
+                (None, Some(b'.')) => dots += 1,
+                (None, Some(b';')) => ends += 1,
+                _ => return true,
+            }
+            false
+        });
+        !has_more && (dots > 0 || words == 2 || words == 1 && ends == 1)
+    };
+    let mut start = None;
+    // Annotations come before everything.
+    let mut depth = 0u32;
+    let mut is_odd = false;
+    for (index, lexeme) in tokens.iter().enumerate() {
+        match (word(lexeme), text.as_bytes().get(lexeme.start as usize)) {
+            (Some(word), _) if lexeme.is_first && depth == 0 => match word {
+                "package" => {
+                    start = Some(index);
+                    break;
+                }
+                // Without a package, a file starts with an import or a declaration.
+                word if is_known(word) => break,
+                _ => is_odd |= is_like_package(index),
+            },
+            (None, Some(b'(')) => depth += 1,
+            (None, Some(b')')) => depth = depth.saturating_sub(1),
+            (None, Some(b'{')) if depth == 0 => break,
+            _ => {}
+        }
+    }
+    let Some(start) = start else {
+        return (!is_odd).then(Vec::new);
+    };
+    // In a template such as `package ${name};`, no other file is in the same package.
+    let line = text.get(tokens[start].end as usize..)?.lines().next()?;
+    let line = line.trim_start();
+    let name = line.split(|char: char| char.is_whitespace() || matches!(char, ';' | '/'));
+    let name = name.take(1).flat_map(str::chars).take(100);
+    let name = name.collect::<String>();
+    if name.contains(|char| !(is_name_part(char) || matches!(char, '.' | '`' | '$'))) {
+        return Some(vec![Word::new(&name, Span::NONE)]);
     }
     let mut names = Vec::new();
     let mut rest = tokens[start + 1..].iter();
@@ -554,6 +603,10 @@ pub(crate) fn names(path: &str, text: &str) -> Vec<Name> {
 
 /// The facts of a file that cannot be read.
 pub(crate) fn gap(path: &str, text: &str) -> Facts {
+    let text = match path.ends_with(".java") && text.contains("\\u") {
+        true => &without_escapes(text),
+        false => text,
+    };
     let package = package(text);
     let gap = Gap {
         has_package: package.is_some(),
@@ -568,6 +621,51 @@ pub(crate) fn gap(path: &str, text: &str) -> Facts {
         gap: Some(gap),
         ..Facts::default()
     }
+}
+
+/// Java code in which escapes such as `\u0061` are replaced with what they stand for. They can be
+/// anywhere, even in names and around strings.
+fn without_escapes(text: &str) -> String {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let mut plain = Vec::with_capacity(units.len());
+    let mut at = 0;
+    while let Some(&unit) = units.get(at) {
+        plain.push(unit);
+        at += 1;
+        if unit != u16::from(b'\\') {
+            continue;
+        }
+        let marks = units[at..]
+            .iter()
+            .take_while(|&&unit| unit == u16::from(b'u'));
+        let start = at + marks.count();
+        let digits = units.get(start..start + 4).filter(|_| start > at);
+        let value = digits.and_then(|digits| {
+            digits.iter().try_fold(0, |value, &digit| {
+                let digit = char::from_u32(u32::from(digit))?.to_digit(16)?;
+                Some(value * 16 + digit as u16)
+            })
+        });
+        if let Some(value) = value {
+            plain.pop();
+            plain.push(value);
+            at = start + 4;
+        } else if units.get(at) == Some(&unit) {
+            // The second one of two does not begin an escape.
+            plain.push(unit);
+            at += 1;
+        }
+    }
+    String::from_utf16_lossy(&plain)
+}
+
+/// Whether escapes such as `\u0061` change the names in a Java file, and not only its strings.
+pub(crate) fn has_java_escapes(text: &str) -> bool {
+    fn words(text: &str) -> impl Iterator<Item = &str> {
+        let spans = all_java_names(text).into_iter();
+        spans.map(|span| &text[span.start as usize..span.end as usize])
+    }
+    text.contains("\\u") && !words(text).eq(words(&without_escapes(text)))
 }
 
 /// Everything in a Java file that can be a name.
@@ -615,6 +713,28 @@ pub(crate) enum JavaPart {
     Label,
     Number,
     Text,
+    Open,
+    Close,
+}
+
+/// How many blocks there are next to each other. Returns `None` if not as many end as start.
+///
+/// The tree of a file with errors does not tell that. After a text without an end, the parser leaves
+/// out braces until the others fit.
+pub(crate) fn count_java_blocks(text: &str) -> Option<usize> {
+    let mut open = 0usize;
+    let mut count = 0;
+    let mut is_whole = true;
+    all_java_parts(text, |_, part| match part {
+        JavaPart::Open => open += 1,
+        JavaPart::Close if open == 0 => is_whole = false,
+        JavaPart::Close => {
+            open -= 1;
+            count += usize::from(open == 0);
+        }
+        _ => {}
+    });
+    (is_whole && open == 0).then_some(count)
 }
 
 /// Whether all comments and text blocks in a Java file have an end.
@@ -659,6 +779,11 @@ fn all_java_parts(text: &str, mut found: impl FnMut(Span, JavaPart)) -> bool {
             let length = rest.find(|char| !is_part(char)).unwrap_or(rest.len());
             if length == 0 {
                 is_label &= bytes[at].is_ascii_whitespace();
+                match bytes[at] {
+                    b'{' => found(span(at, at + 1), JavaPart::Open),
+                    b'}' => found(span(at, at + 1), JavaPart::Close),
+                    _ => {}
+                }
                 at += rest.chars().next().map_or(1, char::len_utf8);
                 continue;
             }

@@ -10,17 +10,19 @@ use frigg_syntax::{Node, Parser, Tree};
 use crate::ast::{
     Argument, Ast, Body, Call, Catch, Class, ClassIndex, ClassKind, Condition, Construct,
     Constructed, Entry, Expr, ExprId, Flags, For, ForEach, Ident, If, Lambda, Language, Literal,
-    MAX_PARAMETERS, Member, MemberIndex, MemberKind, New, Operator, Owner, Parameter, Pattern,
-    Primitive, Span, Super, Try, TypeId, TypeParameter, TypePart, TypeRef, Variable, When, Word,
+    MAX_PARAMETERS, Made, Member, MemberIndex, MemberKind, New, Operator, Owner, Parameter,
+    Pattern, Primitive, Span, Super, Try, TypeId, TypeParameter, TypePart, TypeRef, Variable, When,
+    Word,
 };
 use crate::builder::{Breaks, Builder};
 use crate::lexer;
+use crate::lombok::Lombok;
 use crate::repair::repair;
 
 macro_rules! node_kinds {
     ($($kind:ident = $name:literal,)+) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        enum Kind { Other, Error, $($kind,)+ }
+        pub(crate) enum Kind { Other, Error, $($kind,)+ }
 
         fn kind_from_name(name: &str) -> Kind {
             match name { $($name => Kind::$kind,)+ _ => Kind::Other }
@@ -164,7 +166,7 @@ fn kinds() -> &'static [Kind] {
     })
 }
 
-fn kind(node: Node<'_>) -> Kind {
+pub(crate) fn kind(node: Node<'_>) -> Kind {
     if node.is_error() {
         return Kind::Error;
     }
@@ -180,11 +182,11 @@ fn span(node: Node<'_>) -> Span {
 }
 
 /// Named children without comments and errors.
-fn parts(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
+pub(crate) fn parts(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     node.named_children().filter(|child| !child.is_extra())
 }
 
-fn part(node: Node<'_>, wanted: Kind) -> Option<Node<'_>> {
+pub(crate) fn part(node: Node<'_>, wanted: Kind) -> Option<Node<'_>> {
     node.children().find(|child| kind(*child) == wanted)
 }
 
@@ -199,22 +201,6 @@ fn parse(text: &str) -> Option<Tree> {
     }
     PARSER.with_borrow_mut(|parser| parser.parse(text))
 }
-
-/// Annotations that add members to a class.
-const GENERATORS: &[&str] = &[
-    "AllArgsConstructor",
-    "Builder",
-    "Data",
-    "Delegate",
-    "Getter",
-    "NoArgsConstructor",
-    "RequiredArgsConstructor",
-    "Setter",
-    "SuperBuilder",
-    "UtilityClass",
-    "Value",
-    "With",
-];
 
 /// The words that are never names.
 const KEYWORDS: &[&str] = &[
@@ -274,7 +260,7 @@ pub(crate) fn read(text: &str, budget: &Budget) -> Ast {
         breaks: Breaks::default(),
         label: None,
         text,
-        has_generators: false,
+        lombok: Lombok::new(text),
     };
     // The parser looks for the end of a comment at each of its signs.
     let tree = lexer::is_java_closed(text).then(|| parse(text)).flatten();
@@ -291,7 +277,7 @@ pub(crate) fn read(text: &str, budget: &Budget) -> Ast {
     match tree {
         Some(tree)
             if !tree.parser_gave_up()
-                && (!tree.root_node().has_error() || count_blocks(tree.root_node()).is_some()) =>
+                && (!tree.root_node().has_error() || lexer::count_java_blocks(text).is_some()) =>
         {
             reader.file(tree.root_node());
         }
@@ -304,35 +290,13 @@ pub(crate) fn read(text: &str, budget: &Budget) -> Ast {
 /// for a megabyte.
 const MAX_REPAIRED: usize = 1 << 19;
 
-/// How many blocks there are next to each other. Returns `None` if not as many end as start, and
-/// then the parser can put declarations anywhere.
-fn count_blocks(node: Node<'_>) -> Option<usize> {
-    let mut open = 0usize;
-    let mut count = 0;
-    let mut nodes = node.descendants().filter(|node| !node.is_missing());
-    let is_whole = nodes.all(|node| {
-        match node.kind() {
-            "{" => open += 1,
-            "}" if open == 0 => return false,
-            "}" => {
-                open -= 1;
-                count += usize::from(open == 0);
-            }
-            _ => {}
-        }
-        true
-    });
-    (is_whole && open == 0).then_some(count)
-}
-
 struct Reader<'s> {
     b: Builder<'s>,
     breaks: Breaks<'s>,
     /// That of the loop that is read next.
     label: Option<&'s str>,
     text: &'s str,
-    /// Whether annotations of Lombok can add members to classes.
-    has_generators: bool,
+    lombok: Lombok,
 }
 
 impl<'s> Reader<'s> {
@@ -482,11 +446,11 @@ impl<'s> Reader<'s> {
         };
         let path = self.path(path);
         let first = path.first();
-        self.has_generators |= first.is_some_and(|first| first.name == Name::of("lombok"));
+        self.lombok.is_imported |= first.is_some_and(|first| first.name == Name::of("lombok"));
         // A module has a package with its name, and many others that nobody knows here.
         let is_star = is_module || part(node, Kind::Asterisk).is_some();
         self.b
-            .import(&path, None, is_star, has_token(node, "static"));
+            .import(&path, None, is_star, has_token(node, "static"), self.text);
     }
 
     /// The modifiers of a declaration. Adds the annotations among them.
@@ -508,10 +472,9 @@ impl<'s> Reader<'s> {
                 Kind::Annotation | Kind::MarkerAnnotation => {
                     let name = modifier.child_by_field_name("name");
                     let name = name.map_or("", |name| self.text(name));
-                    let name = name.rsplit('.').next().unwrap_or(name);
-                    if name == "Override" {
+                    if name == "Override" || name.ends_with(".Override") {
                         flags.add(Flags::OVERRIDE);
-                    } else if self.has_generators && GENERATORS.contains(&name) {
+                    } else if self.lombok.is_generator(name) {
                         flags.add(Flags::GENERATED_MEMBERS);
                     }
                     self.annotation(modifier);
@@ -740,6 +703,7 @@ impl<'s> Reader<'s> {
                     .flat_map(parts)
                     .map(|bound| self.ty(bound))
                     .collect(),
+                ..TypeParameter::default()
             }
         });
         let parameters = parameters.collect::<Box<[_]>>();
@@ -864,6 +828,9 @@ impl<'s> Reader<'s> {
             if let Some(body) = body {
                 reader.body(body);
             }
+            let names = reader.lombok.members(node, reader.text);
+            let made = names.into_iter().map(|name| Made { class: index, name });
+            reader.b.ast.facts.made.extend(made);
         })
     }
 
@@ -872,7 +839,9 @@ impl<'s> Reader<'s> {
         let broken = code.filter(|code| code.has_error());
         let is_block = |node: Node<'_>| matches!(kind(node), Kind::Block | Kind::ConstructorBody);
         if self.b.code_of.is_none()
-            && broken.is_some_and(|code| !is_block(code) || count_blocks(code) != Some(1))
+            && broken.is_some_and(|code| {
+                !is_block(code) || lexer::count_java_blocks(self.text(code)) != Some(1)
+            })
         {
             // It can contain the next declarations, too.
             self.b.broken();
@@ -1115,6 +1084,11 @@ impl<'s> Reader<'s> {
         if others.any(|part| part.has_error()) {
             self.b.broken();
         }
+        let modifiers = part(node, Kind::Modifiers);
+        let is_final = modifiers.is_some_and(|all| all.children().any(|one| one.kind() == "final"));
+        if !is_final && !flags.has(Flags::PRIVATE) && !self.is_in_interface() {
+            flags.add(Flags::VAR);
+        }
         for declarator in node.children_by_field_name("declarator") {
             let value = declarator.child_by_field_name("value");
             if has_error_outside(declarator, value) {
@@ -1166,7 +1140,8 @@ impl<'s> Reader<'s> {
         };
         self.member(member, |reader, index| {
             let list = node.child_by_field_name("arguments");
-            if list.is_some_and(|list| list.has_error()) {
+            // In `A B(1) { .. }` something is missing, and `B` is not read.
+            if has_error_outside(node, node.child_by_field_name("body")) {
                 reader.b.broken();
             }
             let around = reader.b.enter_code(index);
@@ -1246,6 +1221,13 @@ impl<'s> Reader<'s> {
 
     /// Reads an expression or statement. Long chains go to the left, so this follows them without
     /// recursion.
+    /// What is behind a label. Its patterns are there for the code after it.
+    fn unlabeled(&mut self, body: Node<'_>) -> Expr {
+        let mut expr = Expr::Missing;
+        self.deeper(|reader| expr = reader.single_expr(body));
+        expr
+    }
+
     fn expr(&mut self, node: Node<'_>) -> ExprId {
         let mut links = Vec::new();
         let mut at = node;
@@ -1452,7 +1434,8 @@ impl<'s> Reader<'s> {
                 literal(integer(self.text(node)))
             }
             Kind::DecimalFloat | Kind::HexFloat => literal(float(self.text(node))),
-            Kind::True | Kind::False => literal(Primitive::Boolean),
+            Kind::True => Expr::Literal(Literal::Boolean(true)),
+            Kind::False => Expr::Literal(Literal::Boolean(false)),
             Kind::Character => literal(Primitive::Char),
             Kind::String => Expr::Literal(Literal::Text),
             Kind::Null => Expr::Literal(Literal::Null),
@@ -1561,7 +1544,11 @@ impl<'s> Reader<'s> {
                     _ => self.b.ty(TypeRef::All(types)),
                 };
                 let on = self.optional(node.child_by_field_name("value"));
-                Expr::Cast { on, ty }
+                Expr::Cast {
+                    on,
+                    ty,
+                    is_safe: false,
+                }
             }
             Kind::SwitchExpression => self.switch(node),
             Kind::ExpressionStatement => match parts(node).next() {
@@ -1595,6 +1582,7 @@ impl<'s> Reader<'s> {
                         pattern: Pattern::Name { name, ty },
                         value,
                         is_delegated: false,
+                        is_fixed: false,
                     })))
                 });
                 Expr::Sequence(variables.collect())
@@ -1683,13 +1671,13 @@ impl<'s> Reader<'s> {
                 let label = Some(self.text(label));
                 if let Kind::While | Kind::Do | Kind::For | Kind::EnhancedFor = kind(body) {
                     self.label = label;
-                    return Expr::Sequence(Box::new([self.expr(body)]));
+                    return self.unlabeled(body);
                 }
                 self.breaks.enter(label, false);
-                let body = self.expr(body);
+                let body = self.unlabeled(body);
                 match self.breaks.leave() {
-                    true => Expr::Reached(body),
-                    false => Expr::Sequence(Box::new([body])),
+                    true => Expr::Reached(self.b.expr(body)),
+                    false => body,
                 }
             }
             Kind::Synchronized => {
@@ -1997,6 +1985,7 @@ impl<'s> Reader<'s> {
                         pattern: Pattern::Name { name, ty },
                         value,
                         is_delegated: false,
+                        is_fixed: false,
                     }))));
                 }
                 None => resources.extend(self.exprs(parts(resource))),

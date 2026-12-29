@@ -14,7 +14,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::ast::{ClassKind, Facts, Flags, MemberKind, Owner};
 use crate::code;
-use crate::project::{Above, Answer, Found, Project, Question, deeper, has_time};
+use crate::project::{Above, Answer, Found, Project, Question, Signature, deeper, has_time};
 use crate::types::{Args, Ty};
 use crate::view::{Cache, View, World};
 
@@ -215,8 +215,10 @@ impl<'p> Build<'p> {
                 self.signature(*actual);
                 let alias = self.project.members.get(actual)?;
                 let ty = alias.types.get().and_then(|types| types.ty.as_ref());
-                let ty = ty.map(|ty| ty.with(&alias.info.parameters, &args));
-                supers.push(above.step(ty.unwrap_or_default()));
+                match ty.map(|ty| ty.with(&alias.info.parameters, &args)) {
+                    Some(ty) => above.aliased.push((class, ty)),
+                    None => supers.push(above.step(Ty::Unknown)),
+                }
             }
             let mut is_cut = false;
             // What the platforms add stands between the types of the `expect` class.
@@ -236,12 +238,17 @@ impl<'p> Build<'p> {
                     above.is_open = true;
                     above.is_unknown = true;
                 }
-                if entry.info.flags.has(Flags::BROKEN) {
+                let flags = entry.info.flags;
+                above.is_expected |= flags.has(Flags::EXPECT);
+                // The `expect` class is in a file that cannot be read.
+                let is_lonely =
+                    flags.has(Flags::ACTUAL) && !self.project.expected.contains_key(class);
+                if flags.has(Flags::BROKEN) || is_lonely {
                     above.is_open = true;
                     above.is_unknown = true;
                     above.is_cut = true;
                 }
-                above.has_more |= entry.info.flags.has(Flags::GENERATED_MEMBERS);
+                above.has_more |= flags.has(Flags::GENERATED_MEMBERS);
                 for ty in above_it {
                     let ty = ty.with(&entry.info.parameters, &args);
                     supers.push(above.step(ty));
@@ -294,6 +301,12 @@ impl<'p> Build<'p> {
         Some(above)
     }
 
+    /// Counts the memory for types that are kept. Many can be copies of a large one.
+    fn keep<'t>(&self, types: impl IntoIterator<Item = &'t Ty>) {
+        let size = types.into_iter().map(Ty::size).sum::<u32>();
+        let _ = self.budget.spend(size as usize * 32);
+    }
+
     fn signature(&self, key: Key) {
         let Some(member) = self.project.members.get(&key) else {
             return;
@@ -305,6 +318,9 @@ impl<'p> Build<'p> {
                 })
             });
             if let Some(types) = types {
+                let Signature { values, ty, .. } = &types;
+                let others = types.receiver.as_deref().into_iter().chain(&types.bounds);
+                self.keep(values.iter().chain(ty).chain(others));
                 let _ = member.types.set(types);
             }
         }
@@ -414,6 +430,7 @@ impl<'p> Build<'p> {
         });
         // If it needs itself, whoever started with it sets it.
         if let Some(ty) = ty {
+            self.keep([&ty]);
             let _ = member.inferred.set(Box::new(ty));
         } else if !self.working.borrow().contains(&key) {
             let _ = member.inferred.set(Box::default());

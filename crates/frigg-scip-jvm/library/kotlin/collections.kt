@@ -7,19 +7,19 @@ import java.util.concurrent.ConcurrentMap
 import kotlin.random.Random
 import kotlin.reflect.KProperty
 
-typealias Iterable<T> = java.lang.Iterable<T>
+typealias Iterable<T> = java.lang.Iterable<out T>
 typealias MutableIterable<T> = java.lang.Iterable<T>
-typealias Collection<T> = java.util.Collection<T>
+typealias Collection<T> = java.util.Collection<out T>
 typealias MutableCollection<T> = java.util.Collection<T>
-typealias List<T> = java.util.List<T>
+typealias List<T> = java.util.List<out T>
 typealias MutableList<T> = java.util.List<T>
-typealias Set<T> = java.util.Set<T>
+typealias Set<T> = java.util.Set<out T>
 typealias MutableSet<T> = java.util.Set<T>
-typealias Map<K, V> = java.util.Map<K, V>
+typealias Map<K, V> = java.util.Map<K, out V>
 typealias MutableMap<K, V> = java.util.Map<K, V>
-typealias Iterator<T> = java.util.Iterator<T>
+typealias Iterator<T> = java.util.Iterator<out T>
 typealias MutableIterator<T> = java.util.Iterator<T>
-typealias ListIterator<T> = java.util.ListIterator<T>
+typealias ListIterator<T> = java.util.ListIterator<out T>
 typealias MutableListIterator<T> = java.util.ListIterator<T>
 typealias RandomAccess = java.util.RandomAccess
 typealias ArrayList<T> = java.util.ArrayList<T>

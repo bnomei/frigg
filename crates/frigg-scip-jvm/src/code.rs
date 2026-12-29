@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::sync::LazyLock;
 
 use frigg_scip::{Key, Name};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::ast::{
     Annotation, Body, ClassIndex, ClassKind, Code, Condition, Exit, Expr, ExprId, Facts, Flags,
@@ -45,7 +45,7 @@ pub(super) enum Step {
 
 /// What a condition says about the code that depends on it.
 #[derive(Debug, Clone)]
-enum Hint {
+pub(super) enum Hint {
     Cast(Stable, Ty, Null),
     /// Something that is not `null` then.
     Present(Stable),
@@ -54,9 +54,53 @@ enum Hint {
 }
 
 #[derive(Debug, Clone, Default)]
-struct Implied {
+pub(super) struct Implied {
     when_true: Vec<Hint>,
     when_false: Vec<Hint>,
+    /// When it is not `null`.
+    when_present: Vec<Hint>,
+}
+
+impl Implied {
+    fn when_present(hints: Vec<Hint>) -> Option<Box<Self>> {
+        let implied = Self {
+            when_present: hints,
+            ..Self::default()
+        };
+        (!implied.when_present.is_empty()).then(|| Box::new(implied))
+    }
+
+    pub(super) fn when_false(hint: Hint) -> Box<Self> {
+        Box::new(Self {
+            when_false: vec![hint],
+            ..Self::default()
+        })
+    }
+
+    pub(super) fn always(hints: Vec<Hint>) -> Box<Self> {
+        Box::new(Self {
+            when_true: hints.clone(),
+            when_false: hints.clone(),
+            when_present: hints,
+        })
+    }
+
+    fn all(&mut self) -> [&mut Vec<Hint>; 3] {
+        let Self {
+            when_true,
+            when_false,
+            when_present,
+        } = self;
+        [when_true, when_false, when_present]
+    }
+}
+
+/// What a variable without assignments says about other things.
+struct Remembered {
+    number: u32,
+    /// It is the same as this.
+    same: Option<Stable>,
+    implied: Implied,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -77,6 +121,14 @@ impl Value {
             true => Reach::Super,
             false => Reach::Object,
         }
+    }
+
+    /// What is known if it is not `null`. Nobody can ask for that twice.
+    fn present(&mut self) -> Vec<Hint> {
+        let implied = self.implied.as_mut();
+        let mut hints = implied.map_or_else(Vec::new, |all| std::mem::take(&mut all.when_present));
+        hints.extend(self.stable.clone().map(Hint::Present));
+        hints
     }
 }
 
@@ -112,11 +164,16 @@ impl From<Ty> for On {
 #[derive(Debug, Clone)]
 pub(super) enum Local {
     Variable {
+        name: Name,
         ty: Ty,
         null: Null,
         link: Link,
         /// How many levels were around it.
         level: usize,
+        /// Whether nothing is assigned to it, for Kotlin.
+        is_fixed: bool,
+        /// Whether a lambda has assigned something to it, which can happen again at any time.
+        is_shared: bool,
     },
     Function {
         key: Key,
@@ -140,6 +197,8 @@ pub(super) struct Level {
     pub is_possible: bool,
     /// Whether this receiver is certainly not an object of the project.
     pub is_foreign: bool,
+    /// Whether the code writes down the type, as in front of the name of an extension.
+    pub is_written: bool,
     /// Whether the code runs before there is an object of the class.
     pub is_unmade: bool,
     pub null: Null,
@@ -175,7 +234,7 @@ pub(super) struct Shape {
     pub is_free: bool,
     /// Whether everything that is not known about it is certainly not from the project.
     pub is_foreign: bool,
-    /// Whether its receiver can be `null`.
+    /// Whether its receiver or its first value can be `null`.
     pub null: Null,
 }
 
@@ -186,6 +245,8 @@ pub(crate) struct Coder<'c, 'a, 'p> {
     /// The code that is no fact.
     bodies: &'c Code,
     code: &'c Code,
+    /// The last expression of the code that is followed.
+    root: ExprId,
     pub(super) place: Place,
     pub(super) levels: Vec<Level>,
     pub(super) locals: Vec<Local>,
@@ -197,6 +258,8 @@ pub(crate) struct Coder<'c, 'a, 'p> {
     /// How many there were at the start of the innermost scope.
     scope: usize,
     casts: Vec<Cast>,
+    /// By the numbers of the variables.
+    remembered: Vec<Remembered>,
     frames: Vec<Frame>,
     /// The types of members of local classes and of local functions. They can depend on variables,
     /// so the project does not know them.
@@ -207,6 +270,8 @@ pub(crate) struct Coder<'c, 'a, 'p> {
     pub(super) last: Link,
     /// Whether the result of the last call can be `null`.
     pub(super) null: Null,
+    /// What this result says about what was passed.
+    pub(super) implied: Option<Box<Implied>>,
     /// Whether this is about an operator, which has no name that could be open.
     pub(super) is_operator: bool,
     pub(super) doubt: Doubt,
@@ -245,7 +310,7 @@ impl Doubt {
 struct Cast {
     of: Stable,
     ty: Option<Ty>,
-    is_present: bool,
+    null: Null,
 }
 
 /// What to go back to at the end of a scope.
@@ -253,6 +318,7 @@ struct Mark {
     added: usize,
     scope: usize,
     casts: usize,
+    remembered: usize,
     contexts: usize,
     previous: Option<ClassIndex>,
 }
@@ -305,6 +371,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             facts,
             bodies,
             code: bodies,
+            root: ExprId::default(),
             place: Place::of(Owner::File),
             levels: Vec::new(),
             locals: Vec::new(),
@@ -313,11 +380,13 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             added: Vec::new(),
             scope: 0,
             casts: Vec::new(),
+            remembered: Vec::new(),
             frames: Vec::new(),
             inferred: FxHashMap::default(),
             count: 0,
             last: Link::Outside,
             null: Null::Unknown,
+            implied: None,
             is_operator: false,
             doubt: Doubt::None,
             around: Vec::new(),
@@ -326,8 +395,11 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
     }
 
     pub(super) fn say(&mut self, at: Span, link: Link) {
-        self.last = link;
-        if !at.is_none() && !(self.is_operator && link == Link::Open) {
+        self.last = match link {
+            Link::Nothing => Link::Outside,
+            link => link,
+        };
+        if !at.is_none() && !(self.is_operator && matches!(link, Link::Open | Link::Outside)) {
             self.sink.link(at, link);
         }
     }
@@ -335,7 +407,8 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
     /// Says that a name was not found. `is_open` tells whether it was looked for in something
     /// that is not known completely.
     pub(super) fn not_found(&mut self, at: Ident, is_open: bool) {
-        let link = match is_open && self.view.declares(at.name) {
+        let could_be = self.view.declares(at.name) || self.locals_named(at.name).next().is_some();
+        let link = match is_open && could_be {
             true => Link::Open,
             false => Link::Outside,
         };
@@ -398,6 +471,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             is_object: class.kind == ClassKind::Object,
             is_possible: false,
             is_foreign: false,
+            is_written: true,
             is_unmade: false,
             null: Null::Never,
         };
@@ -439,6 +513,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                 is_object: false,
                 is_possible: false,
                 is_foreign: false,
+                is_written: true,
                 is_unmade: false,
                 null: more.receiver.map_or(Null::Unknown, |id| {
                     let code = &self.facts.code;
@@ -484,10 +559,13 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             self.add(
                 Name::of("field"),
                 Local::Variable {
+                    name: Name::of("field"),
                     ty: ty.clone(),
                     null,
-                    link: Link::Outside,
+                    link: Link::Nothing,
                     level: self.levels.len(),
+                    is_fixed: false,
+                    is_shared: false,
                 },
             );
             if let Some(getter) = more.getter {
@@ -552,17 +630,20 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             // In Java the type is the array already.
             let is_list = value.is_vararg && self.view.is_kotlin();
             let ty = match is_list {
-                true => Ty::array(ty.clone()),
+                true => Ty::array_like(ty.clone(), false),
                 false => ty.clone(),
             };
             if value.is_context {
                 self.contexts.push(ty.clone());
             }
             let local = Local::Variable {
+                name: value.name,
                 ty,
                 null: if is_list { Null::Never } else { *null },
                 link: Link::Key(value.property.unwrap_or(value.key)),
                 level: self.levels.len(),
+                is_fixed: true,
+                is_shared: false,
             };
             self.add(value.name, local);
         }
@@ -585,7 +666,9 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             false => self.bodies,
         };
         let before = std::mem::replace(&mut self.code, code);
+        let root = std::mem::replace(&mut self.root, body.root);
         let ty = self.expr(body.root, expected).ty;
+        self.root = root;
         self.code = before;
         ty
     }
@@ -597,6 +680,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             added: self.added.len(),
             scope: std::mem::replace(&mut self.scope, self.added.len()),
             casts: self.casts.len(),
+            remembered: self.remembered.len(),
             contexts: self.contexts.len(),
             previous: self.place.previous,
         }
@@ -610,6 +694,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         }
         self.scope = mark.scope;
         self.casts.truncate(mark.casts);
+        self.remembered.truncate(mark.remembered);
         self.contexts.truncate(mark.contexts);
         self.place.previous = mark.previous;
     }
@@ -646,10 +731,13 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             self.sink.variable(name.span, number, class, is_parameter);
         }
         self.locals.push(Local::Variable {
+            name: name.name,
             ty: ty.clone(),
             null,
             link: Link::Local(number),
             level: self.levels.len(),
+            is_fixed: true,
+            is_shared: false,
         });
         self.locals.len() as u32 - 1
     }
@@ -659,7 +747,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         self.know(name.name, number);
     }
 
-    fn apply_hints(&mut self, hints: &[Hint]) {
+    pub(super) fn apply_hints(&mut self, hints: &[Hint]) {
         if !self.view.spend(hints.len() * 16) {
             return;
         }
@@ -699,7 +787,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         self.casts.push(Cast {
             of: of.clone(),
             ty,
-            is_present: null == Null::Never,
+            null,
         });
     }
 
@@ -717,56 +805,72 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             std::array::from_fn(|at| Name::of(names[at]))
         });
         let name = calling.name.name;
-        let (Some(at), Link::Outside, Some(value)) = (
+        let (Some(at), Link::Outside | Link::Open, Some(value)) = (
             NAMES.iter().position(|own| *own == name),
             &self.last,
             calling.first(),
         ) else {
             return;
         };
+        let is_open = self.last == Link::Open;
         // Those of JUnit promise nothing to the compiler.
         let tiers = self.tiers(name);
         let mut found = tiers.iter().flat_map(|tier| &tier.found);
         if !found.any(|found| found.info.is_std) {
             return;
         }
-        match at {
-            0..4 => {
-                if let Some(implied) = value.implied.as_deref() {
-                    let hints = match at {
-                        3 => implied.when_false.clone(),
-                        _ => implied.when_true.clone(),
-                    };
-                    self.apply_hints(&hints);
-                }
-            }
-            _ => {
-                if let Some(stable) = &value.stable {
-                    self.cast(stable, calling.types.first().cloned(), Null::Never);
+        let implied = value.implied.as_deref();
+        let hints = match at {
+            3 => implied.map(|implied| implied.when_false.clone()),
+            0..3 => implied.map(|implied| implied.when_true.clone()),
+            _ => value.stable.clone().map(|of| match calling.types.first() {
+                Some(ty) => vec![Hint::Cast(of, ty.clone(), Null::Never)],
+                None => vec![Hint::Present(of)],
+            }),
+        };
+        let mut hints = hints.unwrap_or_default();
+        if is_open {
+            // Another function can be meant, which promises nothing.
+            for hint in &mut hints {
+                if let Hint::Cast(_, ty, null) = hint {
+                    (*ty, *null) = (Ty::Unknown, Null::Unknown);
                 }
             }
         }
+        self.apply_hints(&hints);
     }
 
     /// The type of something, together with what the conditions around the code say about it.
     pub(super) fn narrowed(&self, ty: Ty, null: Null, stable: Option<Stable>) -> Value {
         let (mut ty, mut null) = (ty, null);
+        let is_shared = match stable.as_deref() {
+            Some([Step::Local(number), ..]) => matches!(
+                self.locals.get(*number as usize),
+                Some(Local::Variable {
+                    is_shared: true,
+                    ..
+                })
+            ),
+            _ => false,
+        };
         if let Some(stable) = &stable
             && !self.casts.is_empty()
             && self.view.spend(self.casts.len() * 6)
         {
             let casts = self.casts.iter().filter(|cast| cast.of == *stable);
             let casts = casts.inspect(|cast| {
-                if cast.is_present {
-                    null = Null::Never;
-                }
+                null = match cast.null {
+                    Null::Can => null,
+                    _ if is_shared => null.min(Null::Unknown),
+                    other => null.min(other),
+                };
             });
             let mut casts = casts.filter_map(|cast| cast.ty.clone()).peekable();
             if casts.peek().is_some() {
                 let known = Some(ty).filter(|ty| !ty.is_unknown());
                 let all = Ty::all(casts.chain(known));
                 // A class that is not known can override what the others have.
-                ty = match all.each().iter().any(Ty::is_unknown) {
+                ty = match is_shared || all.each().iter().any(Ty::is_unknown) {
                     true => Ty::Unknown,
                     false => self.nearest(all),
                 };
@@ -813,10 +917,11 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
     // Expressions.
 
     /// The result of the last call.
-    pub(super) fn result(&self, ty: Ty) -> Value {
+    pub(super) fn result(&mut self, ty: Ty) -> Value {
         Value {
             ty,
             null: self.null,
+            implied: self.implied.take(),
             ..Value::default()
         }
     }
@@ -836,7 +941,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         };
         let object = match info.kind {
             ClassKind::Object => Some(class),
-            _ => info.companion,
+            _ => self.view.companion(class),
         };
         let ty = object.map_or(Ty::Unknown, |object| Ty::Class(object, Args::NONE));
         Value {
@@ -932,9 +1037,11 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                     });
                 }
                 Literal::Text => Ty::Class(self.view.known.text, Args::NONE),
+                Literal::Boolean(_) => Ty::Primitive(Primitive::Boolean),
                 Literal::Primitive(primitive) => {
                     return On::Value(Value {
                         ty: Ty::Primitive(*primitive),
+                        null: Null::Never,
                         is_literal: *primitive == Primitive::Int,
                         ..Value::default()
                     });
@@ -946,6 +1053,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                     let class = class.unwrap_or(Meaning::Open);
                     return On::Value(Value {
                         ty: self.view.type_with(&class, Args::NONE),
+                        null: Null::Never,
                         is_literal,
                         ..Value::default()
                     });
@@ -1017,13 +1125,10 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                 left,
                 right,
                 span,
-            } => {
-                self.assign(*operator, *left, *right, *span);
-                Ty::Void
-            }
-            Expr::If(branches) => self.if_else(branches, expected),
-            Expr::When(when) => self.when(when, expected),
-            Expr::Try(parts) => self.try_catch(parts, expected),
+            } => self.assign(*operator, *left, *right, *span),
+            Expr::If(branches) => return On::Value(self.if_else(branches, expected)),
+            Expr::When(when) => return On::Value(self.when(when, expected)),
+            Expr::Try(parts) => return On::Value(self.try_catch(parts, expected)),
             Expr::Block(parts) => {
                 let mark = self.enter();
                 let ty = self.statements(parts, expected);
@@ -1099,7 +1204,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             Expr::Yield(value) => return On::Value(self.expr(*value, expected)),
             Expr::Jump => Ty::Nothing,
             Expr::Labeled { label, body } => {
-                self.say(label.span, Link::Outside);
+                self.say(label.span, Link::Nothing);
                 match code.exprs.get(body.at()) {
                     Some(Expr::Lambda(_)) => {
                         let shape = self.shape_of(expected);
@@ -1155,11 +1260,18 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             Expr::Field { .. } | Expr::Call(_) => {
                 // This may not run, so nobody knows afterwards what it checks.
                 let mark = self.enter();
+                let mut present = Vec::new();
                 let on = match on {
-                    On::Value(value) => On::Value(Value {
-                        null: Null::Never,
-                        ..value
-                    }),
+                    On::Value(mut value) => {
+                        if self.view.is_kotlin() {
+                            present = value.present();
+                            self.apply_hints(&present);
+                        }
+                        On::Value(Value {
+                            null: Null::Never,
+                            ..value
+                        })
+                    }
                     on => on,
                 };
                 let found = match &code.exprs[id.at()] {
@@ -1172,6 +1284,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                     On::Value(value) if value.ty == Ty::Nothing => Ty::Null.into(),
                     On::Value(value) => On::Value(Value {
                         null: Null::Can,
+                        implied: Implied::when_present(present),
                         ..value
                     }),
                     found => found,
@@ -1223,36 +1336,44 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                     .into()
             }
             Expr::Unary { operator, span, .. } => {
-                let value = self.value_of(on);
+                let mut value = self.value_of(on);
                 match operator {
                     Operator::Not => {
-                        self.operator("not", *span, &value.ty, &[], &[]);
+                        let result = self.operator("not", *span, &value.ty, &[], &[]);
                         let implied = value.implied.map(|implied| {
                             Box::new(Implied {
                                 when_true: implied.when_false,
                                 when_false: implied.when_true,
+                                ..Implied::default()
                             })
                         });
                         On::Value(Value {
-                            ty: boolean,
+                            // Without `operator fun not()`, it is the one of `Boolean`.
+                            ty: if result.is_unknown() { boolean } else { result },
                             implied,
                             ..Value::default()
                         })
                     }
                     Operator::NotNull if value.ty == Ty::Null => Ty::Nothing.into(),
                     Operator::NotNull => {
-                        if let Some(stable) = &value.stable {
-                            self.cast(stable, None, Null::Never);
-                        }
+                        let present = value.present();
+                        self.apply_hints(&present);
                         On::Value(Value {
                             null: Null::Never,
                             ..value
                         })
                     }
                     operator => {
-                        if matches!(value.ty, Ty::Primitive(_)) {
+                        if let Ty::Primitive(primitive) = value.ty {
+                            use Primitive::{Byte, Char, Int, Short};
+                            let is_sign = matches!(operator, Operator::Minus | Operator::Plus);
+                            let primitive = match primitive {
+                                Byte | Short | Char if is_sign => Int,
+                                primitive => primitive,
+                            };
                             return On::Value(Value {
-                                ty: value.ty,
+                                ty: Ty::Primitive(primitive),
+                                null: Null::Never,
                                 is_literal: value.is_literal,
                                 ..Value::default()
                             });
@@ -1286,16 +1407,30 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                 let left = self.value_of(on);
                 self.infix(&left, *name, *right).into()
             }
-            Expr::Cast { ty, .. } => {
-                let left = self.value_of(on);
-                let (ty, null) = self.ty_and_null(*ty);
+            Expr::Cast { ty, is_safe, .. } => {
+                let mut left = self.value_of(on);
+                let (ty, mut null) = self.ty_and_null(*ty);
                 let ty = self.with_args_of(ty, &left.ty);
-                if let (true, Some(stable)) = (self.view.is_kotlin(), left.stable) {
-                    self.cast(&stable, Some(ty.clone()), null);
+                let mut implied = None;
+                if self.view.is_kotlin() {
+                    let stable = left.stable.clone();
+                    let mut hints = match *is_safe || null == Null::Never {
+                        true => left.present(),
+                        false => Vec::new(),
+                    };
+                    if *is_safe {
+                        null = Null::Can;
+                        hints.extend(stable.map(|of| Hint::Cast(of, ty.clone(), Null::Never)));
+                        implied = Implied::when_present(hints);
+                    } else {
+                        hints.extend(stable.map(|of| Hint::Cast(of, ty.clone(), null)));
+                        self.apply_hints(&hints);
+                    }
                 }
                 On::Value(Value {
                     ty,
                     null,
+                    implied,
                     ..Value::default()
                 })
             }
@@ -1304,11 +1439,14 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                 is_negated,
                 ..
             } => {
-                let left = self.value_of(on);
-                let hints = self.matched(&left, pattern);
+                let mut left = self.value_of(on);
+                let mut hints = self.matched(&left, pattern);
+                if let Some(Hint::Cast(_, _, Null::Never)) = hints.last() {
+                    hints.extend(left.present());
+                }
                 let mut implied = Implied {
                     when_true: hints,
-                    when_false: Vec::new(),
+                    ..Implied::default()
                 };
                 if *is_negated {
                     std::mem::swap(&mut implied.when_true, &mut implied.when_false);
@@ -1353,10 +1491,12 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                     true => Implied {
                         when_true: both(first.when_true, second.when_true),
                         when_false: self.one_of(&first.when_false, &second.when_false),
+                        ..Implied::default()
                     },
                     false => Implied {
                         when_true: self.one_of(&first.when_true, &second.when_true),
                         when_false: both(first.when_false, second.when_false),
+                        ..Implied::default()
                     },
                 };
                 Value {
@@ -1365,15 +1505,18 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                 }
             }
             Operator::Elvis => {
+                let mut left = left;
                 let mark = self.enter();
                 let right = self.expr(right, expected);
                 self.leave(&mark);
-                let mut null = right.null;
+                let mut null = left.null.min(right.null);
+                if left.null != Null::Never {
+                    null = right.null;
+                }
                 if right.ty == Ty::Nothing {
                     null = Null::Never;
-                    if let Some(stable) = &left.stable {
-                        self.cast(stable, None, null);
-                    }
+                    let present = left.present();
+                    self.apply_hints(&present);
                 }
                 Value {
                     ty: self.join([left.ty, right.ty]),
@@ -1382,19 +1525,38 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                 }
             }
             Operator::Equal | Operator::Identical | Operator::Unequal => {
-                let right = self.expr(right, &Ty::Unknown);
-                let mut implied = Implied::default();
-                let present = match (&left.ty, &right.ty) {
-                    (_, Ty::Null) => left.stable,
-                    (Ty::Null, _) => right.stable,
+                let constant = match self.code.exprs.get(right.at()) {
+                    Some(Expr::Literal(Literal::Boolean(constant))) => Some(*constant),
                     _ => None,
                 };
-                if let (Some(present), true) = (present, self.view.is_kotlin()) {
-                    let hints = match operator {
-                        Operator::Unequal => &mut implied.when_true,
-                        _ => &mut implied.when_false,
-                    };
-                    hints.push(Hint::Present(present));
+                let mut left = left;
+                let mut right = self.expr(right, &Ty::Unknown);
+                let mut implied = Implied::default();
+                if self.view.is_kotlin() {
+                    match (&left.ty, &right.ty) {
+                        (_, Ty::Null) => implied.when_false = left.present(),
+                        (Ty::Null, _) => implied.when_false = right.present(),
+                        _ => {
+                            // What is equal to something that is there, is there too.
+                            let (one, other) = (left.null, right.null);
+                            for (value, null) in [(&mut left, other), (&mut right, one)] {
+                                if null == Null::Never {
+                                    implied.when_true.extend(value.present());
+                                }
+                            }
+                        }
+                    }
+                    if let (Some(constant), Some(known)) = (constant, left.implied.take()) {
+                        let (mut same, mut other) = (known.when_true, known.when_false);
+                        if !constant {
+                            std::mem::swap(&mut same, &mut other);
+                        }
+                        implied.when_true.extend(same);
+                        implied.when_false.extend(other);
+                    }
+                    if operator == Operator::Unequal {
+                        std::mem::swap(&mut implied.when_true, &mut implied.when_false);
+                    }
                 }
                 Value {
                     implied: Some(Box::new(implied)),
@@ -1424,17 +1586,17 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                 let is_text = |ty: &Ty| matches!(ty, Ty::Class(key, _) if *key == text);
                 let one = self.view.unboxed(&left.ty);
                 let is_calculated = !self.view.is_kotlin() || one.is_some() || is_text(&left.ty);
+                let name = match operator {
+                    Operator::Add => "plus",
+                    Operator::Subtract => "minus",
+                    Operator::Multiply => "times",
+                    Operator::Divide => "div",
+                    Operator::Remainder => "rem",
+                    Operator::Range => "rangeTo",
+                    Operator::RangeUntil => "rangeUntil",
+                    _ => "",
+                };
                 if !is_calculated {
-                    let name = match operator {
-                        Operator::Add => "plus",
-                        Operator::Subtract => "minus",
-                        Operator::Multiply => "times",
-                        Operator::Divide => "div",
-                        Operator::Remainder => "rem",
-                        Operator::Range => "rangeTo",
-                        Operator::RangeUntil => "rangeUntil",
-                        _ => "",
-                    };
                     return self.operator(name, span, &left.ty, &[right], &[]).into();
                 }
                 let right = self.expr(right, &Ty::Unknown);
@@ -1442,6 +1604,9 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                     return Ty::Class(text, Args::NONE).into();
                 }
                 let other = self.view.unboxed(&right.ty);
+                if self.view.is_kotlin() && other.is_none() {
+                    return self.operator(name, span, &left.ty, &[], &[right]).into();
+                }
                 if matches!(operator, Operator::Range | Operator::RangeUntil) {
                     let known = self.view.known;
                     let range = match (one, other) {
@@ -1540,7 +1705,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         if has_jump { Ty::Nothing } else { last }
     }
 
-    fn if_else(&mut self, branches: &If, expected: &Ty) -> Ty {
+    fn if_else(&mut self, branches: &If, expected: &Ty) -> Value {
         let outer = self.enter();
         let mut values = Vec::new();
         // What is true when no branch was taken, as long as all of them leave the code.
@@ -1580,12 +1745,12 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         self.apply_hints(&after);
         match branches.otherwise {
             Some(_) => self.either(values),
-            None => Ty::Void,
+            None => Ty::Void.into(),
         }
     }
 
-    /// The type of a value that is one of these.
-    fn either(&self, values: Vec<Value>) -> Ty {
+    /// A value that is one of these.
+    fn either(&self, values: Vec<Value>) -> Value {
         use Primitive::{Byte, Char, Int, Short};
         if let ([one, other], false) = (&*values, self.view.is_kotlin())
             && let (Some(left), Some(right)) =
@@ -1598,17 +1763,25 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                 // The `1` of `is ? 1 : 'c'` is a `char`.
                 (Int, small) if one.is_literal && is_small(small) => small,
                 (small, Int) if other.is_literal && is_small(small) => small,
-                _ => return number(Some(left), Some(right)),
+                _ => return number(Some(left), Some(right)).into(),
             };
             return match one.ty == other.ty {
-                true => one.ty.clone(),
-                false => Ty::Primitive(ty),
+                true => one.ty.clone().into(),
+                false => Ty::Primitive(ty).into(),
             };
         }
-        self.join(values.into_iter().map(|value| value.ty))
+        self.either_of(values)
     }
 
-    fn when(&mut self, when: &When, expected: &Ty) -> Ty {
+    fn either_of(&self, values: Vec<Value>) -> Value {
+        let nulls = values.iter().filter(|value| value.ty != Ty::Nothing);
+        Value {
+            null: nulls.map(|value| value.null).max().unwrap_or_default(),
+            ..self.join(values.into_iter().map(|value| value.ty)).into()
+        }
+    }
+
+    fn when(&mut self, when: &When, expected: &Ty) -> Value {
         let outer = self.enter();
         let mut subject = when.subject.map(|subject| self.expr(subject, &Ty::Unknown));
         if let (Some(pattern), Some(value)) = (&when.variable, &mut subject) {
@@ -1621,7 +1794,11 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         }
         let subject = subject.unwrap_or_default();
         let has_subject = when.subject.is_some();
-        let mut types = Vec::new();
+        let is_kotlin = self.view.is_kotlin();
+        let mut values = Vec::new();
+        // What is true when no entry was taken, as long as all of them leave the code.
+        let mut after = Vec::new();
+        let mut all_leave = true;
         let mut group = self.enter();
         for entry in &when.entries {
             if !entry.falls_through {
@@ -1629,14 +1806,25 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             }
             let mut hints = Vec::new();
             let mut known = Vec::new();
+            let mut missed = Vec::new();
             for (index, condition) in entry.conditions.iter().enumerate() {
                 let mut found = Vec::new();
                 match condition {
-                    Condition::Value(value) if has_subject => self.case(&subject, *value),
+                    Condition::Value(value) if has_subject => {
+                        let null = self.case(&subject, *value);
+                        if is_kotlin && null != Null::Unknown && subject.null != Null::Never {
+                            let hints = match null {
+                                Null::Can => &mut missed,
+                                _ => &mut found,
+                            };
+                            hints.extend(subject.clone().present());
+                        }
+                    }
                     Condition::Value(value) => {
                         let value = self.expr(*value, &Ty::Unknown);
                         if let Some(implied) = value.implied {
                             found = implied.when_true;
+                            missed.extend(implied.when_false);
                         }
                     }
                     Condition::Matches {
@@ -1645,7 +1833,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                     } => {
                         found = self.matched(&subject, pattern);
                         if *is_negated {
-                            found.clear();
+                            missed.append(&mut found);
                         }
                     }
                     Condition::In { values, span } => {
@@ -1670,23 +1858,43 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                     self.apply_hints(&implied.when_true);
                 }
             }
-            types.push(self.expr(entry.body, expected).ty);
+            let value = self.expr(entry.body, expected);
             if !entry.falls_through {
                 self.leave(&group);
             }
+            if is_kotlin && entry.guard.is_none() {
+                self.apply_hints(&missed);
+                all_leave &= value.ty == Ty::Nothing;
+                if all_leave {
+                    after.append(&mut missed);
+                }
+            } else {
+                all_leave = false;
+            }
+            values.push(value);
         }
         self.leave(&outer);
+        self.apply_hints(&after);
         let is_group = when.entries.iter().any(|entry| entry.falls_through);
-        match self.join(types) {
-            _ if is_group => Ty::Void,
+        // `default: return;` leaves the code, and so does what falls through to it. The other types
+        // are what `yield` hands on.
+        let is_left = values.last().is_some_and(|last| last.ty == Ty::Nothing) && {
+            let mut values = values.iter();
+            values.all(|value| matches!(value.ty, Ty::Nothing | Ty::Void))
+        };
+        let joined = self.either_of(values);
+        match joined.ty {
+            _ if is_group && is_left && is_complete(when, is_kotlin) => Ty::Nothing.into(),
+            _ if is_group => Ty::Void.into(),
             // There can be a value for which there is no entry.
-            Ty::Nothing if !is_complete(when, self.view.is_kotlin()) => Ty::Void,
-            joined => joined,
+            Ty::Nothing if !is_complete(when, is_kotlin) => Ty::Void.into(),
+            _ => joined,
         }
     }
 
-    /// `case NAME:` in Java can name a constant of an enum without the enum.
-    fn case(&mut self, subject: &Value, value: ExprId) {
+    /// `case NAME:` in Java can name a constant of an enum without the enum. Returns whether the value
+    /// can be `null`, or is.
+    fn case(&mut self, subject: &Value, value: ExprId) -> Null {
         let code = self.code;
         if let (false, Some(Expr::Name(name))) = (self.view.is_kotlin(), code.exprs.get(value.at()))
         {
@@ -1695,21 +1903,27 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             let constant = constants.find(|found| found.info.kind == MemberKind::EnumConstant);
             if let Some(constant) = constant {
                 let link = self.view.link_to_member(constant.key);
-                return self.say(name.span, link);
+                self.say(name.span, link);
+                return Null::Never;
             }
             if found.is_open && self.local(name.name).is_none() {
-                return self.not_found(*name, true);
+                self.not_found(*name, true);
+                return Null::Unknown;
             }
         }
-        self.expr(value, &subject.ty.clone());
+        let value = self.expr(value, &subject.ty.clone());
+        match value.null {
+            Null::Can if value.ty != Ty::Null => Null::Unknown,
+            null => null,
+        }
     }
 
-    fn try_catch(&mut self, parts: &Try, expected: &Ty) -> Ty {
+    fn try_catch(&mut self, parts: &Try, expected: &Ty) -> Value {
         let mark = self.enter();
         for resource in &parts.resources {
             self.expr(*resource, &Ty::Unknown);
         }
-        let mut types = vec![self.expr(parts.body, expected).ty];
+        let mut values = vec![self.expr(parts.body, expected)];
         self.leave(&mark);
         for catch in &parts.catches {
             let mark = self.enter();
@@ -1724,15 +1938,15 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                 },
             };
             self.variable(catch.name, &ty, Null::Never, true);
-            types.push(self.expr(catch.body, expected).ty);
+            values.push(self.expr(catch.body, expected));
             self.leave(&mark);
         }
         if let Some(finally) = parts.finally
             && self.expr(finally, &Ty::Unknown).ty == Ty::Nothing
         {
-            return Ty::Nothing;
+            return Ty::Nothing.into();
         }
-        self.join(types)
+        self.either_of(values)
     }
 
     fn for_loop(&mut self, parts: &For) -> Ty {
@@ -1802,31 +2016,79 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                 true => Ty::Unknown,
                 false => written.as_ref().map_or(Ty::Void, |(ty, _)| ty.clone()),
             };
-            let value = self.expr(value, &expected);
-            (value.ty, value.null)
+            self.expr(value, &expected)
         });
-        let (value, null) = match (value, variable.is_delegated) {
-            (Some((delegate, _)), true) => (self.delegated(&delegate), Null::Unknown),
+        let value = match (value, variable.is_delegated) {
+            (Some(delegate), true) => self.delegated(&delegate.ty).into(),
             (value, _) => value.unwrap_or_default(),
         };
+        let first = self.locals.len();
         match &variable.pattern {
             Pattern::Name { name, .. } => {
-                let (ty, null) = written.unwrap_or((value, null));
+                let has_type = written.is_some();
+                let (ty, null) = written.unwrap_or_else(|| (value.ty.clone(), value.null));
                 self.variable(*name, &ty, null, false);
+                if variable.is_fixed {
+                    self.remember(first as u32, value, has_type);
+                }
             }
-            pattern => self.pattern(pattern, &value, null, false),
+            pattern => self.pattern(pattern, &value.ty, value.null, false),
         }
+        for local in &mut self.locals[first..] {
+            if let Local::Variable { is_fixed, .. } = local {
+                *is_fixed = variable.is_fixed;
+            }
+        }
+    }
+
+    /// Notes what a variable says about other things, because it always has the same value.
+    fn remember(&mut self, number: u32, value: Value, has_type: bool) {
+        let mut implied = value.implied.map(|implied| *implied).unwrap_or_default();
+        let is_fixed = |stable: &Stable| match stable.first() {
+            Some(Step::Local(number)) => matches!(
+                self.locals.get(*number as usize),
+                Some(Local::Variable { is_fixed: true, .. })
+            ),
+            _ => true,
+        };
+        let mut same = value.stable.filter(is_fixed);
+        if has_type {
+            implied.when_present.extend(same.take().map(Hint::Present));
+        }
+        if same.is_some() || implied.all().iter().any(|hints| !hints.is_empty()) {
+            self.remembered.push(Remembered {
+                number,
+                same,
+                implied,
+            });
+        }
+    }
+
+    /// The value of a variable, as far as the code before says something about it.
+    pub(super) fn recall(&self, number: u32, ty: Ty, null: Null) -> Value {
+        let own = Rc::new([Step::Local(number)]) as Stable;
+        let index = self
+            .remembered
+            .binary_search_by_key(&number, |known| known.number);
+        let Ok(index) = index else {
+            return self.narrowed(ty, null, Some(own));
+        };
+        let known = &self.remembered[index];
+        let mut value = self.narrowed(ty, null, Some(known.same.clone().unwrap_or(own)));
+        let implied = &known.implied;
+        let count = implied.when_true.len() + implied.when_false.len() + implied.when_present.len();
+        if count > 0 && self.view.spend(count * 4) {
+            value.implied = Some(Box::new(implied.clone()));
+        }
+        value
     }
 
     /// The type of a property that `by` hands to another object.
     fn delegated(&mut self, delegate: &Ty) -> Ty {
-        self.operator(
-            "getValue",
-            Span::NONE,
-            delegate,
-            &[],
-            &[Value::default(), Value::default()],
-        )
+        let values = [Value::default(), Value::default()];
+        let provided = self.own_operator("provideDelegate", Span::NONE, delegate, &values);
+        let delegate = provided.as_ref().unwrap_or(delegate);
+        self.operator("getValue", Span::NONE, delegate, &[], &values)
     }
 
     /// Declares the variables in a pattern for a value of a type.
@@ -1993,7 +2255,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
     fn return_value(&mut self, value: Option<ExprId>, label: Option<Ident>) {
         let frame = match label {
             Some(label) => {
-                self.say(label.span, Link::Outside);
+                self.say(label.span, Link::Nothing);
                 let mut frames = self.frames.iter();
                 frames.rposition(|frame| frame.label == Some(label.name))
             }
@@ -2031,7 +2293,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         let (lambda, label) = match code.exprs.get(id.at()) {
             Some(Expr::Labeled { label, body }) => match code.exprs.get(body.at()) {
                 Some(Expr::Lambda(lambda)) => {
-                    self.say(label.span, Link::Outside);
+                    self.say(label.span, Link::Nothing);
                     (lambda, Some(label.name))
                 }
                 _ => return self.expr(id, &Ty::Unknown).ty,
@@ -2039,7 +2301,12 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             Some(Expr::Lambda(lambda)) => (lambda, label),
             _ => return self.expr(id, &Ty::Unknown).ty,
         };
+        // What the names in it mean says nothing about the function that takes it.
+        let said = self.last;
         let mark = self.enter();
+        if self.view.is_kotlin() && !self.casts.is_empty() {
+            self.doubt_assigned(id);
+        }
         self.contexts.extend(shape.contexts.iter().cloned());
         let levels = self.levels.len();
         let doubt = std::mem::take(&mut self.doubt);
@@ -2073,6 +2340,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                 is_object: false,
                 is_possible: receiver.is_none(),
                 is_foreign: receiver.is_none() && shape.is_foreign,
+                is_written: false,
                 is_unmade: false,
                 null,
             });
@@ -2080,7 +2348,11 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         if lambda.has_parameters {
             for (index, parameter) in lambda.parameters.iter().enumerate() {
                 let ty = values.get(index).cloned().unwrap_or_default();
-                self.pattern(parameter, &ty, Null::Unknown, true);
+                let null = match index == 0 && !shape.has_receiver {
+                    true => shape.null,
+                    false => Null::Unknown,
+                };
+                self.pattern(parameter, &ty, null, true);
                 let known = match parameter {
                     Pattern::Name { name, .. } => match self.local(name.name) {
                         Some((_, Local::Variable { ty, .. })) => ty.clone(),
@@ -2093,10 +2365,17 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         } else if self.view.is_kotlin() && (values.len() == 1 || !shape.is_known) {
             let ty = values.first().cloned().unwrap_or_default();
             let local = Local::Variable {
+                name: Name::of("it"),
                 ty,
-                null: Null::Unknown,
-                link: Link::Outside,
+                null: if shape.has_receiver {
+                    Null::Unknown
+                } else {
+                    null
+                },
+                link: Link::Nothing,
                 level: self.levels.len(),
+                is_fixed: true,
+                is_shared: false,
             };
             self.add(Name::of("it"), local);
             parts.extend(values.first().cloned());
@@ -2115,6 +2394,9 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         self.doubt = doubt;
         self.leave(&mark);
         self.levels.truncate(levels);
+        if self.view.is_kotlin() {
+            self.share_assigned(lambda.body);
+        }
         let is_block = !self.view.is_kotlin()
             && matches!(code.exprs.get(lambda.body.at()), Some(Expr::Block(_)))
             || lambda.function.is_some() && !function.is_value;
@@ -2125,6 +2407,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             (None, false) => self.join(returns.into_iter().chain([last])),
         };
         parts.push(found);
+        self.last = said;
         self.null = Null::Unknown;
         Ty::function(receiver.is_some(), parts)
     }
@@ -2133,7 +2416,14 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         self.expr(lambda.body, expected).ty
     }
 
-    fn assign(&mut self, operator: Option<Operator>, left: ExprId, right: ExprId, span: Span) {
+    /// Returns the type of the whole, which is a value only in Java.
+    fn assign(
+        &mut self,
+        operator: Option<Operator>,
+        left: ExprId,
+        right: ExprId,
+        span: Span,
+    ) -> Ty {
         let code = self.code;
         let is_kotlin = self.view.is_kotlin();
         match code.exprs.get(left.at()) {
@@ -2148,12 +2438,12 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                     self.unknown_parts(arguments);
                     let element = element.get(0).cloned().unwrap_or_default();
                     self.expr(right, &element);
-                    return;
+                    return Ty::Void;
                 }
                 if operator.is_some() {
                     self.operator("get", *bracket, &on.ty, arguments, &[]);
                     self.expr(right, &Ty::Unknown);
-                    return;
+                    return Ty::Void;
                 }
                 let mut all = arguments.to_vec();
                 all.push(right);
@@ -2184,7 +2474,10 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                         };
                         let right = self.expr(right, &Ty::Unknown);
                         let values = [right];
-                        if !self.has_operator(assigning, span, &left.ty, &values) {
+                        if self
+                            .own_operator(assigning, span, &left.ty, &values)
+                            .is_none()
+                        {
                             self.operator(plain, span, &left.ty, &[], &values);
                         }
                     }
@@ -2209,12 +2502,16 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                         {
                             self.cast(stable, Some(right.ty), right.null);
                         }
-                        return;
+                        return match is_kotlin {
+                            true => Ty::Void,
+                            false => left.ty,
+                        };
                     }
                 }
                 self.forget(left.stable.as_ref());
             }
         }
+        Ty::Void
     }
 
     /// Forgets what is known about something that gets another value.
@@ -2226,6 +2523,17 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             for cast in &mut self.casts {
                 if cast.of.starts_with(stable) {
                     cast.of = Rc::new([]);
+                }
+            }
+            for known in &mut self.remembered {
+                for hints in known.implied.all() {
+                    if !self.view.spend(1 + hints.len()) {
+                        return;
+                    }
+                    hints.retain(|hint| match hint {
+                        Hint::Cast(of, ..) | Hint::Present(of) => !of.starts_with(stable),
+                        Hint::Known(..) => true,
+                    });
                 }
             }
         }
@@ -2241,12 +2549,85 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             return;
         }
         for expr in exprs {
-            if let Expr::Assign { left, .. } = expr
-                && let Some(Expr::Name(name)) = code.exprs.get(left.at())
-                && let Some((number, _)) = self.local(name.name)
+            if let Some(name) = assigned(code, expr)
+                && let Some((number, _)) = self.local(name)
             {
                 self.forget(Some(&(Rc::new([Step::Local(number)]) as Stable)));
             }
+        }
+    }
+
+    /// Notes that a lambda assigns something to variables around it. Nobody knows when it runs, so
+    /// what conditions say about them later is not certain.
+    fn share_assigned(&mut self, body: ExprId) {
+        let code = self.code;
+        let Some(Expr::Block(parts)) = code.exprs.get(body.at()) else {
+            return;
+        };
+        let Some(Expr::Repeats(first)) = parts.first().and_then(|part| code.exprs.get(part.at()))
+        else {
+            return;
+        };
+        let exprs = code.exprs.get(first.at()..body.at()).unwrap_or_default();
+        if !self.view.spend(exprs.len()) {
+            return;
+        }
+        for name in exprs.iter().filter_map(|expr| assigned(code, expr)) {
+            let Some((number, _)) = self.local(name) else {
+                continue;
+            };
+            self.forget(Some(&(Rc::new([Step::Local(number)]) as Stable)));
+            if let Some(Local::Variable { is_shared, .. }) = self.locals.get_mut(number as usize) {
+                *is_shared = true;
+            }
+        }
+    }
+
+    /// Makes what is known about variables uncertain in a lambda that starts here, if something is
+    /// assigned to them behind it.
+    fn doubt_assigned(&mut self, lambda: ExprId) {
+        let code = self.code;
+        let is_changing = |cast: &&Cast| match cast.of.first() {
+            Some(Step::Local(number)) => matches!(
+                self.locals.get(*number as usize),
+                Some(Local::Variable {
+                    is_fixed: false,
+                    ..
+                })
+            ),
+            _ => false,
+        };
+        if !self.view.spend(self.casts.len()) {
+            return;
+        }
+        let mut casts = self.casts.iter().filter(is_changing).peekable();
+        if casts.peek().is_none() {
+            return;
+        }
+        let later = lambda.at() + 1..(self.root.at() + 1).max(lambda.at() + 1);
+        let later = code.exprs.get(later).unwrap_or_default();
+        if !self.view.spend(later.len()) {
+            return;
+        }
+        let names = later.iter().filter_map(|expr| assigned(code, expr));
+        let names = names.collect::<FxHashSet<_>>();
+        let doubtful = casts.filter(|cast| match cast.of.first() {
+            Some(Step::Local(number)) => match &self.locals[*number as usize] {
+                Local::Variable { name, .. } => names.contains(name),
+                Local::Function { .. } => false,
+            },
+            _ => false,
+        });
+        let doubtful = doubtful.map(|cast| {
+            let ty = cast.ty.as_ref().map(|_| Ty::Unknown);
+            (cast.of.clone(), ty)
+        });
+        for (of, ty) in doubtful.collect::<Vec<_>>() {
+            self.casts.push(Cast {
+                of,
+                ty,
+                null: Null::Unknown,
+            });
         }
     }
 
@@ -2267,7 +2648,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         };
         let link = match self.levels[level].class {
             Some(class) => self.view.link_to(class),
-            None => Link::Outside,
+            None => Link::Nothing,
         };
         self.say(label.span, link);
         self.this_at(level)
@@ -2310,8 +2691,22 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
         }
         let types = class.and_then(|class| self.view.header(class)?.1);
         match types {
-            Some(types) if types.supers.is_empty() => Ty::Class(self.view.known.object, Args::NONE),
-            Some(types) => Ty::all(types.supers.iter().cloned()),
+            Some(types) => {
+                // In Java it is never an interface.
+                let is_super = |ty: &&Ty| match ty {
+                    Ty::Class(class, _) if !self.view.is_kotlin() => {
+                        let info = self.view.info(*class);
+                        !info.is_some_and(|info| info.kind == ClassKind::Interface)
+                    }
+                    _ => true,
+                };
+                let supers = types.supers.iter().filter(is_super);
+                let supers = supers.cloned().collect::<Vec<_>>();
+                match supers.is_empty() {
+                    true => Ty::Class(self.view.known.object, Args::NONE),
+                    false => Ty::all(supers),
+                }
+            }
             None => Ty::Unknown,
         }
     }
@@ -2358,6 +2753,17 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
 
     pub(super) fn code(&self) -> &'c Code {
         self.code
+    }
+}
+
+/// The variable that gets a value here.
+fn assigned(code: &Code, expr: &Expr) -> Option<Name> {
+    match expr {
+        Expr::Assign { left, .. } => match code.exprs.get(left.at())? {
+            Expr::Name(name) => Some(name.name),
+            _ => None,
+        },
+        _ => None,
     }
 }
 

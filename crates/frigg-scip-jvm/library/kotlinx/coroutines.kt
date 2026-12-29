@@ -28,7 +28,7 @@ interface Job : CoroutineContext.Element {
 interface CompletableJob : Job { fun complete(): Boolean; fun completeExceptionally(exception: Throwable): Boolean }
 interface Deferred<out T> : Job { suspend fun await(): T; fun getCompleted(): T }
 interface CompletableDeferred<T> : Deferred<T> { fun complete(value: T): Boolean; fun completeExceptionally(exception: Throwable): Boolean }
-interface DisposableHandle { fun dispose() }
+fun interface DisposableHandle { fun dispose() }
 interface CancellableContinuation<in T> : Continuation<T> { val isActive: Boolean; fun cancel(cause: Throwable? = null): Boolean; fun invokeOnCancellation(handler: (cause: Throwable?) -> Unit) }
 interface CoroutineExceptionHandler : CoroutineContext.Element { fun handleException(context: CoroutineContext, exception: Throwable) }
 typealias CancellationException = java.util.concurrent.CancellationException

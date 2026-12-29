@@ -3,14 +3,18 @@
 //! Both languages look at the types of the arguments. When one of those is not known and several
 //! functions could take it, the call stays open.
 
+use std::sync::LazyLock;
+
 use frigg_scip::{Key, Name};
 
 use crate::ast::{
-    Argument, ClassKind, Construct, Constructed, Expr, ExprId, Flags, Ident, MemberKind, New,
-    Primitive, Span, TypeRef,
+    Argument, ClassKind, Construct, Constructed, Expr, ExprId, Flags, Ident, Lambda,
+    MAX_PARAMETERS, MemberKind, New, Primitive, Span, TypeRef,
 };
-use crate::code::{Coder, On, Shape, Value};
+use crate::code::{Coder, Hint, Implied, On, Shape, Stable, Value};
+use crate::names::extends;
 use crate::project::CONSTRUCTOR;
+use crate::references::Behind;
 use crate::types::{Args, Likely, Null, Ty};
 use crate::view::{Candidate, Candidates, Link, Meaning};
 
@@ -28,6 +32,10 @@ pub(super) struct Calling {
     pub is_alone: bool,
     /// Whether what it is called on can be `null`.
     pub on: Null,
+    /// Whether what is in front of the name has a type from outside.
+    pub is_on_foreign: bool,
+    /// The way to what it is called on.
+    pub stable: Option<Stable>,
 }
 
 #[derive(Debug)]
@@ -47,14 +55,30 @@ pub(super) enum What {
         count: Option<usize>,
         /// The types that it writes for its parameters.
         written: Vec<Option<Ty>>,
+        /// The type of `fun(..) { .. }`, which says all of it.
+        own: Option<Ty>,
     },
-    Reference(ExprId),
+    Reference {
+        id: ExprId,
+        /// See [`Coder::behind`].
+        behind: Option<Vec<Behind>>,
+    },
+}
+
+impl What {
+    /// Whether it is certainly a function.
+    fn is_function(&self) -> bool {
+        match self {
+            Self::Value(value) => matches!(value.ty, Ty::Function { .. }),
+            _ => true,
+        }
+    }
 }
 
 impl Calling {
     /// About how much work it is to compare it with a function.
     pub(super) fn steps(&self) -> usize {
-        self.passed.len() * 4 + 4
+        self.passed.len() * 8 + 8
     }
 
     pub(super) fn count(&self) -> usize {
@@ -176,10 +200,39 @@ impl<'p> Coder<'_, '_, 'p> {
                 id,
                 count: lambda.has_parameters.then_some(lambda.parameters.len()),
                 written: self.written_types(lambda),
+                own: self.own_type(lambda),
             },
-            Some(Expr::Reference { .. }) => What::Reference(id),
-            _ => What::Value(self.expr(id, &Ty::Unknown)),
+            Some(Expr::Reference { .. }) => What::Reference {
+                id,
+                behind: self.behind(id),
+            },
+            _ => {
+                let value = self.expr(id, &Ty::Unknown);
+                // In `is ? () -> 1 : () -> 2`, the lambdas get their type from the method.
+                let is_vague = !self.view.is_kotlin() && matches!(value.ty, Ty::Function { .. });
+                What::Value(if is_vague { Value::default() } else { value })
+            }
         }
+    }
+
+    /// The type of an anonymous function of Kotlin.
+    fn own_type(&self, lambda: &Lambda) -> Option<Ty> {
+        let function = lambda.function.as_deref()?;
+        let ty = |id| {
+            let mut silent = |_, _| {};
+            self.view
+                .resolve_type(self.place, self.code(), id, &mut silent)
+        };
+        let result = match function.result {
+            Some(result) => ty(result),
+            None if function.is_value => Ty::Unknown,
+            None => Ty::Void,
+        };
+        let written = self.written_types(lambda).into_iter();
+        let written = written.map(Option::unwrap_or_default);
+        let receiver = function.receiver.map(ty);
+        let parts = receiver.into_iter().chain(written).chain([result]);
+        Some(Ty::function(function.receiver.is_some(), parts))
     }
 
     pub(super) fn shape_of(&self, ty: &Ty) -> Shape {
@@ -261,7 +314,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 next
             };
             let value = values.get(place)?;
-            if is_given[place] && !value.is_vararg {
+            if is_given[place] && !value.is_vararg || is_trailing && value.is_vararg {
                 return None;
             }
             is_given[place] = true;
@@ -341,7 +394,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 Ty::Array(element) => element.get(0).cloned().unwrap_or_default(),
                 other => other,
             },
-            (true, false, false) => Ty::array(ty),
+            (true, false, false) => Ty::array_like(ty, false),
             _ => ty,
         }
     }
@@ -455,7 +508,7 @@ impl<'p> Coder<'_, '_, 'p> {
     }
 
     /// The type parameters of a function that stand for more than any object, with what they extend.
-    fn limits(&self, found: &Candidate<'p>) -> Vec<(Key, Ty)> {
+    pub(super) fn limits(&self, found: &Candidate<'p>) -> Vec<(Key, Ty)> {
         let own = found.info.parameters.iter();
         let bounds = found.types.map_or(&[][..], |types| &types.bounds);
         let limits = own.zip(bounds).filter_map(|(own, bound)| match bound {
@@ -468,7 +521,7 @@ impl<'p> Coder<'_, '_, 'p> {
     }
 
     /// Whether type parameters can stand for what a value makes of them.
-    fn is_within(&self, limits: &[(Key, Ty)], wanted: &Ty, passed: &Ty) -> Likely {
+    pub(super) fn is_within(&self, limits: &[(Key, Ty)], wanted: &Ty, passed: &Ty) -> Likely {
         let mut bindings = Bindings {
             free: limits.iter().map(|(key, _)| *key).collect(),
             found: vec![None; limits.len()],
@@ -484,7 +537,61 @@ impl<'p> Coder<'_, '_, 'p> {
                 false => Likely::Yes,
             },
         });
-        all.fold(Likely::Yes, Likely::and)
+        match all.fold(Likely::Yes, Likely::and) {
+            // A `Comparator<Object>` is one of numbers, too.
+            Likely::No if self.view.has_in(wanted) => Likely::Maybe,
+            fits => fits,
+        }
+    }
+
+    /// Whether the types fit for type parameters that extend other ones, such as `V` in
+    /// `<T, E : Id<T>, V : T> List<E>.find(id: V)`. Where they do not seem to, `T` can be something
+    /// above both.
+    fn follows_others(
+        &self,
+        found: &Candidate<'p>,
+        receiver: Option<&Ty>,
+        calling: &Calling,
+    ) -> Likely {
+        let own = &found.info.parameters;
+        let place_of = |bound: &Ty| match bound {
+            Ty::Parameter(key) => own.iter().position(|own| own.key == *key),
+            _ => None,
+        };
+        let bounds = found.types.map_or(&[][..], |types| &types.bounds);
+        if !self.view.is_kotlin() || !bounds.iter().any(|bound| place_of(bound).is_some()) {
+            return Likely::Yes;
+        }
+        let Some((places, _)) = self.places(found, calling) else {
+            return Likely::Maybe;
+        };
+        let mut bindings = Bindings {
+            found: vec![None; own.len()],
+            is_written: false,
+            free: own.iter().map(|own| own.key).collect(),
+        };
+        let extended = found.types.and_then(|types| types.receiver.as_deref());
+        if let (Some(extended), Some(receiver)) = (extended, receiver) {
+            self.bind(extended, receiver, &mut bindings);
+        }
+        for (argument, place) in calling.passed.iter().zip(places) {
+            if let What::Value(value) = &argument.what {
+                let wanted = self.wanted(found, place, !argument.is_spread);
+                self.bind(&wanted, &value.ty, &mut bindings);
+            }
+        }
+        for (index, bound) in bounds.iter().enumerate() {
+            if let (None, Some(ty)) = (place_of(bound), bindings.found[index].clone()) {
+                self.bind(bound, &ty, &mut bindings);
+            }
+        }
+        let bound = bounds.iter().enumerate().filter_map(|(index, bound)| {
+            let ty = bindings.found[index].as_ref()?;
+            let limit = bindings.found[place_of(bound)?].as_ref();
+            let fits = limit.map_or(Likely::Maybe, |limit| self.view.is_subtype(ty, limit));
+            Some(fits.or(Likely::Maybe))
+        });
+        bound.fold(Likely::Yes, Likely::and)
     }
 
     /// Whether a value with a function type can be called like this.
@@ -575,9 +682,14 @@ impl<'p> Coder<'_, '_, 'p> {
     }
 
     /// Whether a parameter takes an argument. In the first phase, Java puts nothing into boxes.
-    fn takes(&self, what: &What, wanted: &Ty, phase: usize) -> Likely {
+    pub(super) fn takes(&self, what: &What, wanted: &Ty, phase: usize) -> Likely {
         match what {
             What::Value(value) => self.takes_value(value, wanted, phase),
+            What::Lambda { own: Some(own), .. } => {
+                let is_like = self.view.is_subtype(own, wanted) != Likely::No;
+                Likely::when(is_like).or(self.takes_function(wanted))
+            }
+            What::Lambda { .. } if self.view.is_reflected(wanted) => Likely::No,
             What::Lambda { count, .. } => match self.view.function_type(wanted) {
                 Some((values, _)) => {
                     let taken = values.len().saturating_sub(wanted.contexts());
@@ -588,17 +700,22 @@ impl<'p> Coder<'_, '_, 'p> {
                             ..
                         }
                     );
-                    let is_right = match count {
-                        Some(count) => *count == taken || has_receiver && *count + 1 == taken,
-                        None => taken <= 1 + usize::from(has_receiver),
-                    };
-                    Likely::when(is_right)
+                    let taken = taken - usize::from(has_receiver).min(taken);
+                    Likely::when(match count {
+                        Some(count) => *count == taken,
+                        None => taken <= 1,
+                    })
                 }
                 None => self.takes_function(wanted),
             },
-            What::Reference(_) => match self.view.function_type(wanted) {
-                // The number of parameters is looked at when nothing else tells.
-                Some(_) => Likely::Yes,
+            What::Reference { behind, .. } => match self.view.function_type(wanted) {
+                Some((values, result)) => {
+                    let behind = behind.as_ref();
+                    let is_like =
+                        |behind: &Vec<_>| self.can_be_like(behind, &values, &result, false);
+                    Likely::when(behind.is_none_or(is_like))
+                }
+                None if self.view.is_reflected(wanted) => Likely::Yes,
                 None => self.takes_function(wanted),
             },
         }
@@ -622,19 +739,15 @@ impl<'p> Coder<'_, '_, 'p> {
             free: free.collect(),
         };
         self.bind(own, receiver, &mut bindings);
-        // A type parameter in the type of the receiver is one of the code around the call. Only
-        // the same type is certain to fit there.
-        let mut loose = Bindings {
-            found: Vec::with_capacity(bindings.found.len()),
-            is_written: false,
-            free: bindings.free.clone(),
+        let loose = |wanted: &Ty| {
+            let ty = wanted.replace(&|key| {
+                let bound = bindings.found[bindings.index(key)?].as_ref()?;
+                // A type parameter in the type of the receiver is one of the code around the call.
+                // Only the same type is certain to fit there.
+                Some(bound.replace(&|_| Some(Ty::Unknown)))
+            });
+            self.free_bounds(found, &ty)
         };
-        for (own, bound) in bindings.free.iter().zip(&bindings.found) {
-            loose.found.push(Some(match bound {
-                Some(ty) => ty.replace(&|_| Some(Ty::Unknown)),
-                None => self.free_bounds(found, &Ty::Parameter(*own)),
-            }));
-        }
         let mut passed = calling.passed.iter().zip(places);
         passed.all(|(argument, place)| {
             let wanted = self.wanted(found, place, !argument.is_spread);
@@ -642,7 +755,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 What::Value(value) => value.ty == bindings.put_into(&wanted),
                 _ => false,
             };
-            is_same || self.takes(&argument.what, &loose.put_into(&wanted), 1) == Likely::Yes
+            is_same || self.takes(&argument.what, &loose(&wanted), 1) == Likely::Yes
         })
     }
 
@@ -650,7 +763,9 @@ impl<'p> Coder<'_, '_, 'p> {
     fn takes_function(&self, wanted: &Ty) -> Likely {
         match wanted {
             Ty::Class(class, _) => {
-                let is_any = *class == self.view.known.object && self.view.is_kotlin();
+                let known = self.view.known;
+                let is_any =
+                    [known.object, known.function].contains(class) && self.view.is_kotlin();
                 let info = self.view.info(*class);
                 let is_interface = info.is_none_or(|info| info.kind == ClassKind::Interface);
                 match is_interface && self.view.above(*class).is_open {
@@ -784,12 +899,23 @@ impl<'p> Coder<'_, '_, 'p> {
     pub(super) fn without_overridden(&self, found: &[Candidate<'p>]) -> Vec<Candidate<'p>> {
         let mut kept = Vec::<Candidate<'p>>::new();
         for candidate in found {
-            if !self.view.spend(kept.len() * 4 + 4) {
+            let owner = candidate.info.owner;
+            let is_member = owner.is_some() && !candidate.info.is_top;
+            // A class does not override its own methods.
+            let is_other = |other: &&Candidate<'p>| is_member && other.info.owner != owner;
+            let count = kept.iter().filter(is_other).count();
+            if !self.view.spend(count * 8 + kept.len() / 4 + 4) {
                 break;
             }
-            let is_member = candidate.info.owner.is_some() && !candidate.info.is_top;
-            let mut others = kept.iter();
-            if !is_member || !others.any(|other| self.hides(other, candidate)) {
+            if count > 0 {
+                // In `A & B`, something of `B` can override what `A` has from an interface.
+                let is_hidden = |other: &Candidate<'p>| {
+                    self.is_below(candidate, other) && self.hides(candidate, other)
+                };
+                kept.retain(|other| !(is_other(&other) && is_hidden(other)));
+            }
+            let mut others = kept.iter().filter(is_other);
+            if !others.any(|other| self.hides(other, candidate)) {
                 kept.push(candidate.clone());
             }
         }
@@ -803,7 +929,7 @@ impl<'p> Coder<'_, '_, 'p> {
         calling: &Calling,
     ) -> Choice<'p> {
         let mut kept = self.without_overridden(found);
-        if !self.view.spend(kept.len() * (calling.passed.len() + 1) * 4) {
+        if !self.view.spend(kept.len() * calling.steps()) {
             return Choice::Open(kept);
         }
         let mut fits = Vec::with_capacity(kept.len());
@@ -815,6 +941,8 @@ impl<'p> Coder<'_, '_, 'p> {
                     let accepts = self.accepts(found, receiver);
                     fit.phases = fit.phases.map(|likely| likely.and(accepts));
                 }
+                let follows = self.follows_others(found, receiver, calling);
+                fit.phases = fit.phases.map(|likely| likely.and(follows));
                 fits.push(fit);
                 true
             }
@@ -828,9 +956,43 @@ impl<'p> Coder<'_, '_, 'p> {
         let fitting = fitting
             .by_ref()
             .filter(|(_, fit)| fit.first(Likely::Maybe).is_some());
-        let fitting = fitting.collect::<Vec<_>>();
+        let mut fitting = fitting.collect::<Vec<_>>();
         if let [(only, _)] = &*fitting {
             return Choice::One(only.clone());
+        }
+        if self.view.is_kotlin() {
+            let is_last = |(found, _): &(Candidate<'p>, Fit)| found.info.flags.has(Flags::LAST);
+            let (last, first): (Vec<_>, Vec<_>) = fitting.into_iter().partition(is_last);
+            let is_sure = first.iter().any(|(_, fit)| fit.phases[0] == Likely::Yes);
+            if !is_sure && !last.is_empty() && !first.is_empty() {
+                let all = first.into_iter().chain(last);
+                return Choice::Open(all.map(|(found, _)| found).collect());
+            }
+            fitting = if first.is_empty() { last } else { first };
+            if let [(only, _)] = &*fitting {
+                return Choice::One(only.clone());
+            }
+        }
+        // Kotlin changes what is passed only if nothing else fits.
+        if self.view.is_kotlin() {
+            let is_made = |(found, fit): &(Candidate<'p>, Fit)| self.adapts(found, fit, calling);
+            let (made, plain): (Vec<_>, Vec<_>) = fitting.into_iter().partition(is_made);
+            let best = plain.iter().map(|(_, fit)| fit.phases[0]).max();
+            fitting = plain;
+            if best != Some(Likely::Yes) {
+                fitting.extend(made.into_iter().map(|(found, mut fit)| {
+                    fit.phases[0] = fit.phases[0].and(best.map_or(Likely::Yes, |_| Likely::Maybe));
+                    (found, fit)
+                }));
+            }
+            if let [(only, _)] = &*fitting {
+                return Choice::One(only.clone());
+            }
+        }
+        if self.depends_on_code(&fitting, calling) {
+            for (_, fit) in &mut fitting {
+                fit.phases = fit.phases.map(|likely| likely.and(Likely::Maybe));
+            }
         }
         let certain = fitting.iter().filter_map(|(_, fit)| fit.first(Likely::Yes));
         let Some(phase) = certain.min() else {
@@ -844,16 +1006,29 @@ impl<'p> Coder<'_, '_, 'p> {
         let rivals = fitting
             .iter()
             .filter(|(_, fit)| fit.first(Likely::Maybe).is_some_and(|first| first <= phase));
-        let rivals = rivals.collect::<Vec<_>>();
+        let mut rivals = rivals.collect::<Vec<_>>();
         if !self.view.spend(rivals.len() * rivals.len()) {
             return Choice::Open(Vec::new());
         }
-        let best = rivals.iter().enumerate().find(|(index, one)| {
-            one.1.phases[phase] == Likely::Yes
-                && rivals.iter().enumerate().all(|(at, other)| {
-                    at == *index || self.is_better(one, other, receiver, calling, *index < at)
-                })
-        });
+        let find = |rivals: &[&(Candidate<'p>, Fit)]| {
+            rivals.iter().enumerate().position(|(index, one)| {
+                one.1.phases[phase] == Likely::Yes
+                    && rivals.iter().enumerate().all(|(at, other)| {
+                        at == index || self.is_better(one, other, receiver, calling, index < at)
+                    })
+            })
+        };
+        let mut best = find(&rivals);
+        if best.is_none() && self.view.is_kotlin() {
+            // Those that take the function as it is come first then.
+            let plain = rivals.iter().copied();
+            let plain = plain.filter(|(found, fit)| !self.makes_object(found, fit, calling));
+            let plain = plain.collect::<Vec<_>>();
+            best = find(&plain);
+            if best.is_some() {
+                rivals = plain;
+            }
+        }
         // `List<T>` and `List<T?>` are different for the compiler, and it depends on that.
         let is_like = |one: &(Candidate<'p>, Fit), other: &(Candidate<'p>, Fit)| {
             let types = |found: &Candidate<'p>| {
@@ -878,12 +1053,115 @@ impl<'p> Coder<'_, '_, 'p> {
             let mut before = before.iter().filter(|_| is_member);
             before.any(|(other, _)| self.view.is_same_method(other, best) == Likely::Maybe)
         };
-        match best {
-            Some((index, (best, _))) if !is_unclear && !is_overridden(best, &rivals[..index]) => {
+        // One that this code may not see is only meant if no other one fits.
+        let is_far =
+            |best: &Candidate<'p>| best.is_far && fitting.iter().any(|(other, _)| !other.is_far);
+        match best.map(|index| (index, &rivals[index].0)) {
+            Some((index, best))
+                if !is_unclear && !is_far(best) && !is_overridden(best, &rivals[..index]) =>
+            {
                 Choice::One(best.clone())
             }
             _ => Choice::Open(rivals.iter().map(|(found, _)| found.clone()).collect()),
         }
+    }
+
+    /// Whether a call makes an object of an interface from a function that is passed.
+    fn makes_object(&self, found: &Candidate<'p>, fit: &Fit, calling: &Calling) -> bool {
+        let mut passed = calling.passed.iter().zip(&fit.places);
+        passed.any(|(argument, place)| {
+            let wanted = || self.free_bounds(found, &self.wanted(found, *place, true));
+            argument.what.is_function() && self.as_function(wanted()).is_some()
+        })
+    }
+
+    /// Whether a call puts something around a function that is passed: something in Kotlin gets an
+    /// object of an interface of Java, or a reference has values or a result that nobody wants.
+    fn adapts(&self, found: &Candidate<'p>, fit: &Fit, calling: &Calling) -> bool {
+        let is_kotlin = found.info.language == crate::ast::Language::Kotlin;
+        let mut passed = calling.passed.iter().zip(&fit.places);
+        passed.any(|(argument, place)| {
+            argument.what.is_function() && {
+                let wanted = self.free_bounds(found, &self.wanted(found, *place, true));
+                let info = match wanted {
+                    Ty::Class(class, _) => self.view.info(class),
+                    _ => None,
+                };
+                let is_java = info.is_some_and(|info| info.language == crate::ast::Language::Java);
+                (is_kotlin && is_java || matches!(argument.what, What::Reference { .. }))
+                    && self
+                        .view
+                        .function_type(&wanted)
+                        .is_some_and(|(values, result)| {
+                            let is_like = |behind: &Vec<_>| {
+                                let result = &result;
+                                self.can_be_like(behind, &values, result, true)
+                            };
+                            is_kotlin && is_java
+                                || match &argument.what {
+                                    What::Reference { behind, .. } => {
+                                        !behind.as_ref().is_none_or(is_like)
+                                    }
+                                    _ => false,
+                                }
+                        })
+            }
+        })
+    }
+
+    /// The type of functions that an interface of Kotlin stands for.
+    fn as_function(&self, ty: Ty) -> Option<Ty> {
+        match ty {
+            Ty::Class(..) if self.view.is_kotlin() && !self.view.is_reflected(&ty) => {
+                let (values, result) = self.view.function_type(&ty)?;
+                Some(Ty::function(false, values.into_iter().chain([result])))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether functions want different things from a lambda or a reference. Then the code in it
+    /// decides which of them can be called.
+    fn depends_on_code(&self, fitting: &[(Candidate<'p>, Fit)], calling: &Calling) -> bool {
+        let passed = calling.passed.iter().enumerate();
+        let mut functions = passed.filter(|(_, passed)| match passed.what {
+            What::Value(_) => false,
+            // Kotlin chooses before it looks into a lambda.
+            What::Lambda { .. } => !self.view.is_kotlin(),
+            What::Reference { .. } => true,
+        });
+        functions.any(|(index, _)| {
+            let wanted = fitting.iter().map(|(found, fit)| {
+                let ty = self.wanted(found, fit.places[index], true);
+                let (values, result) = self.view.function_type(&ty)?;
+                // Java looks whether what a lambda returns is in the limits of a type parameter.
+                let limits = match self.view.is_kotlin() {
+                    true => Vec::new(),
+                    false => self.limits(found),
+                };
+                let own = |key: Key| {
+                    let mut own = found.info.parameters.iter();
+                    own.any(|own| own.key == key).then(|| {
+                        let limit = limits.iter().find(|limit| limit.0 == key);
+                        limit.map_or(Ty::Unknown, |(_, limit)| limit.clone())
+                    })
+                };
+                let parts = values.into_iter().chain([result]).map(|ty| {
+                    let ty = ty.with(found.parameters, &found.args);
+                    ty.replace(&own)
+                });
+                Some(parts.collect::<Vec<_>>())
+            });
+            // In Kotlin, `Any` is meant if a reference does not have the other type.
+            let is_unknown = matches!(
+                calling.passed[index].what,
+                What::Reference { behind: None, .. }
+            );
+            let has_any = self.view.is_kotlin() && is_unknown;
+            let mut wanted = wanted.filter(|wanted| has_any || wanted.is_some());
+            let first = wanted.next();
+            first.is_some_and(|first| wanted.any(|other| other != first))
+        })
     }
 
     /// Whether a function is certainly preferred to another one that fits too.
@@ -910,6 +1188,8 @@ impl<'p> Coder<'_, '_, 'p> {
             is_other_closer &= self.is_closer(other, one, argument);
         };
         let mut nulls = Vec::new();
+        // How many objects of interfaces have to be made.
+        let mut made = (0, 0);
         let mut is_within = true;
         let mut is_other_within = true;
         for (index, argument) in calling.passed.iter().enumerate() {
@@ -919,14 +1199,23 @@ impl<'p> Coder<'_, '_, 'p> {
             is_other_within &= self.is_within(&limits, &own, &others) != Likely::No;
             // A function that calls itself can be inside of its own type parameters.
             let is_free = is_own(&one.0, &own) || is_own(&other.0, &others);
-            let own = self.free_bounds(&one.0, &own);
-            let others = self.free_bounds(&other.0, &others);
+            let mut own = self.free_bounds(&one.0, &own);
+            let mut others = self.free_bounds(&other.0, &others);
+            if argument.what.is_function() {
+                let functions = [&own, &others].map(|ty| self.as_function(ty.clone()));
+                let [function, other_function] = functions;
+                made.0 += usize::from(function.is_some());
+                made.1 += usize::from(other_function.is_some());
+                own = function.unwrap_or(own);
+                others = other_function.unwrap_or(others);
+            }
             compare(&own, &others, (!is_free).then_some(&argument.what));
             let null = |found: &(Candidate<'p>, Fit)| {
                 let types = found.0.types?;
                 types.values_null.get(found.1.places[index]?).copied()
             };
-            if self.view.is_kotlin() && own == others {
+            // For functions, `suspend` comes before that.
+            if self.view.is_kotlin() && own == others && !matches!(own, Ty::Function { .. }) {
                 nulls.push((null(one), null(other)));
             }
         }
@@ -940,18 +1229,31 @@ impl<'p> Coder<'_, '_, 'p> {
                 compare(one, other, None);
             }
             let null = |found: &Candidate<'p>| {
-                let receiver = found.types?.receiver.as_deref()?;
-                match found.info.flags.has(Flags::FOR_NULL) {
-                    true => Some(Null::Can),
-                    false => (!matches!(receiver, Ty::Parameter(_))).then_some(Null::Never),
-                }
+                let null = found.types?.receiver_null;
+                (null != Null::Unknown).then_some(null)
             };
             if self.view.is_kotlin() && own == others {
                 nulls.push((null(&one.0), null(&other.0)));
             }
         }
+        // For Java, the next parameter says something if both take any number of values.
+        let count = calling.passed.len();
+        if !self.view.is_kotlin() && one.1.first(Likely::Yes) == Some(2) {
+            let next = |found: &(Candidate<'p>, Fit)| {
+                let last = found.0.info.values.len().checked_sub(1);
+                let ty = self.wanted(&found.0, last.map(|last| last.min(count)), true);
+                (last == Some(count), self.free_bounds(&found.0, &ty))
+            };
+            let ((has_next, own), (has_other_next, others)) = (next(one), next(other));
+            is_closer &= !has_other_next || self.is_closer(&own, &others, None);
+            is_other_closer &= !has_next || self.is_closer(&others, &own, None);
+        }
         // Of two equal types, the one that takes no `null` is closer.
         for pair in nulls {
+            let is_vague = |one, other| one == Some(Null::Unknown) && other == Some(Null::Never);
+            if is_vague(pair.0, pair.1) || is_vague(pair.1, pair.0) {
+                return false;
+            }
             is_closer &= pair != (Some(Null::Can), Some(Null::Never));
             is_other_closer &= pair != (Some(Null::Never), Some(Null::Can));
         }
@@ -975,6 +1277,9 @@ impl<'p> Coder<'_, '_, 'p> {
                     });
                     types.any(|ty| is_own(&found.0, ty))
                 };
+                if made.0 != made.1 {
+                    return made.0 < made.1;
+                }
                 let (own, others) = (needs(one), needs(other));
                 if self.view.is_kotlin() && own.2 && !others.2 && own < others && is_vague(one) {
                     return false;
@@ -1070,8 +1375,13 @@ impl<'p> Coder<'_, '_, 'p> {
             };
             known(self.wanted(found, *place, is_element))
         });
-        let wanted = wanted.collect::<Vec<_>>();
-        for (argument, wanted) in calling.passed.iter().zip(&wanted) {
+        let all_wanted = wanted.collect::<Vec<_>>();
+        // What a function takes only says something about a type if nothing else does.
+        let is_function = |what: &What| matches!(what, What::Value(value) if matches!(value.ty, Ty::Function { .. }));
+        let pairs = || calling.passed.iter().zip(&all_wanted);
+        let plain = pairs().filter(|(argument, _)| !is_function(&argument.what));
+        let functions = pairs().filter(|(argument, _)| is_function(&argument.what));
+        for (argument, wanted) in plain.chain(functions) {
             match &argument.what {
                 What::Value(value) => self.bind(wanted, &value.ty, &mut bindings),
                 What::Lambda { written, .. } => {
@@ -1081,7 +1391,7 @@ impl<'p> Coder<'_, '_, 'p> {
                         self.bind(wanted, &Ty::function(false, written), &mut bindings);
                     }
                 }
-                What::Reference(_) => {}
+                What::Reference { .. } => {}
             }
         }
         // `S` of `<S, T : S>` is at least what `T` is.
@@ -1096,7 +1406,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 bindings.found[above] = bindings.found[own].clone();
             }
         }
-        for ((argument, wanted), place) in calling.passed.iter().zip(&wanted).zip(&places) {
+        for ((argument, wanted), place) in calling.passed.iter().zip(&all_wanted).zip(&places) {
             if let Some(name) = argument.name {
                 self.say_value(name, found, *place);
             }
@@ -1104,22 +1414,23 @@ impl<'p> Coder<'_, '_, 'p> {
                 What::Value(_) => continue,
                 _ => self.shape_of(&bindings.put_into(wanted)),
             };
-            if let (true, Some(own)) = (shape.has_receiver, shape.values.first()) {
-                // The object that `run` and `with` hand on.
-                let passed = calling
-                    .passed
-                    .iter()
-                    .filter_map(|passed| match &passed.what {
-                        What::Value(value) => Some((value.null, &value.ty)),
-                        _ => None,
-                    });
-                let on = receiver.map(|receiver| (calling.on, receiver));
-                let same = passed.chain(on).filter(|(_, ty)| *ty == own);
-                shape.null = same.map(|(null, _)| null).max().unwrap_or_default();
+            if let Ty::Function { parts, .. } = wanted
+                && let Some(first @ Ty::Parameter(_)) = parts.get(wanted.contexts())
+            {
+                // What `run`, `let` and `with` hand on.
+                let passed = calling.passed.iter().zip(&all_wanted);
+                let passed = passed.filter(|(_, wanted)| *wanted == first);
+                let passed = passed.map(|(passed, _)| match &passed.what {
+                    What::Value(value) => value.null,
+                    _ => Null::Unknown,
+                });
+                let extended = found.types.and_then(|types| types.receiver.as_deref());
+                let on = (extended == Some(first)).then_some(calling.on);
+                shape.null = passed.chain(on).max().unwrap_or_default();
             }
             let ty = match argument.what {
                 What::Lambda { id, .. } => self.lambda(id, &shape, Some(calling.name.name)),
-                What::Reference(id) => match self.expr_reference(id, &shape) {
+                What::Reference { id, .. } => match self.expr_reference(id, &shape) {
                     On::Value(value) => value.ty,
                     _ => Ty::Unknown,
                 },
@@ -1132,7 +1443,36 @@ impl<'p> Coder<'_, '_, 'p> {
             (false, Some(types)) => types.null,
             (false, None) => Null::Unknown,
         };
+        self.implied = self.promises(found, calling);
         bindings.put_into(&known(self.type_of(found.key)))
+    }
+
+    /// What a call tells the compiler about its arguments. The contracts of the project are not read
+    /// here, so nobody knows afterwards what their arguments are.
+    fn promises(&mut self, found: &Candidate<'p>, calling: &Calling) -> Option<Box<Implied>> {
+        static OF_NULL: LazyLock<[Name; 2]> =
+            LazyLock::new(|| ["isNullOrEmpty", "isNullOrBlank"].map(Name::of));
+        if found.info.is_std {
+            let stable = calling.stable.clone()?;
+            let is_about_null = OF_NULL.contains(&found.info.name);
+            return is_about_null.then(|| Implied::when_false(Hint::Present(stable)));
+        }
+        if !found.info.flags.has(Flags::CONTRACT) {
+            return None;
+        }
+        let passed = calling
+            .passed
+            .iter()
+            .filter_map(|passed| match &passed.what {
+                What::Value(value) => value.stable.clone(),
+                _ => None,
+            });
+        let hints = passed
+            .chain(calling.stable.clone())
+            .map(|of| Hint::Cast(of, Ty::Unknown, Null::Unknown))
+            .collect::<Vec<_>>();
+        self.apply_hints(&hints);
+        Some(Implied::always(hints))
     }
 
     /// The name of a parameter in front of an argument.
@@ -1183,9 +1523,16 @@ impl<'p> Coder<'_, '_, 'p> {
                     .zip(parts.as_slice())
                     .enumerate()
                 {
-                    if index == values.len() || !passed.is_unknown() {
-                        self.bind(wanted, passed, bindings);
+                    match index == values.len() {
+                        true => self.bind(wanted, passed, bindings),
+                        false => self.bind_taken(wanted, passed, bindings),
                     }
+                }
+            }
+            (Ty::Class(_, args), Ty::Unknown) => {
+                // `list + unknown` can have other elements than the list.
+                for wanted in args.as_slice() {
+                    self.bind(wanted, passed, bindings);
                 }
             }
             (Ty::Class(class, args), passed) => {
@@ -1194,6 +1541,12 @@ impl<'p> Coder<'_, '_, 'p> {
                     // `compareBy { .. }` compares whatever the call around it wants.
                     if !is_unclear || self.view.function_type(wanted).is_none() {
                         pairs(args, &found, bindings);
+                    }
+                    // Nobody knows what is in it, as with `list ?: emptyList()`.
+                    if found.as_slice().is_empty() {
+                        for wanted in args.as_slice() {
+                            self.bind(wanted, &Ty::Unknown, bindings);
+                        }
                     }
                 }
             }
@@ -1206,8 +1559,9 @@ impl<'p> Coder<'_, '_, 'p> {
                 let (one, other) = (one.as_slice(), other.as_slice());
                 if one.len() == other.len() {
                     for (index, (wanted, passed)) in one.iter().zip(other).enumerate() {
-                        if index + 1 == one.len() || !passed.is_unknown() {
-                            self.bind(wanted, passed, bindings);
+                        match index + 1 == one.len() {
+                            true => self.bind(wanted, passed, bindings),
+                            false => self.bind_taken(wanted, passed, bindings),
                         }
                     }
                 } else if let (Some(wanted), Some(passed)) = (one.last(), other.last()) {
@@ -1215,6 +1569,20 @@ impl<'p> Coder<'_, '_, 'p> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The same for what a function takes. It can take more than what it gets.
+    fn bind_taken(&self, wanted: &Ty, passed: &Ty, bindings: &mut Bindings) {
+        let is_bound = match wanted {
+            Ty::Parameter(key) => {
+                let index = bindings.index(*key);
+                index.is_some_and(|index| bindings.found[index].is_some())
+            }
+            _ => false,
+        };
+        if !is_bound && !passed.is_unknown() {
+            self.bind(wanted, passed, bindings);
         }
     }
 
@@ -1235,7 +1603,7 @@ impl<'p> Coder<'_, '_, 'p> {
             if is_free { Ty::Unknown } else { ty }
         });
         let first = results.next().unwrap_or_default();
-        let is_same = results.all(|other| other == first);
+        let is_same = !first.is_unknown() && results.all(|other| other == first);
         self.loose_like(calling, &Self::shape_among(among, calling));
         if is_same { first } else { Ty::Unknown }
     }
@@ -1298,7 +1666,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 lambdas += 1;
                 false
             }
-            What::Reference(_) => true,
+            What::Reference { .. } => true,
         });
         match has_own || lambdas != 1 {
             true => Shape::default(),
@@ -1312,7 +1680,9 @@ impl<'p> Coder<'_, '_, 'p> {
 
     /// The same with what there is to know about lambdas.
     pub(super) fn loose_like(&mut self, calling: &Calling, shape: &Shape) {
-        let is_outside = self.last == Link::Outside;
+        // No data class declares `copy`, but it takes the names of the constructor.
+        let can_be_own = calling.name.name == Name::of(COPY) && !calling.is_on_foreign;
+        let is_outside = self.last == Link::Outside && !can_be_own;
         for argument in &calling.passed {
             if let Some(name) = argument.name {
                 self.not_found(name, !is_outside);
@@ -1322,12 +1692,13 @@ impl<'p> Coder<'_, '_, 'p> {
                 What::Lambda { id, .. } => {
                     self.lambda(id, shape, Some(calling.name.name));
                 }
-                What::Reference(id) => {
+                What::Reference { id, .. } => {
                     self.expr_reference(id, &Shape::default());
                 }
             }
         }
         self.null = Null::Unknown;
+        self.implied = None;
     }
 
     /// Calls a value.
@@ -1350,12 +1721,13 @@ impl<'p> Coder<'_, '_, 'p> {
                         What::Lambda { id, .. } => {
                             self.lambda(id, &shape, None);
                         }
-                        What::Reference(id) => {
+                        What::Reference { id, .. } => {
                             self.expr_reference(id, &shape);
                         }
                     }
                 }
                 self.null = Null::Unknown;
+                self.implied = None;
                 result.clone()
             }
             Ty::Unknown => {
@@ -1421,7 +1793,12 @@ impl<'p> Coder<'_, '_, 'p> {
             passed: passed.collect(),
             ..Calling::default()
         };
-        if !self.view.is_kotlin() || matches!(on, Ty::Unknown | Ty::Primitive(_) | Ty::Nothing) {
+        let is_built_in = match on {
+            Ty::Unknown | Ty::Nothing => true,
+            Ty::Primitive(_) => !self.extends_operator(on, calling.name.name),
+            _ => false,
+        };
+        if !self.view.is_kotlin() || is_built_in {
             self.last = Link::Outside;
             self.loose(&calling);
             return Ty::Unknown;
@@ -1434,22 +1811,29 @@ impl<'p> Coder<'_, '_, 'p> {
     }
 
     /// Calls an operator if there is one with this name.
-    pub(super) fn has_operator(&mut self, name: &str, at: Span, on: &Ty, values: &[Value]) -> bool {
+    pub(super) fn own_operator(
+        &mut self,
+        name: &str,
+        at: Span,
+        on: &Ty,
+        values: &[Value],
+    ) -> Option<Ty> {
         if matches!(on, Ty::Unknown) {
-            return false;
+            return None;
         }
         let own = Name::of(name);
         let has_member = !self.view.members(on, own).found.is_empty();
-        let has_extension = || {
-            let tiers = self.tiers(own);
-            let mut all = tiers.iter().flat_map(|tier| &tier.found);
-            all.any(|found| self.accepts(found, on) == Likely::Yes)
-        };
-        if !has_member && !has_extension() {
-            return false;
+        if !has_member && !self.extends_operator(on, own) {
+            return None;
         }
-        self.operator(name, at, on, &[], values);
-        true
+        Some(self.operator(name, at, on, &[], values))
+    }
+
+    /// Whether a function with the name of an operator extends a type.
+    fn extends_operator(&self, on: &Ty, name: Name) -> bool {
+        let tiers = self.tiers(name);
+        let mut all = tiers.iter().flat_map(|tier| &tier.found);
+        all.any(|found| extends(found) && self.accepts(found, on) == Likely::Yes)
     }
 
     pub(super) fn infix(&mut self, left: &Value, name: Ident, right: ExprId) -> Ty {
@@ -1462,29 +1846,59 @@ impl<'p> Coder<'_, '_, 'p> {
             }],
             ..Calling::default()
         };
-        let ty = self.call_method(&left.ty, &calling);
-        match (&left.ty, ty) {
-            // `and`, `shl` and others.
-            (Ty::Primitive(_), Ty::Unknown) => left.ty.clone(),
-            (_, ty) => ty,
-        }
+        let calling = Calling {
+            on: left.null,
+            ..calling
+        };
+        self.call_method(&left.ty, &calling)
     }
 
     // Constructors.
 
-    /// `copy` of a data class takes what the primary constructor does. Nothing declares it.
-    pub(super) fn copy(&mut self, of: &Ty, calling: &Calling) -> Option<Ty> {
+    /// Calls what nothing declares although a data class has it: `component1` and those after it,
+    /// and `copy`, which takes what the primary constructor does. `own` is what the class declares
+    /// with the name of the call.
+    pub(super) fn call_data(
+        &mut self,
+        of: &Ty,
+        own: &[Candidate<'p>],
+        calling: &Calling,
+    ) -> Option<Ty> {
+        static PARTS: LazyLock<[Name; MAX_PARAMETERS]> =
+            LazyLock::new(|| std::array::from_fn(|at| Name::of(&format!("component{}", at + 1))));
         let Ty::Class(class, args) = of else {
             return None;
         };
-        let name = Name::of(COPY);
-        if calling.name.name != name || !self.view.info(*class)?.flags.has(Flags::DATA) {
+        let name = calling.name;
+        let is_copy = name.name == Name::of(COPY);
+        if !is_copy && calling.count() > 0 || !self.view.info(*class)?.flags.has(Flags::DATA) {
+            return None;
+        }
+        let part = PARTS.iter().position(|part| *part == name.name);
+        if !is_copy && part.is_none() {
             return None;
         }
         let found = self.view.own_members(*class, args, Name::of(CONSTRUCTOR));
         let mut found = found.found.into_iter();
         let found = found.find(|found| found.info.flags.has(Flags::PRIMARY))?;
-        self.say(calling.name.span, Link::Outside);
+        if let Some(part) = part {
+            let ty = found.types?.values.get(part)?;
+            self.say(name.span, Link::Outside);
+            self.null = Null::Unknown;
+            return Some(ty.clone().with(found.parameters, &found.args));
+        }
+        let fits = self.fits(&found, calling);
+        let has_own = own.iter().any(|own| self.fits(own, calling) != Likely::No);
+        // A function without parameters is called before one that has values for all of them.
+        if fits == Likely::No || has_own && calling.count() == 0 {
+            return None;
+        }
+        if has_own || fits == Likely::Maybe && self.has_extension(of, calling) {
+            self.not_found(name, true);
+            self.loose(calling);
+            return Some(Ty::Unknown);
+        }
+        self.say(name.span, Link::Outside);
         self.apply(&found, None, calling);
         Some(of.clone())
     }
@@ -1559,13 +1973,18 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
+    /// What is known about the names in something that is not a class of the project.
+    fn link_like(ty: &Ty) -> Link {
+        match ty.is_unknown() {
+            true => Link::Open,
+            false => Link::Outside,
+        }
+    }
+
     /// Follows the arguments of an annotation. In Java their names are those of methods.
     pub(super) fn annotate(&mut self, ty: &Ty, calling: &Calling) {
         let Ty::Class(class, _) = ty else {
-            self.last = match ty.is_unknown() {
-                true => Link::Open,
-                false => Link::Outside,
-            };
+            self.last = Self::link_like(ty);
             return self.loose(calling);
         };
         let constructors = self.constructors(*class);
@@ -1613,6 +2032,12 @@ impl<'p> Coder<'_, '_, 'p> {
                     Ty::Class(class, _) => self.view.nested_type(*class, name.name),
                     _ => None,
                 };
+                if let Some(TypeRef::Named(parts)) = code.types.get(new.ty.at()) {
+                    let arguments = parts.iter().flat_map(|part| &part.arguments);
+                    for argument in arguments {
+                        self.ty(*argument);
+                    }
+                }
                 match nested {
                     Some(Meaning::Class(nested)) => {
                         self.say(name.span, self.view.link_to(nested));
@@ -1628,7 +2053,7 @@ impl<'p> Coder<'_, '_, 'p> {
         };
         let calling = self.calling(name, &[], &new.arguments, false);
         let Ty::Class(class, args) = &ty else {
-            self.last = Link::Outside;
+            self.last = Self::link_like(&ty);
             self.loose(&calling);
             return ty;
         };
@@ -1673,11 +2098,13 @@ impl<'p> Coder<'_, '_, 'p> {
     fn construct_with(&mut self, construct: &Construct, name: Ident) {
         let calling = self.calling(name, &[], &construct.arguments, false);
         let own = self.class_level();
+        let mut otherwise = Link::Outside;
         let class = match construct.what {
             Constructed::This => own.map(|own| (own, self.view.own_args(own))),
             Constructed::Super => {
                 let types = own.and_then(|own| self.view.header(own)?.1);
                 let first = types.and_then(|types| types.supers.first());
+                otherwise = first.map_or(otherwise, Self::link_like);
                 match first {
                     Some(Ty::Class(class, args)) => Some((*class, args.clone())),
                     _ => None,
@@ -1702,7 +2129,7 @@ impl<'p> Coder<'_, '_, 'p> {
             Choice::None => {
                 self.last = match class {
                     Some((class, _)) if !self.view.is_std(class) => Link::Open,
-                    _ => Link::Outside,
+                    _ => otherwise,
                 };
                 self.loose(&calling);
             }

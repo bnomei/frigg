@@ -7,13 +7,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.*
 
-interface FlowCollector<in T> { suspend fun emit(value: T) }
+fun interface FlowCollector<in T> { suspend fun emit(value: T) }
 interface Flow<out T> { suspend fun collect(collector: FlowCollector<T>) }
 interface SharedFlow<out T> : Flow<T> { val replayCache: List<T> }
 interface MutableSharedFlow<T> : SharedFlow<T>, FlowCollector<T> { val subscriptionCount: StateFlow<Int>; fun tryEmit(value: T): Boolean; fun resetReplayCache() }
 interface StateFlow<out T> : SharedFlow<T> { val value: T }
 interface MutableStateFlow<T> : StateFlow<T>, MutableSharedFlow<T> { override var value: T; fun compareAndSet(expect: T, update: T): Boolean }
-interface SharingStarted { companion object { val Eagerly: SharingStarted; val Lazily: SharingStarted; fun WhileSubscribed(stopTimeoutMillis: Long = 0, replayExpirationMillis: Long = 0): SharingStarted } }
+enum class SharingCommand { START, STOP, STOP_AND_RESET_REPLAY_CACHE }
+fun interface SharingStarted { fun command(subscriptionCount: StateFlow<Int>): Flow<SharingCommand>; companion object { val Eagerly: SharingStarted; val Lazily: SharingStarted; fun WhileSubscribed(stopTimeoutMillis: Long = 0, replayExpirationMillis: Long = 0): SharingStarted } }
 fun <T> MutableStateFlow(value: T): MutableStateFlow<T>
 fun <T> MutableSharedFlow(replay: Int = 0, extraBufferCapacity: Int = 0, onBufferOverflow: BufferOverflow = BufferOverflow.SUSPEND): MutableSharedFlow<T>
 fun <T> MutableStateFlow<T>.asStateFlow(): StateFlow<T>

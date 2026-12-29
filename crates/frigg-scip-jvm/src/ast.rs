@@ -187,7 +187,7 @@ impl Flags {
     pub(crate) const OPERATOR: Self = Self(1 << 8);
     pub(crate) const INFIX: Self = Self(1 << 9);
     pub(crate) const VAR: Self = Self(1 << 10);
-    /// A property that `by` hands to another object.
+    /// A property that `by` hands to another object, or a class that does so with an interface.
     pub(crate) const DELEGATED: Self = Self(1 << 11);
     /// Kotlin code that Java sees as a static method or as a field.
     pub(crate) const JVM_STATIC: Self = Self(1 << 12);
@@ -199,6 +199,15 @@ impl Flags {
     pub(crate) const PUBLIC: Self = Self(1 << 26);
     /// It extends something that can be `null`.
     pub(crate) const FOR_NULL: Self = Self(1 << 25);
+    /// A property that says itself how to get its value.
+    pub(crate) const GETTER: Self = Self(1 << 28);
+    /// An `override` that nothing overrides again.
+    pub(crate) const FINAL: Self = Self(1 << 29);
+    /// Its contract says what the types of its arguments are after a call.
+    pub(crate) const CONTRACT: Self = Self(1 << 30);
+
+    /// Kotlin calls it only if nothing else fits, because of `@LowPriorityInOverloadResolution`.
+    pub(crate) const LAST: Self = Self(1 << 31);
 
     // Classes only.
     pub(crate) const INNER: Self = Self(1 << 16);
@@ -217,6 +226,8 @@ impl Flags {
     /// Only for the code of its package, as things in Java are when nothing else is said.
     pub(crate) const PACKAGE: Self = Self(1 << 23);
     pub(crate) const PROTECTED: Self = Self(1 << 24);
+    /// `open` or `sealed` in Kotlin.
+    pub(crate) const OPEN: Self = Self(1 << 27);
 
     pub(crate) fn has(self, other: Self) -> bool {
         self.0 & other.0 != 0
@@ -275,6 +286,10 @@ stored! {
     pub struct TypeParameter {
         pub name: Word,
         pub bounds: Box<[TypeId]>,
+        /// `out T` in Kotlin.
+        pub is_out: bool,
+        /// `in T` in Kotlin.
+        pub is_in: bool,
     }
 
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -353,6 +368,8 @@ stored! {
         pub alias: Option<Name>,
         pub is_star: bool,
         pub is_static: bool,
+        /// How many of the names are those of packages, if classes start with a large letter.
+        pub packages: u8,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -469,6 +486,7 @@ stored! {
     pub enum Literal {
         Null,
         Text,
+        Boolean(bool),
         Primitive(Primitive),
         /// A Kotlin number that ends with `u`.
         Unsigned,
@@ -590,6 +608,8 @@ stored! {
         Cast {
             on: ExprId,
             ty: TypeId,
+            /// `as?`.
+            is_safe: bool,
         },
         Is {
             on: ExprId,
@@ -784,6 +804,8 @@ stored! {
         pub pattern: Pattern,
         pub value: Option<ExprId>,
         pub is_delegated: bool,
+        /// `val` in Kotlin.
+        pub is_fixed: bool,
     }
 
     #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -837,6 +859,14 @@ stored! {
         pub gap: Option<Gap>,
         /// All words of the file, if one of its classes has members that could not be read.
         pub words: Vec<Name>,
+        pub made: Vec<Made>,
+    }
+
+    /// What a member can be called that an annotation adds to a class.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Made {
+        pub class: ClassIndex,
+        pub name: Name,
     }
 
     /// What there is to know about a file that cannot be read. It could declare anything, but only
@@ -967,6 +997,7 @@ impl Facts {
         let mut types = self.code.types.iter();
         classes
             && members
+            && self.made.iter().all(|made| has_class(made.class))
             && self.package.len() <= MAX_PATH
             && paths.all(|count| count <= MAX_PATH)
             && types.all(|ty| match ty {

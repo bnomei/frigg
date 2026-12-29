@@ -9,7 +9,7 @@ use crate::ast::{
 use crate::code::{Coder, Sink};
 use crate::lexer;
 use crate::project::Question;
-use crate::types::Ty;
+use crate::types::{Likely, Ty};
 use crate::view::{Cache, Link, Meaning, View, World};
 
 pub(crate) fn resolve(
@@ -91,6 +91,7 @@ impl Sink for Says<'_, '_, '_, '_> {
             }
             Link::Local(number) => self.out.refer(at, Target::Local(number)),
             Link::Outside => self.out.outside(at),
+            Link::Nothing => {}
             Link::Open => self.out.open(at),
         }
     }
@@ -169,8 +170,9 @@ impl File<'_, '_, '_, '_, '_> {
             };
             let above = self.view.above(key);
             let above = above.classes.iter().skip(1).map(|(class, _)| *class);
-            let implements =
-                above.filter(|class| !self.view.is_std(*class) && self.view.is_here(*class));
+            let implements = above.filter(|class| {
+                !self.view.is_std(*class) && self.view.is_here(*class) == Likely::Yes
+            });
             let expected = self.view.expected(key, self.view.flags_of(key));
             let implements = expected.into_iter().chain(implements);
             let what = Definition {
@@ -273,7 +275,14 @@ impl File<'_, '_, '_, '_, '_> {
     fn head(&mut self) {
         let facts = &self.ast.facts;
         for index in 0..facts.classes.len() {
-            let mut emit = |at: Span, link: Link| self.says.link(at, link);
+            // `a.new B() { .. }` finds `B` in the class of `a`, and the code says that.
+            let is_said = facts.language == Language::Java
+                && facts.classes[index].kind == ClassKind::Anonymous;
+            let mut emit = |at: Span, link: Link| {
+                if !is_said || !matches!(link, Link::Outside | Link::Open) {
+                    self.says.link(at, link);
+                }
+            };
             self.view
                 .resolve_header(ClassIndex(index as u32), &mut emit);
             self.view.cache.mend();
@@ -289,7 +298,7 @@ impl File<'_, '_, '_, '_, '_> {
     fn imports(&mut self) {
         let facts = &self.ast.facts;
         for word in &facts.package {
-            self.says.link(word.span, Link::Outside);
+            self.says.link(word.span, Link::Nothing);
         }
         for index in 0..facts.imports.len() {
             self.import(index);
@@ -311,7 +320,7 @@ impl File<'_, '_, '_, '_, '_> {
         let mut last = Vec::new();
         if let Some((class, used)) = &found {
             let mut emit = |at: Span, link: Link| self.says.link(at, link);
-            view.emit_classes(class, &spans[..*used], &mut emit);
+            view.emit_classes(class, &names[..*used], &spans[..*used], &mut emit);
             if *used == names.len() {
                 last.push(view.link(class));
             }
@@ -339,17 +348,34 @@ impl File<'_, '_, '_, '_, '_> {
                 last.push(Link::Open);
             }
             if is_kotlin && (used == 0 || used == names.len()) {
-                let (functions, is_open) = view.functions_in(&before.into(), *name);
-                members.extend(functions);
-                if is_open && members.is_empty() && last.is_empty() {
+                let functions = view.functions_in(&before.into(), *name);
+                members.extend(functions.all());
+                if functions.is_open && members.is_empty() && last.is_empty() {
                     last.push(Link::Open);
                 }
             }
             last.extend(members.iter().map(|key| view.link_to_member(*key)));
+            if last.is_empty() && used == 0 && view.imports_own(index) {
+                // A tool can generate it.
+                last.push(Link::Open);
+            }
         }
         let end = spans.len() - usize::from(!last.is_empty() || used == names.len());
-        for span in &spans[used.min(end)..end] {
-            self.says.link(*span, Link::Outside);
+        match &found {
+            None => {
+                for (span, link) in spans.iter().zip(view.package_links(&names[..end])) {
+                    self.says.link(*span, link);
+                }
+            }
+            Some((found, _)) => {
+                let link = match view.link(found) {
+                    Link::Outside => Link::Outside,
+                    _ => Link::Open,
+                };
+                for span in &spans[used.min(end)..end] {
+                    self.says.link(*span, link);
+                }
+            }
         }
         let at = spans.last().copied().filter(|_| used < names.len());
         for span in at.into_iter().chain(places.alias) {

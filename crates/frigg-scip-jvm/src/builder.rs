@@ -10,7 +10,7 @@ use crate::ast::{
 
 /// The steps that a declaration costs. Those of real code have so much text that a file has ten
 /// times more.
-pub(crate) const DECLARATION: usize = 700;
+pub(crate) const DECLARATION: usize = 500;
 
 /// What was around before [`Builder::enter`].
 #[derive(Debug)]
@@ -239,12 +239,20 @@ impl<'b> Builder<'b> {
         alias: Option<Ident>,
         is_star: bool,
         is_static: bool,
+        text: &str,
     ) {
+        let is_class = |name: &Ident| {
+            let word = text.get(name.span.start as usize..).unwrap_or_default();
+            word.starts_with(char::is_uppercase)
+        };
+        let last = path.len().saturating_sub(1);
+        let packages = path.iter().position(is_class).unwrap_or(last).min(last);
         self.ast.facts.imports.push(Import {
             path: path.iter().map(|name| name.name).collect(),
             alias: alias.map(|name| name.name),
             is_star,
             is_static,
+            packages: packages as u8,
         });
         self.ast.imports.push(ImportSpans {
             path: path.iter().map(|name| name.span).collect(),

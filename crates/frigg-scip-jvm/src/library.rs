@@ -59,6 +59,7 @@ pub(crate) const FILES: &[(&str, &str)] = files![
     "kotlin/concurrent.kt",
     "kotlin/core.kt",
     "kotlin/coroutines.kt",
+    "kotlin/experimental.kt",
     "kotlin/io.kt",
     "kotlin/jvm.kt",
     "kotlin/math.kt",

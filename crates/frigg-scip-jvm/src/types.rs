@@ -57,25 +57,91 @@ impl PathId {
 /// Types with more parts than this are not followed. `A<A<..>, A<..>>` can grow without end.
 const MAX_SIZE: u32 = 120;
 
+written! {
+    /// Which type arguments stand for more than one type: `out T` and `? extends T`, or `in T` and
+    /// `? super T`. Both together say that nobody knows it. There is one bit for each, and later
+    /// ones than the 32nd are not noted.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct Wild {
+        pub outs: u32,
+        pub ins: u32,
+    }
+}
+
+impl Wild {
+    /// That of only one argument.
+    pub(crate) fn at(self, index: usize) -> Self {
+        let bit = |bits: u32| bits.checked_shr(index as u32).unwrap_or(0) & 1;
+        Self {
+            outs: bit(self.outs),
+            ins: bit(self.ins),
+        }
+    }
+
+    /// Notes what [`Self::at`] says for an argument.
+    pub(crate) fn add(&mut self, index: usize, own: Self) {
+        let bit = |bit: u32| bit.checked_shl(index as u32).unwrap_or(0);
+        self.outs |= bit(own.outs);
+        self.ins |= bit(own.ins);
+    }
+}
+
 /// The parts of a type. Without parts it takes no memory.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub struct Args(Option<Arc<(u32, Box<[Ty]>)>>);
+pub struct Args(Option<Arc<Parts>>);
+
+#[derive(Debug, Clone)]
+struct Parts {
+    size: u32,
+    /// Two types can be equal without this, because Java and Kotlin say it in different places.
+    wild: Wild,
+    all: Box<[Ty]>,
+}
+
+impl PartialEq for Parts {
+    fn eq(&self, other: &Self) -> bool {
+        self.size == other.size && self.all == other.all
+    }
+}
+
+impl Eq for Parts {}
+
+impl Hash for Parts {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.all.hash(state);
+    }
+}
+
+/// Finds what stands for a type parameter.
+type Finder<'a> = &'a dyn Fn(Key) -> Option<(Ty, Wild)>;
 
 impl Args {
     pub(crate) const NONE: Self = Self(None);
 
     /// Returns `None` if there are too many parts.
     pub(crate) fn new(parts: impl IntoIterator<Item = Ty>) -> Option<Self> {
-        let parts = parts.into_iter().collect::<Box<[Ty]>>();
-        if parts.is_empty() {
+        let all = parts.into_iter().collect::<Box<[Ty]>>();
+        if all.is_empty() {
             return Some(Self::NONE);
         }
-        let size = parts.iter().map(Ty::size).sum::<u32>();
-        (size <= MAX_SIZE).then(|| Self(Some(Arc::new((size, parts)))))
+        let size = all.iter().map(Ty::size).sum::<u32>();
+        let wild = Wild::default();
+        (size <= MAX_SIZE).then(|| Self(Some(Arc::new(Parts { size, wild, all }))))
+    }
+
+    pub(crate) fn wild(&self) -> Wild {
+        self.0.as_ref().map_or(Wild::default(), |parts| parts.wild)
+    }
+
+    pub(crate) fn with_wild(mut self, wild: Wild) -> Self {
+        if let Some(parts) = self.0.as_mut().filter(|parts| parts.wild != wild) {
+            Arc::make_mut(parts).wild = wild;
+        }
+        self
     }
 
     pub(crate) fn as_slice(&self) -> &[Ty] {
-        self.0.as_ref().map_or(&[], |parts| &parts.1)
+        self.0.as_ref().map_or(&[], |parts| &parts.all)
     }
 
     pub(crate) fn get(&self, index: usize) -> Option<&Ty> {
@@ -91,17 +157,31 @@ impl Args {
     }
 
     pub(crate) fn size(&self) -> u32 {
-        self.0.as_ref().map_or(0, |parts| parts.0)
+        self.0.as_ref().map_or(0, |parts| parts.size)
     }
 
-    fn replace(&self, by: &dyn Fn(Key) -> Option<Ty>) -> Option<Self> {
-        Self::new(self.as_slice().iter().map(|part| part.replace(by)))
+    fn put(&self, by: Finder<'_>) -> Option<Self> {
+        let mut wild = self.wild();
+        let parts = self.as_slice().iter().enumerate();
+        let parts = parts.map(|(index, part)| match part {
+            Ty::Parameter(key) => match by(*key) {
+                // With `T` for `? extends A`, `List<T>` is like `List<? extends A>`.
+                Some((ty, own)) => {
+                    wild.add(index, own);
+                    ty
+                }
+                None => part.clone(),
+            },
+            _ => part.put(by),
+        });
+        let parts = parts.collect::<Vec<_>>();
+        Some(Self::new(parts)?.with_wild(wild))
     }
 
     /// Puts type arguments in the place of parameters. Without arguments, nothing is known about
     /// the parameters.
     pub(crate) fn with(&self, parameters: &[Named], args: &Self) -> Self {
-        self.replace(&|key| bound_to(parameters, args, key))
+        self.put(&|key| bound_to(parameters, args, key))
             .unwrap_or_default()
     }
 }
@@ -109,6 +189,9 @@ impl Args {
 impl Written for Args {
     fn write(&self, out: &mut Out) {
         self.as_slice().write(out);
+        if self.wild() != Wild::default() {
+            self.wild().write(out);
+        }
     }
 }
 
@@ -186,6 +269,23 @@ impl Ty {
         Args::new([element]).map_or(Self::Unknown, Self::Array)
     }
 
+    /// `Array<out T>`, or something that also is an `Array<T>`.
+    pub(crate) fn array_like(element: Self, is_both: bool) -> Self {
+        let ins = is_both.into();
+        let wild = Wild { outs: 1, ins };
+        let element = Args::new([element]);
+        element.map_or(Self::Unknown, |args| Self::Array(args.with_wild(wild)))
+    }
+
+    /// `Array` with these type arguments.
+    pub(crate) fn array_of(args: &Args) -> Self {
+        let element = Args::new([args.get(0).cloned().unwrap_or_default()]);
+        let wild = args.wild().at(0);
+        element.map_or(Self::Unknown, |element| {
+            Self::Array(element.with_wild(wild))
+        })
+    }
+
     pub(crate) fn function(has_receiver: bool, parts: impl IntoIterator<Item = Self>) -> Self {
         let function = |parts| Self::Function {
             contexts: 0,
@@ -243,16 +343,20 @@ impl Ty {
 
     /// Puts other types in the place of type parameters. `by` returns `None` for those that stay.
     pub(crate) fn replace(&self, by: &dyn Fn(Key) -> Option<Self>) -> Self {
+        self.put(&|key| Some((by(key)?, Wild::default())))
+    }
+
+    fn put(&self, by: Finder<'_>) -> Self {
         if let Self::Parameter(key) = self {
-            return by(*key).unwrap_or_else(|| self.clone());
+            return by(*key).map_or_else(|| self.clone(), |(ty, _)| ty);
         }
         let Some(parts) = self.parts().filter(|parts| !parts.is_empty()) else {
             return self.clone();
         };
         if let Self::All(parts) = self {
-            return Self::all(parts.as_slice().iter().map(|part| part.replace(by)));
+            return Self::all(parts.as_slice().iter().map(|part| part.put(by)));
         }
-        let Some(parts) = parts.replace(by) else {
+        let Some(parts) = parts.put(by) else {
             return Self::Unknown;
         };
         match self {
@@ -277,7 +381,7 @@ impl Ty {
         if parameters.is_empty() {
             return self.clone();
         }
-        self.replace(&|key| bound_to(parameters, args, key))
+        self.put(&|key| bound_to(parameters, args, key))
     }
 
     /// Whether a type parameter for which `is_wanted` holds is somewhere in it.
@@ -292,11 +396,14 @@ impl Ty {
     }
 }
 
-fn bound_to(parameters: &[Named], args: &Args, key: Key) -> Option<Ty> {
+fn bound_to(parameters: &[Named], args: &Args, key: Key) -> Option<(Ty, Wild)> {
     let index = parameters
         .iter()
         .position(|parameter| parameter.key == key)?;
-    Some(args.get(index).cloned().unwrap_or_default())
+    Some((
+        args.get(index).cloned().unwrap_or_default(),
+        args.wild().at(index),
+    ))
 }
 
 written! {
