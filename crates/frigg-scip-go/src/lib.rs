@@ -101,10 +101,9 @@
 //! Without a `go.mod` file, so does every import that could lead into its module. Names that Go
 //! declares by itself, such as `error`, keep their meaning.
 //!
-//! That is only so for files that are in the list. **If a file is left out of it, for example because
-//! it is too large, nobody knows that something is missing.** What it declares counts as something
-//! from outside then, or a name leads to what it would mean without the file, such as the method of
-//! an embedded type.
+//! That is only so for files that are in the list, such as those that are too large. **If a file is left
+//! out of it, nobody knows that something is missing.** What it declares counts as something from outside
+//! then, or a name leads to what it would mean without the file, such as the method of an embedded type.
 //!
 //! # Limits
 //!
