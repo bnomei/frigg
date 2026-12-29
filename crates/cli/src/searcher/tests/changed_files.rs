@@ -219,6 +219,30 @@ fn new_and_removed_files_relate_the_others_like_the_finished_index() -> FriggRes
     Ok(())
 }
 
+#[test]
+fn the_first_relations_of_a_repository_are_those_of_the_finished_index() -> FriggResult<()> {
+    let root = temp_workspace_root("changed-files-first-relations");
+    prepare_workspace(&root, &[("notes.md", "# Notes\n")])?;
+    index(&root, IndexMode::Full)?;
+    let config = FriggConfig::from_workspace_roots(vec![root.clone()])?;
+    let searcher = TextSearcher::new(config.clone());
+    let before = relations(&searcher)?;
+    prepare_workspace(
+        &root,
+        &[
+            ("src/cart.rs", "pub fn cart() {}\n"),
+            ("tests/cart_test.rs", "fn test_cart() {}\n"),
+        ],
+    )?;
+    let before_indexing = relations(&searcher)?;
+    index(&root, IndexMode::ChangedOnly)?;
+    let indexed = relations(&TextSearcher::new(config))?;
+    assert_ne!(before, indexed);
+    assert_eq!(before_indexing, indexed);
+    cleanup_workspace(&root);
+    Ok(())
+}
+
 /// What relates the files of the only repository, in the order that ranking reads it.
 fn relations(searcher: &TextSearcher) -> FriggResult<Vec<String>> {
     let every_file = SearchTextQuery {

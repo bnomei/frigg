@@ -155,6 +155,9 @@ pub(super) fn with_relations_from(
     sources: &BTreeSet<String>,
     rows: Vec<PathRelationProjection>,
 ) -> PathRelations {
+    if stored.iter().next().is_none() {
+        return rows.into();
+    }
     let first_source = |block: &'_ Arc<RelationBlock>| {
         let first = block.relations.first()?;
         Some(block.path(first.src).to_owned())
