@@ -440,8 +440,17 @@ fn single_workspace_root(config: &FriggConfig) -> io::Result<&Path> {
 fn backup_database(source_path: &Path, destination_path: &Path) -> rusqlite::Result<()> {
     let source = Connection::open(source_path)?;
     let mut destination = Connection::open(destination_path)?;
-    let backup = rusqlite::backup::Backup::new(&source, &mut destination)?;
-    backup.run_to_completion(c_int::MAX, Duration::from_millis(10), None)
+    rusqlite::backup::Backup::new(&source, &mut destination)?.run_to_completion(
+        c_int::MAX,
+        Duration::from_millis(10),
+        None,
+    )?;
+    // The write-ahead log holds the whole copy, and a running server keeps SQLite from removing it.
+    // The copy has committed. Don't wait for active readers or report a failed install to rollback.
+    if destination.busy_timeout(Duration::ZERO).is_ok() {
+        let _ = destination.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    }
+    Ok(())
 }
 
 fn sole_repository_id(connection: &Connection) -> io::Result<String> {
@@ -935,6 +944,12 @@ mod tests {
                     .get::<_, i64>(0))
                 .expect("query active connection after cache load"),
             1
+        );
+        let log = PathBuf::from(format!("{}-wal", destination_db.display()));
+        assert_eq!(
+            fs::metadata(log).expect("inspect write-ahead log").len(),
+            0,
+            "the log must not keep the copy while a server has the database open"
         );
         drop(active_connection);
 

@@ -235,6 +235,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - `frigg cache make` and `frigg cache load` take about a third of the time, and loading over an
   existing index a fifth: 1.2 seconds instead of 5.2 for Symfony. They slept while they copied the
   database.
+- `frigg cache load` empties the write-ahead log of the database. Beside a running server the log could
+  stay as large as the copy.
 - `frigg index` parses files, reads their lines and stores results at the same time. A full index of
   Kubernetes takes 3.6 seconds instead of 4.3 and 470 MB of memory instead of 590.
 - A server keeps the search rows of unchanged files after an index run. The first `search_hybrid`
