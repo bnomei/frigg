@@ -49,6 +49,9 @@ fn names_lead_through_the_files() {
 3:6-11 -> frigg toy shop . `app.toy`/start().
 3:14-18 -> frigg toy shop . `shapes.toy`/Shape#grow().
 3:21-26 -> frigg toy shop . `shapes.toy`/Square#label.
+3:27-31 -> frigg outside toy . trim.
+3:34-38 -> frigg outside toy . trim.
+4:6-13 -> frigg outside toy . missing.
 "
     );
 }

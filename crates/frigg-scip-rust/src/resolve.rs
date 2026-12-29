@@ -328,8 +328,7 @@ impl<'v, 'p> FileResolver<'v, 'p> {
                 let target = match found {
                     Some(found) => Target::from(found),
                     None if is_std_derive(self.view.names.text(segment.name)) => Target::Outside,
-                    None if !self.view.declares(segment.name) => Target::Outside,
-                    None => Target::Open,
+                    None => self.view.undeclared(segment.name),
                 };
                 self.out.add(segment.span, target);
             }
@@ -350,6 +349,14 @@ impl<'v, 'p> FileResolver<'v, 'p> {
         let mut references = Vec::<(Span, Target)>::with_capacity(links.len());
         let mut seen = FxHashSet::default();
         seen.extend(definitions.iter().map(|(span, _)| *span));
+        let is_outside = |target: &Target| match target {
+            Target::Def(def) | Target::Variant(def, _) | Target::Field(def, ..) => {
+                view.is_std(*def)
+            }
+            Target::Module(module) => view.is_std_module(*module),
+            Target::Outside => true,
+            _ => false,
+        };
         for group in links.chunk_by(|one, other| one.0 == other.0) {
             let span = group[0].0;
             let is_new = seen.insert(span);
@@ -357,16 +364,13 @@ impl<'v, 'p> FileResolver<'v, 'p> {
                 true => Target::Open,
                 false => *target,
             });
-            let targets = targets.filter(|target| match target {
-                Target::Def(def) | Target::Variant(def, _) | Target::Field(def, ..) => {
-                    !view.is_std(*def)
-                }
-                Target::Module(module) => !view.is_std_module(*module),
-                Target::Outside => false,
-                _ => true,
-            });
-            let mut targets = targets.collect::<Vec<_>>();
+            let mut targets = targets
+                .filter(|target| !is_outside(target))
+                .collect::<Vec<_>>();
             targets.dedup();
+            if targets.is_empty() && is_new {
+                references.push((span, Target::Outside));
+            }
             let has_open = targets.contains(&Target::Open);
             for target in targets {
                 match target {

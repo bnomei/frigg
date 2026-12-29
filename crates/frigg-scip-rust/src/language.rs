@@ -81,6 +81,12 @@ impl Language for Rust {
         Cow::Borrowed(written.strip_prefix("r#").unwrap_or(written))
     }
 
+    /// rust-analyzer finds the declaration in the repository for 13 of 185,198 of these names in bat,
+    /// ripgrep, tokio, ruff and Frigg, counting only names that something there has too.
+    fn is_sure_of_outside(&self) -> bool {
+        true
+    }
+
     /// The parser has a limit of its own, and the rest takes one step for each node.
     fn declare(&self, path: &str, text: &str, _: &Budget) -> Option<Facts> {
         if self.role(path) == Some(Role::Manifest) {

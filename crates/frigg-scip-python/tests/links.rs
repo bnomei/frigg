@@ -34,7 +34,9 @@ fn check(files: &[(&str, &str)], expected: &[&str]) {
         let document = &run.documents[*path];
         let here = document.occurrences.iter().filter(|occurrence| {
             let place = occurrence.place;
+            let symbol = &document.symbols[occurrence.symbol as usize];
             (place.start_line, place.start_column) == (*line, *column)
+                && !symbol.starts_with("frigg outside ")
         });
         let all = here.map(|occurrence| {
             let symbol = document.symbols[occurrence.symbol as usize].as_str();

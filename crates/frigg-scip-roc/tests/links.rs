@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use frigg_scip::check::{self, Run, Texts, run};
-use frigg_scip::{File, update};
+use frigg_scip::{File, OUTSIDE_PREFIX, update};
 use frigg_scip_roc::Roc;
 
 fn texts(files: &[(&str, &str)]) -> Texts {
@@ -61,14 +61,15 @@ fn names(run: &Run, path: &str, lines: impl std::ops::RangeBounds<u32>) -> Strin
     let mut last = 0;
     for occurrence in document.occurrences.iter().skip(1) {
         let line = occurrence.place.start_line + 1;
-        if occurrence.is_definition || !lines.contains(&line) {
+        let symbol = document.symbols[occurrence.symbol as usize].as_str();
+        let is_outside = symbol.starts_with(OUTSIDE_PREFIX);
+        if occurrence.is_definition || is_outside || !lines.contains(&line) {
             continue;
         }
         if line != last {
             let _ = write!(out, "\n{line}:");
             last = line;
         }
-        let symbol = document.symbols[occurrence.symbol as usize].as_str();
         let symbol = if symbol.starts_with("local ") {
             let mut all = document.occurrences.iter();
             let declared =

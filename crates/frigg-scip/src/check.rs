@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::budget::MAX_DEPTH;
 use crate::stored::hash_bytes;
-use crate::{Document, File, Language, OPEN_PREFIX, Place, Summary, update};
+use crate::{Document, File, Language, OPEN_PREFIX, OUTSIDE_PREFIX, Place, Summary, update};
 
 /// The texts of a project by their paths.
 pub type Texts = BTreeMap<String, String>;
@@ -188,8 +188,9 @@ pub fn moves<L: Language>(language: &L, texts: &Texts) {
 
 /// A file that is listed but cannot be read, because it is too large for example, could contain
 /// anything. Without it, a name can only be linked to what it is linked to with it, or be open. It
-/// can only be missing if nothing has that name any more. When the file can be read later, it is as
-/// if it always could, and when it is deleted, as if it was never there.
+/// can only be missing if nothing has that name any more, and only be from outside if it is with the
+/// file too. When the file can be read later, it is as if it always could, and when it is deleted, as
+/// if it was never there.
 ///
 /// Say in a comment why a language cannot keep to this for the files in `except`.
 pub fn unreadable_files<L: Language>(language: &L, texts: &Texts, except: &[&str]) {
@@ -243,7 +244,9 @@ fn wrong_without(texts: &Texts, complete: &Run, without: &Run, unreadable: &str)
         names.extend(defined.map(|one| name_at(&lines, path, one.place)));
     }
     let is_affected = |path, symbol: &String| {
-        !symbol.starts_with(OPEN_PREFIX) && !known.contains_key(&unique(path, symbol))
+        !symbol.starts_with(OPEN_PREFIX)
+            && !symbol.starts_with(OUTSIDE_PREFIX)
+            && !known.contains_key(&unique(path, symbol))
     };
     let links = |document: &Document| {
         let mut links = BTreeMap::<_, BTreeSet<_>>::new();
@@ -269,7 +272,10 @@ fn wrong_without(texts: &Texts, complete: &Run, without: &Run, unreadable: &str)
         for (place, symbols) in &expected {
             // Paths in strings are no names, so there is no way to say that they are open.
             let name = name_at(&lines, path, *place);
-            if is_name(name) && names.contains(name) && !mentioned.contains(place) {
+            let is_link = symbols
+                .iter()
+                .any(|symbol| !symbol.starts_with(OUTSIDE_PREFIX));
+            if is_link && is_name(name) && names.contains(name) && !mentioned.contains(place) {
                 let is_affected = symbols.iter().any(|symbol| is_affected(path, symbol));
                 wrong.push(format!(
                     "{path} {place:?} {name} is missing: {symbols:?}, affected: {is_affected}"

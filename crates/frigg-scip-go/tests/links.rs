@@ -47,7 +47,7 @@ fn short(run: &Run, path: &str, symbol: &str) -> String {
     let symbol = symbol.strip_prefix(SYMBOL_PREFIX).expect("the prefix");
     let symbol = symbol.replace('`', "");
     match symbol.splitn(4, ' ').collect::<Vec<_>>()[..] {
-        ["open", ..] => "open".to_owned(),
+        [mark @ ("open" | "outside"), ..] => mark.to_owned(),
         // The package of the module itself is called `.`.
         [_, module, _, name] => match name.strip_prefix(['.']) {
             Some(name) => format!("{module}{name}"),
@@ -147,16 +147,16 @@ fn names_of_packages_are_what_the_package_calls_itself() {
         "example.com/app/other/",
         "example.com/app/other/Circle#",
         "example.com/app/dots/Dot().",
-        "nothing",
-        "nothing",
-        "nothing",
-        "nothing",
-        "nothing",
-        "nothing",
+        "outside",
+        "outside",
+        "outside",
+        "outside",
+        "outside",
+        "outside",
         shapes,
-        "nothing",
+        "outside",
         shapes,
-        "nothing",
+        "outside",
     ];
     assert_eq!(found, expected);
 }
@@ -200,10 +200,10 @@ fn a_name_means_the_innermost_declaration_before_it() {
         "line 5",
         "line 12",
         "line 13",
-        "nothing",
+        "outside",
         "line 14",
         "example.com/app/x().",
-        "nothing",
+        "outside",
     ];
     assert_eq!(found, expected);
 
@@ -269,7 +269,7 @@ fn members_come_from_the_nearest_embedded_type() {
         format!("{app}Far#Own."),
         // It is not exported, so it cannot come from outside.
         format!("{app}Base#small."),
-        "nothing".to_owned(),
+        "outside".to_owned(),
         format!("{app}Base#ID."),
         format!("{app}Runner#Run()."),
         "open".to_owned(),
@@ -331,7 +331,7 @@ fn types_follow_from_values_and_calls() {
         text,
         &format!("{app}Item#Do."),
         text,
-        "nothing",
+        "outside",
         next,
         // It keeps the type of `any`, which has no such name.
         "open",
@@ -342,7 +342,7 @@ fn types_follow_from_values_and_calls() {
         next,
         // A function from outside can return what it gets.
         "open",
-        "nothing",
+        "outside",
         trim,
         next,
         text,
@@ -506,7 +506,7 @@ fn what_another_build_declares_hides_nothing() {
         &format!("{app}Base#Close()."),
         "open",
         &format!("{app}dots/Limit()."),
-        "nothing",
+        "outside",
         "open",
         "open",
     ];
@@ -548,7 +548,7 @@ fn a_build_has_the_files_that_go_takes() {
                 &format!("{header}package a\nfunc max(a, b int) {{}}\n"),
             ),
         ]);
-        assert_eq!(found, ["nothing"], "{path}");
+        assert_eq!(found, ["outside"], "{path}");
     }
     let cases = [
         ("old.go", "//go:build !go1.999\n\n"),

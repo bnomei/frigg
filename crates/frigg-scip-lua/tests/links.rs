@@ -1,5 +1,6 @@
 use std::fmt::Write;
 
+use frigg_scip::OUTSIDE_PREFIX;
 use frigg_scip::check::{self, Run, Texts, run};
 use frigg_scip_lua::Lua;
 
@@ -17,14 +18,15 @@ fn resolve(files: &[(&str, &str)]) -> Run {
 }
 
 /// Every name in a file that is a declaration or refers to something other than a variable of the
-/// file, by line. A declaration has `=` before its symbol, and an open name has a question mark.
+/// file, by line. A declaration has `=` before its symbol, and an open name has a question mark. One
+/// that the repository does not declare is left out.
 fn names(run: &Run, path: &str) -> String {
     let document = &run.documents[path];
     let mut out = String::new();
     let mut last = 0;
     for occurrence in document.occurrences.iter().skip(1) {
         let symbol = document.symbols[occurrence.symbol as usize].as_str();
-        if symbol.starts_with("local ") {
+        if symbol.starts_with("local ") || symbol.starts_with(OUTSIDE_PREFIX) {
             continue;
         }
         let line = occurrence.place.start_line + 1;

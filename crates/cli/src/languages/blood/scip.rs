@@ -14,7 +14,7 @@ use std::iter::repeat;
 use std::path::Path;
 use std::sync::Arc;
 
-use frigg_scip::{File, Guess, OPEN_PREFIX, Role, SYMBOL_PREFIX, Summary};
+use frigg_scip::{File, Guess, OPEN_PREFIX, OUTSIDE_PREFIX, Role, SYMBOL_PREFIX, Summary};
 use rayon::ThreadPoolBuilder;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -65,7 +65,7 @@ impl Resolver for Blood {
     /// Raise this when a change to the resolver, the grammar or the state gives other results for the
     /// same sources. A new version of Frigg does the same.
     fn version(&self) -> u64 {
-        8
+        9
     }
 
     fn role_of(&self, path: &str) -> Option<Role> {
@@ -487,6 +487,11 @@ fn package_of(path: &str, packages: &HashSet<Arc<str>>) -> Arc<str> {
     Arc::default()
 }
 
+/// The symbol of all places where this name means something outside the project.
+fn outside_symbol(name: &str) -> String {
+    format!("{OUTSIDE_PREFIX}blood . {name}.")
+}
+
 /// Encodes what the index says about a file, unless its symbols take too much space.
 fn document(
     project: &Project,
@@ -507,9 +512,10 @@ fn document(
             .or_insert_with(|| symbols.target(site.target));
     }
     let unsettled = names.unsettled.iter();
-    let unsettled = unsettled
-        .map(|(position, name)| (*position, Blood.open_symbol(name)))
-        .collect::<Vec<_>>();
+    let unsettled = unsettled.map(|(position, name)| (*position, Blood.open_symbol(name)));
+    let outside = names.outside.iter();
+    let outside = outside.map(|(position, name)| (*position, outside_symbol(name)));
+    let undeclared = unsettled.chain(outside).collect::<Vec<_>>();
     let occurrence = |symbol, position: Position, symbol_roles| ScipOccurrence {
         symbol,
         range: ScipRange::on_line(
@@ -529,17 +535,19 @@ fn document(
     let sites = names.sites.iter();
     occurrences.extend(sites.map(|site| occurrence(&references[&site.target], site.position, 0)));
     occurrences.extend(
-        unsettled
+        undeclared
             .iter()
             .map(|(position, symbol)| occurrence(symbol, *position, 0)),
     );
     occurrences
         .sort_by_key(|occurrence| (occurrence.range.start_line, occurrence.range.start_column));
-    // Next to a syntax error the name of a declaration can look like a use. Definitions come first.
+    // Next to a syntax error the name of a declaration can look like a use. Definitions come first,
+    // and names from outside last.
     occurrences.dedup_by(|used, declared| {
         used.range == declared.range
-            && declared.symbol_roles == SCIP_SYMBOL_ROLE_DEFINITION
-            && used.symbol_roles != SCIP_SYMBOL_ROLE_DEFINITION
+            && (declared.symbol_roles == SCIP_SYMBOL_ROLE_DEFINITION
+                && used.symbol_roles != SCIP_SYMBOL_ROLE_DEFINITION
+                || used.symbol.starts_with(OUTSIDE_PREFIX))
     });
     let used = occurrences.iter().map(|occurrence| occurrence.symbol.len());
     if symbols.are_too_long() || used.sum::<usize>() > most_bytes {
@@ -1031,6 +1039,9 @@ fn main() {
             if occurrence.symbol == Blood.open_symbol(name) {
                 return "unsettled".to_owned();
             }
+            if occurrence.symbol == outside_symbol(name) {
+                return "outside".to_owned();
+            }
             let definition = self
                 .graph
                 .precise_definition_occurrence_for_symbol("shop", &occurrence.symbol)
@@ -1164,7 +1175,7 @@ fn half(count: u64) {
         assert_eq!(index.target("found.half", "found"), "unsettled");
         // `image` is a package outside the project, so this `Item` is not the one in `cart`.
         assert_eq!(index.target("{ item.count() }", "count"), "unsettled");
-        assert_eq!(index.target("-> image.Item", "Item"), "nowhere");
+        assert_eq!(index.target("-> image.Item", "Item"), "outside");
     }
 
     // `blood check` accepts these files too, and its language server gives the same definitions. It

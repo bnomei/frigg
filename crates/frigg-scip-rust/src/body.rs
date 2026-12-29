@@ -513,7 +513,7 @@ impl<'b, 'p> Body<'b, 'p> {
                     found
                 });
                 if bound.implemented.is_none() {
-                    self.out.add(name.span, Target::Outside);
+                    self.out.add(name.span, self.view.undeclared(name.name));
                     self.skip_arguments(ast, &segments[used..]);
                     return Ty::Unknown;
                 }

@@ -318,6 +318,9 @@ fn places_are_those_of_the_template() {
             let line = lines[place.start_line as usize];
             let text = &line[place.start_column as usize..place.end_column as usize];
             let symbol = &document.symbols[occurrence.symbol as usize];
+            if symbol.starts_with("frigg outside ") {
+                continue;
+            }
             let symbol = symbol.rsplit([' ', '/', '#']).find(|part| !part.is_empty());
             found.push((place.start_line, text, symbol.unwrap_or_default()));
         }

@@ -138,9 +138,13 @@ impl Linker<'_> {
             let locals = facts.locals.iter().map(|local| local.name);
             let locals = locals.collect::<FxHashSet<_>>();
             for (id, name) in (0..).zip(&facts.open) {
-                match locals.contains(name) {
-                    true => self.out.spots.push((Spot::Open(id), Link::Open)),
-                    false => self.refer(Spot::Open(id), Meaning::Open, *name),
+                // Not every word in a text that could not be read is a name, so it says nothing about
+                // those that the project does not declare.
+                if locals.contains(name)
+                    || !project.world.is_complete
+                    || project.declared[*name as usize]
+                {
+                    self.out.spots.push((Spot::Open(id), Link::Open));
                 }
             }
         }

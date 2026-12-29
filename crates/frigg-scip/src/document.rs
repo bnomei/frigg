@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use rustc_hash::FxHashMap;
 
-use crate::symbols::{Key, Symbols, file_symbol};
+use crate::symbols::{Key, Symbols, file_symbol, outside_symbol};
 use crate::{Budget, Language, open_symbol};
 
 /// One file. Symbols are numbers in `symbols`.
@@ -156,7 +156,9 @@ pub struct Writer<'a, L> {
     lines: Vec<u32>,
     out: Document,
     numbers: FxHashMap<Target, u32>,
+    /// The symbols of names that are open or from outside.
     open: FxHashMap<&'a str, u32>,
+    outside: FxHashMap<&'a str, u32>,
     /// How many bytes the document can still get.
     left: usize,
 }
@@ -186,6 +188,7 @@ impl<'a, L: Language> Writer<'a, L> {
             },
             numbers: FxHashMap::default(),
             open: FxHashMap::default(),
+            outside: FxHashMap::default(),
             left: (64 << 10) + text.len() * 64,
         }
     }
@@ -225,11 +228,22 @@ impl<'a, L: Language> Writer<'a, L> {
         }
     }
 
-    /// The name here cannot mean anything that the project declares. The document does not mention
-    /// it.
+    /// The name here cannot mean anything that the project declares, not even a local variable.
+    /// Frigg tells the user so, instead of looking for the name.
     pub fn outside(&mut self, at: Range<usize>) {
         if !self.is_certain() {
-            self.open(at);
+            return self.open(at);
+        }
+        let Some(name) = self.text.get(at.clone()) else {
+            return;
+        };
+        let symbol = self.outside.get(name).copied().or_else(|| {
+            let symbol = self.push(outside_symbol(self.language, name))?;
+            self.outside.insert(name, symbol);
+            Some(symbol)
+        });
+        if let Some(symbol) = symbol {
+            self.add(at, symbol, false);
         }
     }
 
@@ -238,15 +252,11 @@ impl<'a, L: Language> Writer<'a, L> {
         let Some(name) = self.text.get(at.clone()) else {
             return;
         };
-        let symbol = match self.open.get(name) {
-            Some(symbol) => Some(*symbol),
-            None => {
-                let symbol = self.push(open_symbol(self.language, name));
-                symbol.inspect(|symbol| {
-                    self.open.insert(name, *symbol);
-                })
-            }
-        };
+        let symbol = self.open.get(name).copied().or_else(|| {
+            let symbol = self.push(open_symbol(self.language, name))?;
+            self.open.insert(name, symbol);
+            Some(symbol)
+        });
         if let Some(symbol) = symbol {
             self.add(at, symbol, false);
         }

@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// Raise this when the layout of the state or of documents changes.
-const VERSION: u64 = 2;
+const VERSION: u64 = 3;
 
 /// Resolving follows the nesting of the code. Only what is used of a stack takes memory.
 const STACK_BYTES: usize = 32 << 20;

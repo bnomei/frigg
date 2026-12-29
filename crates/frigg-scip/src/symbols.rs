@@ -14,6 +14,10 @@ pub const SYMBOL_PREFIX: &str = "frigg ";
 /// follows.
 pub const OPEN_PREFIX: &str = "frigg open ";
 
+/// What the symbols of names that nothing in the project declares start with, in all these indexes.
+/// The name of the language follows.
+pub const OUTSIDE_PREFIX: &str = "frigg outside ";
+
 /// Longer names would make symbols that nobody can read, and many symbols can repeat them.
 const MAX_NAME: usize = 200;
 /// The longest symbol, more or less.
@@ -91,7 +95,18 @@ pub struct Symbols {
 /// The symbol of all places where this name could mean something in the project, but where it is
 /// not certain what. See [`Language::open_name`](crate::Language::open_name).
 pub fn open_symbol<L: crate::Language>(language: &L, name: &str) -> String {
-    let mut symbol = format!("{OPEN_PREFIX}{} . ", L::NAME);
+    undeclared_symbol(OPEN_PREFIX, language, name)
+}
+
+/// The symbol of all places where this name cannot mean anything in the project.
+///
+/// They do not mean the same thing. It says nothing about where the name comes from.
+pub(crate) fn outside_symbol<L: crate::Language>(language: &L, name: &str) -> String {
+    undeclared_symbol(OUTSIDE_PREFIX, language, name)
+}
+
+fn undeclared_symbol<L: crate::Language>(prefix: &str, language: &L, name: &str) -> String {
+    let mut symbol = format!("{prefix}{} . ", L::NAME);
     write_name(&mut symbol, shortened(&language.open_name(name)), 0);
     symbol.push('.');
     symbol

@@ -125,6 +125,7 @@ fn check(files: &[(&str, &str)]) {
         let found = found.iter().map(|symbol| match declared.get(symbol) {
             Some(label) => *label,
             None if symbol.starts_with("frigg open ") => "?",
+            None if symbol.starts_with("frigg outside ") => "!",
             None => symbol.as_str(),
         });
         let mut found = found.collect::<Vec<_>>();

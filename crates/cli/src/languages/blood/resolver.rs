@@ -130,13 +130,14 @@ pub(super) struct Site {
     pub target: Target,
 }
 
-/// The names of one file. Those that refer to locals, to labels or to declarations outside the
-/// project are left out.
+/// The names of one file. Those that refer to locals or to labels are left out.
 #[derive(Debug, Default)]
 pub(super) struct ResolvedNames {
     pub sites: Vec<Site>,
     /// Names that the project declares, but whose meaning here is not known.
     pub unsettled: Vec<(Position, Box<str>)>,
+    /// Names of declarations outside the project.
+    pub outside: Vec<(Position, Box<str>)>,
     /// Whether the file took all its steps, after which every name is unsettled.
     pub is_unfinished: bool,
 }
@@ -787,6 +788,9 @@ impl<'a> Resolver<'a> {
         };
         if self.project.item(owner).file != OUTSIDE {
             self.names.sites.push(Site { position, target });
+        } else {
+            let name = &self.source[start..start + position.length as usize];
+            self.names.outside.push((position, name.into()));
         }
     }
 
@@ -842,7 +846,11 @@ impl<'a> Resolver<'a> {
         }
         // `image.Error` is in a package outside the project.
         if self.has_capitalized_member(names) && !self.is_declared(&starts) {
-            names.iter().for_each(|name| self.settle(*name));
+            for name in names {
+                self.settle(*name);
+                let text = name_text(*name, self.source);
+                self.names.outside.push((Position::of(*name), text.into()));
+            }
         }
         None
     }

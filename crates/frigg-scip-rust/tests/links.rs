@@ -49,8 +49,8 @@ fn links(files: &[(&str, &str)]) -> Vec<String> {
             Some(symbol) => symbol.to_owned(),
             None => symbol
                 .split(['/', ' '])
-                .find(|part| *part == "open")
-                .expect("only open names have other symbols")
+                .find(|part| ["open", "outside"].contains(part))
+                .expect("other symbols say what they stand for")
                 .to_owned(),
         }
     };
@@ -99,7 +99,7 @@ fn a_module_does_not_hide_the_primitive_type_with_its_name() {
     let source = "mod bool { pub fn run() {} }\nfn yes(one: <<bool>>) { <<bool>>::<<run>>(); }\n";
     assert_eq!(
         links(&[("src/lib.rs", source)]),
-        ["nothing", "lib/bool/", "lib/bool/run()."]
+        ["outside", "lib/bool/", "lib/bool/run()."]
     );
 }
 
@@ -137,7 +137,7 @@ fn what_cfg_removes_hides_nothing_that_is_kept() {
          fn run(one: <<Shape>>, two: <<Guard>>) {}\n",
     )]);
     // `Condvar` has no public constructor, but `Pair` does.
-    assert_eq!(found, ["lib/a/Shape#", "nothing"]);
+    assert_eq!(found, ["lib/a/Shape#", "outside"]);
 }
 
 #[test]
@@ -456,8 +456,42 @@ fn a_derived_impl_does_not_hide_those_that_are_written_for_other_types() {
          c.<<eq>>(a); c.<<eq>>(b); c.<<eq>>(c); c.<<eq>>(unknown()); d.<<eq>>(d); }\n",
     );
     let written = |other| format!("lib/impl#[`PartialEq<{other}> for C`]eq().");
-    let expected = [&written("A"), &written("B"), "nothing", "open", "nothing"];
+    let expected = [&written("A"), &written("B"), "outside", "open", "outside"];
     assert_eq!(found, expected);
+}
+
+#[test]
+fn members_of_a_trait_from_outside_are_from_outside() {
+    let found = links_of(
+        "use outside::Stream;\n\
+         pub trait Own { type Item; }\n\
+         pub struct C(u8, pub A);\n\
+         impl Stream for C { type Item = A; fn next(&self) -> Self::<<Item>> { self.<<1>> } }\n\
+         impl Own for C { type Item = B; fn next(&self) -> Self::<<Item>> { B } }\n\
+         fn one<T: Stream< <<Item>> = A>, U: Own< <<Item>> = B>>() -> <T as Stream>::<<Item>> {}\n\
+         mod deep { made!(); impl Unknown for super::C { fn next() -> Self::<<Item>> {} } }\n",
+    );
+    let own = "lib/Own#Item#";
+    assert_eq!(
+        found,
+        ["outside", "nothing", own, "outside", own, "outside", "open"]
+    );
+}
+
+#[test]
+fn a_project_can_implement_traits_for_types_from_outside() {
+    let found = links_of(
+        "use outside::Version;\n\
+         pub trait Own { fn own() {} }\n\
+         impl<T> Own for T {}\n\
+         impl From<A> for Version { fn from(one: A) -> Self { made() } }\n\
+         impl outside::Make<A> for Version { fn make() {} }\n\
+         fn run() { <<Version>>::<<from>>(A); Version::<<own>>(); Version::<<make>>(); Version::<<m>>(); outside::<<new>>(); }\n",
+    );
+    assert_eq!(
+        found,
+        ["outside", "open", "open", "open", "outside", "outside"]
+    );
 }
 
 #[test]
@@ -469,7 +503,7 @@ fn a_method_that_every_type_has_hides_those_behind_a_deref() {
          impl std::ops::Deref for Outer { type Target = B; fn deref(&self) -> &B { &self.0 } }\n\
          fn run(outer: Outer) { outer.<<type_id>>(); outer.<<m>>(); B.<<type_id>>(); }\n",
     );
-    assert_eq!(found, ["nothing", B_M, "lib/impl#[`B[1]`]type_id()."]);
+    assert_eq!(found, ["outside", B_M, "lib/impl#[`B[1]`]type_id()."]);
 }
 
 #[test]

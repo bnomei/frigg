@@ -177,8 +177,10 @@ pub(crate) struct Projection {
 /// A trait with its arguments.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Bound {
-    /// `None` for a trait from outside the repository.
+    /// `None` for a trait from outside the repository, and for one that is not known.
     pub implemented: Option<DefId>,
+    /// Whether the trait is known to be from outside, so that its members are too.
+    pub is_outside: bool,
     /// Without `Self`.
     pub arguments: Args,
     /// `Item = Type`.
@@ -189,6 +191,7 @@ impl Bound {
     pub(crate) fn plain(implemented: DefId) -> Self {
         Self {
             implemented: Some(implemented),
+            is_outside: false,
             arguments: Args::default(),
             bindings: Arc::default(),
         }
@@ -207,6 +210,7 @@ impl Bound {
         }
         Some(Self {
             implemented: self.implemented,
+            is_outside: self.is_outside,
             arguments: arguments.unwrap_or_else(|| self.arguments.clone()),
             bindings: bindings.map_or_else(|| self.bindings.clone(), Arc::from),
         })
@@ -634,10 +638,35 @@ impl<'p> View<'p> {
         self.project.as_type(res)
     }
 
-    /// Whether something in the project has this name.
+    /// Whether something in the project can have this name.
     pub(crate) fn declares(&self, name: Name) -> bool {
         self.ask(Question::Declared(name));
         self.project.declares(name)
+    }
+
+    /// What a name means if nobody knows what it belongs to.
+    pub(crate) fn undeclared(&self, name: Name) -> Target {
+        match self.declares(name) {
+            true => Target::Open,
+            false => Target::Outside,
+        }
+    }
+
+    /// What `Type::name` means for a type from outside. The project can implement traits for it.
+    fn member_of_outside(&self, name: Name) -> Target {
+        let is_own = |ids: &[DefId]| ids.iter().any(|id| !self.is_std(*id));
+        let is_implemented = |(implemented, _): &(DefId, DefId)| {
+            is_own(self.trait_impls(*implemented, Some(Head::External)))
+                || is_own(self.trait_impls(*implemented, None))
+        };
+        let traits = self.traits_with(name);
+        let is_open = !self.spend(traits.len())
+            || !self.inherent(Head::External, name).is_empty()
+            || traits.iter().any(is_implemented);
+        match is_open {
+            true => Target::Open,
+            false => Target::Outside,
+        }
     }
 
     pub(crate) fn derives(&self, id: DefId, implemented: DefId) -> bool {
@@ -818,18 +847,23 @@ impl<'p> View<'p> {
 
     /// The trait that a path in the header of an item means.
     pub(crate) fn trait_at(&self, id: DefId, path: PathId) -> Option<DefId> {
+        match self.res_at(id, path) {
+            Some(Res::Def(def)) => self.project.is_trait(def).then_some(def),
+            _ => None,
+        }
+    }
+
+    /// The type or trait that a path in the header of an item means.
+    fn res_at(&self, id: DefId, path: PathId) -> Option<Res> {
         self.ask_def(id);
         let ast = self.project.ast(id);
         let scope = self.project.scope_of(id);
         let (meaning, understood) = self.for_other(id).resolve_path(scope, ast, path, |_, _| ());
         self.ask_path(ast, path);
         self.ask_meaning(meaning);
-        match meaning.get(Space::Types) {
-            Some(Res::Def(def)) if understood == ast.segments(path).len() => {
-                self.project.is_trait(def).then_some(def)
-            }
-            _ => None,
-        }
+        let is_understood = understood == ast.segments(path).len();
+        let found = meaning.get(Space::Types);
+        found.filter(|found| is_understood || *found == Res::External)
     }
 
     /// The macro of a call that is at an offset in the text around a definition.
@@ -1293,6 +1327,7 @@ impl Reader<'_, '_> {
             Start::Res(Res::Def(def)) if self.view.is_trait(def) => Some(def),
             _ => None,
         };
+        let is_outside = matches!(start, Start::Res(Res::External));
         let last = self.ast.segments(path).last().copied();
         let written = last.map(|last| last.arguments).unwrap_or_default();
         let mut arguments = Vec::new();
@@ -1304,12 +1339,12 @@ impl Reader<'_, '_> {
                 Argument::Binding(name, span, ty) => {
                     let ty = self.ty(ty);
                     bindings.push((name, ty));
-                    self.link_associated(implemented, name, span);
+                    self.link_associated(implemented, is_outside, name, span);
                 }
                 Argument::Bounded(name, span, bounds) => {
                     let ty = Ty::Impl(self.bounds(bounds, None));
                     bindings.push((name, ty));
-                    self.link_associated(implemented, name, span);
+                    self.link_associated(implemented, is_outside, name, span);
                 }
             }
         }
@@ -1325,17 +1360,26 @@ impl Reader<'_, '_> {
         }
         Bound {
             implemented,
+            is_outside,
             arguments: arguments.into(),
             bindings: bindings.into(),
         }
     }
 
-    fn link_associated(&mut self, implemented: Option<DefId>, name: Name, span: Span) {
-        let Some(implemented) = implemented else {
-            return (self.link)(span, Target::Outside);
+    fn link_associated(
+        &mut self,
+        implemented: Option<DefId>,
+        is_outside: bool,
+        name: Name,
+        span: Span,
+    ) {
+        let member = |of| self.view.member_of_trait(of, name, Space::Types);
+        let target = match implemented {
+            Some(implemented) => member(implemented).map_or(Target::Open, Target::Def),
+            None if is_outside => Target::Outside,
+            None => self.view.undeclared(name),
         };
-        let found = self.view.member_of_trait(implemented, name, Space::Types);
-        (self.link)(span, found.map_or(Target::Open, Target::Def));
+        (self.link)(span, target);
     }
 
     /// Completes a list of arguments, which starts with `Self` for a trait.
@@ -1478,7 +1522,14 @@ impl Reader<'_, '_> {
             {
                 return (Start::Ty(Ty::Primitive(primitive)), index);
             }
-            (self.link)(segments[index].span, res.map_or(Target::Open, Target::from));
+            let is_member = space == Space::Values && index + 1 == count;
+            let target = match (last, res) {
+                (Some(Res::External), Some(Res::External)) if is_member => {
+                    self.view.member_of_outside(segments[index].name)
+                }
+                _ => res.map_or(Target::Open, Target::from),
+            };
+            (self.link)(segments[index].span, target);
             last = res;
         }
         let _ = meaning;
@@ -1545,7 +1596,7 @@ impl Reader<'_, '_> {
                     return own;
                 };
                 self.skip_arguments(name);
-                self.link_associated(bound.implemented, name.name, name.span);
+                self.link_associated(bound.implemented, bound.is_outside, name.name, name.span);
                 match bound.implemented {
                     Some(through) => self.project_type(own, through, bound.arguments, name.name),
                     None => Ty::Unknown,
@@ -1633,7 +1684,9 @@ impl Reader<'_, '_> {
             let member = self.view.member(container, name, Space::Types);
             if let Some(path) = implemented {
                 let through = self.view.trait_at(container, path);
-                self.link_associated(through, name, segment.span);
+                let is_outside =
+                    through.is_none() && self.view.res_at(container, path) == Some(Res::External);
+                self.link_associated(through, is_outside, name, segment.span);
                 return match (member, through) {
                     (Some(member), _) => self.view.read_alias(member, self.depth),
                     (None, Some(through)) => self.project_type(own, through, Args::default(), name),

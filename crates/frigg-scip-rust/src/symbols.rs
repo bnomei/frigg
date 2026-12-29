@@ -275,8 +275,10 @@ pub(crate) fn write_links(
     for (span, target) in &links.references {
         match ids.symbol(*target) {
             Some(symbol) => out.refer(range(*span), symbol),
-            None if *target == Target::Open => out.open(range(*span)),
-            None => out.outside(range(*span)),
+            None if *target == Target::Outside => out.outside(range(*span)),
+            // A field that has a number instead of a name.
+            None if matches!(target, Target::Field(..)) => {}
+            None => out.open(range(*span)),
         }
     }
 }

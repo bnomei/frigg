@@ -76,7 +76,7 @@ pub use document::{
 };
 pub use state::{File, Summary, update, version};
 pub use stored::{In, Mixer, Name, Out, Stored, Written};
-pub use symbols::{Key, OPEN_PREFIX, SYMBOL_PREFIX, Suffix, Symbols, open_symbol};
+pub use symbols::{Key, OPEN_PREFIX, OUTSIDE_PREFIX, SYMBOL_PREFIX, Suffix, Symbols, open_symbol};
 pub use view::View;
 
 /// A programming language, or several whose files refer to each other.
@@ -123,6 +123,15 @@ pub trait Language: Sync + Sized {
     /// Measure this first. In PHP, Python, Lua and Goose three of four such places or more are right,
     /// but in Rust most of them mean something from outside of the project.
     fn can_guess(&self, _guess: &Guess<'_>) -> bool {
+        false
+    }
+
+    /// Whether names that are said to be from [outside](Writer::outside) can be relied on, so that
+    /// "nothing in the repository declares this `push`" is a complete answer.
+    ///
+    /// Measure this first, at 200 or more of these names that the project also declares somewhere.
+    /// Fewer than one in 200 may be wrong.
+    fn is_sure_of_outside(&self) -> bool {
         false
     }
 

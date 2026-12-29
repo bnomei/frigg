@@ -756,9 +756,10 @@ impl Project {
         self.traits_with.get(&name).map_or(&[], Vec::as_slice)
     }
 
-    /// Whether something in the project has this name.
+    /// Whether something in the project has this name, or could have it in a file that nobody could
+    /// read.
     pub(crate) fn declares(&self, name: Name) -> bool {
-        self.declared.contains(&name)
+        self.unread.any || self.declared.contains(&name)
     }
 
     pub(crate) fn module_of(&self, id: DefId) -> Option<ModuleId> {
