@@ -9,6 +9,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -37,10 +38,11 @@ def sealed_environment(home: pathlib.Path) -> dict[str, str]:
         target = shutil.which(name)
         if target is None:
             raise SystemExit(f"{name} is required on PATH")
-        link = tools / name
-        if not link.is_symlink() or os.readlink(link) != target:
-            link.unlink(missing_ok=True)
+        # Other threads replace the same link, and the servers of other runs use it meanwhile.
+        with tempfile.TemporaryDirectory(dir=home) as own:
+            link = pathlib.Path(own) / name
             link.symlink_to(target)
+            link.replace(tools / name)
     (home / "home").mkdir(exist_ok=True)
     return {"PATH": str(tools), "HOME": str(home / "home"), "LANG": "C.UTF-8", "RUST_LOG": "error"}
 
