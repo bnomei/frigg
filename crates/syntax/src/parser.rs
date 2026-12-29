@@ -19,6 +19,7 @@ use crate::language::{
     symbol_flags, valid_tokens,
 };
 use crate::lines::Lines;
+use crate::share::Share;
 use crate::stack::{Slice, Stack};
 use crate::tree::{Builder, Tree};
 
@@ -160,6 +161,7 @@ struct Parse<'a> {
     max_bytes: usize,
     /// The arena and the stack take this much at the next [`Parse::free_unused`].
     next_check: usize,
+    share: Share,
     /// How many bytes the parser has read and freed so far.
     work: usize,
 }
@@ -241,6 +243,7 @@ impl Parser {
             accept_count: 0,
             max_bytes: max_bytes(source.len()),
             next_check: MIN_BYTES_TO_CHECK,
+            share: Share::default(),
             work: 0,
         };
         let root = if source.len() <= self.longest_source {
@@ -251,11 +254,13 @@ impl Parser {
         let gave_up = root.is_none();
         let root = root.unwrap_or_else(|| parse.push_error_for_file());
         let lines = parse.lines.finish();
+        let share = parse.share;
         let mut tree =
             self.builder
                 .build(self.language, &self.productions, &self.arena, root, lines);
         tree.parser_gave_up = gave_up;
         self.clear();
+        drop(share);
         Some(tree)
     }
 
@@ -345,7 +350,11 @@ impl Parse<'_> {
         self.work += before - bytes;
         self.next_check = (2 * bytes).max(MIN_BYTES_TO_CHECK).min(self.max_bytes);
         // With less space left, the parser would have to look for unused nodes again and again.
-        bytes < self.max_bytes / 8 * 7 && self.work < MAX_WORK
+        if bytes >= self.max_bytes / 8 * 7 || self.work >= MAX_WORK {
+            return false;
+        }
+        self.share.grow(self.next_check);
+        true
     }
 
     /// Adds the walks over the stack since the last call to the work.

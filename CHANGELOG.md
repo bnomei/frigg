@@ -382,6 +382,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   - Long lists after a bracket that nothing closes, from about 1,400 constants in Nim, 1,100 unclosed
     `A<B<` in Blood and 2,300 unclosed `a<` in Java.
   - Files of more than about 70 KB that open a comment or a string again and again and close none.
+  Parses that run at the same time take 512 MiB together. If one needs more, it goes on beyond that
+  alone, and others wait until there is room. So eight Blood files of 2 MB that nest deep take
+  700 MB, and how many threads parse does not change which files have symbols.
 - With the watcher off, `search_text` and `search_symbol` on large repositories answer in about a
   second instead of ten. They walked the whole repository again for every file with a result.
 - Navigation tools find a name in a large SCIP index without comparing it with every symbol.

@@ -4,7 +4,7 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Barrier, Mutex, MutexGuard, PoisonError};
 
 use frigg_syntax::Parser;
 
@@ -92,4 +92,31 @@ fn many_ways_to_read_a_file_take_little_memory() {
     let mut parser = Parser::new(frigg_grammar_blood::LANGUAGE.into());
     let (most, _) = bytes_of(|| drop(parser.parse(&source).unwrap()));
     assert!(most < 50 << 20, "{most} bytes");
+}
+
+/// Each of these parses needs more than all together may take in a debug build. So they have to go on
+/// one after the other, and each has to end with a tree.
+#[test]
+#[cfg(debug_assertions)]
+fn parses_at_the_same_time_share_their_memory() {
+    let _alone = alone();
+    let source = ",".repeat(100_000) + "[";
+    let parse = || {
+        let tree = Parser::new(frigg_grammar_rust::LANGUAGE.into()).parse(&source);
+        assert!(!tree.unwrap().parser_gave_up());
+    };
+    let (one, _) = bytes_of(parse);
+    let count = 16;
+    let barrier = Barrier::new(count);
+    let (most, _) = bytes_of(|| {
+        std::thread::scope(|scope| {
+            for _ in 0..count {
+                scope.spawn(|| {
+                    barrier.wait();
+                    parse();
+                });
+            }
+        });
+    });
+    assert!(most < 4 * one, "{most} bytes for {count}, {one} for one");
 }

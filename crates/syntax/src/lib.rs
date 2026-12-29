@@ -7,6 +7,7 @@ mod lines;
 mod moves;
 mod parser;
 mod query;
+mod share;
 mod stack;
 mod tree;
 
