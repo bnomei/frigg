@@ -103,6 +103,22 @@ fn project() -> Texts {
              <template><view :radius=\"1\" @to-be-round=\"shapes('all')\" /></template>\n",
         ),
         (
+            "app/card.ts",
+            "import { Component } from 'angular';\n\
+             @Component({ templateUrl: './card.html', host: { '(click)': 'open(shown)' } })\n\
+             export class Card { shown = 1; open(what: number) {} }\n\
+             export default Card;\n\
+             export const view = { template: '<card @open=\"shown\" />' };\n",
+        ),
+        (
+            "app/card.html",
+            "<button (click)=\"open(shown)\">{{ store.radius }}</button>\n",
+        ),
+        (
+            "app/Card.svelte",
+            "<script>import Own from '$lib/card';</script><Own shown />\n",
+        ),
+        (
             "app/old.js",
             "// Uses `Circle`.\nconst { make, pick } = require('@acme/shapes');\nmake(2)['radius'] = '’text’';\n",
         ),
@@ -296,8 +312,28 @@ const PARTS: &[(&str, &[&[&str]])] = &[
                 "import def from '../lib/base';\n",
                 "import def, { More } from '../packages/acme/src/more';\n",
                 "import { Thing as Base } from 'acme';\n",
+                "import def from '~/base';\nimport more from 'acme/more';\n",
             ],
             &["<two-two v-shared=\"id\" />\n", "<again .label='run' />\n"],
+        ],
+    ),
+    (
+        "app/page.html",
+        &[
+            &["<p (click)=\"run(id)\">{{ base }}</p>\n"],
+            &["<base [more]=\"child\" />\n"],
+        ],
+    ),
+    (
+        "app/page.ts",
+        &[
+            &[
+                "@Component({ templateUrl: './page.html' })\n",
+                "@Component({ templateUrl: 'app/page.html' })\n",
+                "@Component({ template: `<base (run)=\"id\">${ 1 } more </base>` })\n",
+                "@Component({ host: { id: 'run()' }, inputs: ['more'] })\n",
+            ],
+            &["export class Page { id = 1; base = 2; more = 3 }\n"],
         ],
     ),
     (

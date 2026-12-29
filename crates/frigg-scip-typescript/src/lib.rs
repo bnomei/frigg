@@ -1,5 +1,22 @@
 //! Finds what the names in TypeScript and TSX code refer to, without `tsc` and without anything
 //! that is not in the repository.
+//!
+//! # Uses that are not found
+//!
+//! Nobody resolves JavaScript, components of Vue, Svelte and Astro, and templates of Angular. Names
+//! that the project declares are left open in them, so a list of all uses says that it can have
+//! gaps. It does not say so for these:
+//!
+//! - what a module exports by default, if nothing there names its file: `import.meta.glob("./*")`,
+//!   `` import(`./${name}.ts`) ``, `all.money.default()`, imports that a tool such as Nuxt adds, and
+//!   settings that call the module something else, such as `"exports": { "./a": "./src/b.ts" }`;
+//! - what `import a = N.b` declares, if it is exported again;
+//! - names with signs in them, such as `update:modelValue`, `item.name` and `1.5`, where they are
+//!   not in quotes, and what `v-model` does with `modelValue`;
+//! - names that a text writes in several parts or with `\`;
+//! - templates that are no text at the place itself, such as `template: TEXT`, templates of Vue
+//!   in JavaScript, and pages that no `templateUrl` names;
+//! - files with other endings, such as `.md`, `.marko`, `.riot`, `.gts`, `.es6` and `.JS`.
 
 mod calls;
 mod checker;

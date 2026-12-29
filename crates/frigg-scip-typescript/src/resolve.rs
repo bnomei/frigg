@@ -8,6 +8,7 @@ use smallvec::SmallVec;
 
 use crate::TypeScript;
 use crate::checker::{At, Checker, Doubt, Meant, Sym};
+use crate::consumers;
 use crate::facts::prune;
 use crate::ir::{
     Binding, DeclKind, Expr, FileIr, Meaning, Mention, NONE, Type, WORDS, flags, some,
@@ -38,7 +39,13 @@ pub(crate) fn resolve(
     let (_, orders) = prune(&file, view.budget());
     let Some(checker) = Checker::new(path, &file, &orders, view) else {
         for mention in &file.mentions {
-            out.open(mention.span.range());
+            let span = mention.span.range();
+            match mention.what {
+                Mention::Template => words(text, span)
+                    .into_iter()
+                    .for_each(|word| out.open(word)),
+                _ => out.open(span),
+            }
         }
         return;
     };
@@ -49,6 +56,7 @@ pub(crate) fn resolve(
     let mut resolver = Resolver {
         checker,
         file: &file,
+        path,
         text,
         out,
         locals: FxHashMap::default(),
@@ -59,6 +67,7 @@ pub(crate) fn resolve(
 struct Resolver<'r, 'v, 'p, 'w> {
     checker: Checker<'v, 'p>,
     file: &'v FileIr<'v>,
+    path: &'v str,
     text: &'v str,
     out: &'r mut Writer<'w, TypeScript>,
     /// Numbers of declarations that only this file knows.
@@ -119,8 +128,15 @@ impl Resolver<'_, '_, '_, '_> {
                 _ => {}
             }
         }
+        let mut templates = FxHashSet::default();
         for mention in &file.mentions {
             let span = mention.span.range();
+            if mention.what == Mention::Template {
+                let view = self.checker.view;
+                let (path, text) = (self.path, self.text);
+                consumers::open_names(path, text, span, true, &mut templates, view, self.out);
+                continue;
+            }
             if self.checker.budget.is_spent() {
                 let is_defined = matches!(
                     mention.what,
@@ -172,6 +188,7 @@ impl Resolver<'_, '_, '_, '_> {
                     let meant = self.checker.binding(at, &binding, Meaning::VALUE);
                     self.meant(span, meant, Meaning::VALUE);
                 }
+                Mention::Template => {}
                 Mention::Unknown => self.out.open(span),
             }
         }

@@ -1482,6 +1482,29 @@ pub(crate) fn module_named_in(file: &str, specifier: &str) -> Option<String> {
     Some(module_name(&path.flatten()?))
 }
 
+/// The last part of a specifier that is not relative, such as `*/b` for `@/a/b` and `#b`, and of a
+/// path. Only the settings say where such a specifier leads, but mostly the file is called like it.
+pub(crate) fn module_ending(path: &str) -> Option<String> {
+    let name = module_name(path.trim_end_matches('/'));
+    let last = name
+        .rsplit('/')
+        .next()?
+        .trim_start_matches(['#', '$', '~', '@']);
+    (!last.is_empty()).then(|| format!("*/{last}"))
+}
+
+/// What a file knows a template by: `/a/b.html` for `./b.html` in the directory `a`, and only
+/// `b.html` for `c/b.html`. That is relative to a directory that nobody knows.
+pub(crate) fn template_name(file: &str, written: &str) -> Option<Name> {
+    let written = written.split(['?', '#']).next()?;
+    if written.starts_with("./") || written.starts_with("../") {
+        let path = join(directory_of(file), written)?;
+        return Some(Name::of(&format!("/{path}")));
+    }
+    let name = written.rsplit('/').next();
+    name.filter(|name| !name.is_empty()).map(Name::of)
+}
+
 /// A path without the ending of a module.
 fn strip_ending(path: &str) -> &str {
     let endings = [

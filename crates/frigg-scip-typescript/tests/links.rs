@@ -1381,6 +1381,15 @@ export const texts = { 'aria-label': 1, 404: 2 };
             r#"{ "name": "@acme/shop", "main": "start.ts" }"#,
         ),
         ("shop/config.ts", "export default { open: true };\n"),
+        (
+            "shop/list.ts",
+            "\
+@Component({ templateUrl: './list.html' })
+export class List { onSaveItem() {} vFocusTrap = 1; focusTrap = 2; pick() {} }
+@Component({ templateUrl: 'any/item.html' })
+export class Item {}
+",
+        ),
     ];
     let cases: &[(&str, &str, &[&str])] = &[
         // Only the first place counts, and nothing is said about names that nobody declares.
@@ -1394,6 +1403,16 @@ export const texts = { 'aria-label': 1, 404: 2 };
             "a.vue",
             "<user-card @click=\"clear\" />",
             &["UserCard at user-card", "clear"],
+        ),
+        (
+            "b.vue",
+            "<list @save-item='1' v-focus-trap v-on:save-item='2' />",
+            &[
+                "List at list",
+                "focusTrap at v-focus-trap",
+                "onSaveItem at save-item",
+                "vFocusTrap at v-focus-trap",
+            ],
         ),
         ("a.mdx", "<user-card />", &[]),
         // Comments, texts and names that are no words count too.
@@ -1425,6 +1444,23 @@ export const texts = { 'aria-label': 1, 404: 2 };
             "import own from './shop/config.js';",
             &["default at ./shop/config.js"],
         ),
+        // Nobody knows here where these lead, but most likely the file is called like that.
+        (
+            "d.js",
+            "import go from '@/any/start';",
+            &["begin at @/any/start"],
+        ),
+        ("e.js", "import go from '#start';", &["begin at #start"]),
+        ("f.js", "import go from 'start';", &["begin at start"]),
+        ("g.js", "go('start');", &[]),
+        // Only templates of Angular count, not every page.
+        (
+            "shop/list.html",
+            "<p (click)=\"pick()\">total</p>",
+            &["pick", "total"],
+        ),
+        ("other/item.html", "{{ total }}", &["total"]),
+        ("other/list.html", "{{ total }}", &[]),
     ];
     let others = cases.iter().map(|(path, text, _)| (*path, *text));
     let all = texts(&project.into_iter().chain(others).collect::<Vec<_>>());
@@ -1438,10 +1474,38 @@ export const texts = { 'aria-label': 1, 404: 2 };
     for (path, document) in &alone.documents {
         assert_eq!(&run.documents[path], document);
     }
+    // When nothing names a template any more, it is one like all others.
+    let mut changed = all.clone();
+    changed.insert("shop/list.ts".into(), "export let pick = 1;\n".into());
+    let next = check::run(&TypeScript, &changed, Some(&run));
+    assert!(next.documents["shop/list.html"].occurrences.is_empty());
     // What is new in the project only matters to the files that have such a name.
     let mut changed = all.clone();
     changed.insert("new.ts".into(), "export const unheard = 1;\n".into());
     let next = check::run(&TypeScript, &changed, Some(&run));
     assert_eq!(open_names(&next, "a.js", cases[0].1), ["total", "unheard"]);
     assert_eq!(next.summary.resolved, 2);
+}
+
+/// Code of Angular and Vue can also stand in texts of TypeScript.
+#[test]
+fn templates_can_use_every_name() {
+    links(&[(
+        "a.ts",
+        "\
+import { Component } from 'installed';
+@Component({
+  template: '<p (click)=\"save()\">{{ title }}</p>', // save = ?, title = ?, click = nothing
+  host: { '(focus)': 'select()', role: 'unheard' }, // select = ?, focus = nothing, unheard = nothing
+  inputs: ['size: cardSize'], // size = ?
+})
+export class UserCard { save() {} title = ''; select() {} size = 1; focus() {} }
+export const page = { template: `
+  <user-card /> // user-card = ?
+  <p>${ page }</p> // page = page.
+` + 'save unheard' }; // save = nothing, unheard = nothing
+export const text = { template: { value: 'parts' } }; // parts = nothing
+export const parts = { host: ['text'] }; // text = nothing
+",
+    )]);
 }

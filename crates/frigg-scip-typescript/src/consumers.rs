@@ -1,9 +1,10 @@
-//! Files in other languages that can use what TypeScript declares: JavaScript, and components of
-//! Vue, Svelte and Astro.
+//! Files in other languages that can use what TypeScript declares: JavaScript, components of Vue,
+//! Svelte and Astro, and templates of Angular.
 //!
 //! Nobody resolves the names in them. But without them a list of all uses would look complete, so
 //! every name that the project declares is left open at its first place in such a file. That also
 //! counts for comments, texts and generated code: what is left out there could be a use.
+//! The start of the crate says which uses are not found.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -12,13 +13,14 @@ use frigg_scip::{Name, View, Writer};
 use rustc_hash::FxHashSet;
 
 use crate::TypeScript;
-use crate::config::module_named_in;
+use crate::config::{module_ending, module_named_in};
 use crate::project::{Answer, Question};
 use crate::syntax::is_word_part;
 
-const ENDINGS: [&str; 8] = [
-    ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte", ".astro", ".mdx",
+const ENDINGS: [&str; 9] = [
+    ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte", ".astro", ".mdx", TEMPLATE,
 ];
+const TEMPLATE: &str = ".html";
 
 /// Symbols cut names that are longer.
 const MAX_NAME: usize = 200;
@@ -33,9 +35,32 @@ pub(crate) fn resolve(
     view: &View<'_, TypeScript>,
     out: &mut Writer<'_, TypeScript>,
 ) {
+    if path.ends_with(TEMPLATE) {
+        // Most of these have nothing to do with the project.
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let mut names = [Name::of(&format!("/{path}")), Name::of(name)].into_iter();
+        if !names.any(|name| view.ask(Question::Template(name)).is_some()) {
+            return;
+        }
+    }
+    let is_vue = path.ends_with(".vue");
     let mut known = FxHashSet::default();
+    open_names(path, text, 0..text.len(), is_vue, &mut known, view, out);
+}
+
+/// Leaves everything open in a part of a file that could be a name of the project and is not known
+/// yet.
+pub(crate) fn open_names(
+    path: &str,
+    text: &str,
+    part: Range<usize>,
+    is_vue: bool,
+    known: &mut FxHashSet<Name>,
+    view: &View<'_, TypeScript>,
+    out: &mut Writer<'_, TypeScript>,
+) {
     let mut waiting = Vec::new();
-    each_name(path, text, |at, name| {
+    each_name(path, text, part, is_vue, |at, name| {
         waiting.push(name);
         while let Some(name) = waiting.pop() {
             if !known.insert(Name::of(&name)) {
@@ -59,11 +84,17 @@ pub(crate) fn resolve(
     });
 }
 
-/// Everything in a file that could be a name of TypeScript, some of it more than once: words, words
-/// with a `-` between them, texts in quotes, and modules that these lead to.
-fn each_name<'t>(path: &str, text: &'t str, mut each: impl FnMut(Range<usize>, Cow<'t, str>)) {
-    let bytes = text.as_bytes();
-    let mut at = 0;
+/// Everything in a part of a file that could be a name of TypeScript, some of it more than once:
+/// words, words with a `-` between them, texts in quotes, and modules that these lead to.
+fn each_name<'t>(
+    path: &str,
+    text: &'t str,
+    part: Range<usize>,
+    is_vue: bool,
+    mut each: impl FnMut(Range<usize>, Cow<'t, str>),
+) {
+    let bytes = &text.as_bytes()[..part.end];
+    let mut at = part.start;
     // The words before this place that belong together.
     let mut parts = Vec::<Range<usize>>::new();
     while at < bytes.len() {
@@ -74,7 +105,15 @@ fn each_name<'t>(path: &str, text: &'t str, mut each: impl FnMut(Range<usize>, C
                 let place = at + 1..at + 1 + length;
                 let quoted = &text[place.clone()];
                 each(place.clone(), quoted.into());
-                if let Some(module) = module_named_in(path, quoted) {
+                let module = module_named_in(path, quoted).or_else(|| {
+                    let before = text[part.start..at].trim_end();
+                    let mut words = ["from", "import", "import(", "require("].iter();
+                    let is_module = quoted.contains('/')
+                        || quoted.starts_with(['#', '~', '@', '$'])
+                        || words.any(|word| before.ends_with(word));
+                    module_ending(quoted).filter(|_| is_module)
+                });
+                if let Some(module) = module {
                     each(place, module.into());
                 }
             }
@@ -102,19 +141,43 @@ fn each_name<'t>(path: &str, text: &'t str, mut each: impl FnMut(Range<usize>, C
             continue;
         }
         let whole = parts[0].start..at;
-        if parts.len() > 1 && whole.len() <= MAX_NAME {
-            each(whole.clone(), text[whole.clone()].into());
-            if path.ends_with(".vue") {
-                // `user-card` can also mean `UserCard` and `userCard`.
-                let first = &text[parts[0].clone()];
-                let rest = parts[1..].iter().map(|part| capital(&text[part.clone()]));
-                let rest = rest.collect::<String>();
-                each(whole.clone(), (first.to_owned() + &rest).into());
-                each(whole, (capital(first) + &rest).into());
+        if whole.len() <= MAX_NAME {
+            if parts.len() > 1 {
+                each(whole.clone(), text[whole.clone()].into());
+            }
+            if is_vue {
+                let words = parts.iter().map(|part| &text[part.clone()]);
+                let words = words.collect::<Vec<_>>();
+                let before = &text[part.start..whole.start];
+                for name in names_in_vue(&words, before) {
+                    each(whole.clone(), name.into());
+                }
             }
         }
         parts.clear();
     }
+}
+
+/// What a name in a template of Vue can also mean, by its words and the text before it.
+fn names_in_vue(words: &[&str], before: &str) -> Vec<String> {
+    let capitals = |words: &[&str]| words.iter().map(|word| capital(word)).collect::<String>();
+    let mut names = Vec::new();
+    // `user-card` can be `UserCard` and `userCard`, and `<card>` can be `Card`.
+    if words.len() > 1 {
+        names.push(words[0].to_owned() + &capitals(&words[1..]));
+    }
+    if words.len() > 1 || before.ends_with('<') || before.ends_with("</") {
+        names.push(capitals(words));
+    }
+    // `@save-item` calls `onSaveItem`.
+    if before.ends_with('@') || before.ends_with("v-on:") {
+        names.push("on".to_owned() + &capitals(words));
+    }
+    // `v-focus-trap` is the directive `focusTrap`, or `vFocusTrap`.
+    if let ["v", first, rest @ ..] = words {
+        names.push((*first).to_owned() + &capitals(rest));
+    }
+    names
 }
 
 fn capital(word: &str) -> String {

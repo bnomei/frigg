@@ -81,6 +81,7 @@ words! {
     symbol = "Symbol",
     symbol_word = "symbol",
     then = "then",
+    template_url = "templateUrl",
     this = "this",
     this_type = "ThisType",
     undefined = "undefined",
@@ -572,6 +573,8 @@ stored! {
         /// Names by which others can know something that has another one here. What a module exports
         /// by default is known by [`module_name`](crate::config::module_name).
         pub renamed: Vec<(Name, Own)>,
+        /// Files that `templateUrl` names, as [`template_name`](crate::config::template_name) says.
+        pub templates: Vec<Name>,
         /// `export as namespace x`.
         pub global_name: Option<Name>,
         pub jsx: Jsx,
@@ -641,6 +644,7 @@ impl Names {
             exports: Vec::new(),
             stars: Vec::new(),
             renamed: Vec::new(),
+            templates: Vec::new(),
             global_name: None,
             jsx: Jsx::Settings,
         }
@@ -701,6 +705,8 @@ pub(crate) enum Mention {
     Block(u32),
     /// The parameter in `x is T`.
     Binding(Binding),
+    /// Text with code in another language, such as a template of Angular or Vue.
+    Template,
     /// A name in code that could not be read.
     Unknown,
 }

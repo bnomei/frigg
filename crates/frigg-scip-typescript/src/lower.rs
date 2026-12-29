@@ -9,7 +9,7 @@ use frigg_scip::Name;
 use frigg_syntax::Node;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::config::module_name;
+use crate::config::{module_name, template_name};
 use crate::gaps::Gaps;
 use crate::ir::{
     Binding, Context, Decl, DeclKind, Export, Expr, Fact, FileIr, Flow, Imported, Jsx, Keyword,
@@ -56,6 +56,7 @@ pub(crate) fn read_file<'a>(path: &'a str, text: &'a str) -> Option<FileIr<'a>> 
         jumps: Vec::new(),
         last_subject: (NONE, 0),
         last_call: NONE,
+        is_in_decorator: false,
         left_out: deep.iter().map(|part| part.start).collect(),
         gaps,
         privates: FxHashMap::default(),
@@ -324,6 +325,7 @@ struct Lowerer<'a> {
     last_subject: (u32, u64),
     /// The call that is the statement that was read last.
     last_call: u32,
+    is_in_decorator: bool,
     /// Where code begins that is nested too deep to read.
     left_out: FxHashSet<usize>,
     /// Broken code, in the order of the text.
@@ -2149,8 +2151,54 @@ impl<'a> Lowerer<'a> {
     }
 
     fn decorator(&mut self, node: Node<'_>) {
+        let was_inside = std::mem::replace(&mut self.is_in_decorator, true);
         for part in self.parts(node) {
             self.expr(part, NONE);
+        }
+        self.is_in_decorator = was_inside;
+    }
+
+    /// Texts with code that uses names of the class, such as the template of a component.
+    fn template(&mut self, name: &str, value: Node<'_>) {
+        let has_parts = match name {
+            "template" => false,
+            // `host: { "(click)": "save()" }` and `inputs: ["name"]` of Angular.
+            "host" | "inputs" | "outputs" if self.is_in_decorator => true,
+            "templateUrl" => {
+                let written = match self.k(value) {
+                    Kind::TemplateString => self.text(value).trim_matches('`'),
+                    _ => self.string(value).map_or("", |(written, _)| written),
+                };
+                let named = template_name(self.path, written);
+                return self.names().templates.extend(named);
+            }
+            _ => return,
+        };
+        let mut waiting = match self.k(value) {
+            Kind::Array | Kind::Object if has_parts => self.parts(value).collect(),
+            _ => vec![value],
+        };
+        while let Some(node) = waiting.pop() {
+            let mut span = span_of(node);
+            // A quote that is missing in broken code has no length.
+            span.start = span.end.min(span.start + 1);
+            match self.k(node) {
+                Kind::StringLiteral => self.mention(span, Mention::Template),
+                Kind::TemplateString => {
+                    for part in self.parts(node) {
+                        if self.k(part) == Kind::TemplateSubstitution {
+                            let part = span_of(part);
+                            let end = part.start;
+                            self.mention(Span { end, ..span }, Mention::Template);
+                            span.start = part.end;
+                        }
+                    }
+                    self.mention(span, Mention::Template);
+                }
+                Kind::Binary | Kind::Parenthesized => waiting.extend(self.parts(node)),
+                Kind::Pair => waiting.extend(node.child_by_field_name("value")),
+                _ => {}
+            }
         }
     }
 
@@ -4044,6 +4092,9 @@ impl<'a> Lowerer<'a> {
             }),
             None => NONE,
         };
+        if let Some(value) = value {
+            self.template(text, value);
+        }
         let is_const = self.walk.is_const;
         let value = self.within(member, |this| {
             this.walk.is_const = is_const;

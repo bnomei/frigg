@@ -9,7 +9,7 @@ use frigg_scip::{Budget, Key, Name, Source, Suffix, Symbols, stored, written};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::checker::MAX_MERGED;
-use crate::config::{self, Found, Resolver, module_name};
+use crate::config::{self, Found, Resolver, module_ending, module_name};
 use crate::facts::{Facts, ModuleFacts, has_symbol, name_or_default};
 use crate::ir::{
     Decl, DeclKind, Export, Imported, Jsx, Local, Meaning, ModuleKind, NONE, Names, Own, Type,
@@ -56,6 +56,8 @@ stored! {
         Declared(Name),
         /// What a file in another language can mean by this name.
         Known(Name),
+        /// Whether a `templateUrl` names a file.
+        Template(Name),
         /// Whether something with this name is added to types from outside.
         AddedOutside(Name),
         /// Whether code that nobody could read may declare this name anywhere.
@@ -221,6 +223,7 @@ pub struct Project {
     declared: FxHashSet<Name>,
     /// Names by which others can know something, and those that it has where it is declared.
     renamed: FxHashMap<Name, Vec<Arc<str>>>,
+    templates: FxHashSet<Name>,
     /// Nobody knows what some files declare, so every name could be one of theirs.
     has_unknown: bool,
     /// Names of members that blocks add to types from outside.
@@ -298,6 +301,7 @@ impl Project {
                 mixed_globals: FxHashSet::default(),
                 declared: FxHashSet::default(),
                 renamed: FxHashMap::default(),
+                templates: FxHashSet::default(),
                 has_unknown: false,
                 added_outside: FxHashSet::default(),
                 unsure: FxHashSet::default(),
@@ -977,6 +981,16 @@ impl Builder<'_> {
             let path = module_name(path);
             add(Name::of(name), Name::of(&path), path.into());
         }
+        for (module, path) in &self.paths {
+            let path = module_name(path);
+            let name = Name::of(&path);
+            let mut renamed = project.modules[*module as usize].names.renamed.iter();
+            if renamed.any(|(own, _)| *own == name)
+                && let Some(ending) = module_ending(&path)
+            {
+                add(Name::of(&ending), name, path.into());
+            }
+        }
         // Many can export what one module does.
         let mut modules = FxHashMap::<u32, (Name, Arc<str>)>::default();
         for module in &project.modules[project.library_end as usize..] {
@@ -1002,6 +1016,9 @@ impl Builder<'_> {
             }
         }
         self.project.renamed = renamed;
+        let modules = self.project.modules.iter();
+        let templates = modules.flat_map(|module| &module.names.templates);
+        self.project.templates = templates.copied().collect();
     }
 
     /// The file around a module.
@@ -1238,6 +1255,10 @@ impl Project {
                     renamed,
                 };
                 return (is_declared || !renamed.is_empty()).then_some(known);
+            }
+            Question::Template(name) => {
+                let is_named = self.templates.contains(&name);
+                return (is_named || self.is_unsure(WORDS.template_url)).then_some(Answer::Yes);
             }
             Question::AddedOutside(name) => {
                 let is_added = self.added_outside.contains(&name) || self.is_unsure(name);
