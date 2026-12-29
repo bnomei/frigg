@@ -503,7 +503,7 @@ impl FriggMcpServer {
                         .iter()
                         .map(|corpus| corpus.repository_id.clone())
                         .collect::<Vec<_>>();
-                    let symbol = Self::symbol_beside_place(
+                    let (symbol, line, column) = Self::symbol_or_place(
                         &corpora,
                         params_for_blocking.symbol.as_deref(),
                         (
@@ -515,11 +515,10 @@ impl FriggMcpServer {
                     );
 
                     let response = if symbol.is_none() {
-                        if let (Some(path), Some(line)) = (
-                            params_for_blocking.path.as_deref(),
-                            params_for_blocking.line,
-                        ) {
-                            let location_hint = params_for_blocking.column.and_then(|column| {
+                        if let (Some(path), Some(line)) =
+                            (params_for_blocking.path.as_deref(), line)
+                        {
+                            let location_hint = column.and_then(|column| {
                                 Self::navigation_symbol_query_token_from_location(
                                     &corpora,
                                     params_for_blocking.repository_id.as_deref(),
@@ -533,7 +532,7 @@ impl FriggMcpServer {
                             // index in between.
                             let (precise_graph, answer) = server.answer_at_place(
                                 &corpora,
-                                (path, line, params_for_blocking.column),
+                                (path, line, column),
                                 location_hint.as_ref(),
                                 include_follow_up_structural,
                                 &cache_freshness.basis,
@@ -555,11 +554,11 @@ impl FriggMcpServer {
                                         &corpora,
                                         path,
                                         line,
-                                        params_for_blocking.column,
+                                        column,
                                         params_for_blocking.repository_id.as_deref(),
                                         location_hint,
                                     );
-                                let resolved_target = match params_for_blocking.column {
+                                let resolved_target = match column {
                                     Some(column) => Self::unless_open(
                                         resolved_target,
                                         &corpora,
@@ -625,7 +624,7 @@ impl FriggMcpServer {
                                     (
                                         Some(path),
                                         Some(line),
-                                        params_for_blocking.column,
+                                        column,
                                     ),
                                     resolved_target.resolution_source,
                                 )?;
@@ -1667,7 +1666,7 @@ impl FriggMcpServer {
                         .map(|corpus| corpus.repository_id.clone())
                         .collect::<Vec<_>>();
 
-                    let symbol = Self::symbol_beside_place(
+                    let (symbol, line, column) = Self::symbol_or_place(
                         &corpora,
                         params_for_blocking.symbol.as_deref(),
                         (
@@ -1679,12 +1678,9 @@ impl FriggMcpServer {
                     );
                     if params_for_blocking.target.is_none()
                         && symbol.is_none()
-                        && let (Some(path), Some(line)) = (
-                            params_for_blocking.path.as_deref(),
-                            params_for_blocking.line,
-                        )
+                        && let (Some(path), Some(line)) =
+                            (params_for_blocking.path.as_deref(), line)
                     {
-                        let column = params_for_blocking.column;
                         let location_hint = column.and_then(|column| {
                             Self::navigation_symbol_query_token_from_location(
                                 &corpora,

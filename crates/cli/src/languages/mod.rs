@@ -64,14 +64,14 @@ pub(crate) use resolvers::{
 #[allow(unused_imports)]
 pub(crate) use rust::{
     ImplementationMatchCandidate, RustEnclosingSymbolContext, RustImplementationFact,
-    RustIndexedSourceAnalysis, RustNavigationQueryHint, RustSymbolContext,
+    RustIndexedSourceAnalysis, RustNavigationQueryHint, RustSelf, RustSymbolContext,
     analyze_indexed_source as analyze_rust_indexed_source,
     enclosing_symbol_context as rust_enclosing_symbol_context,
     heuristic_implementation_candidates as heuristic_rust_implementation_candidates,
     implementation_candidates_from_facts as rust_implementation_candidates_from_facts,
     navigation_query_hint_from_source as rust_navigation_query_hint_from_source,
     parse_impl_signature as parse_rust_impl_signature,
-    relative_path_module_segments as rust_relative_path_module_segments,
+    relative_path_module_segments as rust_relative_path_module_segments, self_at as rust_self_at,
     source_suffix_looks_like_call as rust_source_suffix_looks_like_call,
 };
 

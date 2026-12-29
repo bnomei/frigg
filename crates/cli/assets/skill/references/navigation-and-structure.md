@@ -31,6 +31,9 @@ The `error_code` `UNRESOLVED_NAME` means that Frigg does not know what the name 
 that no symbol in an outline fits. A field, a parameter or a variable can still have the name.
 `search_text` finds where it is written.
 
+At `Self` in Rust, navigation tools answer about the type or trait that it stands for. `find_references`
+does not list the places of `Self` among the references of the type.
+
 ## Navigation completeness is separate from navigation precision
 
 Bounded navigation collections expose `completeness`: `unit`, page-local `returned`,

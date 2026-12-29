@@ -3255,7 +3255,10 @@ const FILES_WITH_OPEN_NAMES: [(&str, &str); 4] = [
     ("Cargo.toml", "[package]\nname = \"demo\"\n"),
     (
         "src/lib.rs",
-        "pub struct Reel { pub size: u8 }\npub fn run() {\nlet _ = missing().size;\n}\n",
+        "pub struct Reel { pub size: u8 }\npub fn run() {\nlet _ = missing().size;\n}\n\
+         impl Reel {\npub fn empty() -> Self { missing() }\n}\n\
+         impl Small for (Reel, u8) {\nfn small() -> Self { missing() }\n}\n\
+         pub trait Small {\nfn small() -> Self;\n}\n",
     ),
     (
         "main.goose",
@@ -3329,13 +3332,14 @@ fn an_open_name_is_not_answered_with_the_function_around_it() {
         ("src/lib.rs", 3, Some("size")),
         ("src/lib.rs", 3, Some("let")),
         ("src/lib.rs", 3, None),
+        ("src/lib.rs", 9, Some("Self")),
         ("main.goose", 3, Some("Pixel")),
         ("main.goose", 3, Some("fn")),
     ];
     ask_beside_open_names(&questions, |question, tool, answer| {
         let selection = &answer["target_selection"];
         match question {
-            (_, _, Some(name @ ("size" | "Pixel"))) => {
+            (_, _, Some(name @ ("size" | "Self" | "Pixel"))) => {
                 assert_eq!(answer["mode"], "heuristic_no_precise", "{tool} {name}");
                 assert_eq!(answer["matches"], json!([]), "{tool} {name}");
                 assert_eq!(selection["status"], "unresolved", "{tool} {name}");
@@ -3351,6 +3355,31 @@ fn an_open_name_is_not_answered_with_the_function_around_it() {
                     assert_eq!(answer["matches"][0]["symbol"], around, "{question:?}");
                 }
             }
+        }
+    });
+}
+
+#[test]
+fn self_means_its_type_and_is_no_reference_to_it() {
+    let questions = [
+        ("src/lib.rs", 6, Some("Self")),
+        ("src/lib.rs", 12, Some("Self")),
+    ];
+    ask_beside_open_names(&questions, |(_, line, _), tool, answer| {
+        let (name, lines) = match line {
+            6 => ("Reel", vec![1, 5, 8]),
+            _ => ("Small", vec![8, 11]),
+        };
+        let matches = answer["matches"].as_array().expect("matches are a list");
+        let found = matches.iter().map(|one| one["line"].as_u64());
+        let found = found.collect::<Option<Vec<_>>>();
+        match tool {
+            "go_to_definition" | "find_declarations" => {
+                assert_eq!(matches[0]["symbol"], name, "{tool}");
+                assert_eq!(answer["mode"], "precise", "{tool}");
+            }
+            "find_references" => assert_eq!(found, Some(lines), "{name}"),
+            _ => assert_ne!(answer["error_code"], "UNRESOLVED_NAME", "{tool} {name}"),
         }
     });
 }

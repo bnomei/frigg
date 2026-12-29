@@ -607,7 +607,8 @@ impl FriggMcpServer {
     }
 
     /// Says that nobody knows what a name means, if the only answer at its place is about the function
-    /// around it. That has another name.
+    /// around it. That has another name. `Self` is not in Frigg's own index, but it is no keyword to
+    /// skip either.
     pub(in crate::mcp::server) fn unless_open(
         resolved: Result<ResolvedNavigationTarget, ErrorData>,
         corpora: &[Arc<RepositorySymbolCorpus>],
@@ -617,21 +618,21 @@ impl FriggMcpServer {
         let is_about_name = |resolved: &ResolvedNavigationTarget| {
             resolved.resolution_source != "location_enclosing_symbol"
         };
-        let ([corpus], Some(precise_graph)) = (corpora, precise_graph) else {
+        let [corpus] = corpora else {
             return resolved;
         };
         if resolved.as_ref().is_ok_and(is_about_name) {
             return resolved;
         }
-        let path = Self::canonicalize_navigation_path(&corpus.root, path);
-        let graph = &precise_graph.graph;
-        let name = graph
-            .open_name_at(&corpus.repository_id, &path, line, column)
-            .and_then(|found| {
-                let source = OccurrenceSource::new(read_text(&corpus.root.join(&path))?, false);
-                source.word_at(&found.range).map(str::to_owned)
-            });
-        match name {
+        let open_name = || {
+            let path = Self::canonicalize_navigation_path(&corpus.root, path);
+            let graph = &precise_graph?.graph;
+            let found = graph.open_name_at(&corpus.repository_id, &path, line, column)?;
+            let source = OccurrenceSource::new(read_text(&corpus.root.join(&path))?, false);
+            source.word_at(&found.range).map(str::to_owned)
+        };
+        let own_type = Self::rust_self_at_place(corpora, (path, line, column), None);
+        match own_type.map(|_| "Self".to_owned()).or_else(open_name) {
             Some(symbol_query) => Ok(ResolvedNavigationTarget {
                 symbol_query,
                 selection: NavigationTargetSelection::Unresolved,

@@ -55,6 +55,15 @@ impl RustSymbolContext {
     }
 }
 
+/// What `Self` stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RustSelf {
+    /// The type or trait with its name in this line and column, in the head of the block around.
+    Named { line: usize, column: usize },
+    /// A type without a name of its own, or one that depends on a macro.
+    Unclear,
+}
+
 /// Kind of Rust implementation relation inferred from an `impl` block signature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RustImplementationKind {
@@ -443,6 +452,64 @@ pub(crate) fn navigation_query_hint_from_source(
     }
 
     Some(hint)
+}
+
+/// What `Self` stands for at a place, or `None` if there is no `Self` in code.
+pub(crate) fn self_at(path: &Path, source: &str, line: usize, column: usize) -> Option<RustSelf> {
+    const WORD: &str = "Self";
+    let offset = byte_offset_for_line_column(source, line, column)?;
+    let near = source.as_bytes().get(offset.saturating_sub(WORD.len())..)?;
+    let mut words = near.windows(WORD.len()).take(WORD.len() + 1);
+    words.find(|word| *word == WORD.as_bytes())?;
+    let mut parser = parser_for_path(SymbolLanguage::Rust, path).ok()?;
+    let tree = parser.parse(source)?;
+    let word = rust_focus_node_for_offset(tree.root_node(), offset);
+    let is_name = matches!(word.kind(), "identifier" | "type_identifier");
+    if !is_name || word.utf8_text(source.as_bytes()) != Ok(WORD) {
+        return None;
+    }
+    Some(
+        rust_name_of_self(word, source).map_or(RustSelf::Unclear, |name| {
+            let start = name.start_position();
+            RustSelf::Named {
+                line: start.row + 1,
+                column: start.column + 1,
+            }
+        }),
+    )
+}
+
+/// The name of the type or trait that this `Self` stands for.
+fn rust_name_of_self<'t>(word: Node<'t>, source: &str) -> Option<Node<'t>> {
+    let mut around = word;
+    let head = loop {
+        around = around.parent()?;
+        match around.kind() {
+            "impl_item" => break around.child_by_field_name("type")?,
+            "trait_item" | "struct_item" | "enum_item" | "union_item" => {
+                break around.child_by_field_name("name")?;
+            }
+            // The macro can bring a type of its own.
+            "macro_definition" | "ERROR" => return None,
+            "token_tree" => {
+                let before = source.get(around.start_byte()..word.start_byte())?;
+                let mut words = before.split(|letter: char| !letter.is_alphanumeric());
+                if words.any(|word| matches!(word, "impl" | "trait" | "struct" | "enum" | "union"))
+                {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    };
+    let mut name = head;
+    while name.kind() == "generic_type" {
+        name = name.child_by_field_name("type")?;
+    }
+    if name.kind() == "scoped_type_identifier" {
+        name = name.child_by_field_name("name")?;
+    }
+    (name.kind() == "type_identifier" && name != word).then_some(name)
 }
 
 pub(crate) fn relative_path_module_segments(relative_path: &str) -> Vec<String> {
@@ -895,10 +962,10 @@ mod tests {
 
     use super::{
         ImplementationMatchCandidate, RustEnclosingSymbolContext, RustImplementationFact,
-        RustImplementationKind, analyze_source, enclosing_symbol_context,
+        RustImplementationKind, RustSelf, analyze_source, enclosing_symbol_context,
         heuristic_implementation_candidates, implementation_candidates_from_facts,
         navigation_query_hint_from_source, parse_impl_signature, relative_path_module_segments,
-        source_suffix_looks_like_call,
+        self_at, source_suffix_looks_like_call,
     };
     use crate::indexer::{SourceSpan, SymbolDefinition, SymbolKind};
 
@@ -1068,6 +1135,41 @@ mod tests {
         assert_eq!(hint.symbol_query, "helper");
         assert_eq!(hint.module_path_segments, vec!["worker"]);
         assert!(!hint.prefer_same_file);
+    }
+
+    /// `«»` is around the name that `Self` stands for. Without it, that is unclear.
+    #[test]
+    fn self_stands_for_the_type_or_trait_around_it() {
+        for marked in [
+            "impl «Dot» { fn new() -> Self { Dot } }",
+            "impl Play for shapes::«Pair»<u8> { fn play(&self) -> Option<Self> { None } }",
+            "impl<T> Play for «T» { fn play(&self) -> Self { todo!() } }",
+            "trait «Play»: Sized { fn play(&self) -> Self; }",
+            "struct «Node» { next: Option<Box<Self>> }",
+            "impl Dot { fn new() { impl «Pair» { fn of() -> Self { todo!() } } } }",
+            "impl «Dot» { fn new() { assert_eq!(1, size_of::<Self>()); } }",
+            "impl Play for &Dot { fn play(&self) -> Self { self } }",
+            "impl Play for (Dot, u8) { fn play(&self) -> Self { todo!() } }",
+            "macro_rules! new { ($t:ident) => { impl $t { fn new() -> Self { $t } } }; }",
+            "items! { impl Dot { fn new() -> Self { Dot } } }",
+            "impl Dot { fn new() { items! { impl Pair { fn of() -> Self { todo!() } } } } }",
+        ] {
+            let start = marked.find('«');
+            let source = marked.replace(['«', '»'], "");
+            let expected = start.map_or(RustSelf::Unclear, |start| RustSelf::Named {
+                line: 1,
+                column: start + 1,
+            });
+            let column = source.find("Self").expect("it has `Self`") + 1;
+            for column in [column, column + 2, column + 4] {
+                let found = self_at(Path::new("src/lib.rs"), &source, 1, column);
+                assert_eq!(found, Some(expected), "{marked}");
+            }
+        }
+        for source in ["// Self", "fn run() { \"Self\" }", "impl Selfish {}"] {
+            let column = source.find("Self").expect("it has the letters") + 1;
+            assert_eq!(self_at(Path::new("src/lib.rs"), source, 1, column), None);
+        }
     }
 
     #[test]

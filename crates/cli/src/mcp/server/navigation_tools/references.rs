@@ -522,7 +522,7 @@ impl FriggMcpServer {
                     + manifest_read_diagnostics_count
                     + symbol_extraction_diagnostics_count;
 
-                let symbol = Self::symbol_beside_place(
+                let (symbol, line, column) = Self::symbol_or_place(
                     &corpora,
                     params_for_blocking.symbol.as_deref(),
                     (
@@ -534,7 +534,7 @@ impl FriggMcpServer {
                 );
                 // If the name is not in the line, the line counts. The answer is about another symbol
                 // than the one that was asked for then.
-                let place = params_for_blocking.path.as_deref().zip(params_for_blocking.line);
+                let place = params_for_blocking.path.as_deref().zip(line);
                 let symbol = symbol.filter(|name| {
                     let repository_id = params_for_blocking.repository_id.as_deref();
                     let is_off_line = place.is_some_and(|place| {
@@ -564,11 +564,7 @@ impl FriggMcpServer {
                 let resolved_target = if let Some(resolved_target) = resolved_target_for_blocking.clone() {
                     Ok(resolved_target)
                 } else if resolve_by_location {
-                    let place = (
-                        params_for_blocking.path.as_deref(),
-                        params_for_blocking.line,
-                        params_for_blocking.column,
-                    );
+                    let place = (params_for_blocking.path.as_deref(), line, column);
                     match place {
                         (Some(path), Some(line), Some(column)) => {
                             let (precise_graph, found) =

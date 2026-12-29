@@ -6,9 +6,10 @@
 use super::*;
 use crate::indexer::StoredSourceFacts;
 use crate::languages::{
-    BloodNameMatch, blood_namespace_at, blood_path_at, blood_path_prefix, blood_receiver_type,
-    blood_symbols_named, goose_symbol_at, goose_symbols_named,
+    BloodNameMatch, RustSelf, blood_namespace_at, blood_path_at, blood_path_prefix,
+    blood_receiver_type, blood_symbols_named, goose_symbol_at, goose_symbols_named, rust_self_at,
 };
+use crate::mcp::server::precise_graph::read_text;
 use crate::mcp::server::presentation::SessionResultHandleLookup;
 use crate::mcp::server_cache::ResultHandleMatchAnchor;
 use crate::mcp::types::{INDEX_HINT, TargetRef};
@@ -52,8 +53,8 @@ impl FriggMcpServer {
                 None => self.resolve_target_ref(corpora, target),
             };
         }
-        let symbol =
-            Self::symbol_beside_place(corpora, symbol, (path, line, column), repository_id_hint);
+        let (symbol, line, column) =
+            Self::symbol_or_place(corpora, symbol, (path, line, column), repository_id_hint);
         let mut precise_graph = None;
         if let (None, Some(path), Some(line), Some(column)) = (symbol, path, line, column) {
             let (loaded, found) = self.precise_target_at(corpora, path, line, column);
@@ -1176,21 +1177,52 @@ impl FriggMcpServer {
     }
 
     /// The symbol that is asked for, or `None` if the request also has a place at which this name
-    /// stands. That says more than the name, so all tools answer as they do for the place alone.
-    pub(in crate::mcp::server) fn symbol_beside_place<'a>(
+    /// stands, and the line and column of the place. A place says more than the name, so all tools
+    /// answer as they do for the place alone. For `Self` in Rust it is the name of the type or trait
+    /// that it stands for.
+    pub(in crate::mcp::server) fn symbol_or_place<'a>(
         corpora: &[Arc<RepositorySymbolCorpus>],
         symbol: Option<&'a str>,
-        place: (Option<&str>, Option<usize>, Option<usize>),
+        (path, line, column): (Option<&str>, Option<usize>, Option<usize>),
         repository_id_hint: Option<&str>,
-    ) -> Option<&'a str> {
-        let (Some(path), Some(line), Some(column)) = place else {
-            return symbol;
+    ) -> (Option<&'a str>, Option<usize>, Option<usize>) {
+        let (Some(file), Some(at_line)) = (path, line) else {
+            return (symbol, line, column);
         };
-        symbol.filter(|name| {
-            let place = (path, line);
-            let columns = Self::columns_beside_symbol(corpora, name, place, repository_id_hint);
-            !columns.iter().any(|columns| columns.contains(&column))
-        })
+        let columns = symbol.map(|name| {
+            Self::columns_beside_symbol(corpora, name, (file, at_line), repository_id_hint)
+        });
+        let columns = columns.unwrap_or_default();
+        let (symbol, column) = match (symbol, column, columns.first()) {
+            (Some("Self"), None, Some(first)) => (None, Some(*first.start())),
+            (Some(_), Some(column), _) if columns.iter().any(|name| name.contains(&column)) => {
+                (None, Some(column))
+            }
+            _ => (symbol, column),
+        };
+        let own_type = column.filter(|_| symbol.is_none()).and_then(|column| {
+            Self::rust_self_at_place(corpora, (file, at_line, column), repository_id_hint)
+        });
+        match own_type {
+            Some(RustSelf::Named { line, column }) => (symbol, Some(line), Some(column)),
+            Some(RustSelf::Unclear) | None => (symbol, line, column),
+        }
+    }
+
+    /// What `Self` at a place in a Rust file stands for, if that is what is there.
+    pub(in crate::mcp::server) fn rust_self_at_place(
+        corpora: &[Arc<RepositorySymbolCorpus>],
+        (path, line, column): (&str, usize, usize),
+        repository_id_hint: Option<&str>,
+    ) -> Option<RustSelf> {
+        let files = Self::navigation_location_absolute_paths(corpora, path, repository_id_hint);
+        let [file] = &files[..] else {
+            return None;
+        };
+        if SymbolLanguage::of_names_in(file) != Some(SymbolLanguage::Rust) {
+            return None;
+        }
+        rust_self_at(file, &read_text(file)?, line, column)
     }
 
     /// Whether a line has nothing with the name that is asked for together with it: neither the name
