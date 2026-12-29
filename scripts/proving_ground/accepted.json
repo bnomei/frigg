@@ -10123,5 +10123,113 @@
     "answer": "restored:outgoing_calls/go:symbol:visitorStoreEntries",
     "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
     "differences": "d3e2ea48bcd4a82e"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_implementations/go:location:V2ProxyTransportSpec",
+    "reason": "The precise index is asked first for the name at the given place, so the answer is no longer about the function around it or another symbol of that name.",
+    "differences": "dbc6213fa42a2b0f"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_references/go:field",
+    "reason": "The precise index is asked first for the name at the given place, so the answer is no longer about the function around it or another symbol of that name.",
+    "differences": "a73d8d2932c9e22b"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_references/go:location:V2ProxyTransportSpec",
+    "reason": "The precise index is asked first for the name at the given place, so the answer is no longer about the function around it or another symbol of that name.",
+    "differences": "dbc6213fa42a2b0f"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_references/go:location:startCommonTCPListenersHandler",
+    "reason": "The precise index is asked first for the name at the given place, so the answer is no longer about the function around it or another symbol of that name.",
+    "differences": "dbc6213fa42a2b0f"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_references/go:variable",
+    "reason": "The precise index is asked first for the name at the given place, so the answer is no longer about the function around it or another symbol of that name.",
+    "differences": "ac0faf48a715ac30"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:incoming_calls/go:location:V2ProxyTransportSpec",
+    "reason": "The precise index is asked first for the name at the given place, so the answer is no longer about the function around it or another symbol of that name.",
+    "differences": "dbc6213fa42a2b0f"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:incoming_calls/go:location:startCommonTCPListenersHandler",
+    "reason": "The precise index is asked first for the name at the given place, so the answer is no longer about the function around it or another symbol of that name.",
+    "differences": "dbc6213fa42a2b0f"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:outgoing_calls/go:location:V2ProxyTransportSpec",
+    "reason": "The precise index is asked first for the name at the given place, so the answer is no longer about the function around it or another symbol of that name.",
+    "differences": "dbc6213fa42a2b0f"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:outgoing_calls/go:location:startCommonTCPListenersHandler",
+    "reason": "The precise index is asked first for the name at the given place, so the answer is no longer about the function around it or another symbol of that name.",
+    "differences": "dbc6213fa42a2b0f"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:find_implementations/rust:location:to_ansi_color",
+    "reason": "The precise index is asked first for the name at the given place, so the answer is no longer about the function around it or another symbol of that name.",
+    "differences": "089a36f8967afa7a"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:find_references/rust:field",
+    "reason": "The precise index is asked first for the name at the given place, so the answer is no longer about the function around it or another symbol of that name.",
+    "differences": "235603b631293baf"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:find_references/rust:location:StripAnsiMode",
+    "reason": "The precise index is asked first for the name at the given place, so the answer is no longer about the function around it or another symbol of that name.",
+    "differences": "089a36f8967afa7a"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:find_references/rust:location:to_ansi_color",
+    "reason": "The precise index is asked first for the name at the given place, so the answer is no longer about the function around it or another symbol of that name.",
+    "differences": "089a36f8967afa7a"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:find_references/rust:variable",
+    "reason": "The precise index is asked first for the name at the given place, so the answer is no longer about the function around it or another symbol of that name.",
+    "differences": "7b3b229cc106d6b6"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:incoming_calls/rust:location:StripAnsiMode",
+    "reason": "The precise index is asked first for the name at the given place, so the answer is no longer about the function around it or another symbol of that name.",
+    "differences": "089a36f8967afa7a"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:incoming_calls/rust:location:to_ansi_color",
+    "reason": "The precise index is asked first for the name at the given place, so the answer is no longer about the function around it or another symbol of that name.",
+    "differences": "089a36f8967afa7a"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:outgoing_calls/rust:location:StripAnsiMode",
+    "reason": "The precise index is asked first for the name at the given place, so the answer is no longer about the function around it or another symbol of that name.",
+    "differences": "089a36f8967afa7a"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:outgoing_calls/rust:location:to_ansi_color",
+    "reason": "The precise index is asked first for the name at the given place, so the answer is no longer about the function around it or another symbol of that name.",
+    "differences": "089a36f8967afa7a"
   }
 ]
