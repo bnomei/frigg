@@ -111,7 +111,7 @@ pub(crate) use ripgrep_backend::clear_ripgrep_availability_cache;
 use ripgrep_backend::{
     RipgrepPatternMode, resolve_ripgrep_executable, search_with_ripgrep_in_universe,
 };
-use scan_engine::search_candidates;
+use scan_engine::{Wanted, search_candidates};
 use semantic::{
     RuntimeSemanticQueryEmbeddingExecutor, SemanticRuntimeQueryEmbeddingExecutor,
     search_semantic_channel_hits,
@@ -482,7 +482,12 @@ impl TextSearcher {
 
         let normalized_filters = normalize_search_filters(filters)?;
         let candidate_universe = self.build_candidate_universe(&query, &normalized_filters);
-        self.search_literal_with_candidate_universe(&query, &candidate_universe)
+        self.search_text_in_universe(
+            &query,
+            &candidate_universe,
+            RipgrepPatternMode::Literal,
+            Wanted::AllMatches,
+        )
     }
 
     /// Runs literal search with one normalized candidate predicate and row aggregation policy.
@@ -514,7 +519,12 @@ impl TextSearcher {
         query: &SearchTextQuery,
         candidate_universe: &SearchCandidateUniverse,
     ) -> FriggResult<SearchExecutionOutput> {
-        self.search_text_in_universe(query, candidate_universe, RipgrepPatternMode::Literal)
+        self.search_text_in_universe(
+            query,
+            candidate_universe,
+            RipgrepPatternMode::Literal,
+            Wanted::FirstMatches,
+        )
     }
 
     fn search_regex_with_candidate_universe(
@@ -522,7 +532,12 @@ impl TextSearcher {
         query: &SearchTextQuery,
         candidate_universe: &SearchCandidateUniverse,
     ) -> FriggResult<SearchExecutionOutput> {
-        self.search_text_in_universe(query, candidate_universe, RipgrepPatternMode::Regex)
+        self.search_text_in_universe(
+            query,
+            candidate_universe,
+            RipgrepPatternMode::Regex,
+            Wanted::FirstMatches,
+        )
     }
 
     /// Runs bounded-regex search, optionally scoping to one repository id.
@@ -563,7 +578,12 @@ impl TextSearcher {
 
         let normalized_filters = normalize_search_filters(filters)?;
         let candidate_universe = self.build_candidate_universe(&query, &normalized_filters);
-        self.search_regex_with_candidate_universe(&query, &candidate_universe)
+        self.search_text_in_universe(
+            &query,
+            &candidate_universe,
+            RipgrepPatternMode::Regex,
+            Wanted::AllMatches,
+        )
     }
 
     /// Regex equivalent of [`Self::search_literal_with_execution_options_diagnostics`].
@@ -593,7 +613,8 @@ impl TextSearcher {
             self.build_candidate_universe(&query, &normalized_filters),
             &options,
         );
-        let output = self.search_text_in_universe(&query, &candidate_universe, mode)?;
+        let output =
+            self.search_text_in_universe(&query, &candidate_universe, mode, Wanted::AllMatches)?;
         Ok(finalize_exact_search_output(
             output,
             query.limit,
@@ -687,6 +708,7 @@ impl TextSearcher {
         query: &SearchTextQuery,
         candidate_universe: &SearchCandidateUniverse,
         mode: RipgrepPatternMode,
+        wanted: Wanted,
     ) -> FriggResult<SearchExecutionOutput> {
         let pattern = match mode {
             RipgrepPatternMode::Literal => LinePattern::literal(&query.query),
@@ -696,11 +718,11 @@ impl TextSearcher {
         };
         if self.config.lexical_runtime.backend == crate::settings::LexicalBackendMode::Ripgrep
             && let Some(output) =
-                self.search_with_ripgrep(query, candidate_universe, mode, &pattern)?
+                self.search_with_ripgrep(query, candidate_universe, mode, &pattern, wanted)?
         {
             return Ok(output);
         }
-        search_candidates(query, candidate_universe, &pattern)
+        search_candidates(query, candidate_universe, &pattern, wanted)
     }
 
     fn search_with_ripgrep(
@@ -709,6 +731,7 @@ impl TextSearcher {
         candidate_universe: &SearchCandidateUniverse,
         mode: RipgrepPatternMode,
         pattern: &LinePattern,
+        wanted: Wanted,
     ) -> FriggResult<Option<SearchExecutionOutput>> {
         let Some((ripgrep_universe, native_universe)) =
             partition_candidate_universe_for_ripgrep(query, candidate_universe)
@@ -723,7 +746,7 @@ impl TextSearcher {
             Ok(Some(executable)) => executable,
             Ok(None) => return Ok(None),
             Err(reason) => {
-                let mut fallback = search_candidates(query, candidate_universe, pattern)?;
+                let mut fallback = search_candidates(query, candidate_universe, pattern, wanted)?;
                 fallback.lexical_backend_note = Some(format!(
                     "ripgrep unavailable; fell back to native scanner: {reason}"
                 ));
@@ -735,7 +758,8 @@ impl TextSearcher {
             match search_with_ripgrep_in_universe(&executable, query, &ripgrep_universe, mode) {
                 Ok(output) => output,
                 Err(err) => {
-                    let mut fallback = search_candidates(query, candidate_universe, pattern)?;
+                    let mut fallback =
+                        search_candidates(query, candidate_universe, pattern, wanted)?;
                     fallback.lexical_backend_note = Some(format!(
                         "ripgrep execution failed; fell back to native scanner: {err}"
                     ));
@@ -750,7 +774,7 @@ impl TextSearcher {
         output.diagnostics.entries.dedup();
 
         if let Some(native_universe) = native_universe {
-            let native_output = search_candidates(query, &native_universe, pattern)?;
+            let native_output = search_candidates(query, &native_universe, pattern, wanted)?;
             merge_hybrid_lexical_search_output(&mut output, native_output, query.limit);
             output.lexical_backend = Some(SearchLexicalBackend::Mixed);
             output.lexical_backend_note = Some(

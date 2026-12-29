@@ -27,11 +27,23 @@ use super::{
 
 /// Files that one thread searches with the same read buffer, at least.
 const FILES_PER_BUFFER: usize = 16;
+/// Files that a search reads before it looks for the first time whether it has enough matches.
+const FIRST_FILES: usize = 128;
+
+/// What a search has to find.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Wanted {
+    /// Every match, because the answer counts them.
+    AllMatches,
+    /// The matches up to the limit.
+    FirstMatches,
+}
 
 pub(super) fn search_candidates(
     query: &SearchTextQuery,
     candidate_universe: &SearchCandidateUniverse,
     pattern: &LinePattern,
+    wanted: Wanted,
 ) -> FriggResult<SearchExecutionOutput> {
     if query.limit == 0 {
         return Ok(SearchExecutionOutput::default());
@@ -53,7 +65,7 @@ pub(super) fn search_candidates(
     };
     let listed_at = candidate_universe.listed_at;
     // The files to read, and what is known about them.
-    let files = files
+    let mut files = files
         .into_par_iter()
         .with_min_len(FILES_PER_BUFFER)
         .filter_map(|(repository_id, candidate)| {
@@ -72,23 +84,45 @@ pub(super) fn search_candidates(
         .filter(|(_, _, known)| *known == Some(Known::Outdated));
     let outdated = outdated.map(|(_, candidate, _)| Arc::clone(candidate));
     let outdated = outdated.collect::<Vec<_>>();
-    let searched = files
-        .into_par_iter()
-        .with_min_len(FILES_PER_BUFFER)
-        .map_init(Vec::new, |buffer, (repository_id, candidate, _)| {
-            if is_cancelled() {
-                return None;
-            }
-            let path = &candidate.relative_path;
-            let found = read_file(&candidate.absolute_path, buffer)
-                .map(|()| search_file(pattern, path, buffer, query.limit));
-            match found {
-                Ok(found) if found.count == 0 => None,
-                found => Some((repository_id.clone(), path.clone(), found)),
-            }
-        })
-        .flatten_iter()
-        .collect::<Vec<_>>();
+    let mut searched = Vec::new();
+    let mut count = files.len();
+    if wanted == Wanted::FirstMatches {
+        files.sort_by_key(|(repository_id, candidate, _)| {
+            (*repository_id, &candidate.relative_path)
+        });
+        count = FIRST_FILES;
+    }
+    let mut found_count = 0;
+    while !files.is_empty() {
+        if found_count >= query.limit && wanted == Wanted::FirstMatches {
+            // Matches of later files are not needed, but a file that cannot be read is reported.
+            files.retain(|(_, _, known)| *known != Some(Known::MayMatch));
+            count = files.len();
+        }
+        let rest = files.split_off(count.min(files.len()));
+        let read = files
+            .into_par_iter()
+            .with_min_len(FILES_PER_BUFFER)
+            .map_init(Vec::new, |buffer, (repository_id, candidate, _)| {
+                if is_cancelled() {
+                    return None;
+                }
+                let path = &candidate.relative_path;
+                let found = read_file(&candidate.absolute_path, buffer)
+                    .map(|()| search_file(pattern, path, buffer, query.limit));
+                match found {
+                    Ok(found) if found.count == 0 => None,
+                    found => Some((repository_id.clone(), path.clone(), found)),
+                }
+            })
+            .flatten_iter()
+            .collect::<Vec<_>>();
+        let found = read.iter().filter_map(|(_, _, found)| found.as_ref().ok());
+        found_count += found.map(|found| found.count).sum::<usize>();
+        searched.extend(read);
+        files = rest;
+        count *= 2;
+    }
     if is_cancelled() {
         return Err(FriggError::Internal("search work cancelled".to_owned()));
     }
