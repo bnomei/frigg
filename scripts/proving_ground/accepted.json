@@ -10235,86 +10235,86 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "edited:find_implementations/kotlin:location:FilteringUiInfo",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "fd7c636e143a6aa3"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "7e8466e1f0df0b34"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "edited:go_to_definition/kotlin:location:FilteringUiInfo",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes.",
-    "differences": "ba50ba0ca8d9a7cc"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "685f370e1626be8c"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "edited:incoming_calls/kotlin:location:FilteringUiInfo",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "468aad9c8b5d205e"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "374bfd3dea32e36f"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "edited:outgoing_calls/kotlin:location:FilteringUiInfo",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "e197e7bfca05470e"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "e5ad5c22f28c7d54"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "find_declarations/kotlin:location:FilteringUiInfo",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "1a3c40f517094bac"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "find_implementations/kotlin:location:FilteringUiInfo",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "fd7c636e143a6aa3"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "7e8466e1f0df0b34"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "find_references/kotlin:location:FilteringUiInfo",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "f019a310707f8c65"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "go_to_definition/kotlin:location:FilteringUiInfo",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes.",
-    "differences": "ba50ba0ca8d9a7cc"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "685f370e1626be8c"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "incoming_calls/kotlin:location:FilteringUiInfo",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "468aad9c8b5d205e"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "374bfd3dea32e36f"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "outgoing_calls/kotlin:location:FilteringUiInfo",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "e197e7bfca05470e"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "e5ad5c22f28c7d54"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "restored:find_implementations/kotlin:location:FilteringUiInfo",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "fd7c636e143a6aa3"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "7e8466e1f0df0b34"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "restored:go_to_definition/kotlin:location:FilteringUiInfo",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes.",
-    "differences": "ba50ba0ca8d9a7cc"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "685f370e1626be8c"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "restored:incoming_calls/kotlin:location:FilteringUiInfo",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "468aad9c8b5d205e"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "374bfd3dea32e36f"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "restored:outgoing_calls/kotlin:location:FilteringUiInfo",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "e197e7bfca05470e"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "e5ad5c22f28c7d54"
   },
   {
     "corpus": "fatedier/frp",
@@ -10565,74 +10565,74 @@
   {
     "corpus": "google/gson",
     "answer": "edited:find_implementations/java:location:isHtmlSafe",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "ef3c7e8140d61552"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "341140d82a45b174"
   },
   {
     "corpus": "google/gson",
     "answer": "edited:find_references/java:location:isHtmlSafe",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "8bf1db4465669c8d"
   },
   {
     "corpus": "google/gson",
     "answer": "edited:incoming_calls/java:location:isHtmlSafe",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "35cd9685856c809c"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "76ecd42f8d8f5872"
   },
   {
     "corpus": "google/gson",
     "answer": "find_declarations/java:location:isHtmlSafe",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "cbe38e0dc36b1f39"
   },
   {
     "corpus": "google/gson",
     "answer": "find_implementations/java:location:isHtmlSafe",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "ef3c7e8140d61552"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "341140d82a45b174"
   },
   {
     "corpus": "google/gson",
     "answer": "find_references/java:location:isHtmlSafe",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "8bf1db4465669c8d"
   },
   {
     "corpus": "google/gson",
     "answer": "go_to_definition/java:location:isHtmlSafe",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes.",
-    "differences": "a57a0cdf6d48eb01"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "616f748af81360e4"
   },
   {
     "corpus": "google/gson",
     "answer": "incoming_calls/java:location:isHtmlSafe",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "35cd9685856c809c"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "76ecd42f8d8f5872"
   },
   {
     "corpus": "google/gson",
     "answer": "outgoing_calls/java:location:isHtmlSafe",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "3ddaf95c685374c0"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "e5ad5c22f28c7d54"
   },
   {
     "corpus": "google/gson",
     "answer": "restored:find_implementations/java:location:isHtmlSafe",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "ef3c7e8140d61552"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "341140d82a45b174"
   },
   {
     "corpus": "google/gson",
     "answer": "restored:find_references/java:location:isHtmlSafe",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "8bf1db4465669c8d"
   },
   {
     "corpus": "google/gson",
     "answer": "restored:incoming_calls/java:location:isHtmlSafe",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "35cd9685856c809c"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "76ecd42f8d8f5872"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
@@ -10709,8 +10709,8 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "edited:incoming_calls/kotlin:symbol:TasksEmptyContent",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "aee678fa9cb13e38"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "59f8f33417014d76"
   },
   {
     "corpus": "android/architecture-samples",
@@ -10745,68 +10745,68 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "incoming_calls/kotlin:location:TasksEmptyContent",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "aee678fa9cb13e38"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "84dcbba5a51eab12"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "incoming_calls/kotlin:symbol:FilteringUiInfo",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "888a06ea50d831f5"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "ced0c5366294b546"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "incoming_calls/kotlin:symbol:TasksEmptyContent",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "aee678fa9cb13e38"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "59f8f33417014d76"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "incoming_calls/kotlin:symbol:openFilterAndSelectOption",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "ffa24875f4b09bdb"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "aa62d0702f79a049"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "incoming_calls/kotlin:target:FilteringUiInfo",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "888a06ea50d831f5"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "ced0c5366294b546"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "outgoing_calls/kotlin:location:TasksEmptyContent",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "ea70832a867fffbe"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "5911b960c7fcc7ea"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "outgoing_calls/kotlin:symbol:FilteringUiInfo",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "6fa461a8398ef88c"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "d3e2ea48bcd4a82e"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "outgoing_calls/kotlin:symbol:TasksEmptyContent",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "ea70832a867fffbe"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "657efb96f83495f8"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "outgoing_calls/kotlin:symbol:openFilterAndSelectOption",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "98eb92f19faae725"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "d3e2ea48bcd4a82e"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "outgoing_calls/kotlin:target:FilteringUiInfo",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "6fa461a8398ef88c"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "d3e2ea48bcd4a82e"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "restored:incoming_calls/kotlin:symbol:TasksEmptyContent",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "aee678fa9cb13e38"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "59f8f33417014d76"
   },
   {
     "corpus": "c-blake/cligen",
@@ -11057,50 +11057,50 @@
   {
     "corpus": "google/gson",
     "answer": "incoming_calls/java:location:Rectangle",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "6c75ff81899bbb93"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "d772b81a0334bede"
   },
   {
     "corpus": "google/gson",
     "answer": "incoming_calls/java:symbol:isHtmlSafe",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "691419930da5ea3b"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "fac5892a92275941"
   },
   {
     "corpus": "google/gson",
     "answer": "incoming_calls/java:symbol:isIntegral",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "c43d1983b5528464"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "6f56dbe17b58e5fe"
   },
   {
     "corpus": "google/gson",
     "answer": "incoming_calls/java:target:isHtmlSafe",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "691419930da5ea3b"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "fac5892a92275941"
   },
   {
     "corpus": "google/gson",
     "answer": "outgoing_calls/java:location:Rectangle",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "f94700e6b0d97d13"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "60848cba5c0994f2"
   },
   {
     "corpus": "google/gson",
     "answer": "outgoing_calls/java:symbol:isHtmlSafe",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "8a69bcec218e1845"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "d3e2ea48bcd4a82e"
   },
   {
     "corpus": "google/gson",
     "answer": "outgoing_calls/java:symbol:isIntegral",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "691165cc87670a91"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "3d22ed85e5b4c896"
   },
   {
     "corpus": "google/gson",
     "answer": "outgoing_calls/java:target:isHtmlSafe",
-    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
-    "differences": "8a69bcec218e1845"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "d3e2ea48bcd4a82e"
   },
   {
     "corpus": "google/gson",
@@ -11183,20 +11183,20 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "go_to_definition/kotlin:field",
-    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
-    "differences": "066c01e77f0347bd"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "8aad4285d97951b3"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "go_to_definition/kotlin:location:TasksEmptyContent",
-    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
-    "differences": "ec5db44b3f9b60f8"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "963eb743ba8af6fb"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "go_to_definition/kotlin:variable",
-    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
-    "differences": "951b6b0b89e34e92"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "49d8a9305721efad"
   },
   {
     "corpus": "c-blake/cligen",
@@ -11249,44 +11249,44 @@
   {
     "corpus": "google/gson",
     "answer": "edited:go_to_definition/java:location:Rectangle",
-    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
-    "differences": "5a025a2d0d21eb7b"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "1c3574745daeaef0"
   },
   {
     "corpus": "google/gson",
     "answer": "edited:go_to_definition/java:variable",
-    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
-    "differences": "bebbb7410b0bc577"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "cdf1fed426f5fdb1"
   },
   {
     "corpus": "google/gson",
     "answer": "go_to_definition/java:field",
-    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
-    "differences": "08c17524f09dafc7"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "e31bf91cfee39bd2"
   },
   {
     "corpus": "google/gson",
     "answer": "go_to_definition/java:location:Rectangle",
-    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
-    "differences": "5a025a2d0d21eb7b"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "1c3574745daeaef0"
   },
   {
     "corpus": "google/gson",
     "answer": "go_to_definition/java:variable",
-    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
-    "differences": "bebbb7410b0bc577"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "cdf1fed426f5fdb1"
   },
   {
     "corpus": "google/gson",
     "answer": "restored:go_to_definition/java:location:Rectangle",
-    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
-    "differences": "5a025a2d0d21eb7b"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "1c3574745daeaef0"
   },
   {
     "corpus": "google/gson",
     "answer": "restored:go_to_definition/java:variable",
-    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
-    "differences": "bebbb7410b0bc577"
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "cdf1fed426f5fdb1"
   },
   {
     "corpus": "sharkdp/bat",
@@ -11977,5 +11977,329 @@
     "answer": "restored:impact_bundle/typescript:target:TCPMuxProxy",
     "reason": "Frigg resolves names in TypeScript itself (a8107e8).",
     "differences": "98fba9472dd2d814"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "edited:find_declarations/kotlin:variable",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "8b23ed9af31149c3"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "edited:find_references/kotlin:location:TasksEmptyContent",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "dd42871ff8322d7e"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "edited:find_references/kotlin:symbol:openFilterAndSelectOption",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "fea9651c0dc4f0ac"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "edited:find_references/kotlin:variable",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "2f1896e8e6681579"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "edited:impact_bundle/kotlin:symbol:FilteringUiInfo",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "f6adcb9d509476fb"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "find_declarations/kotlin:field",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "dc259795d50c572c"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "find_declarations/kotlin:location:TasksEmptyContent",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "6f64e79635ca83d9"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "find_declarations/kotlin:symbol:FilteringUiInfo",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "ad83f6c2eb189d9e"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "find_declarations/kotlin:symbol:openFilterAndSelectOption",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "fe4c6dca5a721535"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "find_declarations/kotlin:target:FilteringUiInfo",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "ad83f6c2eb189d9e"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "find_declarations/kotlin:variable",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "8b23ed9af31149c3"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "find_references/kotlin:field",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "6405447d3f0777d4"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "find_references/kotlin:location:TasksEmptyContent",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "dcb1b3b5c8f48b91"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "find_references/kotlin:symbol:FilteringUiInfo",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "1ee45bcc7fb5282c"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "find_references/kotlin:symbol:openFilterAndSelectOption",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "fea9651c0dc4f0ac"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "find_references/kotlin:target:FilteringUiInfo",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "1ee45bcc7fb5282c"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "find_references/kotlin:variable",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "2f1896e8e6681579"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "go_to_definition/kotlin:symbol:FilteringUiInfo",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "ad83f6c2eb189d9e"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "go_to_definition/kotlin:symbol:openFilterAndSelectOption",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "fe4c6dca5a721535"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "go_to_definition/kotlin:target:FilteringUiInfo",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "ad83f6c2eb189d9e"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "impact_bundle/kotlin:symbol:FilteringUiInfo",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "f6adcb9d509476fb"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "impact_bundle/kotlin:symbol:openFilterAndSelectOption",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "fa0b7f94fe4f60ba"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "impact_bundle/kotlin:target:FilteringUiInfo",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "e175007d89576c10"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "restored:find_declarations/kotlin:variable",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "8b23ed9af31149c3"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "restored:find_references/kotlin:location:TasksEmptyContent",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "dcb1b3b5c8f48b91"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "restored:find_references/kotlin:symbol:openFilterAndSelectOption",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "fea9651c0dc4f0ac"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "restored:find_references/kotlin:variable",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "2f1896e8e6681579"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "restored:impact_bundle/kotlin:symbol:FilteringUiInfo",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "f6adcb9d509476fb"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "edited:find_references/java:location:Rectangle",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "4542345c0a839d3f"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "edited:find_references/java:target:isHtmlSafe",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "bb5270afdfd6edeb"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "edited:find_references/java:variable",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "85ef4828f82189df"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "edited:go_to_definition/java:symbol:isIntegral",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "510510251c551142"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "find_declarations/java:field",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "a8f8a48d18c676b4"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "find_declarations/java:location:Rectangle",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "5021b769f7a24e1c"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "find_declarations/java:symbol:isHtmlSafe",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "0b45cf0ad9cd17d2"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "find_declarations/java:symbol:isIntegral",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "510510251c551142"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "find_declarations/java:target:isHtmlSafe",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "0b45cf0ad9cd17d2"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "find_declarations/java:variable",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "dd10f99f3e7319d3"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "find_references/java:field",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "24b1bfa312f47e21"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "find_references/java:location:Rectangle",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "4542345c0a839d3f"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "find_references/java:symbol:isHtmlSafe",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "bb5270afdfd6edeb"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "find_references/java:symbol:isIntegral",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "3b09319516b68b9f"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "find_references/java:target:isHtmlSafe",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "bb5270afdfd6edeb"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "find_references/java:variable",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "85ef4828f82189df"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "go_to_definition/java:symbol:isHtmlSafe",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "0b45cf0ad9cd17d2"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "go_to_definition/java:symbol:isIntegral",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "510510251c551142"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "go_to_definition/java:target:isHtmlSafe",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "0b45cf0ad9cd17d2"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "impact_bundle/java:symbol:isHtmlSafe",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "7445f26afa9efdd8"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "impact_bundle/java:symbol:isIntegral",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "86875645494d6571"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "impact_bundle/java:target:isHtmlSafe",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "22f377370b314db5"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "restored:find_references/java:location:Rectangle",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "4542345c0a839d3f"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "restored:find_references/java:target:isHtmlSafe",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "bb5270afdfd6edeb"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "restored:find_references/java:variable",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "85ef4828f82189df"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "restored:go_to_definition/java:symbol:isIntegral",
+    "reason": "Frigg resolves Java and Kotlin together without scip-java.",
+    "differences": "510510251c551142"
   }
 ]
