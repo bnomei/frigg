@@ -442,6 +442,12 @@ impl<'v> Infer<'v, '_> {
             return match is_method {
                 true => {
                     let query = self.view.related(Related::Builder, object);
+                    // Laravel's own code does not say that a model has the methods of its queries.
+                    if self.view.is_of_project(class_name(BUILDER)) {
+                        let from = None;
+                        add(&query, Wanted { from, ..wanted }, targets);
+                        return true;
+                    }
                     self.add_scope(object, query, wanted.text, targets)
                 }
                 false => {

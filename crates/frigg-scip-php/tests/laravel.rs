@@ -273,6 +273,22 @@ function f($some, Model $model, Builder $query, User $user) { //= App/Models/Use
     ]);
 }
 
+/// In Laravel itself, only the code of `__call` says that a model has the methods of its queries.
+#[test]
+fn models_have_the_methods_of_their_queries_in_laravel_itself() {
+    expect(&[(
+        "src/Eloquent.php",
+        r"namespace Illuminate\Database\Eloquent;
+abstract class Model { function __call($method, $all) {} static function __callStatic($method, $all) {} }
+/** @template T of Model */ class Builder {                //= Illuminate/Database/Eloquent/Model#
+    function __call($method, $all) {} /** @return static */ function whereNot() {} /** @return T */ function first() {}
+}
+class Post extends Model { function publish() {} }         //= Illuminate/Database/Eloquent/Model#
+Post::whereNot('a', 1)->whereTitle('b')->first()->publish(); //= Illuminate/Database/Eloquent/Post# Illuminate/Database/Eloquent/Builder#whereNot(). Illuminate/Database/Eloquent/Builder#first(). Illuminate/Database/Eloquent/Post#publish().
+",
+    )]);
+}
+
 /// Without Laravel, its names mean nothing. If the repository has it, its code is what counts.
 #[test]
 fn only_projects_with_laravel_know_it() {
