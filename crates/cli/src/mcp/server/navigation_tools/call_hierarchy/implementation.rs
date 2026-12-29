@@ -110,18 +110,13 @@ impl FriggMcpServer {
                 ));
                 let target_resolution = match resolved_target.selection {
                     NavigationTargetSelection::Resolved(target_resolution) => target_resolution,
-                    NavigationTargetSelection::DisambiguationRequired(_) => {
-                        let metadata = json!({
-                            "precision": "unavailable",
-                            "heuristic": false,
-                            "disambiguation_required": true,
-                            "resolution_source": resolution_source.clone(),
-                            "target_selection": Self::navigation_target_selection_summary_value(
-                                target_selection
-                                    .as_ref()
-                                    .expect("target selection summary should be present"),
-                            ),
-                        });
+                    selection => {
+                        let (mode, metadata) = Self::answer_without_target(
+                            &selection,
+                            target_selection.as_ref(),
+                            resolution_source.as_deref(),
+                            ResultUnit::Implementation,
+                        );
                         let (metadata, note) =
                             Self::metadata_note_pair(attach_freshness(metadata));
                         return Ok(Json(FindImplementationsResponse {
@@ -129,13 +124,13 @@ impl FriggMcpServer {
                                 ResultUnit::Implementation,
                                 0,
                                 Some(0),
-                                NavigationMode::UnavailableNoPrecise,
+                                mode,
                                 false,
                                 None,
                             ),
                             matches: Vec::new(),
                             result_handle: None,
-                            mode: NavigationMode::UnavailableNoPrecise,
+                            mode,
                             target_selection,
                             metadata,
                             note,
@@ -406,37 +401,28 @@ impl FriggMcpServer {
                     ));
                 let target_resolution = match resolved_target.selection {
                     NavigationTargetSelection::Resolved(target_resolution) => target_resolution,
-                    NavigationTargetSelection::DisambiguationRequired(_) => {
-                        let availability = NavigationAvailability {
-                            status: "unavailable".to_owned(),
-                            reason: Some("disambiguation_required".to_owned()),
-                            precise_required_for_complete_results: false,
-                        };
-                        let metadata = json!({
-                            "precision": "unavailable",
-                            "heuristic": false,
-                            "disambiguation_required": true,
-                            "availability": availability.clone(),
-                            "resolution_source": resolution_source.clone(),
-                            "target_selection": Self::navigation_target_selection_summary_value(
-                                target_selection
-                                    .as_ref()
-                                    .expect("target selection summary should be present"),
-                            ),
-                        });
+                    selection => {
+                        let availability = Self::availability_without_target(&selection);
+                        let (mode, mut metadata) = Self::answer_without_target(
+                            &selection,
+                            target_selection.as_ref(),
+                            resolution_source.as_deref(),
+                            ResultUnit::IncomingCall,
+                        );
+                        metadata["availability"] = json!(&availability);
                         let (metadata, note) = Self::metadata_note_pair(attach_freshness(metadata));
                         return Ok(Json(IncomingCallsResponse {
                             completeness: FriggMcpServer::navigation_completeness(
                                 ResultUnit::IncomingCall,
                                 0,
                                 Some(0),
-                                NavigationMode::UnavailableNoPrecise,
+                                mode,
                                 false,
                                 None,
                             ),
                             matches: Vec::new(),
                             result_handle: None,
-                            mode: NavigationMode::UnavailableNoPrecise,
+                            mode,
                             availability: Some(availability),
                             target_selection,
                             metadata,
@@ -823,37 +809,28 @@ impl FriggMcpServer {
                     ));
                 let target_resolution = match resolved_target.selection {
                     NavigationTargetSelection::Resolved(target_resolution) => target_resolution,
-                    NavigationTargetSelection::DisambiguationRequired(_) => {
-                        let availability = NavigationAvailability {
-                            status: "unavailable".to_owned(),
-                            reason: Some("disambiguation_required".to_owned()),
-                            precise_required_for_complete_results: false,
-                        };
-                        let metadata = json!({
-                            "precision": "unavailable",
-                            "heuristic": false,
-                            "disambiguation_required": true,
-                            "availability": availability.clone(),
-                            "resolution_source": resolution_source.clone(),
-                            "target_selection": Self::navigation_target_selection_summary_value(
-                                target_selection
-                                    .as_ref()
-                                    .expect("target selection summary should be present"),
-                            ),
-                        });
+                    selection => {
+                        let availability = Self::availability_without_target(&selection);
+                        let (mode, mut metadata) = Self::answer_without_target(
+                            &selection,
+                            target_selection.as_ref(),
+                            resolution_source.as_deref(),
+                            ResultUnit::OutgoingCall,
+                        );
+                        metadata["availability"] = json!(&availability);
                         let (metadata, note) = Self::metadata_note_pair(attach_freshness(metadata));
                         return Ok(Json(OutgoingCallsResponse {
                             completeness: FriggMcpServer::navigation_completeness(
                                 ResultUnit::OutgoingCall,
                                 0,
                                 Some(0),
-                                NavigationMode::UnavailableNoPrecise,
+                                mode,
                                 false,
                                 None,
                             ),
                             matches: Vec::new(),
                             result_handle: None,
-                            mode: NavigationMode::UnavailableNoPrecise,
+                            mode,
                             availability: Some(availability),
                             target_selection,
                             metadata,

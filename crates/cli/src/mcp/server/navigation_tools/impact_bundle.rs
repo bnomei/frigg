@@ -474,7 +474,7 @@ impl FriggMcpServer {
                 NavigationTargetSelection::Resolved(target) => {
                     Some((resolved_target.clone(), target.clone()))
                 }
-                NavigationTargetSelection::DisambiguationRequired(_) => None,
+                _ => None,
             });
         let (selected_symbol, (mut child_target, target)) = resolved_child_target
             .and_then(|child| {

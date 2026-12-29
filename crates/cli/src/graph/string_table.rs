@@ -49,6 +49,15 @@ impl StringTable {
             .ok()
             .map(|index| index as u32)
     }
+
+    /// The strings that start with this, in a table whose numbers follow string order.
+    pub(super) fn starting_with<'t>(&'t self, start: &'t str) -> impl Iterator<Item = u32> + 't {
+        let first = self
+            .spans
+            .partition_point(|span| &self.text[span.0 as usize..span.1 as usize] < start);
+        let ids = first as u32..self.len() as u32;
+        ids.take_while(move |id| self.get(*id).starts_with(start))
+    }
 }
 
 impl StringTable {

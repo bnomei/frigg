@@ -21,6 +21,11 @@ they are heuristic and can be empty. The `message` then says that the data is st
 and `metadata.precise_absence_reason` is `precise_data_is_being_written`. Repeat the same call in a
 moment before you conclude anything from what is missing.
 
+At a place where the name comes from a dependency or the language, navigation tools return no rows and
+the `error_code` `OUTSIDE_REPOSITORY`. With `mode` `precise` that is the whole answer: a symbol of the
+repository with the same name is another one. `find_references` and the call tools do not list the
+uses of such a name. `search_text` finds where it is written.
+
 ## Navigation completeness is separate from navigation precision
 
 Bounded navigation collections expose `completeness`: `unit`, page-local `returned`,

@@ -48,9 +48,14 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   answer is a guess now, and prefers symbols of the file's own language. `find_references` also takes
   a `symbol` together with a `path`.
 - With a SCIP file of another tool, an answer about a place is precise only if the index has a name
-  exactly there. At keywords, words in a text and names from outside the repository,
-  `go_to_definition` used to name the nearest earlier symbol and call it precise. Such an answer
-  comes from the sources now and is marked as a guess, also in a file that the index does not have.
+  exactly there. At keywords and words in a text, `go_to_definition` used to name the nearest earlier
+  symbol and call it precise. Such an answer comes from the sources now and is marked as a guess, also
+  in a file that the index does not have.
+- At a name that a dependency or the language declares, such as `insert` of a `HashMap`, navigation
+  tools say so with the code `OUTSIDE_REPOSITORY`. They used to answer with a symbol of the
+  repository that has the same name. `go_to_definition` and `find_declarations` call this precise and
+  complete in Rust, in Go and with a SCIP file of another tool. Frigg does not list the uses of such
+  a name.
 - At a place, all navigation tools answer about the symbol that `go_to_definition` names, also if it
   is a field, a variable or another name that is in no outline. `find_references`, the call tools and
   `find_implementations` used to answer about a function with the same name, or about the one around

@@ -7,7 +7,9 @@
 
 use std::io;
 
-use frigg_scip::{Document, Guess, Language, Role, SYMBOL_PREFIX, Summary, SymbolKind};
+use frigg_scip::{
+    Document, Guess, Language, OUTSIDE_PREFIX, Role, SYMBOL_PREFIX, Summary, SymbolKind,
+};
 
 use super::SymbolLanguage;
 use crate::graph::scip::{
@@ -54,6 +56,8 @@ pub(crate) trait Resolver: Sync {
     fn open_symbol(&self, name: &str) -> String;
     /// See [`Language::can_guess`].
     fn can_guess(&self, guess: &Guess<'_>) -> bool;
+    /// See [`Language::is_sure_of_outside`].
+    fn is_sure_of_outside(&self) -> bool;
     /// Does what [`frigg_scip::update`] does, with documents as a SCIP file has them.
     fn update(
         &self,
@@ -86,6 +90,10 @@ impl<L: Language> Resolver for L {
         Language::can_guess(self, guess)
     }
 
+    fn is_sure_of_outside(&self) -> bool {
+        Language::is_sure_of_outside(self)
+    }
+
     fn update(
         &self,
         threads: usize,
@@ -108,6 +116,12 @@ pub(crate) fn resolver_for(language: SymbolLanguage) -> Option<&'static dyn Reso
 /// The resolver that names a declaration like this.
 pub(crate) fn resolver_of_symbol(symbol: &str) -> Option<&'static dyn Resolver> {
     let (name, _) = symbol.strip_prefix(SYMBOL_PREFIX)?.split_once(' ')?;
+    resolver_named(name)
+}
+
+/// The resolver that says that a name is from outside of the repository.
+pub(crate) fn resolver_of_outside_name(symbol: &str) -> Option<&'static dyn Resolver> {
+    let (name, _) = symbol.strip_prefix(OUTSIDE_PREFIX)?.split_once(' ')?;
     resolver_named(name)
 }
 

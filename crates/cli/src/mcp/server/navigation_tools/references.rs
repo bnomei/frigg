@@ -579,17 +579,28 @@ impl FriggMcpServer {
                                 Some((direct_precise_target, None)) => {
                                     Err((direct_precise_target, "location_precise"))
                                 }
-                                None => Ok(ResolvedNavigationTarget {
-                                    precise_graph,
-                                    ..Self::resolve_navigation_target(
+                                None => {
+                                    let place = (path, line, &[column][..]);
+                                    let outside = Self::outside_target_at(
                                         &corpora,
-                                        None,
-                                        Some(path),
-                                        Some(line),
-                                        Some(column),
-                                        params_for_blocking.repository_id.as_deref(),
-                                    )?
-                                }),
+                                        precise_graph.as_ref(),
+                                        place,
+                                    );
+                                    Ok(match outside {
+                                        Some(outside) => outside,
+                                        None => ResolvedNavigationTarget {
+                                            precise_graph,
+                                            ..Self::resolve_navigation_target(
+                                                &corpora,
+                                                None,
+                                                Some(path),
+                                                Some(line),
+                                                Some(column),
+                                                params_for_blocking.repository_id.as_deref(),
+                                            )?
+                                        },
+                                    })
+                                }
                             }
                         }
                         _ => Ok(server.resolve_navigation_request(
@@ -862,27 +873,22 @@ impl FriggMcpServer {
                 ));
                 let target_resolution = match resolved_target.selection {
                     NavigationTargetSelection::Resolved(target_resolution) => target_resolution,
-                    NavigationTargetSelection::DisambiguationRequired(_) => {
-                        let metadata = json!({
-                            "precision": "unavailable",
-                            "heuristic": false,
-                            "disambiguation_required": true,
-                            "resolution_source": resolution_source.clone(),
-                            "target_selection": Self::navigation_target_selection_summary_value(
-                                target_selection
-                                    .as_ref()
-                                    .expect("target selection summary should be present"),
-                            ),
-                            "diagnostics_count": diagnostics_count,
-                            "diagnostics": {
+                    selection => {
+                        let (mode, mut metadata) = Self::answer_without_target(
+                            &selection,
+                            target_selection.as_ref(),
+                            resolution_source.as_deref(),
+                            ResultUnit::Reference,
+                        );
+                        metadata["diagnostics_count"] = json!(diagnostics_count);
+                        metadata["resource_budgets"] = json!(resource_budget_metadata_for_blocking);
+                        metadata["diagnostics"] = json!({
                                 "manifest_walk": manifest_walk_diagnostics_count,
                                 "manifest_read": manifest_read_diagnostics_count,
                                 "symbol_extraction": symbol_extraction_diagnostics_count,
                                 "source_read": source_read_diagnostics_count,
                                 "total": diagnostics_count,
-                            },
-                            "resource_budgets": resource_budget_metadata_for_blocking.clone(),
-                        });
+                            });
                         let (metadata, note) =
                             Self::metadata_note_pair(attach_freshness(metadata));
                         return Ok(Json(FindReferencesResponse {
@@ -891,7 +897,7 @@ impl FriggMcpServer {
                                 ResultUnit::Reference,
                                 0,
                                 Some(0),
-                                NavigationMode::UnavailableNoPrecise,
+                                mode,
                                 false,
                                 None,
                             ),
@@ -899,7 +905,7 @@ impl FriggMcpServer {
                             result_handle: None,
                     handle_scope: None,
                     handle_expires: None,
-                            mode: NavigationMode::UnavailableNoPrecise,
+                            mode,
                             target_selection,
                             metadata,
                             note,

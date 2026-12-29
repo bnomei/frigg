@@ -8,7 +8,7 @@ use crate::languages::{
     ImplementationMatchCandidate, blood_implementation_candidates,
     rust_implementation_candidates_from_facts,
 };
-use crate::mcp::types::NavigationResolutionSource;
+use crate::mcp::types::{NavigationResolutionSource, ResultUnit};
 
 const PRECISE_DATA_IS_BEING_WRITTEN: &str = "precise_data_is_being_written";
 
@@ -275,6 +275,59 @@ impl FriggMcpServer {
                     resolution_source,
                 )
             }
+            NavigationTargetSelection::Outside { .. } => NavigationTargetSelectionSummary {
+                status: NavigationTargetSelectionStatus::OutsideRepository,
+                resolution_source: Self::public_navigation_resolution_source(resolution_source),
+                symbol_query: symbol_query.to_owned(),
+                selected_stable_symbol_id: None,
+                candidate_count: 0,
+                same_rank_candidate_count: 0,
+                ambiguous_query: false,
+                candidates: Vec::new(),
+            },
+        }
+    }
+
+    /// Mode and metadata of an answer without rows, for a name that leads to several symbols or to
+    /// none of the repository.
+    pub(in crate::mcp::server) fn answer_without_target(
+        selection: &NavigationTargetSelection,
+        summary: Option<&NavigationTargetSelectionSummary>,
+        resolution_source: Option<&str>,
+        unit: ResultUnit,
+    ) -> (NavigationMode, Value) {
+        let asks_for_declaration = matches!(unit, ResultUnit::Definition | ResultUnit::Declaration);
+        let (mode, precision) = match selection {
+            NavigationTargetSelection::Outside { is_sure: true } if asks_for_declaration => {
+                (NavigationMode::Precise, "precise")
+            }
+            NavigationTargetSelection::Outside { .. } => {
+                (NavigationMode::PrecisePartial, "precise_partial")
+            }
+            _ => (NavigationMode::UnavailableNoPrecise, "unavailable"),
+        };
+        let is_outside = matches!(selection, NavigationTargetSelection::Outside { .. });
+        let metadata = json!({
+            "precision": precision,
+            "heuristic": false,
+            "disambiguation_required": !is_outside,
+            "resolution_source": resolution_source,
+            "target_selection": summary,
+        });
+        (mode, metadata)
+    }
+
+    pub(in crate::mcp::server) fn availability_without_target(
+        selection: &NavigationTargetSelection,
+    ) -> NavigationAvailability {
+        let reason = match selection {
+            NavigationTargetSelection::Outside { .. } => "outside_repository",
+            _ => "disambiguation_required",
+        };
+        NavigationAvailability {
+            status: "unavailable".to_owned(),
+            reason: Some(reason.to_owned()),
+            precise_required_for_complete_results: false,
         }
     }
 
@@ -302,12 +355,6 @@ impl FriggMcpServer {
             "symbol" | "symbol_precise_direct" => NavigationResolutionSource::DirectSymbol,
             _ => NavigationResolutionSource::DirectLocation,
         }
-    }
-
-    pub(in crate::mcp::server) fn navigation_target_selection_summary_value(
-        summary: &NavigationTargetSelectionSummary,
-    ) -> Value {
-        serde_json::to_value(summary).expect("target selection summary should serialize")
     }
 
     /// Whether an answer had to do without precise data that comes shortly.

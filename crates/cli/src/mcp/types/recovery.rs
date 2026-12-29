@@ -1481,6 +1481,42 @@ impl RecoveryFields {
         recovery
     }
 
+    /// The repository does not declare what a name means at a place, though it can have another symbol
+    /// with this name. If that is all there was to find out, there is nothing to do next.
+    pub fn outside_repository(name: &str, is_complete: bool) -> Self {
+        let recovery = Self {
+            error_code: Some("OUTSIDE_REPOSITORY".to_owned()),
+            message: Some(format!(
+                "Nothing in the repository declares this `{name}`. It comes from a dependency or the \
+                 language, or exists only when the program runs."
+            )),
+            zero_hit_reason: Some(ZeroHitReason::QueryMiss),
+            ..Self::default()
+        };
+        if is_complete {
+            return Self {
+                correction_hint: Some(
+                    "Do not search the repository for its declaration: a symbol with the same name \
+                     is another one."
+                        .to_owned(),
+                ),
+                ..recovery
+            };
+        }
+        Self {
+            correction_hint: Some(
+                "Frigg does not list the uses of names from outside. `search_text` finds where the \
+                 repository writes this name, also where it means something else."
+                    .to_owned(),
+            ),
+            related_tools: vec!["search_text".to_owned()],
+            ..recovery
+        }
+        .with_next_actions(legacy_actions([legacy_suggestion("search_text")
+            .with_query(name)
+            .with_reason("find where the repository writes this name")]))
+    }
+
     /// Multiple same-rank definition candidates require a tighter anchor.
     pub fn disambiguation_required(query: Option<&str>) -> Self {
         let mut suggested_next = vec![

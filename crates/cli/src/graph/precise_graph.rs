@@ -186,7 +186,7 @@ impl SymbolGraph {
             } == *selected;
             is_same_place
                 && !is_definition(selected.roles)
-                && is_selectable(precise, other)
+                && is_selectable(precise, other.symbol)
                 && is_local(other.symbol) != is_local(selected.symbol)
         });
         let mut symbols = vec![selected.symbol];
@@ -206,23 +206,71 @@ impl SymbolGraph {
         column: Option<usize>,
     ) -> Option<(&PreciseRepository, &StoredOccurrence)> {
         let precise = self.part_with_file(repository_id, path)?;
-        let is_there = |occurrence: &&StoredOccurrence| {
-            let [start, end] = [occurrence.start_column, occurrence.end_column];
-            let columns = start as usize + 1..=end as usize + 1;
-            // Names are in one line. A module can have its whole file as its definition, or an empty
-            // range at the start of it.
-            occurrence.start_line == occurrence.end_line
-                && start < end
-                && occurrence.start_line as usize + 1 == line
-                && column.is_none_or(|column| columns.contains(&column))
-        };
-        let occurrences = precise.occurrences_in(path).iter();
-        let found = occurrences.filter(is_there);
         // Symbol order breaks ties.
-        let selected = found
-            .filter(|found| is_selectable(precise, found))
+        let selected = occurrences_at(precise, path, line, column)
+            .filter(|found| is_selectable(precise, found.symbol))
             .min_by_key(|found| (std::cmp::Reverse(found.start_column), found.symbol))?;
         Some((precise, selected))
+    }
+
+    /// The name at the last of these columns, if the repository declares nothing that the names at
+    /// any of them mean, as far as precise data can tell. The columns are in order.
+    pub(crate) fn outside_name_at(
+        &self,
+        repository_id: &str,
+        path: &str,
+        line: usize,
+        columns: &[usize],
+    ) -> Option<PreciseOccurrenceRecord> {
+        let precise = self.part_with_file(repository_id, path)?;
+        let is_asked = |found: &&StoredOccurrence| {
+            let first = columns.partition_point(|column| *column <= found.start_column as usize);
+            let next = columns.get(first);
+            next.is_some_and(|column| *column <= found.end_column as usize + 1)
+        };
+        let found = occurrences_at(precise, path, line, None).filter(is_asked);
+        let found = found.collect::<Vec<_>>();
+        // One place can have two meanings. A field of a Go struct that embeds `net.Conn` is
+        // declared there, and refers to a type from outside.
+        let mut symbols = found.iter().map(|found| found.symbol).collect::<Vec<_>>();
+        symbols.sort_unstable();
+        symbols.dedup();
+        let is_outside = |symbol: &u32| {
+            !is_selectable(precise, *symbol)
+                && self.is_outside(repository_id, precise.symbols.get(*symbol))
+        };
+        if !symbols.iter().all(is_outside) {
+            return None;
+        }
+        let names = columns.iter().map(|column| {
+            let next = found.partition_point(|found| (found.start_column as usize) < *column);
+            let name = found[..next].last()?;
+            (*column <= name.end_column as usize + 1).then_some(*name)
+        });
+        let name = names.collect::<Option<Vec<_>>>()?.pop()?;
+        Some(precise.to_record(repository_id, path, name))
+    }
+
+    /// Whether a symbol stands for something that nothing in the repository declares. Frigg's own
+    /// indexes say so. In those of other tools, it is a symbol of a package that defines nothing.
+    /// If its package does define something, only this definition is missing.
+    fn is_outside(&self, repository_id: &str, symbol: &str) -> bool {
+        if symbol.starts_with(frigg_scip::SYMBOL_PREFIX) {
+            return symbol.starts_with(frigg_scip::OUTSIDE_PREFIX);
+        }
+        let Some(package) = package_of(symbol) else {
+            return false;
+        };
+        let is_defined = |precise: &PreciseRepository, symbol| {
+            let positions = precise.symbol_index_by_symbol.range(symbol);
+            let mut positions = precise.symbol_index[positions].iter();
+            precise.symbol_labels[symbol as usize].is_some()
+                || positions.any(|at| is_definition(precise.occurrences[*at as usize].roles))
+        };
+        !self.precise_parts(repository_id).any(|precise| {
+            let mut symbols = precise.symbols.starting_with(package);
+            symbols.any(|symbol| is_defined(precise, symbol))
+        })
     }
 
     /// Whether precise data says anything about a file.
@@ -382,10 +430,46 @@ pub(crate) fn is_open_in_own_index(symbol: &str) -> bool {
     symbol.starts_with(frigg_scip::OPEN_PREFIX)
 }
 
-/// Whether an occurrence says what its name means. An open place does not.
-fn is_selectable(precise: &PreciseRepository, occurrence: &StoredOccurrence) -> bool {
-    precise.symbol_labels[occurrence.symbol as usize].is_some()
-        || is_local_symbol(precise.symbols.get(occurrence.symbol))
+/// The start of a symbol up to the name of its package. The version is left out, because two uses
+/// can have different ones.
+fn package_of(symbol: &str) -> Option<&str> {
+    let mut spaces = 0;
+    let mut bytes = symbol.bytes().enumerate().peekable();
+    while let Some((at, byte)) = bytes.next() {
+        // Two spaces are one in a name.
+        if byte == b' ' && bytes.next_if(|(_, next)| *next == b' ').is_none() {
+            spaces += 1;
+            if spaces == 3 {
+                return Some(&symbol[..=at]);
+            }
+        }
+    }
+    None
+}
+
+/// The occurrences of names at a place, or right before it.
+fn occurrences_at<'g>(
+    precise: &'g PreciseRepository,
+    path: &str,
+    line: usize,
+    column: Option<usize>,
+) -> impl Iterator<Item = &'g StoredOccurrence> + use<'g> {
+    let is_there = move |occurrence: &&StoredOccurrence| {
+        let [start, end] = [occurrence.start_column, occurrence.end_column];
+        let columns = start as usize + 1..=end as usize + 1;
+        // Names are in one line. A module can have its whole file as its definition, or an empty range
+        // at the start of it.
+        occurrence.start_line == occurrence.end_line
+            && start < end
+            && occurrence.start_line as usize + 1 == line
+            && column.is_none_or(|column| columns.contains(&column))
+    };
+    precise.occurrences_in(path).iter().filter(is_there)
+}
+
+/// Whether a symbol says what a name means. That of an open place does not.
+fn is_selectable(precise: &PreciseRepository, symbol: u32) -> bool {
+    precise.symbol_labels[symbol as usize].is_some() || is_local_symbol(precise.symbols.get(symbol))
 }
 
 pub(super) fn is_definition(roles: u32) -> bool {

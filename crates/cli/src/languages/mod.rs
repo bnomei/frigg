@@ -58,7 +58,8 @@ pub(crate) use registry::{
     tree_sitter_language_for_path,
 };
 pub(crate) use resolvers::{
-    RESOLVERS, ReadText, Resolver, resolver_for, resolver_named, resolver_of_symbol,
+    RESOLVERS, ReadText, Resolver, resolver_for, resolver_named, resolver_of_outside_name,
+    resolver_of_symbol,
 };
 #[allow(unused_imports)]
 pub(crate) use rust::{

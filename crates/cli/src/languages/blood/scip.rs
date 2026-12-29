@@ -88,6 +88,10 @@ impl Resolver for Blood {
         false
     }
 
+    fn is_sure_of_outside(&self) -> bool {
+        false
+    }
+
     /// Files that cannot be read have no document, and names that no other file declares stay
     /// unsettled. A file with syntax errors keeps everything that the parser recovers.
     fn update(

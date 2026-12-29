@@ -62,10 +62,18 @@ impl FriggMcpServer {
                     Self::resolved_target_outside_corpus(&corpora[0], &direct, loaded.clone())
                 })
             });
-            if let Some(resolved) = resolved {
+            let place = (path, line, &[column][..]);
+            let outside = || Self::outside_target_at(corpora, loaded.as_ref(), place);
+            if let Some(resolved) = resolved.or_else(outside) {
                 return Ok(resolved);
             }
             precise_graph = loaded;
+        }
+        if let (Some(name), Some(path), Some(line)) = (symbol, path, line)
+            && let Some(outside) =
+                self.outside_target_in_line(corpora, name, (path, line), repository_id_hint)
+        {
+            return Ok(outside);
         }
         let resolved = Self::resolve_navigation_target(
             corpora,
@@ -1230,6 +1238,25 @@ impl FriggMcpServer {
         symbol.name != name.trim()
             || symbol.line != line
             || Self::file_beside_symbol(corpora, Some(path), repository_id_hint) != Some(own_file)
+    }
+
+    /// Like [`Self::outside_target_at`], for a name that leads outside wherever it stands in a line.
+    fn outside_target_in_line(
+        &self,
+        corpora: &[Arc<RepositorySymbolCorpus>],
+        name: &str,
+        (path, line): (&str, usize),
+        repository_id_hint: Option<&str>,
+    ) -> Option<ResolvedNavigationTarget> {
+        let columns = Self::columns_beside_symbol(corpora, name, (path, line), repository_id_hint);
+        let columns = columns.iter().map(|name| *name.start());
+        let columns = columns.collect::<Vec<_>>();
+        let ([corpus], [_, ..]) = (corpora, &columns[..]) else {
+            return None;
+        };
+        let budgets = self.find_references_resource_budgets();
+        let precise_graph = self.precise_graph_for_corpus(corpus, budgets).ok()?;
+        Self::outside_target_at(corpora, Some(&precise_graph), (path, line, &columns))
     }
 
     /// Where the name that is asked for stands in the line that is asked for.

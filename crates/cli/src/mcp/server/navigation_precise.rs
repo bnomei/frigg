@@ -9,7 +9,7 @@ use super::precise_graph::read_text;
 use super::*;
 use crate::graph::{PreciseRange, is_symbol_of_own_index};
 use crate::indexer::SymbolKind;
-use crate::languages::{lua_is_called, resolver_of_symbol};
+use crate::languages::{lua_is_called, resolver_of_outside_name, resolver_of_symbol};
 use crate::mcp::types::{PRECISE_DATA_HINT, ResultUnit};
 
 pub(in crate::mcp::server) struct DirectPreciseNavigationTarget {
@@ -116,6 +116,17 @@ impl OccurrenceSource {
             .then(|| self.line(range.start_line - 1))
             .flatten()?;
         line.get(columns)
+    }
+
+    /// What stands in this range, unless a word goes on before or behind it. Then the file was edited.
+    fn word_at(&self, range: &PreciseRange) -> Option<&str> {
+        let word = self.text_at(range)?;
+        let line = self.line(range.start_line - 1)?;
+        let is_in_word =
+            |next: Option<char>| next.is_some_and(|it| it.is_alphanumeric() || it == '_');
+        let before = line[..range.start_column - 1].chars().next_back();
+        let behind = line[range.end_column - 1..].chars().next();
+        (!is_in_word(before) && !is_in_word(behind)).then_some(word)
     }
 
     /// Whether the text right behind this range calls what stands in it.
@@ -361,21 +372,34 @@ impl FriggMcpServer {
     ) -> Vec<crate::graph::PreciseSymbolRecord> {
         let repository_id = &corpus.repository_id;
         let found = graph.precise_symbols_at_location(repository_id, path, line, column);
-        let is_settled = found.is_empty() || graph.is_file_of_own_index(repository_id, path);
+        let names = found.iter().map(Self::precise_symbol_label);
+        let names = names.collect::<Vec<_>>();
+        if found.is_empty() || Self::is_name_there(graph, corpus, (path, line, column), &names) {
+            found
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Whether what an index says about the names at a place can be about what is there now.
+    fn is_name_there(
+        graph: &SymbolGraph,
+        corpus: &RepositorySymbolCorpus,
+        (path, line, column): (&str, usize, Option<usize>),
+        names: &[String],
+    ) -> bool {
+        let repository_id = &corpus.repository_id;
+        let is_settled = graph.is_file_of_own_index(repository_id, path);
         let Some(column) = column.filter(|_| !is_settled) else {
-            return found;
+            return true;
         };
         let Some(source) = read_text(&corpus.root.join(path)) else {
-            return Vec::new();
+            return false;
         };
         let name = byte_offset_for_line_column(&source, line, column)
             .and_then(|offset| Self::identifier_token_around_offset(&source, offset));
-        let is_there = |name: String| {
-            let mut names = found.iter().map(Self::precise_symbol_label);
-            names.any(|found| found == name)
-        };
-        if name.is_some_and(is_there) {
-            return found;
+        if name.is_some_and(|name| names.contains(&name)) {
+            return true;
         }
 
         let source = OccurrenceSource::new(source, false);
@@ -399,11 +423,7 @@ impl FriggMcpServer {
         };
         let occurrences = graph.precise_occurrences_for_file(repository_id, path);
         let mut definitions = occurrences.iter().filter(|found| found.is_definition());
-        if definitions.all(is_in_place) {
-            found
-        } else {
-            Vec::new()
-        }
+        definitions.all(is_in_place)
     }
 
     /// The precise data for a request that was resolved to a symbol of the corpus, and the symbols in
@@ -530,6 +550,68 @@ impl FriggMcpServer {
             Self::target_in_precise_index(corpus, precise_graph, path, line, column)
         });
         (precise_graph, target)
+    }
+
+    /// The target of all tools for a place with a name that the repository does not declare, or for
+    /// several places of a name in a line.
+    pub(in crate::mcp::server) fn outside_target_at(
+        corpora: &[Arc<RepositorySymbolCorpus>],
+        precise_graph: Option<&CachedPreciseGraph>,
+        (path, line, columns): (&str, usize, &[usize]),
+    ) -> Option<ResolvedNavigationTarget> {
+        let ([corpus], Some(precise_graph)) = (corpora, precise_graph) else {
+            return None;
+        };
+        let (graph, repository_id) = (&precise_graph.graph, &corpus.repository_id);
+        let path = Self::canonicalize_navigation_path(&corpus.root, path);
+        let found = graph.outside_name_at(repository_id, &path, line, columns)?;
+        let source = OccurrenceSource::new(read_text(&corpus.root.join(&path))?, false);
+        let name = source.word_at(&found.range)?;
+        let resolver = resolver_of_outside_name(&found.symbol);
+        let is_sure = match resolver {
+            Some(resolver) => resolver.is_sure_of_outside(),
+            None => {
+                let own_name = crate::graph::precise_navigation_identifier(&found.symbol);
+                let names = [own_name.unwrap_or_default().to_owned()];
+                let place = (path.as_str(), line, columns.last().copied());
+                if !Self::is_name_there(graph, corpus, place, &names)
+                    || Self::is_declared_beside_index(corpus, graph, name, &path)
+                {
+                    return None;
+                }
+                true
+            }
+        };
+        let of_file = Self::precise_graph_for_file(precise_graph.clone(), &path);
+        let is_full = matches!(of_file.coverage_mode, PreciseCoverageMode::Full);
+        Some(ResolvedNavigationTarget {
+            symbol_query: name.to_owned(),
+            selection: NavigationTargetSelection::Outside {
+                is_sure: is_sure && is_full,
+            },
+            resolution_source: "location_precise",
+            precise_graph: Some(precise_graph.clone()),
+        })
+    }
+
+    /// Whether a file that no index has declares this name in the language of another file. An index
+    /// can be about a part of the repository, and does not know what its other packages are.
+    fn is_declared_beside_index(
+        corpus: &RepositorySymbolCorpus,
+        graph: &SymbolGraph,
+        name: &str,
+        path: &str,
+    ) -> bool {
+        let language = SymbolLanguage::of_names_in(Path::new(path));
+        corpus.symbols.iter().any(|symbol| {
+            let is_known = || {
+                let path = Self::relative_display_path(&corpus.root, &symbol.path);
+                graph.has_precise_file(&corpus.repository_id, &path)
+            };
+            symbol.name == name
+                && SymbolLanguage::of_names_in(&symbol.path) == language
+                && !is_known()
+        })
     }
 
     /// What `go_to_definition` names first, so that all tools answer about the same symbol.
@@ -684,7 +766,7 @@ impl FriggMcpServer {
             Some(NavigationTargetSelection::DisambiguationRequired(target)) => {
                 target.candidates.iter().collect()
             }
-            None => Vec::new(),
+            _ => Vec::new(),
         };
         let is_in_other_case = |candidate: &&SymbolCandidate| {
             let own_name = &candidate.symbol.name;

@@ -3856,6 +3856,173 @@ fn a_name_beside_a_file_means_one_symbol_or_frigg_asks_back() {
     });
 }
 
+const RUST_WITH_NAMES_FROM_OUTSIDE: &str = "use std::collections::HashMap;\npub struct Sender;\n\
+    impl Sender { pub fn insert(&self) {} }\npub fn run(map: &mut HashMap<u8, u8>, sender: &Sender) {\n\
+    map.insert(1, 2);\nsender.insert();\nmap.insert(3, 4); map.insert(5, 6);\nmap.insert(7, 8); sender.insert();\n}\n";
+const GO_WITH_NAMES_FROM_OUTSIDE: &str = "package wire\ntype Wire struct { Conn }\n\
+    func (w *Wire) Send() { w.Write(1); Printf(2); lost(); Println(3) }\nfunc Printf() {}\n";
+
+/// Each of these names also belongs to something in the repository, which is not meant.
+#[test]
+fn a_name_from_outside_is_not_answered_with_a_namesake() {
+    // No tool, because one that is installed would add its own index at any time.
+    let bin_dir = temp_workspace_root("no-generators");
+    with_fake_precise_generator_path(&bin_dir, || {
+        let workspace_root = temp_workspace_root("navigation-outside");
+        // Two spaces are one in the name of a package.
+        let at = |line: usize, text: &str, length: usize, symbol: &str, roles: u32| {
+            let start = column_of(GO_WITH_NAMES_FROM_OUTSIDE, line, text) - 1;
+            let symbol = format!("scip-go gomod my  {symbol}");
+            json!({"symbol": symbol, "range": [line - 1, start, start + length], "symbol_roles": roles})
+        };
+        let described = |symbol: &str, name: &str| json!({"symbol": format!("scip-go gomod my  {symbol}"), "display_name": name});
+        let go_index = json!({"documents": [{"relative_path": "wire.go", "symbols": [
+            described("demo v1 Wire#", "Wire"),
+            described("demo v1 Wire#Conn.", "Conn"),
+            described("demo v1 Wire#Send().", "Send"),
+            described("demo v1 Printf().", "Printf"),
+        ], "occurrences": [
+            at(2, "Wire", 4, "demo v1 Wire#", 1),
+            // An embedded field is declared where its type is named.
+            at(2, "Conn", 4, "demo v1 Wire#Conn.", 1),
+            at(2, "Conn", 4, "net v1 Conn#", 0),
+            at(3, "Send", 4, "demo v1 Wire#Send().", 1),
+            at(3, "Write", 5, "net v1 Conn#Write().", 0),
+            at(3, "Printf", 6, "fmt v1 Printf().", 0),
+            // The index lacks the definition of this one, but not all of its package.
+            at(3, "lost", 4, "demo v2 lost().", 0),
+            // A file that is not in the index declares this name.
+            at(3, "Println", 7, "more v1 Println().", 0),
+            at(4, "Printf", 6, "demo v1 Printf().", 1),
+        ]}]});
+        for (path, contents) in [
+            ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+            ("src/lib.rs", RUST_WITH_NAMES_FROM_OUTSIDE),
+            ("wire.go", GO_WITH_NAMES_FROM_OUTSIDE),
+            ("more/more.go", "package more\nfunc Println() {}\n"),
+            (".frigg/scip/go.json", &go_index.to_string()),
+            (
+                "app.py",
+                "import json\n\ndef dumps():\n    pass\n\njson.dumps({})\n",
+            ),
+            ("write.ts", "function Write() {}\nfunction lost() {}\n"),
+        ] {
+            let path = workspace_root.join(path);
+            fs::create_dir_all(path.parent().expect("a file is in a directory"))
+                .expect("failed to create a directory");
+            fs::write(path, contents).expect("failed to write fixture");
+        }
+        let server = FriggMcpServer::new(
+            FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
+                .expect("workspace root must produce valid config"),
+        );
+        let workspace = server.known_workspaces().remove(0);
+        server
+            .adopt_workspace(&workspace, true)
+            .expect("server should adopt known workspace");
+        generate_for_command_line(&server, &workspace.repository_id, &[]);
+
+        let place = |path: &str, source: &str, line: usize, text: &str| json!({"path": path, "line": line, "column": column_of(source, line, text)});
+        let rust = |line, text| place("src/lib.rs", RUST_WITH_NAMES_FROM_OUTSIDE, line, text);
+        let go = |line, text| place("wire.go", GO_WITH_NAMES_FROM_OUTSIDE, line, text);
+        for (question, name, is_sure) in [
+            (rust(1, "HashMap"), "HashMap", true),
+            (rust(5, "insert"), "insert", true),
+            (
+                json!({"symbol": "insert", "path": "src/lib.rs", "line": 5}),
+                "insert",
+                true,
+            ),
+            (
+                json!({"symbol": "insert", "path": "src/lib.rs", "line": 7}),
+                "insert",
+                true,
+            ),
+            (go(3, "Write"), "Write", true),
+            (go(3, "Printf"), "Printf", true),
+            // Frigg does not yet trust itself in this language.
+            (
+                json!({"path": "app.py", "line": 6, "column": 6}),
+                "dumps",
+                false,
+            ),
+        ] {
+            for (tool, answer) in navigation_answers(&server, &question) {
+                assert_eq!(answer["matches"], json!([]), "{tool} {question}");
+                let selection = &answer["target_selection"];
+                assert_eq!(
+                    selection["status"], "outside_repository",
+                    "{tool} {question}"
+                );
+                assert_eq!(selection["symbol_query"], name, "{tool} {question}");
+                // The uses are not known, only that there is no declaration.
+                let is_complete =
+                    is_sure && matches!(tool, "go_to_definition" | "find_declarations");
+                let mode = if is_complete {
+                    "precise"
+                } else {
+                    "precise_partial"
+                };
+                assert_eq!(answer["mode"], mode, "{tool} {question}");
+                assert_eq!(
+                    answer["completeness"]["complete"], is_complete,
+                    "{tool} {question}"
+                );
+                // The other answers first say that this repository was not indexed.
+                if is_complete {
+                    assert_eq!(
+                        answer["error_code"], "OUTSIDE_REPOSITORY",
+                        "{tool} {question}"
+                    );
+                }
+            }
+        }
+
+        for (question, file, line, mode) in [
+            (rust(6, "insert"), "src/lib.rs", 3, "precise"),
+            (
+                json!({"symbol": "insert", "path": "src/lib.rs", "line": 8}),
+                "src/lib.rs",
+                3,
+                "precise",
+            ),
+            (go(2, "Conn"), "wire.go", 2, "precise"),
+            (go(4, "Printf"), "wire.go", 4, "precise"),
+            (go(3, "Println"), "more/more.go", 2, "heuristic_no_precise"),
+            (go(3, "lost"), "write.ts", 2, "heuristic_no_precise"),
+        ] {
+            let (_, definition) = navigation_answers(&server, &question).remove(0);
+            assert_eq!(definition["matches"][0]["path"], file, "{question}");
+            assert_eq!(definition["matches"][0]["line"], line, "{question}");
+            assert_eq!(definition["mode"], mode, "{question}");
+        }
+
+        // The names are not symbols of the repository.
+        let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
+        let found = SearchSymbolParams {
+            query: "HashMap".to_owned(),
+            ..Default::default()
+        };
+        let found = runtime.block_on(server.search_symbol(Parameters(found)));
+        assert!(
+            found
+                .expect("there should be an answer")
+                .0
+                .matches
+                .is_empty()
+        );
+
+        // The index has `Write` where `Printf` is after an edit.
+        let edited = GO_WITH_NAMES_FROM_OUTSIDE.replace("w.Write(1); ", "");
+        fs::write(workspace_root.join("wire.go"), &edited).expect("failed to edit fixture");
+        for (tool, answer) in navigation_answers(&server, &go(3, "Write")) {
+            assert_eq!(answer["mode"], "heuristic_no_precise", "{tool}");
+        }
+
+        let _ = fs::remove_dir_all(workspace_root);
+    });
+}
+
 /// Functions that do not say what their parameters are.
 #[test]
 fn python_calls_without_a_type_count_as_guesses_for_the_only_symbol_with_the_name() {

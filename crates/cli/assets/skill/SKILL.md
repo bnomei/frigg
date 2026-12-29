@@ -382,6 +382,7 @@ DEFAULT LOOP (stop after proof unless decl≠def is the actual question):
 3. If path+line only was used: check ambiguous_location / location_warning before editing
 4. read_match OR read_file
 5. If navigation mode is heuristic/unavailable: still usable — do NOT install scip-* mid-task
+6. OUTSIDE_REPOSITORY: nothing in the repository declares the name. Do not look for it here
 
 OPTIONAL BRANCH (not a numbered step after 2 by default):
   find_declarations(symbol=name)

@@ -262,6 +262,11 @@ pub(crate) struct DisambiguationRequiredSymbolTarget {
 pub(crate) enum NavigationTargetSelection {
     Resolved(Box<ResolvedSymbolTarget>),
     DisambiguationRequired(DisambiguationRequiredSymbolTarget),
+    /// The name means something that the repository does not declare. If that is sure, an answer
+    /// without a declaration is complete.
+    Outside {
+        is_sure: bool,
+    },
 }
 
 /// Navigation target resolution envelope shared by read-only navigation tools.

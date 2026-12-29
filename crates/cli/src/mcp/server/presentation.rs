@@ -1712,6 +1712,17 @@ impl FriggMcpServer {
             Self::attach_recovery_index_if_missing(&mut recovery, index);
             return recovery;
         }
+        let outside = target_selection.filter(|selection| {
+            selection.status
+                == crate::mcp::types::NavigationTargetSelectionStatus::OutsideRepository
+        });
+        if let Some(selection) = outside {
+            let name = Self::bounded_text(&selection.symbol_query);
+            let mut recovery =
+                RecoveryFields::outside_repository(&name, mode == NavigationMode::Precise);
+            Self::attach_recovery_index_if_missing(&mut recovery, index);
+            return recovery;
+        }
         // A guess by name that finds nothing does not show that there is nothing.
         let reason_override = matches!(
             mode,
