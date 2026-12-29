@@ -730,6 +730,7 @@ dependencies = [
  "frigg-scip-python",
  "frigg-scip-roc",
  "frigg-scip-rust",
+ "frigg-scip-typescript",
  "frigg-syntax",
  "icu_normalizer",
  "ignore",

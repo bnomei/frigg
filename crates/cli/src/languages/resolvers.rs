@@ -30,6 +30,10 @@ const SCIP_SYMBOL_ROLE_DEFINITION: u32 = 1;
 pub(crate) const RESOLVERS: &[(SymbolLanguage, &dyn Resolver)] = &[
     (SymbolLanguage::Rust, &frigg_scip_rust::Rust),
     (SymbolLanguage::Go, &frigg_scip_go::Go),
+    (
+        SymbolLanguage::TypeScript,
+        &frigg_scip_typescript::TypeScript,
+    ),
     (SymbolLanguage::Lua, &frigg_scip_lua::Lua),
     (SymbolLanguage::Goose, &frigg_scip_goose::Goose),
     (SymbolLanguage::Roc, &frigg_scip_roc::Roc),

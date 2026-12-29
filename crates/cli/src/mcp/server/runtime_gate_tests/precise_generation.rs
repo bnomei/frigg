@@ -3246,7 +3246,7 @@ fn an_own_index_is_outdated_after_an_edit_that_keeps_size_and_date() {
 }
 
 #[test]
-fn go_lua_and_goose_navigation_is_precise_without_a_tool() {
+fn navigation_is_precise_without_a_tool() {
     let workspace_root = temp_workspace_root("own-lua-goose-index");
     let search_path = |directory: &str| format!("{{\"runtime.path\": [\"{directory}/?.lua\"]}}");
     let settings = workspace_root.join(".luarc.json");
@@ -3256,7 +3256,9 @@ fn go_lua_and_goose_navigation_is_precise_without_a_tool() {
         let path = workspace_root.join(directory).join("part.lua");
         fs::write(path, "return { size = 1 }\n").expect("failed to write fixture");
     }
-    fs::create_dir(workspace_root.join("store")).expect("failed to create a directory");
+    for directory in ["store", "web"] {
+        fs::create_dir(workspace_root.join(directory)).expect("failed to create a directory");
+    }
     for (path, contents) in [
         ("part_size.lua", "return require(\"part\").size\n"),
         (
@@ -3273,6 +3275,20 @@ fn go_lua_and_goose_navigation_is_precise_without_a_tool() {
             "main.goose",
             "struct Cat { age: i64 }\nstruct Dog { age: i64 }\nfn feed(c: Cat) {}\n\
              fn feed(d: Dog) {}\nfn main() {\nlet dog = Dog { age: 1 };\nfeed(dog);\n}\n",
+        ),
+        (
+            "tsconfig.json",
+            "{ \"compilerOptions\": { \"paths\": { \"@/*\": [\"./web/*\"] } } }\n",
+        ),
+        (
+            "web/cart.ts",
+            "export class Cart {\nclear() {}\n}\nexport class Shop {\nclear() {}\n\
+             cart = new Cart();\n}\n",
+        ),
+        (
+            "web/page.tsx",
+            "import { Shop } from '@/cart';\nexport const Page = (props: { shop: Shop }) =>\n\
+             <a onClick={() => props.shop.cart.clear()} />;\n",
         ),
         ("go.mod", "module example.com/app\n"),
         (
@@ -3302,7 +3318,7 @@ fn go_lua_and_goose_navigation_is_precise_without_a_tool() {
     server
         .adopt_workspace(&workspace, true)
         .expect("server should adopt known workspace");
-    // Nothing is installed there, so an installed scip-go stays out of it.
+    // Nothing is installed there, so installed tools stay out of it.
     let run = with_fake_precise_generator_path(&workspace_root, || {
         generate_for_command_line(&server, &workspace.repository_id, &[])
     });
@@ -3312,6 +3328,10 @@ fn go_lua_and_goose_navigation_is_precise_without_a_tool() {
         details.collect::<Vec<_>>(),
         [
             ("go".to_owned(), "files=2 read=3 resolved=2".to_owned()),
+            (
+                "typescript".to_owned(),
+                "files=2 read=3 resolved=2".to_owned()
+            ),
             ("lua".to_owned(), "files=7 read=8 resolved=7".to_owned()),
             ("goose".to_owned(), "files=1 read=1 resolved=1".to_owned()),
         ]
@@ -3345,6 +3365,7 @@ fn go_lua_and_goose_navigation_is_precise_without_a_tool() {
     assert_eq!(definition("play.lua", 1, 16), ["old.lua:3"]);
     assert_eq!(definition("main.go", 11, 3), ["store/store.go:5"]);
     assert_eq!(definition("main.go", 12, 8), ["main.go:7"]);
+    assert_eq!(definition("web/page.tsx", 3, 36), ["web/cart.ts:2"]);
 
     // Lua calls functions without parentheses too. The text in `require "util"` is no call.
     let calls = ask!(outgoing_calls, OutgoingCallsParams, "app.lua", 4, 17).matches;
@@ -3618,7 +3639,10 @@ fn navigation_answers(server: &FriggMcpServer, question: &Value) -> Vec<(&'stati
     ]
 }
 
-/// Rust, Go and Ruby have precise data here, but TypeScript has not.
+/// For tests that need a language without precise data.
+const WITHOUT_TYPESCRIPT: &str = r#"{"precise": {"disabled_generators": ["typescript"]}}"#;
+
+/// Rust, Go and Ruby have precise data here, but TypeScript has not, because it is switched off.
 #[test]
 fn a_place_is_not_answered_precisely_from_another_language() {
     // No tool, because one that is installed would add its own index at any time.
@@ -3647,6 +3671,7 @@ fn a_place_is_not_answered_precisely_from_another_language() {
                 "package wire\nfunc word() {}\nfunc read() {}\nvar  tally = 1\n",
             ),
             (".frigg/scip/go.json", &go_index.to_string()),
+            (".frigg/precise.json", WITHOUT_TYPESCRIPT),
             (
                 "web/wire.ts",
                 "export class Wire {\n  word(): void {}\n  read(): void {}\n}\n",
@@ -3870,7 +3895,8 @@ fn server_with_an_index_of_another_tool(label: &str) -> (PathBuf, FriggMcpServer
         ("one/open.go", "package one\nfunc open() {}\n"),
         ("two/open_unix.go", "package two\nfunc open() {}\n"),
         ("two/open_windows.go", "package two\nfunc open() {}\n"),
-        // No index has this language.
+        // No index has this language, because it is switched off.
+        (".frigg/precise.json", WITHOUT_TYPESCRIPT),
         (
             "web/app.ts",
             "class One { draw() {} }\nclass Two { draw() {} }\none.draw();\n",

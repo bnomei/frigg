@@ -81,6 +81,7 @@ frigg-scip-php = { path = "crates/frigg-scip-php", version = "0.11.0" }
 frigg-scip-python = { path = "crates/frigg-scip-python", version = "0.11.0" }
 frigg-scip-roc = { path = "crates/frigg-scip-roc", version = "0.11.0" }
 frigg-scip-rust = { path = "crates/frigg-scip-rust", version = "0.11.0" }
+frigg-scip-typescript = { path = "crates/frigg-scip-typescript", version = "0.11.0" }
 frigg-syntax = { path = "crates/syntax", version = "0.11.0" }
 hashbrown = { version = "0.17.1", default-features = false }
 icu_normalizer = { version = "2.3.0", default-features = false, features = ["compiled_data"] }

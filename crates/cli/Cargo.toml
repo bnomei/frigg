@@ -46,6 +46,7 @@ frigg-scip-php.workspace = true
 frigg-scip-python.workspace = true
 frigg-scip-roc.workspace = true
 frigg-scip-rust.workspace = true
+frigg-scip-typescript.workspace = true
 frigg-syntax.workspace = true
 icu_normalizer = { workspace = true, optional = true }
 ignore.workspace = true
