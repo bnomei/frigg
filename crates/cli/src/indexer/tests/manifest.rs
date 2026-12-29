@@ -649,7 +649,10 @@ fn changed_only_index_stores_the_same_projections_as_a_fresh_full_index() -> Fri
     assert_same_as_fresh_index("edit")?;
     // A stopped run can leave a file without facts.
     let conn = rusqlite::Connection::open(&db_path).expect("open index database");
-    let removed = conn.execute("DELETE FROM source_facts WHERE path = 'app/Report.php'", []);
+    let removed = conn.execute(
+        "DELETE FROM current_facts WHERE path = 'app/Report.php'",
+        [],
+    );
     assert_eq!(removed, Ok(1));
     drop(conn);
     fs::write(&mailer, original_mailer).map_err(FriggError::Io)?;
@@ -748,10 +751,10 @@ fn changed_only_index_stores_the_same_projections_as_a_fresh_full_index() -> Fri
 
     // Rows of unchanged files that another extractor version wrote must not be read.
     let conn = rusqlite::Connection::open(&db_path).expect("open index database");
-    conn.execute(
-        "UPDATE source_facts SET content_key = '0.0.0/' || content_key,
+    conn.execute_batch(
+        "UPDATE current_facts SET content_key = '0.0.0/' || content_key;
+         UPDATE source_facts SET content_key = '0.0.0/' || content_key,
                                  facts = CAST('{\"symbols\":[],\"evidence\":null}' AS BLOB)",
-        [],
     )
     .expect("age stored facts");
     drop(conn);
@@ -1335,8 +1338,14 @@ fn every_index_run_names_the_files_on_which_the_parser_gives_up() -> FriggResult
         first_stored_at,
         "it should not be parsed again"
     );
+    // So many new files are another branch. The index keeps the parse results of this one.
+    for number in 0..150 {
+        let file = workspace_root.join(format!("src/Part{number}.java"));
+        fs::write(file, format!("class Part{number} {{}}")).map_err(FriggError::Io)?;
+    }
     fs::write(&endless, "class Endless {}").map_err(FriggError::Io)?;
     assert_eq!(files_without_tree(IndexMode::ChangedOnly)?, []);
+    assert_eq!(stored_at(), first_stored_at, "it should still be there");
 
     cleanup_workspace(&workspace_root);
     cleanup_db(&db_path);
@@ -1928,6 +1937,128 @@ fn switching_branches_back_and_forth_leaves_no_unused_projection_rows() -> Frigg
         );
     }
 
+    cleanup_workspace(&workspace_root);
+    cleanup_db(&db_path);
+    Ok(())
+}
+
+#[test]
+fn switching_back_to_a_branch_parses_only_what_is_new_there() -> FriggResult<()> {
+    let db_path = temp_db_path("index-switch-back");
+    let workspace_root = temp_workspace_root("index-switch-back");
+    let part = |number: usize| workspace_root.join(format!("src/Part{number}.php"));
+    let write = |file: PathBuf, text: String| fs::write(file, text).map_err(FriggError::Io);
+    let write_branch = |name: &str| {
+        (0..150).try_for_each(|number| {
+            let text = format!("<?php\nclass {name}{number} {{}}\n");
+            write(part(number), text)
+        })
+    };
+    prepare_workspace(
+        &workspace_root,
+        &[(
+            "src/Uses.php",
+            "<?php\nreturn [Part7::class, Item9::class];\n",
+        )],
+    )?;
+    let index = |step: &str| assert_changed_run_equals_new_index(&workspace_root, &db_path, step);
+    let conn = || rusqlite::Connection::open(&db_path).expect("open index database");
+    let count = |sql: &str| {
+        let count = conn().query_row(sql, [], |row| row.get::<_, i64>(0));
+        count.expect("count rows")
+    };
+    // Each parse result that is stored gets a higher number.
+    let parsed = || count("SELECT max(id) FROM source_facts");
+    let stored = || count("SELECT count(*) FROM source_facts");
+
+    write_branch("Part")?;
+    index("first branch")?;
+    let of_one_branch = stored();
+    write_branch("Item")?;
+    fs::remove_file(part(3)).map_err(FriggError::Io)?;
+    index("second branch")?;
+    // More runs than snapshots are retained.
+    for edit in 0..DEFAULT_RETAINED_MANIFEST_SNAPSHOTS + 2 {
+        write(part(5), format!("<?php\nclass Edit{edit} {{}}\n"))?;
+        index("edit on the second branch")?;
+    }
+    let of_both_branches = stored();
+
+    let parsed_before = parsed();
+    write_branch("Part")?;
+    write(part(200), "<?php\nclass Part200 {}\n".to_owned())?;
+    index("back to the first branch, with a new file")?;
+    assert_eq!(parsed(), parsed_before + 1);
+    assert_eq!(stored(), of_both_branches + 1);
+    write_branch("Item")?;
+    write(
+        part(5),
+        format!(
+            "<?php\nclass Edit{} {{}}\n",
+            DEFAULT_RETAINED_MANIFEST_SNAPSHOTS + 1
+        ),
+    )?;
+    fs::remove_file(part(3)).map_err(FriggError::Io)?;
+    fs::remove_file(part(200)).map_err(FriggError::Io)?;
+    index("back to the second branch")?;
+    assert_eq!(parsed(), parsed_before + 1);
+
+    // A run that is stopped after it has kept the last snapshot leaves a parse result of its own.
+    let stopped_run = conn().execute_batch(
+        "UPDATE snapshot SET kept_facts = (SELECT json_group_array(facts_id) FROM current_facts)
+         WHERE rowid = (SELECT max(rowid) FROM snapshot);
+         INSERT INTO source_facts (repository_id, path, content_key, facts)
+         SELECT repository_id, path, 'stopped', facts FROM source_facts
+         WHERE path = 'src/Part7.php' LIMIT 1;
+         UPDATE current_facts SET content_key = 'stopped', facts_id = last_insert_rowid()
+         WHERE path = 'src/Part7.php';",
+    );
+    stopped_run.expect("store a parse result");
+    // The third branch has some files of the first, and the fourth one of the third. So these are
+    // closer to each other than to the newest.
+    let write_newer_branch = |name: &str| {
+        write_branch(name)?;
+        match name {
+            "Third" => (10..15).try_for_each(|number| {
+                write(part(number), format!("<?php\nclass Part{number} {{}}\n"))
+            }),
+            "Fourth" => write(part(2), "<?php\nclass Third2 {}\n".to_owned()),
+            _ => Ok(()),
+        }
+    };
+    for name in ["Third", "Fourth", "Fifth", "Sixth"] {
+        write_newer_branch(name)?;
+        index(name)?;
+        let unused = "SELECT count(*) FROM source_facts WHERE id NOT IN (
+                          SELECT facts_id FROM current_facts
+                          UNION ALL SELECT value FROM snapshot, json_each(kept_facts)
+                      )";
+        assert_eq!(count(unused), 0, "{name}");
+    }
+    // Only the newest branches are kept, and all share the file that uses the classes.
+    let of_four_branches = 4 * (of_one_branch - 1);
+    assert_eq!(stored(), of_four_branches);
+    let parsed_before = parsed();
+    write_newer_branch("Fourth")?;
+    index("back to a branch between others")?;
+    assert_eq!(parsed(), parsed_before);
+    assert_eq!(stored(), of_four_branches);
+
+    // Another repository in the same database keeps its own.
+    let other_root = temp_workspace_root("index-switch-back-other");
+    prepare_workspace(&other_root, &[("src/Other.php", "<?php\nclass Other {}\n")])?;
+    index_repository_without_semantic("repo-002", &other_root, &db_path, IndexMode::Full)?;
+    let kept = count("SELECT count(*) FROM snapshot WHERE kept_facts IS NOT NULL");
+    assert_eq!((stored(), kept), (of_four_branches + 1, 3));
+    index_repository_without_semantic("repo-001", &workspace_root, &db_path, IndexMode::Full)?;
+    assert_eq!(stored(), of_one_branch + 1);
+    write_branch("Seventh")?;
+    index("another branch after a full index")?;
+    assert_eq!(stored(), 2 * of_one_branch);
+    Storage::new(&db_path).prune_repository_snapshots("repo-001", 1)?;
+    assert_eq!(stored(), of_one_branch + 1);
+
+    cleanup_workspace(&other_root);
     cleanup_workspace(&workspace_root);
     cleanup_db(&db_path);
     Ok(())

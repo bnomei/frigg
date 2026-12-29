@@ -126,7 +126,7 @@ impl Storage {
         expected_versions: &[(&str, i64)],
     ) -> FriggResult<Option<String>> {
         let conn = self.open_current_schema_connection()?;
-        newest_searchable_snapshot_id(&conn, repository_id, expected_versions)
+        newest_searchable_snapshot_id(&conn, repository_id, None, expected_versions)
     }
 
     /// Lists required projection families that have no head row for the snapshot.
@@ -255,14 +255,21 @@ impl StorageSession {
     }
 
     /// Returns the newest snapshot with rows of the expected versions, if they were built from the
-    /// SCIP files that `scip_key` names and no list of them is damaged.
+    /// SCIP files that `scip_key` names and no list of them is damaged. With `snapshot_id` it returns
+    /// this one or none.
     pub(crate) fn load_projection_base(
         &self,
         repository_id: &str,
+        snapshot_id: Option<&str>,
         expected_versions: &[(&str, i64)],
         scip_key: &str,
     ) -> FriggResult<Option<ProjectionBase>> {
-        let newest = newest_searchable_snapshot_id(&self.conn, repository_id, expected_versions)?;
+        let newest = newest_searchable_snapshot_id(
+            &self.conn,
+            repository_id,
+            snapshot_id,
+            expected_versions,
+        )?;
         let Some(snapshot_id) = newest else {
             return Ok(None);
         };
@@ -414,6 +421,7 @@ fn stale_or_missing_retrieval_projection_families_on_connection(
 fn newest_searchable_snapshot_id(
     conn: &rusqlite::Connection,
     repository_id: &str,
+    snapshot_id: Option<&str>,
     expected_versions: &[(&str, i64)],
 ) -> FriggResult<Option<String>> {
     let versions = expected_versions
@@ -424,7 +432,8 @@ fn newest_searchable_snapshot_id(
     conn.query_row(
         &format!(
             "SELECT snapshot_id FROM snapshot
-             WHERE repository_id = ?1 AND kind = 'manifest' AND ?2 = (
+             WHERE repository_id = ?1 AND kind = 'manifest' AND snapshot_id = coalesce(?3, snapshot_id)
+                 AND ?2 = (
                  SELECT COUNT(*) FROM retrieval_projection_head AS head
                  WHERE head.repository_id = ?1 AND head.snapshot_id = snapshot.snapshot_id
                      AND (family, heuristic_version) IN (VALUES {versions})
@@ -434,6 +443,7 @@ fn newest_searchable_snapshot_id(
         (
             repository_id,
             usize_to_i64(expected_versions.len(), "family count")?,
+            snapshot_id,
         ),
         |row| row.get(0),
     )

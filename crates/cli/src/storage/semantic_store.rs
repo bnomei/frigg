@@ -141,7 +141,8 @@ impl Storage {
         })
     }
 
-    /// Prunes older manifest snapshots for a repository, keeping the newest `keep_latest` epochs.
+    /// Prunes older manifest snapshots for a repository, keeping the newest `keep_latest` epochs. It
+    /// also removes those that index runs keep because the files may go back to them.
     ///
     /// Semantic heads and live corpora are preserved; only superseded snapshot rows are removed.
     pub fn prune_repository_snapshots(
@@ -150,7 +151,13 @@ impl Storage {
         keep_latest: usize,
     ) -> FriggResult<usize> {
         let mut conn = self.open_current_schema_connection()?;
-        prune_repository_snapshots_on_connection(&mut conn, repository_id, keep_latest, None)
+        super::source_facts::release_kept_snapshots_on_connection(
+            &mut conn,
+            repository_id,
+            None,
+            0,
+        )?;
+        prune_repository_snapshots_on_connection(&mut conn, repository_id, keep_latest, &[])
     }
 }
 
@@ -200,19 +207,22 @@ impl StorageSession {
         )
     }
 
-    /// Session-scoped retention prune of superseded manifest snapshots. `snapshot_to_embed` stays,
-    /// because the embeddings that are being computed for it cannot be used without it.
+    /// Session-scoped retention prune of superseded manifest snapshots. Kept snapshots stay, and
+    /// `snapshot_to_embed`, because the embeddings that are being computed for it cannot be used
+    /// without it.
     pub(crate) fn prune_repository_snapshots(
         &mut self,
         repository_id: &str,
         keep_latest: usize,
         snapshot_to_embed: Option<&str>,
     ) -> FriggResult<usize> {
+        let mut protected = self.load_kept_snapshot_ids(repository_id)?;
+        protected.extend(snapshot_to_embed.map(ToOwned::to_owned));
         prune_repository_snapshots_on_connection(
             &mut self.conn,
             repository_id,
             keep_latest,
-            snapshot_to_embed,
+            &protected,
         )
     }
 }
@@ -400,7 +410,7 @@ fn prune_repository_snapshots_on_connection(
     conn: &mut rusqlite::Connection,
     repository_id: &str,
     keep_latest: usize,
-    snapshot_to_embed: Option<&str>,
+    protected: &[String],
 ) -> FriggResult<usize> {
     let repository_id = repository_id.trim();
     if repository_id.is_empty() {
@@ -416,7 +426,7 @@ fn prune_repository_snapshots_on_connection(
 
     let mut protected_snapshot_ids =
         load_semantic_head_snapshot_ids_for_repository(conn, repository_id)?;
-    protected_snapshot_ids.extend(snapshot_to_embed.map(ToOwned::to_owned));
+    protected_snapshot_ids.extend(protected.iter().cloned());
     let snapshot_ids =
         load_snapshot_ids_for_repository_and_kind(conn, repository_id, SNAPSHOT_KIND_MANIFEST)?;
 

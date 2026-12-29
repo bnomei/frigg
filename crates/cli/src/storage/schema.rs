@@ -5,7 +5,7 @@
 //! again instead of running migrations. A newer version is rejected.
 
 /// Latest durable storage schema version written to empty SQLite databases.
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 20;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 21;
 
 /// Full SQLite DDL for the current durable storage schema.
 pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
@@ -29,21 +29,30 @@ pub(crate) const CURRENT_SCHEMA_SQL: &str = r#"
       revision TEXT,
       created_at TEXT NOT NULL,
       files TEXT NOT NULL DEFAULT '[]',
-      files_hash BLOB NOT NULL DEFAULT x''
+      files_hash BLOB NOT NULL DEFAULT x'',
+      kept_facts TEXT
     );
 
     CREATE INDEX IF NOT EXISTS idx_snapshot_repository_created_snapshot
     ON snapshot (repository_id, created_at DESC, snapshot_id DESC);
 
     CREATE TABLE IF NOT EXISTS source_facts (
+      id INTEGER PRIMARY KEY,
       repository_id TEXT NOT NULL REFERENCES repository(repository_id) ON DELETE CASCADE,
       path TEXT NOT NULL,
       content_key TEXT NOT NULL,
       declared_names BLOB NOT NULL DEFAULT x'',
       used_names BLOB NOT NULL DEFAULT x'',
-      facts BLOB NOT NULL,
-      PRIMARY KEY (repository_id, path)
+      facts BLOB NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS current_facts (
+      repository_id TEXT NOT NULL REFERENCES repository(repository_id) ON DELETE CASCADE,
+      path TEXT NOT NULL,
+      content_key TEXT NOT NULL,
+      facts_id INTEGER NOT NULL,
+      PRIMARY KEY (repository_id, path)
+    ) WITHOUT ROWID;
 
     CREATE INDEX IF NOT EXISTS idx_source_facts_without_tree
     ON source_facts (repository_id, path) WHERE length(facts) = 0;
@@ -130,6 +139,7 @@ pub(crate) const REQUIRED_TABLES: &[&str] = &[
     "repository",
     "snapshot",
     "source_facts",
+    "current_facts",
     "semantic_head",
     "semantic_chunk",
     "semantic_chunk_embedding",

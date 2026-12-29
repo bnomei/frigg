@@ -1392,7 +1392,8 @@ impl FirstIndex {
             .expect("read stored symbols");
         database
             .execute_batch(&format!(
-                "DELETE FROM source_facts WHERE {is_coming}; DELETE FROM retrieval_projection_head;"
+                "DELETE FROM source_facts WHERE {is_coming}; DELETE FROM current_facts WHERE {is_coming};
+                 DELETE FROM retrieval_projection_head;"
             ))
             .expect("go back to the middle of the run");
 
@@ -1434,6 +1435,13 @@ impl FirstIndex {
                     (&id, path, key, facts),
                 )
                 .expect("store symbols");
+            database
+                .execute(
+                    "INSERT INTO current_facts (repository_id, path, content_key, facts_id)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    (&id, path, key, database.last_insert_rowid()),
+                )
+                .expect("name them as the current ones");
         }
         database.commit().expect("commit");
     }

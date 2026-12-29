@@ -3,6 +3,7 @@
 //! Runs manifest snapshot writes, projection bundle rebuilds, and semantic refresh in a fixed
 //! phase order with rollback hooks so partial failures leave stored snapshots consistent.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, mpsc};
@@ -375,6 +376,7 @@ fn execute_retrieval_projection_phase(
         ManifestSnapshotPlan::ReuseExisting { .. } => storage_session
             .load_projection_base(
                 repository_id,
+                None,
                 &required_retrieval_projection_versions(),
                 &current_scip_key(workspace_root),
             )
@@ -472,11 +474,12 @@ pub(crate) fn refresh_projections_after_scip_change(
 /// The file list of a snapshot, sorted by path. `paths` are relative to the repository.
 struct ListedFiles<'a> {
     paths: Vec<String>,
-    files: &'a [FileDigest],
+    files: Cow<'a, [FileDigest]>,
 }
 
 impl<'a> ListedFiles<'a> {
-    fn new(workspace_root: &Path, files: &'a [FileDigest]) -> FriggResult<Self> {
+    fn new(workspace_root: &Path, files: impl Into<Cow<'a, [FileDigest]>>) -> FriggResult<Self> {
+        let files = files.into();
         let paths = files
             .iter()
             .map(|file| normalize_repository_relative_path(workspace_root, &file.path))
@@ -485,8 +488,16 @@ impl<'a> ListedFiles<'a> {
     }
 
     fn hashes(&self) -> impl Iterator<Item = (&str, &str)> {
-        let files = self.paths.iter().zip(self.files);
+        let files = self.paths.iter().zip(self.files.iter());
         files.map(|(path, file)| (path.as_str(), file.hash_blake3_hex.as_str()))
+    }
+
+    /// Counts the files that are new, removed or have another content than in an earlier `list`.
+    fn count_of_others(&self, list: &Self) -> usize {
+        let mut earlier = list.hashes().collect::<HashMap<_, _>>();
+        let hashes = self.hashes();
+        let others = hashes.filter(|(path, hash)| earlier.remove(path) != Some(*hash));
+        others.count() + earlier.len()
     }
 
     /// Hashes of those `paths` that are in the list.
@@ -517,7 +528,7 @@ fn refresh_snapshot_projections(
     let reuse_facts = plan.mode == IndexMode::ChangedOnly;
     let scip_key = current_scip_key(workspace_root);
     let changes = if reuse_facts {
-        changes_since_searchable_snapshot(
+        changes_since_closest_snapshot(
             repository_id,
             workspace_root,
             &files,
@@ -549,7 +560,13 @@ fn refresh_snapshot_projections(
                 bundle,
             )?
         {
-            return Ok(());
+            let is_continued = changes.other_files < MANY_CHANGED_FILES;
+            let continued = is_continued.then_some(base.snapshot_id.as_str());
+            return storage_session.release_kept_snapshots(
+                repository_id,
+                continued,
+                MAX_KEPT_SNAPSHOTS,
+            );
         }
     }
     let bundle = build_snapshot_projections(
@@ -563,8 +580,16 @@ fn refresh_snapshot_projections(
         repository_id,
         snapshot_id,
         bundle,
-    )
+    )?;
+    let limit = if reuse_facts { MAX_KEPT_SNAPSHOTS } else { 0 };
+    storage_session.release_kept_snapshots(repository_id, None, limit)
 }
+
+/// When so many files differ from the newest snapshot, someone probably switched to another branch and
+/// will come back. The snapshot is kept then, and the run looks for a kept one that is closer.
+const MANY_CHANGED_FILES: usize = 100;
+/// Each has the parse results of the files that differ from the others.
+const MAX_KEPT_SNAPSHOTS: usize = 3;
 
 /// How the files of a new snapshot differ from those of an earlier one.
 struct FileChanges {
@@ -573,6 +598,8 @@ struct FileChanges {
     /// The new files among those to read.
     added: Vec<String>,
     removed: Vec<String>,
+    /// How many files are not in both snapshots with the same content.
+    other_files: usize,
     /// Files whose stored facts are not those of their listed content.
     outdated_facts: HashSet<String>,
     /// Facts of the PHP and Blade files among those to read and the removed ones, as they were in the
@@ -580,44 +607,80 @@ struct FileChanges {
     earlier_facts: Option<HashMap<String, SourceFactsRecord>>,
 }
 
-/// Compares `files` with those of the newest snapshot whose rows can be taken over, if there is one.
-fn changes_since_searchable_snapshot(
+/// Compares `files` with those of the newest snapshot whose rows can be taken over, if there is one. If
+/// many files differ, it takes the closest of the kept snapshots instead, and its parse results.
+fn changes_since_closest_snapshot(
     repository_id: &str,
     workspace_root: &Path,
     files: &ListedFiles<'_>,
     previous_manifest: Option<&RepositoryManifest>,
     scip_key: &str,
-    storage_session: &StorageSession,
+    storage_session: &mut StorageSession,
 ) -> FriggResult<Option<(ProjectionBase, FileChanges)>> {
-    let versions = required_retrieval_projection_versions();
-    let Some(base) = storage_session.load_projection_base(repository_id, &versions, scip_key)?
-    else {
+    let load = |snapshot_id: Option<&str>, session: &StorageSession| {
+        let versions = required_retrieval_projection_versions();
+        let base = session.load_projection_base(repository_id, snapshot_id, &versions, scip_key)?;
+        let Some(base) = base else {
+            return Ok::<_, FriggError>(None);
+        };
+        let files = match previous_manifest {
+            Some(previous) if previous.snapshot_id == base.snapshot_id => {
+                ListedFiles::new(workspace_root, &previous.entries)
+            }
+            _ => match session.load_manifest_for_snapshot(&base.snapshot_id)? {
+                Some(files) => ListedFiles::new(workspace_root, file_digests(files)),
+                None => return Ok(None),
+            },
+        };
+        // A repository that was moved can have a snapshot with paths of its old directory.
+        Ok(files.ok().map(|files| (base, files)))
+    };
+    let changes_since = |(base, base_files): &(ProjectionBase, ListedFiles<'_>), session: &_| {
+        let outdated_paths = &base.outdated_paths;
+        file_changes(
+            repository_id,
+            workspace_root,
+            files,
+            base_files,
+            outdated_paths,
+            session,
+        )
+    };
+
+    let Some(mut base) = load(None, storage_session)? else {
         return Ok(None);
     };
-    let loaded;
-    let base_files = match previous_manifest {
-        Some(previous) if previous.snapshot_id == base.snapshot_id => &previous.entries,
-        _ => {
-            let entries = storage_session.load_manifest_for_snapshot(&base.snapshot_id)?;
-            let Some(entries) = entries else {
-                return Ok(None);
-            };
-            loaded = file_digests(entries);
-            &loaded
+    let mut changes = changes_since(&base, storage_session)?;
+    if changes.to_read.len() + changes.removed.len() >= MANY_CHANGED_FILES {
+        if changes.other_files >= MANY_CHANGED_FILES {
+            storage_session.keep_snapshot(repository_id, &base.0.snapshot_id)?;
         }
-    };
-    // A repository that was moved can have a snapshot with paths of its old directory.
-    let Ok(base_files) = ListedFiles::new(workspace_root, base_files) else {
-        return Ok(None);
-    };
-    let mut changes = file_changes(
-        repository_id,
-        workspace_root,
-        files,
-        &base_files,
-        &base.outdated_paths,
-        storage_session,
-    )?;
+        let kept_ids = storage_session.load_kept_snapshot_ids(repository_id)?;
+        let mut closest = None;
+        let mut fewest = changes.other_files;
+        for snapshot_id in &kept_ids {
+            if *snapshot_id == base.0.snapshot_id {
+                continue;
+            }
+            let Some(kept) = load(Some(snapshot_id), storage_session)? else {
+                continue;
+            };
+            let other_files = files.count_of_others(&kept.1);
+            if other_files < fewest {
+                fewest = other_files;
+                closest = Some(kept);
+            }
+        }
+        // After a run that was stopped, the stored facts can be those of another snapshot.
+        let has_other_facts = changes.to_read.len() + changes.removed.len() > changes.other_files;
+        if closest.is_some() || (has_other_facts && kept_ids.contains(&base.0.snapshot_id)) {
+            base = closest.unwrap_or(base);
+            storage_session.take_back_facts(repository_id, &base.0.snapshot_id)?;
+            changes = changes_since(&base, storage_session)?;
+        }
+    }
+
+    let (base, base_files) = base;
     changes.earlier_facts = load_earlier_facts(
         repository_id,
         &changes,
@@ -675,6 +738,7 @@ fn file_changes(
     let mut to_read = Vec::new();
     let mut added = Vec::new();
     let mut removed = Vec::new();
+    let mut files_with_new_text = 0;
     for (path, hash) in files.hashes() {
         let base_file = next_with_path(
             &mut base_hashes,
@@ -687,6 +751,7 @@ fn file_changes(
         }
         // Nothing is known about the content that the rows of outdated paths came from.
         let has_new_text = base_file != Some((path, hash)) || outdated_paths.contains(path);
+        files_with_new_text += usize::from(has_new_text);
         let has_outdated_facts = !outdated_facts.is_empty() && outdated_facts.contains(path);
         // A stopped run can have left a file without facts. Text that is not UTF-8 has none.
         let lacks_facts = || {
@@ -701,6 +766,7 @@ fn file_changes(
     }
     removed.extend(base_hashes.map(|(gone, _)| gone.to_owned()));
     Ok(FileChanges {
+        other_files: files_with_new_text + removed.len(),
         to_read,
         added,
         removed,

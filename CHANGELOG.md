@@ -218,6 +218,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   rows, in all languages. That takes 0.4 seconds in Symfony instead of 1.9, and 0.6 in Kubernetes.
   In repositories with SCIP files all relations between files are still built again. A question that
   comes before the index run is done takes 0.5 seconds in Kubernetes instead of 0.9.
+- Frigg keeps the index of up to three earlier branches. After a switch back to one of them,
+  `frigg index --changed` and the watcher parse only what is new there. For 13,773 changed files in
+  Symfony that takes 0.4 seconds instead of 2.2, and 46 MB of memory instead of 360.
 - `frigg cache make` and `frigg cache load` take about a third of the time, and loading over an
   existing index a fifth: 1.2 seconds instead of 5.2 for Symfony. They slept while they copied the
   database.

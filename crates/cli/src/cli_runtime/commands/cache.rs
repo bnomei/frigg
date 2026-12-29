@@ -598,6 +598,7 @@ fn rebase_repository_partition(
     for table in [
         "snapshot",
         "source_facts",
+        "current_facts",
         "semantic_head",
         "semantic_chunk",
         "semantic_chunk_embedding",
