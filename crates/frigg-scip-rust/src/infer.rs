@@ -594,6 +594,19 @@ impl<'v, 'p> Infer<'v, 'p> {
                 return Choice::Builtin;
             }
             Ty::Adt(def, parts) if self.view.derives(*def, wanted) => {
+                // What is derived compares a type with itself. It can be written for others.
+                let written = self.view.trait_impls(wanted, own.head());
+                if !written.is_empty() && !arguments.is_empty() {
+                    let mark = self.mark();
+                    let is_derived = arguments.iter().all(|other| self.unify(other, &own));
+                    self.undo(mark);
+                    let choice = self.choose_impl(&own, wanted, arguments, &[own.head()], depth);
+                    match choice {
+                        Choice::No if is_derived => {}
+                        _ if is_derived => return Choice::Maybe,
+                        choice => return choice,
+                    }
+                }
                 for part in parts.iter() {
                     let mark = self.mark();
                     let choice = self.choose(part, wanted, &[], depth + 1);

@@ -446,6 +446,21 @@ fn arrays_of_different_lengths_are_different_types() {
 }
 
 #[test]
+fn a_derived_impl_does_not_hide_those_that_are_written_for_other_types() {
+    let found = links_of(
+        "#[derive(PartialEq)] pub struct C(u8);\n\
+         impl PartialEq<A> for C { fn eq(&self, other: &A) -> bool { true } }\n\
+         impl PartialEq<B> for C { fn eq(&self, other: &B) -> bool { true } }\n\
+         #[derive(PartialEq)] pub struct D(u8);\n\
+         fn run(c: &C, a: &A, b: &B, d: &D) {\n\
+         c.<<eq>>(a); c.<<eq>>(b); c.<<eq>>(c); c.<<eq>>(unknown()); d.<<eq>>(d); }\n",
+    );
+    let written = |other| format!("lib/impl#[`PartialEq<{other}> for C`]eq().");
+    let expected = [&written("A"), &written("B"), "nothing", "open", "nothing"];
+    assert_eq!(found, expected);
+}
+
+#[test]
 fn a_method_that_every_type_has_hides_those_behind_a_deref() {
     let found = links_of(
         "use std::any::Any;\n\
