@@ -1222,3 +1222,24 @@ async fn read_match_result_handle_is_invalidated_after_workspace_detach() {
 
     let _ = fs::remove_dir_all(workspace_root);
 }
+
+#[test]
+fn only_the_patterns_used_last_stay_compiled() {
+    let server = FriggMcpServer::new(fixture_config());
+    let compile = |pattern: &str| server.compile_cached_safe_regex(pattern);
+    for number in 0..100 {
+        compile(&format!("pattern{number}")).expect("pattern is valid");
+        compile("in use").expect("pattern is valid");
+    }
+    compile("(").expect_err("pattern is invalid");
+
+    let cache = server.cache_state.compiled_safe_regex_cache.read();
+    let cache = cache.expect("cache is not poisoned");
+    let kept = cache.keys().map(String::as_str).collect::<Vec<_>>();
+    assert_eq!(kept.len(), 16, "{kept:?}");
+    assert!(
+        kept.contains(&"in use") && kept.contains(&"pattern99"),
+        "{kept:?}"
+    );
+    assert!(!kept.contains(&"pattern84"), "{kept:?}");
+}

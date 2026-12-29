@@ -24,6 +24,11 @@ use crate::mcp::types::{
 };
 use crate::searcher::HYBRID_GRAPH_CACHE_MAX_BYTES;
 
+/// Compiling a pattern again takes about two milliseconds.
+pub(crate) const COMPILED_PATTERN_CACHE_MAX_BYTES: usize = 1024 * 1024;
+/// What a compiled pattern takes on average in a busy server. `Regex` does not tell its size.
+pub(crate) const COMPILED_PATTERN_BYTES: usize = 64 * 1024;
+
 /// Byte-bounded cache that evicts the least recently used entry first.
 ///
 /// The newest entry always stays, even when it exceeds the budget alone: dropping it would make
@@ -323,7 +328,7 @@ const fn runtime_cache_family_policy(family: RuntimeCacheFamily) -> RuntimeCache
             residency: Residency::ProcessWide,
             reuse_class: Reuse::ProcessMetadata,
             freshness_contract: Freshness::ExactInput,
-            budget: RuntimeCacheBudget::entry_and_byte_bound(128, 1024 * 1024),
+            budget: RuntimeCacheBudget::new(None, Some(COMPILED_PATTERN_CACHE_MAX_BYTES)),
             dirty_root_bypass: false,
         },
         Family::SearcherHybridGraph => RuntimeCacheFamilyPolicy {

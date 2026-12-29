@@ -93,13 +93,13 @@ use crate::mcp::guidance::{
     read_policy_resource,
 };
 use crate::mcp::server_cache::{
-    ByteLruCache, CachedHeuristicReferences, CachedPreciseGeneratorProbe,
-    CachedRepositoryResponseFreshness, CachedWorkspacePreciseGeneration, FileContentSnapshot,
-    HeuristicReferenceCacheKey, PreciseGeneratorProbeCacheKey, RepositoryFreshnessCacheScope,
-    RepositoryResponseCacheFreshness, RepositoryResponseCacheFreshnessMode,
-    RepositoryResponseFreshnessCacheKey, RuntimeCacheBudget, RuntimeCacheEvent, RuntimeCacheFamily,
-    RuntimeCacheRegistry, RuntimeCacheTelemetry, SessionResultHandleCache,
-    SessionResultHandleEntry, WorkspaceSemanticRefreshPlan,
+    ByteLruCache, COMPILED_PATTERN_CACHE_MAX_BYTES, CachedHeuristicReferences,
+    CachedPreciseGeneratorProbe, CachedRepositoryResponseFreshness,
+    CachedWorkspacePreciseGeneration, FileContentSnapshot, HeuristicReferenceCacheKey,
+    PreciseGeneratorProbeCacheKey, RepositoryFreshnessCacheScope, RepositoryResponseCacheFreshness,
+    RepositoryResponseCacheFreshnessMode, RepositoryResponseFreshnessCacheKey, RuntimeCacheBudget,
+    RuntimeCacheEvent, RuntimeCacheFamily, RuntimeCacheRegistry, RuntimeCacheTelemetry,
+    SessionResultHandleCache, SessionResultHandleEntry, WorkspaceSemanticRefreshPlan,
 };
 use crate::mcp::server_state::{
     CachedPreciseGraph, DeterministicSignatureHasher, DirectPreciseNavigationTarget,
@@ -507,7 +507,7 @@ struct FriggMcpCacheState {
     heuristic_reference_cache:
         Arc<RwLock<BTreeMap<HeuristicReferenceCacheKey, CachedHeuristicReferences>>>,
     heuristic_reference_cache_epoch: Arc<AtomicU64>,
-    compiled_safe_regex_cache: Arc<RwLock<BTreeMap<String, regex::Regex>>>,
+    compiled_safe_regex_cache: Arc<RwLock<ByteLruCache<String, regex::Regex>>>,
 }
 
 /// Timing and identity context for a read-only MCP tool call (provenance + display sink).
@@ -646,7 +646,9 @@ impl FriggMcpServer {
             precise_generator_probe_cache: Arc::new(RwLock::new(BTreeMap::new())),
             heuristic_reference_cache: Arc::new(RwLock::new(BTreeMap::new())),
             heuristic_reference_cache_epoch: Arc::new(AtomicU64::new(0)),
-            compiled_safe_regex_cache: Arc::new(RwLock::new(BTreeMap::new())),
+            compiled_safe_regex_cache: Arc::new(RwLock::new(ByteLruCache::new(
+                COMPILED_PATTERN_CACHE_MAX_BYTES,
+            ))),
         };
         Self {
             config: Arc::new(config),
