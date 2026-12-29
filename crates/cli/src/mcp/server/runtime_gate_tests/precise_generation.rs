@@ -4012,6 +4012,10 @@ fn a_name_from_outside_is_not_answered_with_a_namesake() {
                 "app.py",
                 "import json\n\ndef dumps():\n    pass\n\njson.dumps({})\n",
             ),
+            (
+                "app.lua",
+                "local text = {}\nfunction text.format() end\nstring.format('')\nreturn text\n",
+            ),
             ("write.ts", "function Write() {}\nfunction lost() {}\n"),
         ] {
             let path = workspace_root.join(path);
@@ -4052,10 +4056,16 @@ fn a_name_from_outside_is_not_answered_with_a_namesake() {
             (rust(9, "clear"), "clear", true, None),
             (go(3, "Write"), "Write", true, Some((vec![3], 1))),
             (go(3, "Printf"), "Printf", true, Some((vec![3], 1))),
-            // Frigg does not yet trust itself in this language.
             (
                 json!({"path": "app.py", "line": 6, "column": 6}),
                 "dumps",
+                true,
+                None,
+            ),
+            // Frigg does not yet trust itself in this language.
+            (
+                json!({"path": "app.lua", "line": 3, "column": 8}),
+                "format",
                 false,
                 None,
             ),

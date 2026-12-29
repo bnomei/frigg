@@ -56,8 +56,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - At a name that a dependency or the language declares, such as `insert` of a `HashMap`, navigation
   tools say so with the code `OUTSIDE_REPOSITORY`. They used to answer with a symbol of the
   repository that has the same name. `go_to_definition` and `find_declarations` call this precise and
-  complete in Rust, Go and Goose, and with a SCIP file of another tool. `find_references` and
-  `incoming_calls` list all uses of the same thing if its package is known: with a SCIP file, for
+  complete in Rust, Python, Go and Goose, and with a SCIP file of another tool. `find_references`
+  and `incoming_calls` list all uses of the same thing if its package is known: with a SCIP file, for
   packages that Go code imports, and for the standard libraries of Go and Rust.
 - At a name that Frigg's own index cannot settle and that fits no symbol in an outline, such as a
   field of a value of unknown type, navigation tools say so with the code `UNRESOLVED_NAME`. They used
