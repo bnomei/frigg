@@ -740,6 +740,41 @@ other.n; // n = Fixed#n.
     )]);
 }
 
+/// Several arguments for one type parameter have to fit one type. What functions take decides if
+/// they do not fit one of their own, and `readonly` counts only if they do.
+#[test]
+fn arguments_agree_on_one_type() {
+    links(&[
+        (
+            "tsconfig.json",
+            r#"{ "compilerOptions": { "strict": true } }"#,
+        ),
+        (
+            "a.ts",
+            "\
+interface Animal { name: string }
+interface Dog extends Animal { name: 'dog'; bark: 1 }
+interface Cat extends Animal { name: 'cat'; meow: 1 }
+declare const dog: Dog, cat: Cat, animal: Animal;
+declare function pick<T>(a: T, b: T, by?: (value: T) => void): T;
+pick(dog, dog, (value: Animal) => {}).name; // name = Dog#name.
+pick(dog, animal, (value: Animal) => {}).name; // name = Animal#name.
+pick(dog, cat, (value: Animal) => {}).name; // name = Animal#name.
+pick(dog, cat, (value: Dog | Cat) => {}).name; // name = Dog#name. & Cat#name.
+pick(dog, null, (value: Animal) => {}).name; // name = Animal#name.
+interface Size { count: number }
+interface Fixed { readonly count: number }
+interface One { readonly count: 1 }
+declare const size: Size, fixed: Fixed, one: One;
+pick(size, fixed).count; // count = Fixed#count.
+pick(fixed, size).count; // count = Fixed#count.
+pick(one, size).count; // count = Size#count.
+pick(size, one).count; // count = Size#count.
+",
+        ),
+    ]);
+}
+
 /// Names that no type declares are only said to be from outside if they cannot mean the project.
 #[test]
 fn what_could_be_a_member_of_the_project_stays_open() {

@@ -126,6 +126,11 @@ const INFERRED: Rules = Rules {
 };
 pub(crate) const COMMON: Rules = Rules {
     is_common: true,
+    ..SUBTYPE
+};
+/// The same, but it does not matter what can only be read.
+pub(crate) const SUBTYPE: Rules = Rules {
+    missing: Missing::Nowhere,
     ..LOOSE
 };
 
@@ -829,9 +834,17 @@ impl<'v> Checker<'v, '_> {
         if candidates.taken.is_empty() {
             return ty;
         }
-        // It has to be something that the functions take, or else it is what they take.
+        // It has to be something that the functions take and that all others fit, or else it is what
+        // the functions take.
         let mut is_unsure = self.has_strict_functions.is_none();
-        for taken in candidates.taken {
+        let mut is_right = true;
+        for given in candidates.given {
+            match self.takes_all(ty, *given, call, keeps_inside, LOOSE) {
+                Some(fits) => is_right &= fits,
+                None => is_unsure = true,
+            }
+        }
+        for taken in candidates.taken.iter().filter(|_| is_right) {
             match self.takes_all(*taken, ty, call, keeps_inside, LOOSE) {
                 Some(true) if !is_unsure => return ty,
                 Some(false) => {}
@@ -839,7 +852,7 @@ impl<'v> Checker<'v, '_> {
             }
         }
         let taken = self.narrowest_type(candidates.taken.to_vec());
-        match is_unsure {
+        match is_unsure && is_right {
             true => self.union(vec![ty, taken]),
             false => taken,
         }
@@ -871,10 +884,9 @@ impl<'v> Checker<'v, '_> {
         keeps_literals: Option<bool>,
         rules: Rules,
     ) -> Option<bool> {
-        let missing = match (rules.is_common, call) {
-            (true, Some(call)) => Missing::InArguments(call),
-            (true, None) => Missing::Nowhere,
-            (false, _) => rules.missing,
+        let missing = match (rules.missing, call) {
+            (Missing::Nowhere, Some(call)) => Missing::InArguments(call),
+            (missing, _) => missing,
         };
         let mut found = None;
         for is_widened in [false, true] {

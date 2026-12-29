@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use frigg_scip::Name;
 
-use crate::calls::{COMMON, Signature};
+use crate::calls::{COMMON, SUBTYPE, Signature};
 use crate::checker::{At, Checker, Doubt, Meant, Sym};
 use crate::ir::{Context, DeclKind, Expr, Keyword, Meaning, NONE, Type, WORDS, flags, some};
 use crate::members::{Index, Lookup, Member};
@@ -278,12 +278,13 @@ impl Checker<'_, '_> {
                 *ty = objects;
             }
         }
-        let mut left = left.into_iter();
-        let Some(mut best) = left.next() else {
+        let Some(first) = left.first().copied() else {
             return whole;
         };
+        let mut best = first;
         let doubt = self.doubt.get();
-        for other in left.filter(|other| *other != best).collect::<Vec<_>>() {
+        let mut fits_all = true;
+        for other in left.iter().copied().filter(|other| *other != first) {
             if self.has_only_some(best, other, call, keeps_literals) {
                 best = other;
                 continue;
@@ -297,11 +298,25 @@ impl Checker<'_, '_> {
             );
             match fits {
                 (Some(true), Some(false)) => best = other,
-                (Some(false), Some(_)) => {}
+                (Some(false), Some(fits)) => fits_all &= fits,
                 _ => {
                     // All of them together are right without it.
                     self.doubt.set(doubt);
                     return whole;
+                }
+            }
+        }
+        if !fits_all {
+            // What can only be read counts like the others then, and the last one that fits.
+            best = first;
+            for other in left {
+                match self.takes_all(other, best, call, keeps_literals, SUBTYPE) {
+                    Some(true) => best = other,
+                    Some(false) => {}
+                    None => {
+                        self.doubt.set(doubt);
+                        return whole;
+                    }
                 }
             }
         }
