@@ -77,8 +77,8 @@ pub(super) fn runtime_companion_surface_supports_query(
 /// How many other support surfaces of the query share a workspace with a path. Counted once for a
 /// match list, because picking the best candidate asks about the same paths in every comparison.
 pub(super) struct RuntimeClusterSupport<'a> {
-    support_paths: BTreeSet<&'a str>,
-    count_by_workspace: BTreeMap<String, usize>,
+    support_paths: FxHashSet<&'a str>,
+    count_by_workspace: FxHashMap<String, usize>,
 }
 
 impl<'a> RuntimeClusterSupport<'a> {
@@ -87,8 +87,8 @@ impl<'a> RuntimeClusterSupport<'a> {
         ctx: &'a PostSelectionContext<'_>,
     ) -> Self {
         let shared_intent = SharedIntentFacts::from_intent(ctx.intent);
-        let mut support_paths = BTreeSet::new();
-        let mut count_by_workspace = BTreeMap::new();
+        let mut support_paths = FxHashSet::default();
+        let mut count_by_workspace = FxHashMap::default();
         let paths = matches
             .iter()
             .chain(ctx.candidate_pool)

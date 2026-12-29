@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use rayon::prelude::*;
+use rustc_hash::FxHashSet;
 
 use crate::manifest_validation::{changes_since_snapshot, latest_validated_manifest_snapshot};
 use crate::storage::{Storage, resolve_provenance_db_path};
@@ -411,7 +412,7 @@ impl TextSearcher {
 
 /// Whether a directory between `root` and one of the files is a link, or a file is not below `root`.
 fn has_linked_directory(root: &Path, files: &[Arc<SearchCandidateFile>]) -> bool {
-    let mut directories = HashSet::new();
+    let mut directories = FxHashSet::default();
     let mut previous = None;
     for file in files {
         let Some(mut directory) = file.absolute_path.parent() else {

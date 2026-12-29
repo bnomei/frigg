@@ -6,7 +6,8 @@
 use crate::domain::model::TextMatch;
 use crate::domain::{EvidenceAnchor, EvidenceAnchorKind, EvidenceChannel, EvidenceHit};
 use memchr::memchr_iter;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use rustc_hash::FxHashMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -133,7 +134,7 @@ fn build_hybrid_hits_from_matches_with_intent(
     }
     // The rows of one line share its excerpt, and a minified line can be megabytes long with thousands
     // of matches.
-    let mut excerpt_alignment = HashMap::<*const str, f32>::new();
+    let mut excerpt_alignment = FxHashMap::<*const str, f32>::default();
 
     matches
         .iter()

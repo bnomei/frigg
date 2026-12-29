@@ -2,8 +2,9 @@
 //! (path quality already applied) for diversification and companion rules.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
+
+use rustc_hash::FxHashMap;
 
 use super::super::super::HybridRankedEvidence;
 use super::super::super::intent::HybridRankingIntent;
@@ -78,7 +79,7 @@ impl SelectionPathFacts {
 #[derive(Default)]
 pub(crate) struct QueryPathFacts {
     stored: StoredPathFacts,
-    known: RefCell<HashMap<String, Rc<SelectionPathFacts>>>,
+    known: RefCell<FxHashMap<String, Rc<SelectionPathFacts>>>,
 }
 
 impl QueryPathFacts {

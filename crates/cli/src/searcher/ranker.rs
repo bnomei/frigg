@@ -3,8 +3,10 @@
 //! Accumulates lexical, path-witness, graph, and semantic scores per document anchor, applies
 //! channel weights, and produces the ranked pool consumed by fusion and diversification.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
+
+use rustc_hash::FxHashMap;
 
 use crate::domain::{EvidenceAnchor, EvidenceChannel, FriggResult};
 
@@ -183,7 +185,7 @@ pub(super) fn group_all_hybrid_ranked_evidence(
     }
 
     // Counted once per excerpt, because a minified line can be megabytes long with thousands of anchors.
-    let mut excerpt_tokens = HashMap::<*const str, usize>::new();
+    let mut excerpt_tokens = FxHashMap::<*const str, usize>::default();
     let mut anchor_priority = |entry: &HybridRankedEvidence| {
         let token_count = *excerpt_tokens
             .entry(Arc::as_ptr(&entry.excerpt))

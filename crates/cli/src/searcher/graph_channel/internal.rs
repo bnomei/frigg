@@ -3,7 +3,7 @@
 //! Builds a bounded candidate pool by walking symbol definitions, PHP/Blade evidence edges, and
 //! projected path relations, then emits graph-channel hits with deterministic ordering.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, UNIX_EPOCH};
 
 use rayon::prelude::*;
+use rustc_hash::FxHashSet;
 
 use crate::domain::{
     EvidenceAnchor, EvidenceAnchorKind, EvidenceChannel, FriggError, FriggResult, model::TextMatch,
@@ -344,14 +345,14 @@ fn search_projected_graph_channel_hits(
         .iter()
         .flatten()
         .map(|adjacent| adjacent.target_path)
-        .collect::<HashSet<_>>();
+        .collect::<FxHashSet<_>>();
     let emittable_paths = repository
         .candidates
         .iter()
         .map(|candidate| candidate.relative_path.as_str())
         .filter(|path| adjacent_paths.contains(path))
         .chain(allowed_paths.iter().map(String::as_str))
-        .collect::<HashSet<_>>();
+        .collect::<FxHashSet<_>>();
 
     let mut hits = Vec::new();
     let mut emitted_neighbor = false;

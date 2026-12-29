@@ -1,6 +1,6 @@
 //! Runtime post-selection guardrails: config surfaces, companions, CLI, and workflows.
 
-use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::super::super::query_terms::hybrid_query_has_kotlin_android_ui_terms;
 use super::super::super::query_terms::hybrid_query_mentions_cli_command;

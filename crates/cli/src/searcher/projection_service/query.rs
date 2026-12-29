@@ -3,10 +3,11 @@
 //! Scores path-witness candidates from cached projections, applies overlay boosts, and assembles
 //! the read-only graph adjacency view used by the graph channel.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use rayon::iter::{IndexedParallelIterator, IntoParallelRefIterator, ParallelIterator};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::domain::EvidenceDocumentRef;
 use crate::storage::{
@@ -249,7 +250,7 @@ impl ProjectionStoreService {
             let changed_paths = base_repository
                 .changed_files
                 .paths()
-                .collect::<HashSet<_>>();
+                .collect::<FxHashSet<_>>();
             let mut projections = RowsInOrder::new(&projections);
             if base_repository.candidates.iter().any(|candidate| {
                 let path = candidate.relative_path.as_str();
@@ -307,7 +308,7 @@ impl ProjectionStoreService {
             .iter()
             .enumerate()
             .map(|(position, candidate)| (candidate.relative_path.as_str(), position))
-            .collect::<HashMap<_, _>>();
+            .collect::<FxHashMap<_, _>>();
         let mut overlay_boosts = vec![PathOverlayBoost::default(); repository.candidates.len()];
         let mut add_boost = |path: &str, boost: PathOverlayBoost| {
             if let Some(&position) = positions.get(path) {
@@ -436,7 +437,7 @@ impl ProjectionStoreService {
                 .iter()
                 .filter(|document| document.repository_id == repository.repository_id)
                 .map(|document| (document.path.as_str(), 0))
-                .collect::<HashMap<_, _>>();
+                .collect::<FxHashMap<_, _>>();
             let Some(rows) = self.subtree_coverage(repository, snapshot_id) else {
                 continue;
             };
@@ -500,41 +501,34 @@ impl ProjectionStoreService {
         anchors: &[PathAnchorSketchProjection],
         query_context: &HybridPathWitnessQueryContext,
     ) -> Option<(usize, String)> {
+        let mut lowercase_excerpt = String::new();
         anchors
             .iter()
             .filter_map(|anchor| {
                 let overlap = anchor
                     .terms
                     .iter()
-                    .filter(|term| {
-                        query_context
-                            .query_overlap_terms
-                            .iter()
-                            .any(|candidate| candidate == *term)
-                    })
+                    .filter(|term| query_context.query_overlap_terms.contains(term))
                     .count() as u32;
-                let exact = query_context
-                    .exact_terms
-                    .iter()
-                    .any(|term| anchor.excerpt.to_ascii_lowercase().contains(term.as_str()));
+                let exact = !query_context.exact_terms.is_empty() && {
+                    lowercase_excerpt.clone_from(&anchor.excerpt);
+                    lowercase_excerpt.make_ascii_lowercase();
+                    let mut exact_terms = query_context.exact_terms.iter();
+                    exact_terms.any(|term| lowercase_excerpt.contains(term.as_str()))
+                };
                 let score = overlap
                     .saturating_mul(6)
                     .saturating_add(u32::from(exact).saturating_mul(8))
                     .saturating_add(anchor.score_hint.min(64) as u32);
-                (score > 0).then_some((
-                    score,
-                    anchor.line,
-                    anchor.excerpt.clone(),
-                    anchor.anchor_rank,
-                ))
+                (score > 0).then_some((score, anchor))
             })
-            .max_by(|left, right| {
-                left.0
-                    .cmp(&right.0)
-                    .then_with(|| right.1.cmp(&left.1))
-                    .then_with(|| right.3.cmp(&left.3))
+            .max_by(|(left_score, left), (right_score, right)| {
+                left_score
+                    .cmp(right_score)
+                    .then_with(|| right.line.cmp(&left.line))
+                    .then_with(|| right.anchor_rank.cmp(&left.anchor_rank))
             })
-            .map(|(_, line, excerpt, _)| (line, excerpt))
+            .map(|(_, anchor)| (anchor.line, anchor.excerpt.clone()))
     }
 }
 
