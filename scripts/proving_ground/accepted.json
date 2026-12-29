@@ -5981,14 +5981,14 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "find_references/nim:location:requireSep",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "494bb620866bf4eb"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "383cb0eeba66409c"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "find_references/nim:location:srcPath",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "ddc7677b43344b00"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "2ceced904f60f38c"
   },
   {
     "corpus": "c-blake/cligen",
@@ -6011,14 +6011,14 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "go_to_definition/nim:location:requireSep",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "89f24221721f68af"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "3f9d2754e6e34ffe"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "go_to_definition/nim:location:srcPath",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "b318ffc32c557989"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "3624c5df2bf7deab"
   },
   {
     "corpus": "c-blake/cligen",
@@ -6041,14 +6041,14 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "incoming_calls/nim:location:requireSep",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "1f4be2c76320eb65"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "aaa1509ec70f4839"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "incoming_calls/nim:location:srcPath",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "b4bb293c62c3e0c4"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "98a3f8a45a13bf83"
   },
   {
     "corpus": "c-blake/cligen",
@@ -6077,14 +6077,14 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "outgoing_calls/nim:location:requireSep",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "68856f573eccadb1"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "0cb09db7aec8af5b"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "outgoing_calls/nim:location:srcPath",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "3227b868eb4aec3e"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "f722b1a2ed685d0b"
   },
   {
     "corpus": "c-blake/cligen",
@@ -6731,38 +6731,38 @@
   {
     "corpus": "fatedier/frp",
     "answer": "precise:incoming_calls/typescript:location:storeProxyToForm",
-    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete.",
-    "differences": "1a2d63e933274fdf"
+    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "e761f40b81ecb4e3"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:incoming_calls/typescript:symbol:ProxyStatusGroup",
-    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete.",
-    "differences": "2bd73e1809c32986"
+    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "68c201acb2c06b0f"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:incoming_calls/typescript:symbol:storeProxyToForm",
-    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete.",
-    "differences": "2bd73e1809c32986"
+    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "68c201acb2c06b0f"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:outgoing_calls/typescript:location:storeProxyToForm",
-    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete.",
-    "differences": "1a2d63e933274fdf"
+    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "e761f40b81ecb4e3"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:outgoing_calls/typescript:symbol:ProxyStatusGroup",
-    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete.",
-    "differences": "2bd73e1809c32986"
+    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "68c201acb2c06b0f"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:outgoing_calls/typescript:symbol:storeProxyToForm",
-    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete.",
-    "differences": "2bd73e1809c32986"
+    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "68c201acb2c06b0f"
   },
   {
     "corpus": "agu-z/roc-pg",
@@ -9743,14 +9743,14 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "find_declarations/nim:location:requireSep",
-    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
-    "differences": "89f24221721f68af"
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "3f9d2754e6e34ffe"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "find_declarations/nim:location:srcPath",
-    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
-    "differences": "b318ffc32c557989"
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "3624c5df2bf7deab"
   },
   {
     "corpus": "c-blake/cligen",
@@ -9767,8 +9767,8 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "find_implementations/nim:location:requireSep",
-    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
-    "differences": "8b5f508ab0f5479a"
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "883f65303e254cb5"
   },
   {
     "corpus": "c-blake/cligen",
@@ -10231,5 +10231,407 @@
     "answer": "precise:outgoing_calls/rust:location:to_ansi_color",
     "reason": "The precise index is asked first for the name at the given place, so the answer is no longer about the function around it or another symbol of that name.",
     "differences": "089a36f8967afa7a"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "edited:find_implementations/kotlin:location:FilteringUiInfo",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "edited:go_to_definition/kotlin:location:FilteringUiInfo",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "edited:incoming_calls/kotlin:location:FilteringUiInfo",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "edited:outgoing_calls/kotlin:location:FilteringUiInfo",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "find_declarations/kotlin:location:FilteringUiInfo",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "find_implementations/kotlin:location:FilteringUiInfo",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "find_references/kotlin:location:FilteringUiInfo",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "go_to_definition/kotlin:location:FilteringUiInfo",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "incoming_calls/kotlin:location:FilteringUiInfo",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "outgoing_calls/kotlin:location:FilteringUiInfo",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "restored:find_implementations/kotlin:location:FilteringUiInfo",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "restored:go_to_definition/kotlin:location:FilteringUiInfo",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "restored:incoming_calls/kotlin:location:FilteringUiInfo",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "restored:outgoing_calls/kotlin:location:FilteringUiInfo",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:find_declarations/typescript:location:storeProxyToForm",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:find_references/typescript:location:TCPMuxProxy",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "9dd0468616b71296"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:incoming_calls/typescript:location:storeProxyToForm",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:outgoing_calls/typescript:location:storeProxyToForm",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_declarations/typescript:location:TCPMuxProxy",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "9dd0468616b71296"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_declarations/typescript:location:storeProxyToForm",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_implementations/typescript:location:TCPMuxProxy",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "9dd0468616b71296"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_references/typescript:location:TCPMuxProxy",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "9dd0468616b71296"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_references/typescript:location:storeProxyToForm",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "go_to_definition/typescript:location:TCPMuxProxy",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "9dd0468616b71296"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "go_to_definition/typescript:location:storeProxyToForm",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "incoming_calls/typescript:location:TCPMuxProxy",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "9dd0468616b71296"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "incoming_calls/typescript:location:storeProxyToForm",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "outgoing_calls/typescript:location:TCPMuxProxy",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "9dd0468616b71296"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "outgoing_calls/typescript:location:storeProxyToForm",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_declarations/typescript:field",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "b8229b328bda828e"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_declarations/typescript:location:TCPMuxProxy",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "fe8733b2e2ff5008"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_declarations/typescript:location:storeProxyToForm",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "0dbb6d2c36bde9cd"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_declarations/typescript:target:TCPMuxProxy",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "ea696b798967132e"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_declarations/typescript:variable",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "413f4105ad39b9a6"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_implementations/typescript:location:TCPMuxProxy",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "b8c14e753b121506"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_references/typescript:field",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "421744ae297b6920"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_references/typescript:location:TCPMuxProxy",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "a13bfed6582e6936"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_references/typescript:location:storeProxyToForm",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "1ff585e2d320f5b6"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_references/typescript:target:TCPMuxProxy",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "124f8e7e2f0aaa3b"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_references/typescript:variable",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "dae172a71fc4252e"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:go_to_definition/typescript:field",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "b2cc1065824992c7"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:go_to_definition/typescript:location:TCPMuxProxy",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "c2d0c1a14e04cfb9"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:go_to_definition/typescript:location:storeProxyToForm",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "0dbb6d2c36bde9cd"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:go_to_definition/typescript:target:TCPMuxProxy",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "ea696b798967132e"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:go_to_definition/typescript:variable",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "413f4105ad39b9a6"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:impact_bundle/typescript:symbol:TCPMuxProxy",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "1f07f22095b3f852"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:impact_bundle/typescript:target:TCPMuxProxy",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "416cee0143b3afee"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:incoming_calls/typescript:location:TCPMuxProxy",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "5187b5452c6bd5a9"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:incoming_calls/typescript:target:TCPMuxProxy",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "8f642d73db60ab74"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:outgoing_calls/typescript:location:TCPMuxProxy",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "ec6986ffa2fa936f"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:outgoing_calls/typescript:target:TCPMuxProxy",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "68c201acb2c06b0f"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:find_declarations/typescript:location:storeProxyToForm",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:find_references/typescript:location:TCPMuxProxy",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "9dd0468616b71296"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:incoming_calls/typescript:location:storeProxyToForm",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:outgoing_calls/typescript:location:storeProxyToForm",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "edited:find_implementations/java:location:isHtmlSafe",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "edited:find_references/java:location:isHtmlSafe",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "edited:incoming_calls/java:location:isHtmlSafe",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "find_declarations/java:location:isHtmlSafe",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "find_implementations/java:location:isHtmlSafe",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "find_references/java:location:isHtmlSafe",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "go_to_definition/java:location:isHtmlSafe",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "incoming_calls/java:location:isHtmlSafe",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "outgoing_calls/java:location:isHtmlSafe",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "restored:find_implementations/java:location:isHtmlSafe",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "restored:find_references/java:location:isHtmlSafe",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "restored:incoming_calls/java:location:isHtmlSafe",
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
+    "differences": "6dea0e8ad36c91c6"
   }
 ]
