@@ -6011,14 +6011,14 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "go_to_definition/nim:location:requireSep",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "3f9d2754e6e34ffe"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "d3ffc2a50eacc2b4"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "go_to_definition/nim:location:srcPath",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "3624c5df2bf7deab"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "bb1a60e0ea269394"
   },
   {
     "corpus": "c-blake/cligen",
@@ -6539,14 +6539,14 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "go_to_definition/rust:location:StripAnsiMode",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index. Frigg's own index of Lua code no longer counts for Rust files, so one index less is listed. The rows are the same.",
-    "differences": "18d7c9391a6815c8"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index. Frigg's own index of Lua code no longer counts for Rust files, so one index less is listed. The rows are the same. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "ae4af1bd708edab6"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "go_to_definition/rust:location:to_ansi_color",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index. Frigg's own index of Lua code no longer counts for Rust files, so one index less is listed. The rows are the same.",
-    "differences": "07f687657e0a5a97"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. Frigg names the symbols of its own Rust index `frigg rust` instead of `frigg cargo`, and the file is smaller. No row changed. Lua names are resolved without a tool, so these answers are precise or count one more index. Frigg's own index of Lua code no longer counts for Rust files, so one index less is listed. The rows are the same. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "1e930de00c99c982"
   },
   {
     "corpus": "sharkdp/bat",
@@ -8549,8 +8549,8 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "edited:go_to_definition/python:location:get_mask",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
-    "differences": "dbf003e55445d71b"
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "c2a02b221a15f90a"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
@@ -8651,14 +8651,14 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "go_to_definition/python:location:Hailuo03RegenerationRequest",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
-    "differences": "0e3be0212651a4bd"
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "6bd8826db42b0f4d"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "go_to_definition/python:location:get_mask",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
-    "differences": "dbf003e55445d71b"
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "c2a02b221a15f90a"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
@@ -8765,8 +8765,8 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "restored:go_to_definition/python:location:get_mask",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
-    "differences": "dbf003e55445d71b"
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "c2a02b221a15f90a"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
@@ -8951,14 +8951,14 @@
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "go_to_definition/php:location:PhoneBuilder",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
-    "differences": "9eaf68f525a1d9b0"
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "de24016ef4bb2543"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "go_to_definition/php:location:withPersonalCompany",
-    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses.",
-    "differences": "baca1bae8734c7ab"
+    "reason": "Frigg's own indexes of Python and PHP code answer navigation precisely, and Python also lists likely uses. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "3ca671149b508c07"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
@@ -9269,8 +9269,8 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "edited:go_to_definition/python:variable",
-    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
-    "differences": "807c967867f8e987"
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "8e4b82a1e47dfdb6"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
@@ -9323,8 +9323,8 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "go_to_definition/python:field",
-    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
-    "differences": "289af13a8706d3aa"
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "0731dce20a180b27"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
@@ -9335,8 +9335,8 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "go_to_definition/python:variable",
-    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
-    "differences": "807c967867f8e987"
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "8e4b82a1e47dfdb6"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
@@ -9371,8 +9371,8 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "restored:go_to_definition/python:variable",
-    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
-    "differences": "807c967867f8e987"
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "8e4b82a1e47dfdb6"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
@@ -9443,8 +9443,8 @@
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "go_to_definition/php:field",
-    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
-    "differences": "a28b67a0fb1664ef"
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "a6012d7fa15a4fc4"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
@@ -9455,8 +9455,8 @@
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "go_to_definition/php:variable",
-    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
-    "differences": "4c5821e69484d614"
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "7f2a26c907fd83bb"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
@@ -9563,8 +9563,8 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "go_to_definition/rust:field",
-    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
-    "differences": "948ca99b739da034"
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "df8aa79b131438c8"
   },
   {
     "corpus": "sharkdp/bat",
@@ -9575,8 +9575,8 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "go_to_definition/rust:variable",
-    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
-    "differences": "3c4bdebf2ab0968e"
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "037235d8e3030c9f"
   },
   {
     "corpus": "sharkdp/bat",
@@ -9623,8 +9623,8 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "precise:go_to_definition/rust:variable",
-    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
-    "differences": "6b39e4b3650d954c"
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "b031166c0a012d16"
   },
   {
     "corpus": "sharkdp/bat",
@@ -9713,8 +9713,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "precise:go_to_definition/go:variable",
-    "reason": "search_symbol finds names outside of runtime code, so there is a target to ask about, and find_declarations asks the SCIP file what stands at a place.",
-    "differences": "3f34572b725abb9a"
+    "reason": "search_symbol finds names outside of runtime code, so there is a target to ask about, and find_declarations asks the SCIP file what stands at a place. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "93ab5ebd87ca4fa7"
   },
   {
     "corpus": "fatedier/frp",
@@ -9785,8 +9785,8 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "go_to_definition/nim:variable",
-    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
-    "differences": "1618938f39720452"
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "75e6cf70299cb9a8"
   },
   {
     "corpus": "c-blake/cligen",
@@ -9851,8 +9851,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "edited:go_to_definition/go:field",
-    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
-    "differences": "3cffda2bcfd5e8cc"
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "e5ebd17c2338cf59"
   },
   {
     "corpus": "fatedier/frp",
@@ -9869,8 +9869,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "edited:go_to_definition/go:variable",
-    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
-    "differences": "279388b9496602c4"
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "925193d03c9154b4"
   },
   {
     "corpus": "fatedier/frp",
@@ -9971,20 +9971,20 @@
   {
     "corpus": "fatedier/frp",
     "answer": "go_to_definition/go:field",
-    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
-    "differences": "3cffda2bcfd5e8cc"
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "e5ebd17c2338cf59"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "go_to_definition/go:location:V2ProxyTransportSpec",
-    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
-    "differences": "75ff12898c55e70d"
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "bbe504fe1483a95c"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "go_to_definition/go:location:startCommonTCPListenersHandler",
-    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
-    "differences": "4678db5ac016bd2c"
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "554cb0f51f6f7a77"
   },
   {
     "corpus": "fatedier/frp",
@@ -10007,8 +10007,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "go_to_definition/go:variable",
-    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
-    "differences": "279388b9496602c4"
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "925193d03c9154b4"
   },
   {
     "corpus": "fatedier/frp",
@@ -10097,8 +10097,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "restored:go_to_definition/go:field",
-    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
-    "differences": "3cffda2bcfd5e8cc"
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "e5ebd17c2338cf59"
   },
   {
     "corpus": "fatedier/frp",
@@ -10115,8 +10115,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "restored:go_to_definition/go:variable",
-    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
-    "differences": "279388b9496602c4"
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "925193d03c9154b4"
   },
   {
     "corpus": "fatedier/frp",
@@ -10241,8 +10241,8 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "edited:go_to_definition/kotlin:location:FilteringUiInfo",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "ba50ba0ca8d9a7cc"
   },
   {
     "corpus": "android/architecture-samples",
@@ -10277,8 +10277,8 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "go_to_definition/kotlin:location:FilteringUiInfo",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "ba50ba0ca8d9a7cc"
   },
   {
     "corpus": "android/architecture-samples",
@@ -10301,8 +10301,8 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "restored:go_to_definition/kotlin:location:FilteringUiInfo",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "ba50ba0ca8d9a7cc"
   },
   {
     "corpus": "android/architecture-samples",
@@ -10373,14 +10373,14 @@
   {
     "corpus": "fatedier/frp",
     "answer": "go_to_definition/typescript:location:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "9dd0468616b71296"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "ccc1e700630e42b2"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "go_to_definition/typescript:location:storeProxyToForm",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "126b1923174548c8"
   },
   {
     "corpus": "fatedier/frp",
@@ -10475,20 +10475,20 @@
   {
     "corpus": "fatedier/frp",
     "answer": "precise:go_to_definition/typescript:field",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "b2cc1065824992c7"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "9d3fcf99f0f7371f"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:go_to_definition/typescript:location:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "c2d0c1a14e04cfb9"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "072442cb5d3e7923"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:go_to_definition/typescript:location:storeProxyToForm",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "0dbb6d2c36bde9cd"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "2bd9fee181b8028f"
   },
   {
     "corpus": "fatedier/frp",
@@ -10499,8 +10499,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "precise:go_to_definition/typescript:variable",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "413f4105ad39b9a6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "8b0c964a9dd6aae6"
   },
   {
     "corpus": "fatedier/frp",
@@ -10601,8 +10601,8 @@
   {
     "corpus": "google/gson",
     "answer": "go_to_definition/java:location:isHtmlSafe",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "a57a0cdf6d48eb01"
   },
   {
     "corpus": "google/gson",
@@ -11179,5 +11179,131 @@
     "answer": "restored:find_implementations/rust:target:StripAnsiMode",
     "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
     "differences": "ad31de91dd5c03c3"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "go_to_definition/kotlin:field",
+    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "066c01e77f0347bd"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "go_to_definition/kotlin:location:TasksEmptyContent",
+    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "ec5db44b3f9b60f8"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "go_to_definition/kotlin:variable",
+    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "951b6b0b89e34e92"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "edited:go_to_definition/nim:field",
+    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "f64f1a9a4d87a5dd"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "go_to_definition/nim:field",
+    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "f64f1a9a4d87a5dd"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:go_to_definition/nim:field",
+    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "f64f1a9a4d87a5dd"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "go_to_definition/typescript:field",
+    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "e5d745ff34760615"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "go_to_definition/typescript:variable",
+    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "2c7cca6c5013b0c9"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:go_to_definition/go:field",
+    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "14108987e4411e03"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:go_to_definition/go:location:V2ProxyTransportSpec",
+    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "9d85459766691ce1"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:go_to_definition/go:location:startCommonTCPListenersHandler",
+    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "60bf9f37653716b0"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "edited:go_to_definition/java:location:Rectangle",
+    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "5a025a2d0d21eb7b"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "edited:go_to_definition/java:variable",
+    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "bebbb7410b0bc577"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "go_to_definition/java:field",
+    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "08c17524f09dafc7"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "go_to_definition/java:location:Rectangle",
+    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "5a025a2d0d21eb7b"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "go_to_definition/java:variable",
+    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "bebbb7410b0bc577"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "restored:go_to_definition/java:location:Rectangle",
+    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "5a025a2d0d21eb7b"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "restored:go_to_definition/java:variable",
+    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "bebbb7410b0bc577"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:go_to_definition/rust:field",
+    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "74291e9e96a63a4a"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:go_to_definition/rust:location:StripAnsiMode",
+    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "3f25d54e8a18b6e9"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:go_to_definition/rust:location:to_ansi_color",
+    "reason": "A question that names a column no longer gets the hint to pass one. No row changes.",
+    "differences": "31d1415987c7f32c"
   }
 ]
