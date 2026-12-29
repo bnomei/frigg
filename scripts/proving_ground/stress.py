@@ -59,10 +59,12 @@ def change_files(root: pathlib.Path, sources: dict[str, str], number: int) -> di
 def write(edited: dict, count: int) -> None:
     """Give the edited files content that is new to the server and changes no answer.
 
-    They end with a line of 16 blanks, and the count decides which of them are tabs.
+    They end with a line of 16 blanks, and the count decides which of them are tabs. Nim has no tabs
+    and would lose the last symbol, so it gets carriage returns.
     """
-    blanks = "".join(" \t"[count >> bit & 1] for bit in range(16))
     for file, content in edited.items():
+        other = "\r" if file.suffix in (".nim", ".nims") else "\t"
+        blanks = "".join(other if count >> bit & 1 else " " for bit in range(16))
         file.write_bytes(content + f"\n\n\n\n{blanks}\n".encode())
 
 
