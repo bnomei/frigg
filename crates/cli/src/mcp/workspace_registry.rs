@@ -31,8 +31,15 @@ pub(crate) struct WorkspaceRegistry {
     workspaces: Vec<AttachedWorkspace>,
     by_canonical_root: BTreeMap<PathBuf, usize>,
     startup_repository_ids: BTreeSet<String>,
-    active_session_counts: BTreeMap<String, usize>,
+    active_sessions: BTreeMap<String, ActiveSessions>,
     pending_workspace_counts: BTreeMap<String, usize>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ActiveSessions {
+    count: usize,
+    /// A watcher still needs these names after idle release drops the graphs and file lists.
+    resolvers: BTreeSet<&'static str>,
 }
 
 impl WorkspaceRegistry {
@@ -202,25 +209,40 @@ impl WorkspaceRegistry {
 
     /// Increment active-session refcount so watch leases can be shared across MCP sessions.
     pub(crate) fn mark_session_adopted(&mut self, repository_id: &str) -> usize {
-        let count = self
-            .active_session_counts
+        let sessions = self
+            .active_sessions
             .entry(repository_id.to_owned())
-            .or_insert(0);
-        *count = count.saturating_add(1);
-        *count
+            .or_default();
+        sessions.count = sessions.count.saturating_add(1);
+        sessions.count
     }
 
     /// Decrement active-session refcount and drop tracking when no sessions remain adopted.
     pub(crate) fn mark_session_released(&mut self, repository_id: &str) -> usize {
-        let Some(count) = self.active_session_counts.get_mut(repository_id) else {
+        let Some(sessions) = self.active_sessions.get_mut(repository_id) else {
             return 0;
         };
-        *count = count.saturating_sub(1);
-        let remaining = *count;
+        sessions.count = sessions.count.saturating_sub(1);
+        let remaining = sessions.count;
         if remaining == 0 {
-            self.active_session_counts.remove(repository_id);
+            self.active_sessions.remove(repository_id);
         }
         remaining
+    }
+
+    pub(super) fn resolver_was_active(&self, repository_id: &str, name: &str) -> bool {
+        self.active_sessions
+            .get(repository_id)
+            .is_some_and(|sessions| sessions.resolvers.contains(name))
+    }
+
+    pub(super) fn active_resolvers_mut(
+        &mut self,
+        repository_id: &str,
+    ) -> Option<&mut BTreeSet<&'static str>> {
+        self.active_sessions
+            .get_mut(repository_id)
+            .map(|sessions| &mut sessions.resolvers)
     }
 
     /// Removes an ephemeral workspace only after no startup, pending, or adopted session references remain.
@@ -250,16 +272,15 @@ impl WorkspaceRegistry {
                 true
             }
         });
-        self.active_session_counts.remove(&workspace.repository_id);
+        self.active_sessions.remove(&workspace.repository_id);
         Some(workspace)
     }
 
     /// Active MCP sessions that currently have this repository adopted.
     pub(crate) fn active_session_count(&self, repository_id: &str) -> usize {
-        self.active_session_counts
+        self.active_sessions
             .get(repository_id)
-            .copied()
-            .unwrap_or(0)
+            .map_or(0, |sessions| sessions.count)
     }
 }
 

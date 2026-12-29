@@ -119,7 +119,8 @@ impl FriggMcpServer {
         for (spec, begun) in begun {
             // What panicked is done again, like what did not begin.
             let begun = begun.and_then(|begun| begun.join().ok());
-            let summary = self.run_workspace_precise_generation(&workspace, &spec, threads, begun);
+            let summary =
+                self.run_workspace_precise_generation(&workspace, &spec, threads, begun, None);
             self.scip_cache_workspace_precise_generation(
                 &workspace.repository_id,
                 spec.generator_id,

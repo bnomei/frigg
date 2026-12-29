@@ -2809,14 +2809,17 @@ fn a_file_that_is_added_during_a_run_is_in_the_next_one() {
         drop(lock);
         wait_until(&|| sources() != first);
         write("added.toy", "type Added\n");
+        write("new.ts", "export const n = 1;\n");
         FriggMcpServer::record_pending_precise_dirty_paths_locked(
             &mut pending,
             repository_id,
             &[],
             &[],
+            &["toy"],
         );
         drop(pending);
         wait_until(&|| sources().contains("added.toy"));
+        assert!(!workspace_root.join(".frigg/typescript").exists());
     });
 
     let _ = fs::remove_dir_all(workspace_root);
@@ -3653,6 +3656,141 @@ fn annotated_jvm_declarations_have_one_name_both_in_the_outline_and_in_the_index
 }
 
 #[test]
+fn an_edit_restores_only_previously_active_indexes_after_losing_frigg() {
+    let files = [
+        ("main.py", "def run():\n    pass\n"),
+        ("one.toy", "type One\n"),
+        ("app.lua", "return 1\n"),
+    ];
+    with_indexed_files(&files, |original| {
+        // Open the existing indexes in a fresh process without asking a navigation question.
+        let root = original.known_workspaces().remove(0).root;
+        let config = FriggConfig::from_workspace_roots(vec![root]).expect("workspace config");
+        let server = FriggMcpServer::new(config);
+        let workspace = server.known_workspaces().remove(0);
+        server.adopt_workspace(&workspace, true).expect("adopt");
+        assert_eq!(
+            server.maybe_spawn_workspace_precise_generation(&workspace, &[], &[]),
+            crate::mcp::types::WorkspacePreciseGenerationAction::SkippedNoWork
+        );
+        let root = &workspace.root;
+        let store = root.join(".frigg");
+        fs::remove_dir_all(&store).expect("the index directory should be removable");
+        let invalidate = server.repository_cache_invalidation_callback();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("test runtime");
+        let wait = || {
+            assert!(
+                runtime.block_on(server.wait_for_repository_precise_generation(
+                    &workspace.repository_id,
+                    Duration::from_secs(10)
+                ))
+            );
+        };
+        // Recreating the database alone reports all files, even without an edit.
+        invalidate(
+            &workspace.repository_id,
+            RepositoryCacheInvalidation::IndexChanged(&["main.py".to_owned()]),
+        );
+        wait();
+        assert!(!store.exists());
+        fs::write(root.join("README.md"), "Hello\n").expect("write readme");
+        fs::create_dir(root.join("generated.py")).expect("make a directory");
+        let other = ["README.md".to_owned(), "generated.py".to_owned()];
+        invalidate(
+            &workspace.repository_id,
+            RepositoryCacheInvalidation::FilesChanged(&other),
+        );
+        wait();
+        assert!(!store.exists(), "no source file changed");
+        fs::create_dir_all(store.join("scip")).expect("a new directory");
+        fs::write(
+            store.join("precise.json"),
+            r#"{"precise":{"disabled_generators":["lua"]}}"#,
+        )
+        .expect("the new config");
+        fs::write(
+            store.join("scip/other.json"),
+            r#"{"documents":[{"relative_path":"one.toy"}]}"#,
+        )
+        .expect("an index from another tool");
+        fs::write(root.join("new.ts"), "export const n = 1;\n").expect("new language");
+        fs::write(root.join("main.py"), "\ndef run():\n    pass\n").expect("edited source");
+        let changes = ["main.py".to_owned(), "new.ts".to_owned()];
+        invalidate(
+            &workspace.repository_id,
+            RepositoryCacheInvalidation::FilesChanged(&changes),
+        );
+        wait();
+        let indexes = server.usable_scip_files(&workspace).artifact_digests;
+        let python = store.join("python/index.scip");
+        assert!(indexes.iter().any(|index| index.path == python));
+        for other in ["typescript", "toy", "lua"] {
+            assert!(!store.join(other).exists(), "unexpected {other} index");
+        }
+    });
+}
+
+#[test]
+fn a_queued_edit_restores_the_other_index_without_retrying_a_failed_restore() {
+    with_indexed_files(
+        &[("one.py", "x = 1\n"), ("two.lua", "return 1\n")],
+        |server| {
+            let workspace = server.known_workspaces().remove(0);
+            let store = workspace.root.join(".frigg");
+            assert_eq!(
+                server.usable_scip_files(&workspace).artifact_digests.len(),
+                2
+            );
+            let report = server.repository_cache_invalidation_callback();
+            let edited = |paths: &[String]| {
+                report(
+                    &workspace.repository_id,
+                    RepositoryCacheInvalidation::FilesChanged(paths),
+                );
+            };
+            // Hold Python until the watcher reports the same edit again, then fail the write.
+            let lock = fs::File::options()
+                .write(true)
+                .open(store.join("python-lock.unfinished"))
+                .expect("Python lock");
+            lock.lock().expect("hold the writer");
+            fs::remove_dir_all(store.join("python")).expect("remove Python index");
+            fs::create_dir(store.join("python-index.state.unfinished")).expect("block publication");
+            edited(&["one.py".to_owned()]);
+            fs::remove_dir_all(store.join("lua")).expect("remove Lua index");
+            edited(&["one.py".to_owned(), "two.lua".to_owned()]);
+            drop(lock);
+
+            for _ in 0..400 {
+                let tasks = server
+                    .runtime_state
+                    .runtime_task_registry
+                    .read()
+                    .expect("tasks")
+                    .recent_tasks();
+                let runs = tasks
+                    .iter()
+                    .filter(|task| task.kind == RuntimeTaskKind::PreciseGenerate);
+                let results = runs.map(|task| task.status).collect::<Vec<_>>();
+                if results.len() >= 2 {
+                    assert_eq!(
+                        results,
+                        [RuntimeTaskStatus::Succeeded, RuntimeTaskStatus::Failed]
+                    );
+                    assert!(store.join("lua/index.sources").is_file());
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            panic!("the queued Lua restore should finish");
+        },
+    );
+}
+
+#[test]
 fn only_a_line_with_several_names_is_ambiguous() {
     let questions = [(1, Some("Reel")), (3, Some("size")), (1, None), (2, None)];
     let questions = questions.map(|(line, text)| ("src/lib.rs", line, text));
@@ -4242,6 +4380,12 @@ fn a_language_with_too_many_sources_is_left_out_until_there_are_fewer() {
         edit("Extra.java", None);
         last_run();
         expect_precise();
+
+        // A lost index gets the same memory check as an ordinary update.
+        fs::remove_dir_all(workspace_root.join(".frigg/jvm")).expect("remove the index");
+        edit("Circle.java", Some(&format!("{circle}\n")));
+        last_run();
+        expect_left_out();
     });
 
     LOWER_LIMITS

@@ -553,6 +553,15 @@ impl FriggMcpServer {
 
     /// Nobody reported what changed between the end of the old watch and the start of the new one.
     fn forget_replaced_repository(&self, workspace: &AttachedWorkspace) {
+        if let Some(resolvers) = self
+            .runtime_state
+            .workspace_registry
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .active_resolvers_mut(&workspace.repository_id)
+        {
+            resolvers.clear();
+        }
         crate::manifest_validation::forget_file_checks(&workspace.root);
         self.cache_state
             .forget_repository(&self.runtime_state, workspace);

@@ -374,8 +374,16 @@ pub(in crate::mcp::server) struct NavigationLocationTokenHint {
 /// Concrete streamable HTTP service type used when Frigg is exposed over MCP transport.
 pub type FriggMcpService = StreamableHttpService<FriggMcpServer, LocalSessionManager>;
 
-type PendingPreciseDirtyPathSets = (BTreeSet<String>, BTreeSet<String>);
-type PendingPreciseDirtyPathMap = Arc<RwLock<BTreeMap<String, PendingPreciseDirtyPathSets>>>;
+/// A run that could not start yet. The paths alone do not say which indexes to restore:
+/// a single edit can follow the loss of several indexes, even of other languages.
+#[derive(Default)]
+struct PendingPreciseGeneration {
+    changed: BTreeSet<String>,
+    deleted: BTreeSet<String>,
+    generators: BTreeSet<&'static str>,
+}
+
+type PendingPreciseDirtyPathMap = Arc<RwLock<BTreeMap<String, PendingPreciseGeneration>>>;
 
 /// Orchestrates Frigg's public MCP tool surface over shared config, caches, session state,
 /// provenance, and optional watch-backed refresh state.
@@ -1171,10 +1179,11 @@ impl FriggMcpServer {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         pending
             .get(repository_id)
-            .map(|(changed, deleted)| {
-                let mut paths = changed
+            .map(|request| {
+                let mut paths = request
+                    .changed
                     .iter()
-                    .chain(deleted.iter())
+                    .chain(request.deleted.iter())
                     .take(32)
                     .cloned()
                     .collect::<Vec<_>>();
@@ -1203,6 +1212,7 @@ impl FriggMcpServer {
             repository_id,
             changed_paths,
             deleted_paths,
+            &[],
         );
     }
 

@@ -390,6 +390,35 @@ impl<'a> OwnIndex<'a> {
         self.directory().join(INDEX)
     }
 
+    /// Remember only the name, until the last session lets go of the workspace.
+    pub(super) fn set_active(&self, server: &FriggMcpServer, repository_id: &str, active: bool) {
+        let mut registry = server
+            .runtime_state
+            .workspace_registry
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(resolvers) = registry.active_resolvers_mut(repository_id) {
+            if active {
+                resolvers.insert(self.resolver.name());
+            } else {
+                resolvers.remove(self.resolver.name());
+            }
+        }
+    }
+
+    fn was_active(&self, server: &FriggMcpServer, repository_id: &str) -> bool {
+        server
+            .runtime_state
+            .workspace_registry
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .resolver_was_active(repository_id, self.resolver.name())
+    }
+
+    pub(super) fn needs_restore(&self, server: &FriggMcpServer, repository_id: &str) -> bool {
+        !is_regular_file(&self.directory().join(SOURCES)) && self.was_active(server, repository_id)
+    }
+
     /// Where a file is until it is complete.
     fn unfinished(&self, name: &str) -> PathBuf {
         let name = format!("{}-{name}.unfinished", self.resolver.name());
@@ -983,6 +1012,7 @@ impl FriggMcpServer {
                 continue;
             }
             if remembered(&mut last.is_unwanted, others.clone(), || own.is_unwanted()) {
+                own.set_active(self, repository_id, false);
                 continue;
             }
             // Only a run that was stopped, or damage, leaves some of the files.
@@ -1000,10 +1030,16 @@ impl FriggMcpServer {
                 mtime_ns: digests[0].mtime_ns,
             };
             digests.extend_from_slice(files.settings());
-            let check = || match own.is_too_large(&files) {
-                true => IndexState::TooLarge,
-                false if own.is_current(&files) => IndexState::Current,
-                false => IndexState::Outdated,
+            let check = || {
+                if own.is_too_large(&files) {
+                    own.set_active(self, repository_id, false);
+                    IndexState::TooLarge
+                } else if own.is_current(&files) {
+                    own.set_active(self, repository_id, true);
+                    IndexState::Current
+                } else {
+                    IndexState::Outdated
+                }
             };
             let state = match lookup {
                 ScipLookup::Question(signature) | ScipLookup::Ahead(signature) => {
@@ -1053,6 +1089,9 @@ impl FriggMcpServer {
         own: &OwnIndex<'_>,
         is_left_out: bool,
     ) {
+        if is_left_out {
+            own.set_active(self, repository_id, false);
+        }
         let builds = self.symbol_corpus_builds(repository_id);
         let mut checks = lock(&builds.own_indexes);
         checks.entry(own.resolver.name()).or_default().is_left_out = is_left_out;
@@ -1098,6 +1137,8 @@ impl FriggMcpServer {
         let room = own.max_memory().saturating_sub(peak);
         self.unload_own_index_above(repository_id, own.resolver.name(), room);
         let summary = own.run(generated_at_ms, threads);
+        let succeeded = summary.status == WorkspacePreciseGenerationStatus::Succeeded;
+        own.set_active(self, repository_id, succeeded);
         set_being_written(false);
         summary
     }
@@ -1114,15 +1155,19 @@ impl FriggMcpServer {
         }
     }
 
-    /// Starts to write indexes again as soon as their sources change, so that they can be ready for
-    /// the next request. Without an index, nobody asked for one yet.
+    /// Starts to write indexes again as soon as their sources change. If `.frigg` disappeared,
+    /// restore only the indexes that this server knew to work, even for the other languages.
     ///
     /// The watcher calls this for every change, so it only looks at the files that changed.
     pub(in crate::mcp::server) fn refresh_own_indexes_after_edit(
         &self,
         repository_id: &str,
         changed_paths: &[String],
+        restore_missing: bool,
     ) {
+        if changed_paths.is_empty() {
+            return;
+        }
         let Ok(workspace) = self.workspace_for_precise_generation(repository_id) else {
             return;
         };
@@ -1131,9 +1176,21 @@ impl FriggMcpServer {
             let path = path.replace('\\', "/");
             own.resolver.role_of(&path).is_some()
         };
+        // A directory, a README or an index refresh alone should not start any missing builder.
+        let source_changed = std::cell::LazyCell::new(|| {
+            changed_paths.iter().any(|path| {
+                let path = path.replace('\\', "/");
+                RESOLVERS
+                    .iter()
+                    .any(|(_, resolver)| resolver.role_of(&path) == Some(Role::Source))
+                    && is_regular_file(&root.join(path))
+            })
+        });
         let is_outdated = |own: &OwnIndex<'_>| {
             let Some(written) = last_change(&own.directory().join(SOURCES)) else {
-                return false;
+                return restore_missing
+                    && own.was_active(self, &workspace.repository_id)
+                    && *source_changed;
             };
             changed_paths.iter().any(|path| {
                 concerns(own, path)
@@ -1152,10 +1209,14 @@ impl FriggMcpServer {
             // The symbol corpus can have the same signature as before the edit.
             last.state = None;
             last.is_reported = true;
-            !remembered(&mut last.is_unwanted, others.clone(), || own.is_unwanted())
+            let unwanted = remembered(&mut last.is_unwanted, others.clone(), || own.is_unwanted());
+            if unwanted {
+                own.set_active(self, &workspace.repository_id, false);
+            }
+            !unwanted
         });
         drop(checks);
-        // Other paths would start other generators when a run is still going.
+        // Only a change to the sources of an outdated index warrants retrying a failed run.
         let mut paths = changed_paths.to_vec();
         paths.retain(|path| outdated.iter().any(|own| concerns(own, path)));
         self.refresh_own_indexes(&workspace.repository_id, &outdated, &paths);

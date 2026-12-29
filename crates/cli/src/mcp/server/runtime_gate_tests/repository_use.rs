@@ -172,6 +172,37 @@ fn edits_reach_the_index_of_an_unused_repository_and_leave_its_caches_empty() {
 
             assert_eq!(symbols_of(&session.call()), ["second"]);
             assert!(session.has_symbols());
+            let has_graph = || {
+                let cache = session.server.cache_state.precise_graph_cache.read();
+                cache.expect("cache should not be poisoned").total_bytes() > 0
+            };
+            {
+                let call = session.call();
+                let corpora = call
+                    .collect_repository_symbol_corpora(None)
+                    .expect("symbols");
+                call.precise_graph_for_corpus(&corpora[0], call.find_references_resource_budgets())
+                    .expect("graph");
+                assert!(has_graph());
+            }
+            wait_until("caches freed again", || {
+                !session.has_symbols() && !has_graph()
+            })
+            .await;
+            assert!(session.is_watching());
+            fs::remove_dir_all(session.root.join(".frigg")).expect("remove indexes");
+            fs::write(session.root.join("src/lib.rs"), "pub fn third() {}\n")
+                .expect("edit after loss");
+            wait_until("resolver restored without a call", || {
+                own_index.join("index.sources").is_file()
+            })
+            .await;
+            wait_until("quiet server", || session.running_tasks() == 0).await;
+            assert!(
+                !session.has_symbols() && !has_graph(),
+                "recovery should not repopulate caches"
+            );
+            assert_eq!(symbols_of(&session.call()), ["third"]);
         });
     });
     let _ = fs::remove_dir_all(&without_tools);

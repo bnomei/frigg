@@ -585,7 +585,11 @@ impl FriggMcpServer {
         if let Some(found) = found.ok().filter(|_| fits) {
             return Ok(found);
         }
-        if own.is_too_large(&RepositoryFiles::new(workspace_root)) {
+        Self::probe_own_generator(own, &RepositoryFiles::new(workspace_root))
+    }
+
+    fn probe_own_generator(own: OwnIndex<'_>, files: &RepositoryFiles<'_>) -> PreciseToolLookup {
+        if own.is_too_large(files) {
             return Err(PreciseToolProbeError::TooLarge(own.why_left_out()));
         }
         let command = OWN_TOOL.to_owned();
@@ -1032,10 +1036,17 @@ impl FriggMcpServer {
         let own = OwnIndex::of(&workspace.root, spec);
         let expected_artifact = Self::precise_generator_expected_output_path(&workspace.root, spec);
         let own = own.filter(|own| expected_artifact == own.path());
+        // A workspace can adopt a complete index before anybody asks a navigation question.
+        let needs_index = |own: OwnIndex<'_>, ready: bool| {
+            if ready {
+                own.set_active(self, &workspace.repository_id, true);
+            }
+            !ready
+        };
         // The index tells what it was made from, so this also knows the changes that an earlier run
         // has seen.
         if is_about_paths && let Some(own) = own {
-            return !own.is_current(files);
+            return needs_index(own, own.is_current(files));
         }
         let generation_matcher = Self::compile_workspace_precise_exclude_matcher(
             &workspace.root,
@@ -1046,7 +1057,10 @@ impl FriggMcpServer {
                 &workspace.repository_id,
                 spec.generator_id,
             ) {
-                None => own.map_or_else(|| !expected_artifact.is_file(), |own| !own.is_complete()),
+                None => own.map_or_else(
+                    || !expected_artifact.is_file(),
+                    |own| needs_index(own, own.is_complete()),
+                ),
                 Some(summary) => match summary.status {
                     // A tool can be installed, and a repository can become small enough.
                     WorkspacePreciseGenerationStatus::Failed
@@ -1054,7 +1068,7 @@ impl FriggMcpServer {
                     | WorkspacePreciseGenerationStatus::Unsupported
                     | WorkspacePreciseGenerationStatus::Timeout => true,
                     WorkspacePreciseGenerationStatus::Succeeded => match own {
-                        Some(own) => !own.is_current(files),
+                        Some(own) => needs_index(own, own.is_current(files)),
                         None => summary.artifact_path.as_deref().is_some_and(|path| {
                             let path = Path::new(path);
                             let path = if path.is_absolute() {
@@ -1101,11 +1115,22 @@ impl FriggMcpServer {
         workspace: &AttachedWorkspace,
         changed_paths: &[String],
         deleted_paths: &[String],
+        pending: Option<&BTreeSet<&'static str>>,
     ) -> Vec<PreciseGeneratorSpec> {
         let files = RepositoryFiles::new(&workspace.root);
         Self::precise_generator_specs()
             .into_iter()
             .filter(|spec| {
+                if let Some(pending) = pending {
+                    if !pending.contains(spec.generator_id) {
+                        return false;
+                    }
+                    if let Some(own) = OwnIndex::of(&workspace.root, spec)
+                        && own.needs_restore(self, &workspace.repository_id)
+                    {
+                        return !own.is_unwanted();
+                    }
+                }
                 self.workspace_precise_generation_needed(
                     workspace,
                     spec,
@@ -1349,6 +1374,7 @@ impl FriggMcpServer {
         spec: &PreciseGeneratorSpec,
         threads: usize,
         begun: Option<BegunGeneration>,
+        restore: Option<OwnIndex<'_>>,
     ) -> WorkspacePreciseGenerationSummary {
         let started_at = Instant::now();
         let generated_at_ms = Self::scip_now_unix_ms();
@@ -1404,23 +1430,15 @@ impl FriggMcpServer {
             Some(BegunGeneration::LookedUp(found)) => Some(found),
             None => None,
         };
+        let own = OwnIndex::of(&workspace.root, spec);
         let precise_config = Self::load_workspace_precise_config(&workspace.root);
-        if Self::workspace_precise_generator_disabled(&precise_config, spec.generator_id) {
-            return finish(WorkspacePreciseGenerationSummary {
-                status: WorkspacePreciseGenerationStatus::NotConfigured,
-                generated_at_ms,
-                duration_ms: None,
-                artifact_path: None,
-                artifact_count: None,
-                artifact_bytes: None,
-                artifact_sample_paths: Vec::new(),
-                failure_class: None,
-                recommended_action: None,
-                detail: Some("disabled_by_workspace_precise_config".to_owned()),
-            });
-        }
         let files = RepositoryFiles::new(&workspace.root);
-        if looked_up.is_none()
+        let skip = if Self::workspace_precise_generator_disabled(&precise_config, spec.generator_id)
+        {
+            Some("disabled_by_workspace_precise_config")
+        } else if restore.is_some_and(|own| own.has_rival(&precise_config)) {
+            Some("covered_by_another_index")
+        } else if looked_up.is_none()
             && !Self::workspace_has_precise_generator_work(
                 spec,
                 &workspace.root,
@@ -1428,6 +1446,14 @@ impl FriggMcpServer {
                 &precise_config,
             )
         {
+            Some("missing_language_markers")
+        } else {
+            None
+        };
+        if let Some(reason) = skip {
+            if let Some(own) = restore {
+                own.set_active(self, &workspace.repository_id, false);
+            }
             return finish(WorkspacePreciseGenerationSummary {
                 status: WorkspacePreciseGenerationStatus::NotConfigured,
                 generated_at_ms,
@@ -1438,13 +1464,15 @@ impl FriggMcpServer {
                 artifact_sample_paths: Vec::new(),
                 failure_class: None,
                 recommended_action: None,
-                detail: Some("missing_language_markers".to_owned()),
+                detail: Some(reason.to_owned()),
             });
         }
 
-        let found =
-            looked_up.unwrap_or_else(|| Self::probe_precise_generator_tool(&workspace.root, spec));
-        let own = OwnIndex::of(&workspace.root, spec);
+        // Recovery still checks the memory limit, but never looks for a different tool.
+        let found = looked_up.unwrap_or_else(|| match restore {
+            Some(own) => Self::probe_own_generator(own, &files),
+            None => Self::probe_precise_generator_tool(&workspace.root, spec),
+        });
         if let Some(own) = &own {
             let is_left_out = matches!(found, Err(PreciseToolProbeError::TooLarge(_)));
             self.note_whether_left_out(&workspace.repository_id, own, is_left_out);
@@ -1652,35 +1680,24 @@ impl FriggMcpServer {
             .precise_generation_pending_dirty_paths
             .write()
             .expect("precise generation pending dirty paths poisoned");
-        Self::take_pending_precise_dirty_paths_locked(&mut pending, repository_id)
+        let request = pending.remove(repository_id)?;
+        Some((
+            request.changed.into_iter().collect(),
+            request.deleted.into_iter().collect(),
+        ))
     }
 
     pub(in crate::mcp::server) fn record_pending_precise_dirty_paths_locked(
-        pending: &mut BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)>,
+        pending: &mut BTreeMap<String, PendingPreciseGeneration>,
         repository_id: &str,
         changed_paths: &[String],
         deleted_paths: &[String],
+        generators: &[&'static str],
     ) {
-        let entry = pending.entry(repository_id.to_owned()).or_insert_with(|| {
-            (
-                std::collections::BTreeSet::new(),
-                std::collections::BTreeSet::new(),
-            )
-        });
-        entry.0.extend(changed_paths.iter().cloned());
-        entry.1.extend(deleted_paths.iter().cloned());
-    }
-
-    fn take_pending_precise_dirty_paths_locked(
-        pending: &mut BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)>,
-        repository_id: &str,
-    ) -> Option<(Vec<String>, Vec<String>)> {
-        pending.remove(repository_id).map(|(changed, deleted)| {
-            (
-                changed.into_iter().collect::<Vec<_>>(),
-                deleted.into_iter().collect::<Vec<_>>(),
-            )
-        })
+        let entry = pending.entry(repository_id.to_owned()).or_default();
+        entry.changed.extend(changed_paths.iter().cloned());
+        entry.deleted.extend(deleted_paths.iter().cloned());
+        entry.generators.extend(generators);
     }
 
     fn repository_has_active_precise_generation_consumer(
@@ -1704,7 +1721,7 @@ impl FriggMcpServer {
         deleted_paths: &[String],
     ) -> WorkspacePreciseGenerationAction {
         let selected =
-            self.selected_precise_generation_specs(workspace, changed_paths, deleted_paths);
+            self.selected_precise_generation_specs(workspace, changed_paths, deleted_paths, None);
         if selected.is_empty() {
             tracing::info!(
                 repository_id = %workspace.repository_id,
@@ -1736,11 +1753,7 @@ impl FriggMcpServer {
         let workspace = workspace.clone();
         let changed_paths = changed_paths.to_vec();
         let deleted_paths = deleted_paths.to_vec();
-        let selected_generator_ids = selected_generators
-            .iter()
-            .map(|spec| spec.generator_id)
-            .collect::<Vec<_>>()
-            .join(",");
+        let selected_generator_ids;
         let task_guard = {
             let mut pending = self
                 .runtime_state
@@ -1757,6 +1770,10 @@ impl FriggMcpServer {
                     return WorkspacePreciseGenerationAction::SkippedNoWork;
                 }
             }
+            selected_generator_ids = selected_generators
+                .iter()
+                .map(|spec| spec.generator_id)
+                .collect::<Vec<_>>();
             match RuntimeTaskGuard::try_start_if_no_active_for_any_repository(
                 Arc::clone(&self.runtime_state.runtime_task_registry),
                 &[crate::mcp::types::RuntimeTaskKind::PreciseGenerate],
@@ -1777,7 +1794,7 @@ impl FriggMcpServer {
                         root = %workspace.root.display(),
                         changed_paths = changed_paths.len(),
                         deleted_paths = deleted_paths.len(),
-                        generators = %selected_generator_ids,
+                        generators = %selected_generator_ids.join(","),
                         active_tasks = active_tasks.len(),
                         "workspace precise generation skipped because a generation task is already active"
                     );
@@ -1786,6 +1803,7 @@ impl FriggMcpServer {
                         &workspace.repository_id,
                         &changed_paths,
                         &deleted_paths,
+                        &selected_generator_ids,
                     );
                     return WorkspacePreciseGenerationAction::SkippedActiveTask;
                 }
@@ -1796,7 +1814,7 @@ impl FriggMcpServer {
             root = %workspace.root.display(),
             changed_paths = changed_paths.len(),
             deleted_paths = deleted_paths.len(),
-            generators = %selected_generator_ids,
+            generators = %selected_generator_ids.join(","),
             "workspace precise generation started"
         );
         let spawn_task_id = task_guard.task_id().to_owned();
@@ -1820,11 +1838,14 @@ impl FriggMcpServer {
                 let processors = std::thread::available_parallelism().map_or(1, usize::from);
                 let threads = processors.div_ceil(2);
                 for spec in selected_generators {
-                    let summary =
-                        server.run_workspace_precise_generation(&workspace, &spec, threads, None);
+                    let restore = OwnIndex::of(&workspace.root, &spec)
+                        .filter(|own| own.needs_restore(&server, &workspace.repository_id));
+                    let summary = server.run_workspace_precise_generation(
+                        &workspace, &spec, threads, None, restore,
+                    );
                     match summary.status {
                         WorkspacePreciseGenerationStatus::Succeeded => succeeded += 1,
-                        _ => failed.push(spec.generator_id),
+                        _ => failed.push((spec.generator_id, restore.is_some())),
                     }
                     server.scip_cache_workspace_precise_generation(
                         &workspace.repository_id,
@@ -1865,12 +1886,11 @@ impl FriggMcpServer {
                         },
                         detail,
                     );
-                    Self::take_pending_precise_dirty_paths_locked(
-                        &mut pending,
-                        &workspace.repository_id,
-                    )
+                    pending.remove(&workspace.repository_id)
                 };
-                if let Some((pending_changed, pending_deleted)) = pending_after_finish {
+                if let Some(mut request) = pending_after_finish {
+                    let pending_changed = request.changed.into_iter().collect::<Vec<_>>();
+                    let pending_deleted = request.deleted.into_iter().collect::<Vec<_>>();
                     if server.repository_has_active_precise_generation_consumer(&workspace) {
                         // One of these files may be new, and only a watcher reports new files.
                         if !pending_changed.is_empty()
@@ -1878,15 +1898,20 @@ impl FriggMcpServer {
                         {
                             forget_file_checks(&workspace.root);
                         }
-                        let mut selected = server.selected_precise_generation_specs(
+                        // A request is no reason to fail again. Nor may a second notification
+                        // turn a failed restore into a fresh search for external tools.
+                        let edited = !pending_changed.is_empty() || !pending_deleted.is_empty();
+                        for (generator, restoring) in failed {
+                            if restoring || !edited {
+                                request.generators.remove(generator);
+                            }
+                        }
+                        let selected = server.selected_precise_generation_specs(
                             &workspace,
                             &pending_changed,
                             &pending_deleted,
+                            Some(&request.generators),
                         );
-                        // A request that came in meanwhile is no reason to fail once more.
-                        if pending_changed.is_empty() && pending_deleted.is_empty() {
-                            selected.retain(|spec| !failed.contains(&spec.generator_id));
-                        }
                         if !selected.is_empty() {
                             server.spawn_workspace_precise_generation(
                                 &workspace,
@@ -1956,6 +1981,7 @@ impl FriggMcpServer {
                     &spawn_repository_id,
                     &changed_paths,
                     &deleted_paths,
+                    &selected_generator_ids,
                 );
             }
             tracing::warn!(
