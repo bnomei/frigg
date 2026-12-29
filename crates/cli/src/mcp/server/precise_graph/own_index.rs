@@ -541,15 +541,19 @@ impl<'a> OwnIndex<'a> {
         })
     }
 
-    /// Whether an index would take too much memory to make. Only the sizes in the list count, so
-    /// that nothing is read.
+    /// Whether an index would take too much memory to make.
     pub(super) fn is_too_large(&self, files: &RepositoryFiles<'_>) -> bool {
+        self.peak_memory(files) > self.max_memory()
+    }
+
+    /// How much memory a run needs. Only the sizes in the list count, so that nothing is read.
+    fn peak_memory(&self, files: &RepositoryFiles<'_>) -> u64 {
         let covered = std::iter::once_with(|| self.covered(files)).flatten();
         let mut sizes = covered.map(|(_, file)| match file.size_bytes {
             read @ ..=MAX_SOURCE_BYTES => read,
             _ => 0,
         });
-        self.resolver.peak_memory(&mut sizes) > self.max_memory()
+        self.resolver.peak_memory(&mut sizes)
     }
 
     fn max_memory(&self) -> u64 {
@@ -1088,6 +1092,11 @@ impl FriggMcpServer {
                 .is_being_written = is_being_written;
         };
         set_being_written(true);
+        // The loaded version makes it faster to load the next one, but in a large repository it takes
+        // about as much memory as the run.
+        let peak = own.peak_memory(&RepositoryFiles::new(own.root));
+        let room = own.max_memory().saturating_sub(peak);
+        self.unload_own_index_above(repository_id, own.resolver.name(), room);
         let summary = own.run(generated_at_ms, threads);
         set_being_written(false);
         summary

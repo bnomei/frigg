@@ -4026,6 +4026,24 @@ fn a_language_with_too_many_sources_is_left_out_until_there_are_fewer() {
         open();
         expect_precise();
 
+        // There is no memory for the loaded index beside a run. So it is dropped, and loaded again
+        // after the run, before somebody asks. The other languages stay loaded.
+        let loaded = || server.cached_precise_graph(repository_id, &workspace_root);
+        let before = loaded().expect("the questions loaded it");
+        edit("Circle.java", Some(&circle.replace('3', "4")));
+        last_run();
+        for _ in 0..400 {
+            if loaded().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let after = loaded().expect("the next version should be loaded");
+        let is_kept = |part: usize| Arc::ptr_eq(&before.parts[part], &after.parts[part]);
+        assert_eq!([0, 1, 2].map(is_kept), [true, true, false]);
+        drop((before, after));
+        expect_precise();
+
         // One byte too much. The run for this edit removes the index, and no request starts another.
         edit("Circle.java", Some(&format!("{circle}\n")));
         expect_heuristic();

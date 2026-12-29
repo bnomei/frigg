@@ -762,6 +762,34 @@ impl FriggMcpServer {
         cached
     }
 
+    /// Drops the loaded version of an own index if it takes more than `room` bytes.
+    ///
+    /// The other parts stay, and with them the sign that the repository is in use, so that the next
+    /// version is loaded as soon as it is written.
+    pub(super) fn unload_own_index_above(&self, repository_id: &str, resolver: &str, room: u64) {
+        let builds = self.symbol_corpus_builds(repository_id);
+        // A load that is still going would put it back.
+        let _no_load = lock(&builds.precise_graph_load);
+        let cached = self
+            .cache_state
+            .precise_graph_cache
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(repository_id);
+        let Some(cached) = cached else {
+            return;
+        };
+        let is_other = |part: &&Arc<LoadedScipFiles>| part.files.resolver != Some(resolver);
+        let own = cached.parts.iter().chain(&cached.outdated);
+        let own = own.filter(|part| !is_other(part));
+        let bytes = own.map(|part| part.graph.estimated_heap_bytes()).sum();
+        if Self::usize_to_u64(bytes) > room {
+            let [parts, outdated] = [&cached.parts, &cached.outdated]
+                .map(|parts| parts.iter().filter(is_other).cloned().collect());
+            self.cache_scip_data(repository_id, parts, outdated);
+        }
+    }
+
     pub(in crate::mcp::server) fn take_cached_precise_graph(
         &self,
         repository_id: &str,
