@@ -628,7 +628,7 @@ impl FriggMcpServer {
             "attach_index_ensure",
             Some(format!("attach index ensure {}", workspace.root.display())),
         )?;
-        let server = self.clone();
+        let server = self.for_background_work();
         let workspace = workspace.clone();
         let (indexed, index_result) = tokio::sync::oneshot::channel();
         tokio::task::spawn_blocking(move || {

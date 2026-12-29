@@ -30,6 +30,7 @@ impl FriggMcpSessionState {
                 result_handles,
             }),
             call: None,
+            uses: None,
         }
     }
 
@@ -481,6 +482,7 @@ impl FriggMcpServer {
         workspace: &AttachedWorkspace,
         set_default: bool,
     ) -> Result<WorkspaceAdoption, ErrorData> {
+        self.record_use(workspace);
         let newly_adopted = {
             let mut adopted = self
                 .session_state
@@ -745,6 +747,7 @@ impl FriggMcpServer {
         }
         let workspaces = self.adopted_workspaces_for_repository(repository_id)?;
         for workspace in &workspaces {
+            self.record_use(workspace);
             self.watch_replaced_directory(workspace);
         }
         Ok(workspaces)

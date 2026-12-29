@@ -841,7 +841,7 @@ impl FriggMcpServer {
         }
 
         if should_refresh_semantic {
-            let server = self.clone();
+            let server = self.for_background_work();
             let workspace = workspace.clone();
             let semantic_plan = semantic_plan.clone();
             let task_guard = self.try_start_repository_runtime_task(
@@ -912,7 +912,7 @@ impl FriggMcpServer {
         }
 
         if should_prewarm_precise {
-            let server = self.clone();
+            let server = self.for_background_work();
             let workspace = workspace.clone();
             let task_guard = self.try_start_repository_runtime_task(
                 &workspace,

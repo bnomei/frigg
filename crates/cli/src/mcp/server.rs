@@ -177,6 +177,7 @@ mod playbook;
 mod precise_graph;
 mod presentation;
 mod provenance;
+mod repository_use;
 mod runtime_cache;
 mod runtime_status;
 mod search_tools;
@@ -188,6 +189,7 @@ mod workspace_session;
 
 pub use precise_graph::PreciseGenerationRun;
 
+use repository_use::{CallUses, RepositoryUses};
 use sessionless::{SessionlessCall, SessionlessState};
 
 /// Aggregate counts from building repository symbol corpora for diagnostics benchmarks.
@@ -406,6 +408,7 @@ struct FriggMcpRuntimeState {
     /// Live session `result_handle` caches (Weak so closed HTTP sessions drop cleanly).
     /// Watch invalidation fans out here so multi-session HTTP clients stay honest.
     session_result_handle_caches: Arc<RwLock<Vec<Weak<RwLock<SessionResultHandleCache>>>>>,
+    repository_uses: Arc<RepositoryUses>,
 }
 
 #[derive(Clone)]
@@ -414,6 +417,8 @@ struct FriggMcpSessionState {
     /// Set while a request without a session is served. Then `inner` only holds the default
     /// repository of that request.
     call: Option<Arc<SessionlessCall>>,
+    /// Set while a tool call is served.
+    uses: Option<Arc<CallUses>>,
 }
 
 struct FriggMcpSessionStateInner {
@@ -616,6 +621,7 @@ impl FriggMcpServer {
             precise_generation_pending_dirty_paths: Arc::new(RwLock::new(BTreeMap::new())),
             tool_call_display_sink: Arc::new(RwLock::new(None)),
             session_result_handle_caches: Arc::new(RwLock::new(Vec::new())),
+            repository_uses: Arc::default(),
         };
         let cache_state = FriggMcpCacheState {
             symbol_corpus_cache: Arc::new(RwLock::new(ByteLruCache::new(
@@ -2727,18 +2733,17 @@ impl ServerHandler for FriggMcpServer {
         // The workspace tools can index in the middle, so they look at the files each time.
         let indexes = tool.starts_with("workspace");
         let result = async {
-            let without_session;
             let server = if has_no_session(&context) {
-                without_session = self.without_session();
-                if let Some(call) = &without_session.session_state.call
-                    && request.name != "workspace"
-                {
-                    without_session.use_repository_of_path(call, request.arguments.as_ref())?;
-                }
-                &without_session
+                self.without_session()
             } else {
-                self
+                self.clone()
             };
+            let server = &server.recording_uses();
+            if let Some(call) = &server.session_state.call
+                && request.name != "workspace"
+            {
+                server.use_repository_of_path(call, request.arguments.as_ref())?;
+            }
             let cancelled = context.ct.clone();
             tokio::select! {
                 result = server

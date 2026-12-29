@@ -21,10 +21,6 @@ use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 use std::collections::HashMap;
 use std::sync::{MutexGuard, atomic::AtomicBool};
 
-/// How long a repository keeps its watcher and caches after the last call that used it.
-const WATCH_IDLE: Duration = Duration::from_secs(15 * 60);
-/// How often to look whether the call or index run that delays a release has ended.
-const RUNNING_WORK_CHECK: Duration = Duration::from_secs(1);
 /// A repository with fewer files in its handles is not searched for deleted ones.
 const MIN_FILES_BEFORE_SWEEP: usize = 1024;
 const CONTINUATION_PREFIX: &str = "continuation-";
@@ -44,7 +40,6 @@ pub(super) struct SessionlessState {
     /// Whether a client has opened a repository by path. From then on, a call that names none must
     /// not get the working directory instead of a repository that was closed.
     opened_by_path: AtomicBool,
-    watch_idle: Mutex<Duration>,
 }
 
 struct Opened {
@@ -69,8 +64,8 @@ struct OpenRepository {
     /// Changes when files may have changed, which ends all continuations.
     revision: AtomicU64,
     files: Mutex<HandleFiles>,
-    last_use: Mutex<Instant>,
-    /// Holds the watcher and the caches the way the session of a client does.
+    /// Holds the watcher the way the session of a client does, until the repository is unused. Nobody
+    /// has to close it, so it would otherwise be watched until the server stops.
     watching: Mutex<Option<FriggMcpSessionState>>,
     /// Keeps `workspace` in the registry, also while nothing holds the watcher.
     _registered: Option<WorkspaceResolutionGuard>,
@@ -152,14 +147,6 @@ struct UsedRepository {
     revision: u64,
 }
 
-impl Drop for SessionlessCall {
-    fn drop(&mut self) {
-        for used in lock(&self.used).values() {
-            *lock(&used.repository.last_use) = Instant::now();
-        }
-    }
-}
-
 /// An opening whose key the client has not got yet. Without the key nobody could close it.
 struct UnconfirmedOpening {
     state: Arc<SessionlessState>,
@@ -237,16 +224,11 @@ impl SessionlessState {
             numbers: AtomicU64::new(0),
             open: Mutex::default(),
             opened_by_path: AtomicBool::new(false),
-            watch_idle: Mutex::new(WATCH_IDLE),
         };
         for workspace in startup_workspaces {
             state.open(workspace, None, KeptOpenBy::Config);
         }
         state
-    }
-
-    pub(super) fn set_watch_idle(&self, watch_idle: Duration) {
-        *lock(&self.watch_idle) = watch_idle;
     }
 
     pub(super) fn next_number(&self) -> u64 {
@@ -322,7 +304,6 @@ impl SessionlessState {
             number: self.next_number(),
             revision: AtomicU64::new(self.next_number()),
             files: Mutex::default(),
-            last_use: Mutex::new(Instant::now()),
             watching: Mutex::default(),
             _registered: registered,
         }
@@ -398,68 +379,16 @@ impl SessionlessState {
         }
     }
 
-    /// Releases the watcher and the caches of `repository` when no call has used it for a while.
-    /// Returns when to look again, or `None` when there is nothing left to release.
-    fn stop_watching_unused(
-        &self,
-        repository: &Arc<OpenRepository>,
-        tasks: &RwLock<RuntimeTaskRegistry>,
-    ) -> Option<Instant> {
-        let open = lock(&self.open);
-        let repository_id = &repository.workspace.repository_id;
-        let is_open = open
-            .get(repository_id)
-            .is_some_and(|opened| Arc::ptr_eq(&opened.repository, repository));
-        if !is_open {
-            return None;
-        }
-        let now = Instant::now();
-        let watch_idle = *lock(&self.watch_idle);
-        let idle_at = *lock(&repository.last_use) + watch_idle;
-        if idle_at > now {
-            return Some(idle_at);
-        }
-        // The list and the caller of this function have one clone each. While the list is locked,
-        // no call can get another one.
-        let is_in_use = Arc::strong_count(repository) > 2;
-        let has_running_task = tasks
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .active_tasks()
-            .iter()
-            .any(|task| task.repository_id == *repository_id);
-        if is_in_use || has_running_task {
-            return Some(now + RUNNING_WORK_CHECK);
-        }
-        // The next call waits for this lock. It then holds the watcher itself, whether or not the
-        // caches have gone by then.
-        let mut watching = lock(&repository.watching);
-        drop(open);
+    /// Returns what holds the watcher of a repository that no call uses, and ends its continuations:
+    /// nobody will report its changes until the next call.
+    pub(super) fn take_watcher(&self, repository_id: &str) -> Option<FriggMcpSessionState> {
+        let repository = Arc::clone(&lock(&self.open).get(repository_id)?.repository);
+        let watcher = lock(&repository.watching).take()?;
         repository
             .revision
             .store(self.next_number(), Ordering::Relaxed);
         lock(&repository.files).forget_deleted(&repository.workspace.root);
-        *watching = None;
-        None
-    }
-}
-
-async fn stop_watching_when_unused(
-    state: Weak<SessionlessState>,
-    repository: Weak<OpenRepository>,
-    tasks: Arc<RwLock<RuntimeTaskRegistry>>,
-) {
-    loop {
-        let look_again_at = {
-            let (Some(state), Some(repository)) = (state.upgrade(), repository.upgrade()) else {
-                return;
-            };
-            state.stop_watching_unused(&repository, &tasks)
-        };
-        let Some(look_again_at) = look_again_at else {
-            return;
-        };
-        tokio::time::sleep_until(look_again_at.into()).await;
+        Some(watcher)
     }
 }
 
@@ -685,12 +614,6 @@ impl SessionlessCall {
 }
 
 impl FriggMcpServer {
-    /// Test helper: releases unused repositories earlier than after [`WATCH_IDLE`].
-    #[doc(hidden)]
-    pub fn test_set_watch_idle(&self, watch_idle: Duration) {
-        self.sessionless.set_watch_idle(watch_idle);
-    }
-
     /// The server for one request without a session. Its default repository lasts for the request.
     pub(super) fn without_session(&self) -> Self {
         let mut server = self.clone();
@@ -822,6 +745,7 @@ impl FriggMcpServer {
         repository: Arc<OpenRepository>,
     ) -> Result<AttachedWorkspace, ErrorData> {
         let workspace = repository.workspace.clone();
+        self.record_use(&workspace);
         {
             let mut watching = lock(&repository.watching);
             if watching.is_none() {
@@ -829,12 +753,6 @@ impl FriggMcpServer {
                 let holder = self.clone_for_new_session();
                 holder.adopt_workspace(&workspace, false)?;
                 *watching = Some(holder.session_state);
-                *lock(&repository.last_use) = Instant::now();
-                task::spawn(stop_watching_when_unused(
-                    Arc::downgrade(&call.state),
-                    Arc::downgrade(&repository),
-                    Arc::clone(&self.runtime_state.runtime_task_registry),
-                ));
             }
         }
         lock(&call.used)

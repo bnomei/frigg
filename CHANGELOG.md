@@ -16,7 +16,7 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
     with this key closes the repository, once every client that opened it has done so.
   - Result handles and continuations work in every later request. They end when a file changes, the
     repository closes, or the server restarts, and not after five minutes or 64 results.
-  - A repository without calls for 15 minutes loses its watcher and its caches until the next call.
+  - A repository without calls for 15 minutes loses its watcher until the next call.
   - A search stops when its client closes the connection.
 - The server provides the `frigg-first-code-search` skill over MCP, with the extension
   `io.modelcontextprotocol/skills`. Clients that load skills from servers get the version that fits
@@ -24,8 +24,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - `frigg adopt --client` and `--skill-provider` install the skill that is built into the binary, in
   every repository and also after `cargo install`. They used to need a Frigg checkout or
   `FRIGG_SKILL_SOURCE`, and skipped the skill without them. That variable is gone.
-- A repository gives its caches back when the last session that uses it ends. They used to stay until
-  the server stopped.
+- A repository gives its caches back when no call has used it for 15 minutes, or when the last session
+  that uses it ends. They used to stay until the server stopped. Edits do not count as use, and while
+  a session is open they still reach the index. The next call loads the caches again.
 - Added Blood: symbols, dotted names, navigation, structural search, and ranking of entry points
   and tests.
 - Added Goose: symbols, full names such as `image::blur`, navigation that follows imports, scopes and

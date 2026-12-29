@@ -351,5 +351,6 @@ mod error_mapping;
 mod freshness;
 mod navigation;
 mod precise_generation;
+mod repository_use;
 mod status;
 mod workspace;

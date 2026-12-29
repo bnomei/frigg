@@ -320,12 +320,14 @@ What clients share depends on the transport and on their MCP version:
 | HTTP, MCP `2025-11-25` or older | Belong to the client's session | Last for 5 minutes, up to 64 results per session |
 | HTTP, MCP `2026-07-28` | Shared by all clients of this version | Last until the file changes, the repository closes, or the server restarts |
 
+For all clients, a repository that no call has used for 15 minutes gives its caches back, which can be hundreds of megabytes. Edits and index runs do not count as use. While a session has the repository open, its watcher goes on and the index stays up to date. The next call loads the caches again and takes up to about a second longer in a large repository.
+
 MCP `2026-07-28` has no sessions, so every HTTP request stands alone:
 
 - A call that names no repository uses the only open one. When several are open, it fails and lists up to ten of them. An absolute `path` names the repository that contains it.
 - `workspace` with a `path` opens a repository for all of these clients and returns a `close_key`. Open a repository once, use its `repository_id` after that, and pass the `close_key` to `workspace` at the end. The repository closes when every client that opened it has closed it.
 - Repositories from `--workspace-root` stay open and have no `close_key`. Neither has the Git repository that the server was started in, which opens when a call needs a repository and no client has opened one.
-- After 15 minutes without a call, a repository loses its watcher and its caches. The next call starts them again and takes longer.
+- After 15 minutes without a call, a repository also loses its watcher, because nobody has to close it. The next call starts the watcher again.
 - A search stops when its client closes the connection.
 
 ### Bounded-result truth and continuation

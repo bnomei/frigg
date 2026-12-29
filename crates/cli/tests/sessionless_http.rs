@@ -663,7 +663,7 @@ async fn an_unused_repository_loses_its_watcher_and_the_next_call_works_again() 
     let root = fixture.repository("library");
     write(&root, "src/other.rs", "pub fn other() {}\n");
     let server = Server::start(&[&root]).await;
-    server.frigg.test_set_watch_idle(Duration::from_secs(1));
+    server.frigg.test_set_kept_unused(Duration::from_secs(1));
 
     let symbol = |query| server.call("search_symbol", json!({ "query": query }));
     let library = symbol("library").await.expect("search");
@@ -695,7 +695,7 @@ async fn a_call_that_panics_is_answered_and_releases_its_repository() {
     let fixture = Fixture::new();
     let root = fixture.repository("library");
     let server = Server::start(&[&root]).await;
-    server.frigg.test_set_watch_idle(Duration::from_secs(1));
+    server.frigg.test_set_kept_unused(Duration::from_secs(1));
     server
         .frigg
         .set_tool_call_display_sink(Some(Arc::new(|event| {

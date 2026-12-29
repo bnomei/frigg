@@ -1696,7 +1696,7 @@ impl FriggMcpServer {
         changed_paths: &[String],
         deleted_paths: &[String],
     ) -> WorkspacePreciseGenerationAction {
-        let server = self.clone();
+        let server = self.for_background_work();
         let workspace = workspace.clone();
         let changed_paths = changed_paths.to_vec();
         let deleted_paths = deleted_paths.to_vec();

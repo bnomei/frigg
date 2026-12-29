@@ -546,11 +546,11 @@ impl ValidatedManifestCandidateCache {
         self.set_state(root, ValidatedManifestCandidateCacheState::Unchecked);
     }
 
-    /// Forgets the last check. Only the watcher itself knows whether it still watches `root`.
+    /// Forgets the last check. Only the watcher itself knows whether it still watches `root` and
+    /// whether files have changed since the last index run.
     pub(crate) fn forget_root(&mut self, root: &Path) {
         if let Some(entry) = self.entries.get_mut(&Self::cache_key(root)) {
             entry.checked = None;
-            entry.state = ValidatedManifestCandidateCacheState::Unchecked;
         }
     }
 
@@ -1811,6 +1811,8 @@ mod tests {
             }),
         );
         cache.trust_checked(&workspace_root);
+        // The caches of an unused repository go, but its files are still not indexed.
+        cache.forget_root(&workspace_root);
 
         assert!(cache.is_dirty_root(&workspace_root));
         assert!(matches!(
