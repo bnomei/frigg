@@ -135,6 +135,9 @@ impl HybridGraphStore {
         let files = repository
             .candidates
             .iter()
+            // PHP and Blade share this ending. Most repositories have no such file, and asking for the
+            // language of each file takes milliseconds.
+            .filter(|file| file.relative_path.ends_with(".php"))
             .filter(|file| {
                 SymbolLanguage::from_path(&file.absolute_path)
                     .is_some_and(language_supports_relation_evidence)
@@ -998,12 +1001,12 @@ fn select_hybrid_graph_candidate_paths(
         for candidate in repository.candidates.iter() {
             let relative_path = &candidate.relative_path;
             let absolute_path = &candidate.absolute_path;
-            let Some(language) = SymbolLanguage::from_path(absolute_path) else {
-                continue;
-            };
             if !hybrid_path_has_exact_stem_match(relative_path, exact_terms) {
                 continue;
             }
+            let Some(language) = SymbolLanguage::from_path(absolute_path) else {
+                continue;
+            };
 
             if candidates_by_relative_path
                 .insert(relative_path.clone(), absolute_path.clone())

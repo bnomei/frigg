@@ -202,14 +202,11 @@ pub(super) fn hybrid_path_has_exact_stem_match(path: &str, exact_terms: &[String
     let Some(stem) = Path::new(path).file_stem().and_then(|stem| stem.to_str()) else {
         return false;
     };
-    let normalized_stem = stem.trim().to_ascii_lowercase();
-    if normalized_stem.is_empty() {
-        return false;
-    }
-
-    exact_terms
-        .iter()
-        .any(|term| term.eq_ignore_ascii_case(&normalized_stem))
+    let stem = stem.trim();
+    !stem.is_empty()
+        && exact_terms
+            .iter()
+            .any(|term| term.eq_ignore_ascii_case(stem))
 }
 
 pub(super) fn hybrid_query_overlap_terms(query_text: &str) -> Vec<String> {
