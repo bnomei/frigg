@@ -12,9 +12,9 @@ cp target/release/frigg /tmp/frigg-base        # built from the base commit
 uv run scripts/proving_ground/proving.py check --base /tmp/frigg-base --candidate target/release/frigg
 ```
 
-The exit code is 0 when every answer is identical, 1 when one differs, and 2 when the recordings
-cannot be compared. Every missing, added, moved or changed row is printed with its old and new
-value. Record the base once and reuse it:
+The exit code is 0 when every answer is identical, 1 when one differs or a recording lacks something,
+and 2 when the recordings cannot be compared. Every missing, added, moved or changed row is printed
+with its old and new value. Record the base once and reuse it:
 
 ```bash
 P=scripts/proving_ground/proving.py
@@ -22,6 +22,12 @@ uv run $P record --binary /tmp/frigg-base --out ~/frigg-corpora/recordings/base
 uv run $P record --binary target/release/frigg --out ~/frigg-corpora/recordings/patch
 uv run $P compare ~/frigg-corpora/recordings/base ~/frigg-corpora/recordings/patch
 ```
+
+`compare` fails when one recording lacks a repository or a question that the other has, and names it.
+To compare fewer on purpose, name them with `--corpus`, such as one repository of the patch with the
+whole base. While a repository is recorded, its `.unfinished` file is next to the recordings. When a
+run is cut short, the file stays, and `compare` fails on it even if both recordings lack the repository
+or an earlier run left one there.
 
 | Option | Effect |
 | --- | --- |

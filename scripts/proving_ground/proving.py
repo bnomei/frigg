@@ -125,6 +125,9 @@ def record_all(binary: pathlib.Path, corpora, out: pathlib.Path, jobs: int, phas
                fallback: pathlib.Path | None = None) -> None:
     binary = binary.expanduser().resolve(strict=True)
 
+    def unfinished(corpus) -> pathlib.Path:
+        return out / f"{directory(corpus['slug'])}.unfinished"
+
     def one(corpus):
         started = time.monotonic()
         root, queries = planned(corpus)
@@ -135,10 +138,15 @@ def record_all(binary: pathlib.Path, corpora, out: pathlib.Path, jobs: int, phas
             progress,
         )
         golden.save(recording, out / f"{directory(corpus['slug'])}.json.gz")
+        unfinished(corpus).unlink()
         if progress:
             progress.unlink()
         return corpus["slug"], recording, started
 
+    # However this run ends, `compare` learns from these files what it still had to record.
+    out.mkdir(parents=True, exist_ok=True)
+    for corpus in corpora:
+        unfinished(corpus).touch()
     # Longest first, so one large repository does not run alone at the end.
     ordered = sorted(corpora, key=lambda c: -c["files"])
     with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
@@ -170,23 +178,39 @@ def phases_of(args) -> tuple[str, ...]:
     return (*phases, "semantic") if args.semantic else phases
 
 
-def compare_directories(old_dir: pathlib.Path, new_dir: pathlib.Path, show_drift: bool) -> int:
-    old_files = {p.name: p for p in sorted(old_dir.glob("*.json.gz"))}
-    new_files = {p.name: p for p in sorted(new_dir.glob("*.json.gz"))}
+def recordings(folder: pathlib.Path) -> tuple[dict[str, pathlib.Path], set[str]]:
+    """The recordings in a directory by repository, and the repositories that a run did not finish."""
+    files = {p.name.removesuffix(".json.gz"): p for p in folder.glob("*.json.gz")}
+    return files, {p.name.removesuffix(".unfinished") for p in folder.glob("*.unfinished")}
+
+
+def compare_directories(old_dir: pathlib.Path, new_dir: pathlib.Path, show_drift: bool,
+                        chosen: set[str] | None = None) -> int:
+    """Compare all repositories that one of the two recordings has, or only the chosen ones."""
+    old_files, old_unfinished = recordings(old_dir)
+    new_files, new_unfinished = recordings(new_dir)
     if not old_files:
         print(f"no recordings in {old_dir}", file=sys.stderr)
         return 2
+    everything = {*old_files, *new_files, *old_unfinished, *new_unfinished}
+    names = everything if chosen is None else chosen
+    missing = set()
+    for name in sorted(names):
+        for folder, files, unfinished in (
+            (old_dir, old_files, old_unfinished),
+            (new_dir, new_files, new_unfinished),
+        ):
+            # A file of an unfinished repository is left from an earlier run.
+            if name in unfinished or name not in files:
+                state = "cut short" if name in unfinished else "missing"
+                print(f"{name.replace('__', '/', 1)}\n  recording {state} in {folder}")
+                missing.add(name)
     totals = collections.Counter()
     shorter: list[str] = []
     table = collections.defaultdict(collections.Counter)
-    for name, path in old_files.items():
-        old = golden.load(path)
+    for name in sorted(names - missing):
+        old, new = golden.load(old_files[name]), golden.load(new_files[name])
         slug = old["meta"]["slug"]
-        if name not in new_files:
-            print(f"{slug}\n  missing recording in {new_dir}")
-            totals["failed"] += 1
-            continue
-        new = golden.load(new_files[name])
         for key in ("commit", "plan_sha256", "phases", "scip", "root"):
             if old["meta"][key] != new["meta"][key]:
                 print(
@@ -194,6 +218,10 @@ def compare_directories(old_dir: pathlib.Path, new_dir: pathlib.Path, show_drift
                     f"{old['meta'][key]} and {new['meta'][key]}",
                     file=sys.stderr,
                 )
+                if key == "plan_sha256":
+                    for folder, here, there in ((old_dir, old, new), (new_dir, new, old)):
+                        for query in sorted({*there["answers"]} - {*here["answers"]}):
+                            print(f"  {query} is missing in {folder}", file=sys.stderr)
                 return 2
         totals["corpora"] += 1
         hits_old, questions = golden.showcase_hits(old)
@@ -298,7 +326,12 @@ def compare_directories(old_dir: pathlib.Path, new_dir: pathlib.Path, show_drift
         print(f"Accepted: {totals['ties']} answers swap chunks that tie exactly at the cut-off.")
     if totals["both_timed_out"]:
         print(f"Both binaries time out on {totals['both_timed_out']} questions.")
-    if totals["failed"]:
+    if everything - names:
+        print(f"Repositories left out by --corpus: {len(everything - names)}.")
+    if missing:
+        print(f"Repositories that a recording lacks, listed at the top: {len(missing)}. "
+              "Use --corpus to compare only some on purpose.")
+    if totals["failed"] or missing:
         print("FAIL")
         return 1
     if totals["unanswered"]:
@@ -327,7 +360,8 @@ def digest(strict: list[dict]) -> str:
 
 
 def compare(args) -> int:
-    return compare_directories(args.old, args.new, args.drift)
+    chosen = {directory(corpus["slug"]) for corpus in select(args)} if args.corpus else None
+    return compare_directories(args.old, args.new, args.drift, chosen)
 
 
 def check(args) -> int:
@@ -527,6 +561,9 @@ def main() -> int:
     sub = command("compare", compare, "diff two recordings", corpora=False)
     sub.add_argument("old", type=pathlib.Path)
     sub.add_argument("new", type=pathlib.Path)
+    sub.add_argument("--corpus", action="append",
+                     help="compare only this one and leave out the others; owner/name or name, "
+                     "repeatable")
     sub.add_argument("--drift", action="store_true", help="also print work-counter drift")
     sub = command("check", check, "record two binaries and diff them", recording=True)
     sub.add_argument("--base", type=pathlib.Path, required=True)
