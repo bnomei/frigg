@@ -2316,9 +2316,9 @@ impl<'p> Engine<'_, 'p> {
         }
     }
 
-    /// What the iterators `items` and `pairs` give for a value.
+    /// What the iterators `items` and `pairs` give for a value. Nobody can change that, also if
+    /// the value is a variable.
     fn element_of(&mut self, ty: &Ty, count: usize) -> Ty {
-        let is_var = matches!(ty, Ty::Var(_));
         let plain = self.expanded(ty.plain());
         let element = match &plain {
             Ty::Unknown => return Ty::Unknown,
@@ -2348,7 +2348,6 @@ impl<'p> Engine<'_, 'p> {
                 };
             }
         };
-        let element = if is_var { element.var() } else { element };
         let index = match &plain {
             Ty::Basic {
                 kind: Basic::Array,

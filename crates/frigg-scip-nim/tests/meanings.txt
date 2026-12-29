@@ -1573,3 +1573,17 @@ echo f(1'i8) #= f a.nim:3
 echo f("") #= f a.nim:4
 echo g(q) #= g a.nim:5
 echo g("") #= g a.nim:6
+=== a loop gives what nobody can change
+==> a.nim
+type B = object
+proc f(x: var B): string = ""
+proc f(x: B): string = ""
+proc g(x: sink seq[B]) =
+  for y in x: echo f(y) #= f a.nim:3
+  for i, y in x: echo f(y) #= f a.nim:3
+proc h(x: var array[1, B]) =
+  for y in x: echo f(y) #= f a.nim:3
+  for y in x.mitems: echo f(y) #= f a.nim:2
+var a = [B()]
+g(@[B()])
+h(a)
