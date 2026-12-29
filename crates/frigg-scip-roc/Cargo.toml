@@ -1,0 +1,19 @@
+[package]
+name = "frigg-scip-roc"
+authors.workspace = true
+categories.workspace = true
+description = "Finds what the names in Roc files refer to, for Frigg's navigation."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+frigg-grammar-roc.workspace = true
+frigg-scip.workspace = true
+frigg-syntax.workspace = true
+rustc-hash.workspace = true

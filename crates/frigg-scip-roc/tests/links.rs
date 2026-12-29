@@ -1,0 +1,1612 @@
+use std::collections::BTreeMap;
+use std::fmt::Write;
+
+use frigg_scip::check::{self, Run, Texts, run};
+use frigg_scip::{File, update};
+use frigg_scip_roc::Roc;
+
+fn texts(files: &[(&str, &str)]) -> Texts {
+    let files = files.iter();
+    files
+        .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+        .collect()
+}
+
+fn resolve(files: &[(&str, &str)]) -> Run {
+    let run = run(&Roc, &texts(files), None);
+    assert_eq!(run.summary.unfinished, 0);
+    run
+}
+
+/// Resolves a project in which some files cannot be read.
+fn resolve_without(files: &[(&str, &str)], unreadable: &[&str]) -> Run {
+    let texts = texts(files);
+    let files = texts.iter().map(|(path, text)| File {
+        path: path.clone(),
+        bytes: text.len() as u64,
+        signature: 0,
+    });
+    let files = files.collect::<Vec<_>>();
+    let mut documents = BTreeMap::new();
+    let read = |path: &str| {
+        let text = texts.get(path);
+        text.filter(|_| !unreadable.contains(&path)).cloned()
+    };
+    let updated = update(
+        &Roc,
+        1,
+        &files,
+        read,
+        None,
+        |document| document,
+        |path, document| {
+            documents.extend(document.map(|document| (path.to_owned(), document)));
+            Ok(())
+        },
+    );
+    let (state, summary) = updated.expect("an update");
+    Run {
+        state,
+        documents,
+        summary,
+    }
+}
+
+/// Every name in some lines of a file that refers to something, by line. An open name has a
+/// question mark, and one that the repository does not declare is left out. A local variable is
+/// written as the line and column of its declaration.
+fn names(run: &Run, path: &str, lines: impl std::ops::RangeBounds<u32>) -> String {
+    let document = &run.documents[path];
+    let mut out = String::new();
+    let mut last = 0;
+    for occurrence in document.occurrences.iter().skip(1) {
+        let line = occurrence.place.start_line + 1;
+        if occurrence.is_definition || !lines.contains(&line) {
+            continue;
+        }
+        if line != last {
+            let _ = write!(out, "\n{line}:");
+            last = line;
+        }
+        let symbol = document.symbols[occurrence.symbol as usize].as_str();
+        let symbol = if symbol.starts_with("local ") {
+            let mut all = document.occurrences.iter();
+            let declared =
+                all.find(|other| other.is_definition && other.symbol == occurrence.symbol);
+            let place = declared.expect("a declaration").place;
+            format!("{}:{}", place.start_line + 1, place.start_column)
+        } else {
+            match symbol.strip_prefix("frigg open roc . ") {
+                Some(name) => format!("?{}", name.trim_end_matches('.').replace('`', "")),
+                None => symbol.trim_start_matches("frigg roc . . ").replace('`', ""),
+            }
+        };
+        let _ = write!(out, " {symbol}");
+    }
+    out.trim().to_owned()
+}
+
+#[test]
+fn imports_lead_to_their_modules() {
+    let run = resolve(&[
+        (
+            "app/main.roc",
+            r#"app [main!] { pf: platform "../platform/main.roc", more: "../more/main.roc" }
+import pf.Out
+import more.Shapes exposing [Shape, area]
+import Page
+import parts/Button
+import shared/Text as T
+
+main! = |_| {
+    Out.line!(T.title)
+    _ = area(Shapes.square(3))
+    shape : Shape
+    shape = Shapes.square(4)
+    _ = shape.size()
+    Out.line!(Button.view(Page.Kind.Wide))
+}
+"#,
+        ),
+        (
+            "app/Page.roc",
+            r#"Page := [].{
+    Kind := [Wide, Small]
+}
+"#,
+        ),
+        (
+            "app/parts/Button.roc",
+            r#"import ../Page
+
+Button := [].{
+    view : Page.Kind -> Str
+    view = |kind| match kind {
+        Wide => "wide"
+        Small => "small"
+    }
+}
+"#,
+        ),
+        (
+            "app/shared/Text.roc",
+            r#"Text := [].{
+    title : Str
+    title = "a"
+}
+"#,
+        ),
+        (
+            "more/main.roc",
+            r#"package [Shapes] {}
+"#,
+        ),
+        (
+            "more/Shapes.roc",
+            r#"Shapes := [].{
+    Shape := { side : U64 }.{
+        size : Shape -> U64
+        size = |shape| shape.side
+    }
+    square : U64 -> Shape
+    square = |side| { side: side }
+    area : Shape -> U64
+    area = |shape| shape.side * shape.size()
+}
+"#,
+        ),
+        (
+            "platform/main.roc",
+            r#"platform ""
+    requires {} { main! : {} => {} }
+    exposes [Out]
+    packages {}
+    provides { "start": start! }
+    hosted { "line": Out.line! }
+
+import Out
+
+start! : {} => {}
+start! = |_| {
+    Out.line!("start")
+    main!({})
+}
+"#,
+        ),
+        (
+            "platform/Out.roc",
+            r#"Out := [].{
+    line! : Str => {}
+}
+"#,
+        ),
+    ]);
+    assert_eq!(
+        names(&run, "app/main.roc", ..),
+        "\
+1: app/main/main!().
+2: app/main/pf/ platform/Out/Out#
+3: app/main/more/ more/Shapes/Shapes# more/Shapes/Shapes#Shape# more/Shapes/Shapes#area().
+4: app/Page/Page#
+5: app/parts/Button/Button#
+6: app/shared/Text/Text# app/shared/Text/Text#
+9: platform/Out/Out# platform/Out/Out#line!(). app/shared/Text/Text# app/shared/Text/Text#title.
+10: more/Shapes/Shapes#area(). more/Shapes/Shapes# more/Shapes/Shapes#square().
+11: 12:4 more/Shapes/Shapes#Shape#
+12: more/Shapes/Shapes# more/Shapes/Shapes#square().
+13: 12:4 more/Shapes/Shapes#Shape#size().
+14: platform/Out/Out# platform/Out/Out#line!(). app/parts/Button/Button# \
+app/parts/Button/Button#view(). app/Page/Page# app/Page/Page#Kind# app/Page/Page#Kind#Wide."
+    );
+    assert_eq!(
+        names(&run, "app/parts/Button.roc", ..),
+        "\
+1: app/Page/Page#
+4: app/parts/Button/Button#view(). app/Page/Page# app/Page/Page#Kind#
+5: 5:12
+6: app/Page/Page#Kind#Wide.
+7: app/Page/Page#Kind#Small."
+    );
+    assert_eq!(names(&run, "more/main.roc", ..), "1: more/Shapes/Shapes#");
+    assert_eq!(
+        names(&run, "platform/main.roc", 3..=12),
+        "\
+3: platform/Out/Out#
+5: platform/main/start!().
+6: platform/Out/Out# platform/Out/Out#line!().
+8: platform/Out/Out#
+10: platform/main/start!().
+12: platform/Out/Out# platform/Out/Out#line!()."
+    );
+}
+
+/// The compiler reads the name of a module as the module in front of another type, but in code it
+/// takes the closest type with the name.
+#[test]
+fn a_type_can_have_the_name_of_its_module() {
+    let run = resolve(&[(
+        "M.roc",
+        r#"M := [].{
+    M := [Third].{
+        Deep : U8
+        g : U8
+        g = 1
+    }
+    Deep : Str
+    g : Str
+    g = ""
+    f : M.Deep -> Str
+    f = |r| r
+    h : Str
+    h = M.g
+    k : M.M -> U64
+    k = |r| match r {
+        Third => 1
+    }
+    Inner := [].{
+        M := [X].{
+            Other : U8
+        }
+        p : M.Deep -> Str
+        p = |r| r
+        q : M
+        q = M.X
+    }
+}
+"#,
+    )]);
+    assert_eq!(
+        names(&run, "M.roc", ..),
+        "\
+4: M/M#M#g.
+8: M/M#g.
+10: M/M#f(). M/M# M/M#Deep#
+11: 11:9
+12: M/M#h.
+13: M/M# M/M#g.
+14: M/M#k(). M/M# M/M#M#
+15: 15:9
+16: M/M#M#Third.
+22: M/M#Inner#p(). M/M# M/M#Deep#
+23: 23:13
+24: M/M#Inner#q. M/M#Inner#M#
+25: M/M#Inner#M# M/M#Inner#M#X."
+    );
+}
+
+#[test]
+fn a_file_sees_the_types_in_the_type_of_its_module() {
+    let run = resolve(&[
+        (
+            "Wire.roc",
+            r#"import Part exposing [Kept]
+
+Wire := [].{
+    Writer := List(U8).{
+        start : {} -> Writer
+        start = |{}| Writer.([])
+    }
+    Set := { size : U64 }.{}
+    Both := { inside : U64 }.{}
+    Part := { inside : U64 }.{}
+    Kept := { inside : U64 }.{}
+    Str : Str
+}
+
+Both := { outside : U64 }.{}
+
+put : Writer, U8 -> Wire.Writer
+put = |Writer.(list), byte| Writer.(list.append(byte))
+
+set = Set.{ size: 1 }
+both = Both.{ outside: 2 }
+part = Part.{ outside: 3 }
+kept = Kept.{ outside: 4 }
+
+text : Str
+text = "a"
+"#,
+        ),
+        (
+            "Part.roc",
+            "Part := { outside : U64 }.{\n    Kept := { outside : U64 }.{}\n}\n",
+        ),
+    ]);
+    assert_eq!(
+        names(&run, "Wire.roc", ..),
+        "\
+1: Part/Part# Part/Part#Kept#
+5: Wire/Wire#Writer#start(). Wire/Wire#Writer#
+6: Wire/Wire#Writer#
+17: Wire/put(). Wire/Wire#Writer# Wire/Wire# Wire/Wire#Writer#
+18: Wire/Wire#Writer# Wire/Wire#Writer# 18:15 18:22
+20: Wire/Wire#Set# Wire/Wire#Set#size.
+21: Wire/Both# Wire/Both#outside.
+22: Part/Part# Part/Part#outside.
+23: Part/Part#Kept# Part/Part#Kept#outside.
+25: Wire/text. Wire/Wire#Str#"
+    );
+}
+
+#[test]
+fn methods_fields_and_tags_belong_to_the_type_of_the_value() {
+    let run = resolve(&[(
+        "main.roc",
+        r#"app [main!] {}
+
+Shape := [Circle(U64), Square({ side : U64 })].{
+    area : Shape -> U64
+    area = |shape| match shape {
+        Circle(radius) => radius * 3
+        Square({ side }) => side * side
+    }
+    grow : Shape, U64 -> Shape
+    grow = |shape, by| match shape {
+        Circle(radius) => Circle(radius + by)
+        Square(square) => Square({ ..square, side: square.side + by })
+    }
+}
+
+Room : { shapes : List(Shape), name : Str }
+Page := { name : Str }.{
+    area : Page -> U64
+    area = |_| 0
+}
+
+total : Room, Page -> U64
+total = |room, page| {
+    areas = room.shapes.map(|shape| shape.grow(1).area())
+    sum = room.shapes.fold(0, |all, shape| all + shape.area())
+    named = room.name.count_utf8_bytes() + page.name.count_utf8_bytes()
+    areas.len() + sum + named + page.area()
+}
+
+main! = |_| {
+    room = { shapes: [Circle(1), Square({ side: 2 })], name: "a" }
+    echo!(total(room, { name: "b" }).to_str())
+    Ok({})
+}
+
+Frame : { size : { side : U64 } }
+
+frame : U64 -> Frame
+frame = |side| { size: { side } }
+"#,
+    )]);
+    assert_eq!(
+        names(&run, "main.roc", ..),
+        "\
+1: main/main!().
+4: main/Shape#area(). main/Shape#
+5: 5:12
+6: main/Shape#Circle. 6:15
+7: main/Shape#Square. main/Shape#side. 7:17 7:17
+9: main/Shape#grow(). main/Shape# main/Shape#
+10: 10:12
+11: main/Shape#Circle. main/Shape#Circle. 11:15 10:19
+12: main/Shape#Square. main/Shape#Square. 12:15 main/Shape#side. 12:15 main/Shape#side. 10:19
+16: main/Shape#
+18: main/Page#area(). main/Page#
+22: main/total(). main/Room# main/Page#
+24: 23:9 main/Room#shapes. 24:29 main/Shape#grow(). main/Shape#area().
+25: 23:9 main/Room#shapes. 25:31 25:36 main/Shape#area().
+26: 23:9 main/Room#name. 23:15 main/Page#name.
+27: 24:4 25:4 26:4 23:15 main/Page#area().
+31: main/Room#shapes. main/Shape#Circle. main/Shape#Square. main/Shape#side. main/Room#name.
+32: main/total(). 31:4 main/Page#name.
+38: main/frame(). main/Frame#
+39: main/Frame#size. main/Frame#side. 39:9"
+    );
+}
+
+/// What a name means in such a function depends on what the function is used with.
+#[test]
+fn functions_without_annotations_get_their_types_from_their_uses() {
+    let run = resolve(&[
+        (
+            "main.roc",
+            r#"app [main!] {}
+
+Cat := { name : Str }.{
+    speak : Cat -> Str
+    speak = |cat| cat.name
+}
+Dog := { name : Str }.{
+    speak : Dog -> Str
+    speak = |dog| dog.name
+}
+Book : { title : Str }
+Film : { title : Str }
+
+one = |animal| animal.speak()
+both = |animal| animal.speak()
+never = |animal| animal.speak()
+title = |thing| thing.title
+titles = |thing| thing.title
+
+main! = |_| {
+    book : Book
+    book = { title: "c" }
+    film : Film
+    film = { title: "d" }
+    echo!(one(Cat.{ name: "a" }))
+    echo!(both(Cat.{ name: "a" }))
+    echo!(both(Dog.{ name: "b" }))
+    echo!(title(book))
+    echo!(titles(book))
+    echo!(titles(film))
+    Ok({})
+}
+"#,
+        ),
+        (
+            "Helper.roc",
+            r#"Helper := [].{
+    Fox := [Red].{
+        bark : Fox -> Str
+        bark = |_| ""
+    }
+    call = |animal| animal.bark()
+    fox : Str
+    fox = call(Fox.Red)
+}
+"#,
+        ),
+    ]);
+    assert_eq!(
+        names(&run, "main.roc", 14..=18),
+        "\
+14: 14:7 main/Cat#speak().
+15: 15:8 ?speak
+16: 16:9 ?speak
+17: 17:9 main/Book#title.
+18: 18:10 ?title"
+    );
+    // Another file can call it with another type.
+    assert_eq!(
+        names(&run, "Helper.roc", 6..),
+        "\
+6: 6:12 ?bark
+7: Helper/Helper#fox.
+8: Helper/Helper#call(). Helper/Helper#Fox# Helper/Helper#Fox#Red."
+    );
+}
+
+#[test]
+fn an_app_gets_types_from_its_platform() {
+    let platform = r#"platform ""
+    requires {
+        [Model : model, Msg : msg] for program : {
+            init : Str -> model,
+            update : model, Event(msg) -> model,
+        },
+        step : Model, Msg -> Model,
+        size : U64
+    }
+    exposes [Event]
+    packages {}
+    provides { "roc_run": run }
+
+import Event
+
+run : Str -> U64
+run = |name| {
+    model = (program.init)(name)
+    _ = (program.update)(model, Event.quit(name))
+    size
+}
+
+name : Str
+name = "platform"
+"#;
+    let event = r#"Event(msg) := [Quit(Str), Sent(msg)].{
+    quit : Str -> Event(msg)
+    quit = |reason| Event.Quit(reason)
+}
+"#;
+    let app = r#"app [Model, program, step, size] { pf: platform "../platform/main.roc" }
+
+import pf.Event
+
+Model : { count : U64, last : Str }
+
+Command : [Add(U64)]
+
+program = {
+    init: |name| new(name),
+    update: |model, event| match event {
+        Quit(reason) => { ..model, last: reason }
+        Sent(command) => step(model, command)
+    },
+}
+
+new : Str -> Model
+new = |name| { count: 0, last: name }
+
+step = |model, command| match command {
+    Add(count) => { ..model, count: model.count + count }
+}
+
+add : Command -> Model
+add = |command| step(new(""), command)
+
+size = 3
+
+name = { count: 1 }
+"#;
+    let run = resolve(&[
+        ("platform/main.roc", platform),
+        ("platform/Event.roc", event),
+        ("app/main.roc", app),
+    ]);
+    assert_eq!(
+        names(&run, "app/main.roc", ..),
+        "\
+1: app/main/Model# app/main/program. app/main/step(). app/main/size.
+3: app/main/pf/ platform/Event/Event#
+10: platform/main/program.init. app/main/new(). 10:11
+11: platform/main/program.update. 11:20
+12: platform/Event/Event#Quit. 11:13 app/main/Model#last. 12:13
+13: platform/Event/Event#Sent. app/main/step(). 11:13 13:13
+17: app/main/new(). app/main/Model#
+18: app/main/Model#count. app/main/Model#last. 18:7
+20: 20:15
+21: ?Add 20:8 app/main/Model#count. 20:8 app/main/Model#count. 21:8
+24: app/main/add(). app/main/Command# app/main/Model#
+25: app/main/step(). app/main/new(). 25:7
+29: ?count"
+    );
+}
+
+#[test]
+fn a_type_without_a_name_is_found_out() {
+    let run = resolve(&[(
+        "Store.roc",
+        r#"Store := { items : Dict(Str, Item) }.{
+    Item : { price : U64 }
+
+    filled : List(Str) -> Store
+    filled = |names| {
+        var $items = Dict.empty()
+        for name in names {
+            $items = $items.insert(name, { price: 1 })
+        }
+        { items: $items }
+    }
+
+    first : Store -> Try(Item, _)
+    first = |store| store.items.get("a")
+
+    price : Store -> U64
+    price = |store| match first(store) {
+        Ok(item) => item.price
+        Err(_) => 0
+    }
+
+    pair : _one, _one -> (_one, _one)
+    pair = |a, b| (a, b)
+}
+"#,
+    )]);
+    assert_eq!(
+        names(&run, "Store.roc", ..),
+        "\
+1: Store/Store#Item#
+4: Store/Store#filled(). Store/Store#
+7: 5:14
+8: 6:12 6:12 7:12 Store/Store#Item#price.
+10: Store/Store#items. 6:12
+13: Store/Store#first(). Store/Store# Store/Store#Item#
+14: 14:13 Store/Store#items.
+16: Store/Store#price(). Store/Store#
+17: Store/Store#first(). 17:13
+18: 18:11 Store/Store#Item#price.
+22: Store/Store#pair().
+23: 23:12 23:15"
+    );
+}
+
+#[test]
+fn a_record_builder_makes_a_record_of_what_is_in_the_values() {
+    let run = resolve(&[(
+        "Builder.roc",
+        r#"Builder(a) := { value : a }.{
+    pure : a -> Builder(a)
+    pure = |x| { value: x }
+
+    map2 : Builder(a), Builder(b), (a, b -> c) -> Builder(c)
+    map2 = |a, b, combine| { value: combine(a.value, b.value) }
+
+    run : Builder(a) -> a
+    run = |builder| builder.value
+}
+
+Point := { x : U64 }.{
+    twice : Point -> Point
+    twice = |point| { x: point.x * 2 }
+}
+
+Built : { count : U64, point : Point, name : Str }
+
+make : U64 -> Built
+make = |count| {
+    built = {
+        count: Builder.pure(count),
+        point: Builder.pure(Point.{ x: 1 }),
+        name: Builder.pure("Roc"),
+    }.Builder
+    _ = built.run().point.twice()
+    built.run()
+}
+"#,
+    )]);
+    assert_eq!(
+        names(&run, "Builder.roc", 19..),
+        "\
+19: Builder/make(). Builder/Built#
+22: Builder/Built#count. Builder/Builder# Builder/Builder#pure(). 20:8
+23: Builder/Built#point. Builder/Builder# Builder/Builder#pure(). Builder/Point# Builder/Point#x.
+24: Builder/Built#name. Builder/Builder# Builder/Builder#pure().
+25: Builder/Builder#
+26: 21:4 Builder/Builder#run(). Builder/Built#point. Builder/Point#twice().
+27: 21:4 Builder/Builder#run()."
+    );
+}
+
+#[test]
+fn names_are_visible_where_roc_sees_them() {
+    let run = resolve(&[(
+        "main.roc",
+        r#"app [main!] {}
+
+count = 1.U64
+
+Config := [].{
+    depth : U64 -> U64
+    depth = |n| if n == 0 { 0 } else { depth(n - 1) }
+    count : U64
+    count = count + 1
+    twice : U64
+    twice = count * 2
+}
+
+pick : Try(U64, [Low(U64), High(U64)]) -> U64
+pick = |result| match result {
+    Ok(n) => n
+    Err(Low(n)) | Err(High(n)) => n
+}
+
+label : Str -> Str
+label = |path| match path {
+    "notes/${name}.txt" => name
+    _ => path
+}
+
+sum : List(U64) -> U64
+sum = |items| {
+    var $all = count
+    for item in items {
+        $all = $all + item
+    }
+    $all
+}
+
+read : Str -> Try(U64, [Bad(Str), Other])
+read = |text| {
+    n = U64.from_str(text) ? |_| Bad(text)
+    m = U64.from_str(text) ? |_| Other
+    Ok(n + m)
+}
+
+show : a -> Str where [a.label : a -> Str]
+show = |item| item.label()
+
+make : {} -> thing where [thing.start : {} -> thing]
+make = |_| {
+    Thing : thing
+    Thing.start({})
+}
+
+main! = |_| Ok({})
+"#,
+    )]);
+    assert_eq!(
+        names(&run, "main.roc", 5..=47),
+        "\
+6: main/Config#depth().
+7: 7:13 main/Config#depth(). 7:13
+8: main/Config#count.
+9: main/count.
+10: main/Config#twice.
+11: main/Config#count.
+14: main/pick().
+15: 15:8
+16: 16:7
+17: main/pick().Low. main/pick().High. 17:12 17:12
+20: main/label().
+21: 21:9
+22: 22:13
+23: 21:9
+26: main/sum().
+28: main/count.
+29: 27:7
+30: 28:8 28:8 29:8
+32: 28:8
+35: main/read().
+37: 36:8 main/read().Bad. 36:8
+38: 36:8 main/read().Other.
+39: 37:4 38:4
+42: main/show(). 42:7 42:7
+43: 43:8 main/show().label().
+45: main/make(). 45:13 45:13
+47: 45:13"
+    );
+    assert_eq!(
+        names(&run, "main.roc", 48..=48),
+        "48: 47:4 main/make().start()."
+    );
+}
+
+#[test]
+fn the_members_of_a_local_type_see_each_other() {
+    let run = resolve(&[(
+        "Local.roc",
+        r#"Local := U8.{}
+
+next : Str -> Str
+next = |text| text
+
+run : U8 -> U64
+run = |start| {
+    Counter := U8.{
+        first : Counter -> U64
+        first = |counter| next(counter) + counter.next()
+        next : Counter -> U64
+        next = |_| 1
+    }
+    counter : Counter
+    counter = Counter.(start)
+    Counter.first(counter) + counter.next()
+}
+"#,
+    )]);
+    assert_eq!(
+        names(&run, "Local.roc", 9..),
+        "\
+9: 10:8 8:4
+10: 12:8 10:17 10:17 12:8
+11: 12:8 8:4
+14: 15:4 8:4
+15: 8:4 7:7
+16: 8:4 10:8 15:4 15:4 12:8"
+    );
+}
+
+#[test]
+fn methods_can_lead_to_themselves() {
+    let run = resolve(&[(
+        "Chain.roc",
+        r#"Chain := [End, Link(Chain)].{
+    label = |chain| match chain {
+        End => "end"
+        Link(inner) => inner.label()
+    }
+}
+
+Ring(a) := { value : a }.{
+    get = |ring| ring.value
+    one = |ring, n| if n == 0 { ring.get().to_str() } else { ring.two(n - 1) }
+    two = |ring, n| if n == 0 { ring.get().to_str() } else { ring.one(n - 1) }
+}
+
+first = |ring, n| if n == 0 { ring.get().to_str() } else { second(ring, n - 1) }
+
+second = |ring, n| if n == 1 { ring.one(n) } else { first(ring, n - 1) }
+
+name = Chain.Link(Chain.End).label()
+
+ring = Ring.({ value: 7.U64 })
+
+expect "${ring.one(3)}${name}" == "${second(ring, 3)}end"
+
+run : U64 -> U64
+run = |n| {
+    Steps := [Last, More(Steps)].{
+        count = |steps| match steps {
+            Last => 0
+            More(next) => next.count()
+        }
+    }
+    Steps.More(Steps.Last).count() + n
+}
+"#,
+    )]);
+    assert_eq!(
+        names(&run, "Chain.roc", 14..),
+        "\
+14: 14:15 14:9 Chain/Ring#get(). Chain/second(). 14:9 14:15
+16: 16:16 16:10 Chain/Ring#one(). 16:16 Chain/first(). 16:10 16:16
+18: Chain/Chain# Chain/Chain#Link. Chain/Chain# Chain/Chain#End. Chain/Chain#label().
+20: Chain/Ring# Chain/Ring#value.
+22: Chain/ring. Chain/Ring#one(). Chain/name. Chain/second(). Chain/ring.
+24: Chain/run().
+26: 26:4
+27: 27:17
+28: 26:14
+29: 26:20 29:17 27:8
+32: 26:4 26:20 26:4 26:14 27:8 25:7"
+    );
+}
+
+/// Its files are not there, and what it declares can be called like something in the repository.
+#[test]
+fn a_package_from_elsewhere_is_never_taken_for_the_repository() {
+    let run = resolve(&[
+        (
+            "main.roc",
+            r#"app [main!] { far: "https://example.com/far.tar.zst" }
+import far.Http
+import Post
+
+main! = |_| {
+    answer = Http.get("a")
+    echo!(answer.send())
+    echo!(answer.title)
+    match answer.kind {
+        Draft => echo!("b")
+        Unheard => echo!("c")
+    }
+    Http.send(answer)
+    post = Post.new("d")
+    echo!(post.send())
+    Ok({})
+}
+"#,
+        ),
+        (
+            "Post.roc",
+            r#"Post := { title : Str, kind : [Draft, Done] }.{
+    new : Str -> Post
+    new = |title| { title, kind: Draft }
+    send : Post -> Str
+    send = |post| post.title
+}
+"#,
+        ),
+        // It is not the module `Http` of the package.
+        (
+            "Http.roc",
+            r#"Http := [].{
+    get : Str -> Str
+    get = |path| path
+}
+"#,
+        ),
+    ]);
+    assert_eq!(
+        names(&run, "main.roc", 2..),
+        "\
+2: main/far/
+3: Post/Post#
+7: 6:4 ?send
+8: 6:4 ?title
+9: 6:4 ?kind
+10: ?Draft
+13: 6:4
+14: Post/Post# Post/Post#new().
+15: 14:4 Post/Post#send()."
+    );
+}
+
+/// Files in parts, each of which can be written in several ways.
+const PARTS: &[(&str, &[&[&str]])] = &[
+    (
+        "main.roc",
+        &[
+            &[
+                "app [main!] { lib: \"lib/main.roc\" }\n",
+                "app [main!] {}\n",
+                "app [main!] { lib: \"https://example.com/a.tar.zst\" }\n",
+            ],
+            &[
+                "import Shapes\n",
+                "import Shapes exposing [Shape, area]\n",
+                "import Colors as Shapes\n",
+            ],
+            &["import Colors\nimport parts/Util\n"],
+            &["import lib.Lib\n", "import lib.Lib as Colors\n"],
+            &[
+                "one = Shapes.make(1)\n",
+                "one : Shapes.Shape\none = { size: 1, color: Red }\n",
+                "one = Shapes.best\n",
+            ],
+            &[
+                "call = |it| it.area()\ntwo = call(one)\n",
+                "call = |it| it.size\ntwo = call(one)\n",
+            ],
+            &["main! = |_| {\n    echo!(one.area())\n    \
+             _ = one.color.mix(Colors.base).name()\n    Ok({})\n}\n"],
+            &[
+                "expect match one.color {\n    Red => Bool.True\n    Green(it) => it.size == 1\n    \
+             _ => one.grow().size == Util.depth(one)\n}\n",
+            ],
+            &["both : a, Lib.Thing -> Str where [a.show : a -> Str]\n\
+             both = |it, other| other.show(it.show())\n"],
+        ],
+    ),
+    (
+        "Shapes.roc",
+        &[
+            &["import Colors exposing [Color]\n"],
+            &["Shapes := [].{\n"],
+            &[
+                "    Shape := { size : U64, color : Color }.{\n        area : Shape -> U64\n        \
+             area = |it| it.size\n        grow : Shape -> Shape\n        \
+             grow = |it| { ..it, size: it.size + 1 }\n    }\n",
+                "    Shape : { color : Color, size : Color }\n",
+                "    Shape := [Red, Green(Shape)].{\n        area = |it| it.size\n    }\n",
+                "    Shape : Color\n",
+            ],
+            &[
+                "    make : U64 -> Shape\n    make = |size| { size: size, color: Red }\n",
+                "    make = |size| { size: size, color: Color.Red }\n",
+            ],
+            &[
+                "    best : Shape\n    best = make(2)\n",
+                "    best = make(2)\n",
+                "    best : Color\n    best = Red\n",
+            ],
+            &["    area : Shape -> Color\n    area = |it| it.color\n"],
+            &["}\n"],
+        ],
+    ),
+    (
+        "Colors.roc",
+        &[
+            &["import Shapes\n"],
+            &["Colors := [].{\n"],
+            &[
+                "    Color := [Red, Green(Shapes.Shape), Blue].{\n        \
+             mix : Color, Color -> Color\n        mix = |one, _| one\n        \
+             name : Color -> Str\n        name = |_| \"\"\n    }\n",
+                "    Color := { size : U64 }.{\n        mix = |one, two| one.size + two.size\n    }\n",
+            ],
+            &[
+                "    base : Color\n    base = Blue\n",
+                "    base = Color.Red\n",
+            ],
+            &["}\n"],
+        ],
+    ),
+    (
+        "parts/Util.roc",
+        &[
+            &[
+                "import ../Shapes\n",
+                "import ../Shapes exposing [Shape]\n",
+                "import ../Colors as Shapes\n",
+            ],
+            &[
+                "Util := [].{\n    depth : Shapes.Shape -> U64\n    \
+             depth = |it| it.area() + it.grow().size\n}\n",
+                "Util := [].{\n    depth = |it| it.area()\n    \
+             all = |items| items.map(|it| it.size)\n}\n",
+            ],
+        ],
+    ),
+    (
+        "lib/main.roc",
+        &[&["package [Lib] {}\n", "package [Lib, Other] {}\n"]],
+    ),
+    (
+        "lib/Lib.roc",
+        &[&[
+            "Lib := [].{\n    Thing := { name : Str }.{\n        show : Thing, Str -> Str\n        \
+         show = |it, more| it.name.concat(more)\n    }\n}\n",
+            "Lib := [].{\n    Thing : Str\n    mix = |it| it.mix()\n}\n",
+        ]],
+    ),
+];
+
+#[test]
+fn a_file_that_nobody_can_read_could_declare_anything() {
+    let shapes = "\
+Shapes := { size : U64 }.{
+    area : Shapes -> U64
+    area = |shape| shape.size
+}
+";
+    let app = r#"app [main!] { pf: platform "../platform/main.roc", more: "../more/main.roc" }
+import Shapes
+import Hidden
+import more.Tools
+
+main! = |_| {
+    one : Shapes
+    one = Shapes.{ size: 1 }
+    _ = one.area()
+    _ = Hidden.make(one).draw()
+    Tools.run(one).area()
+}
+"#;
+    let files = [
+        ("app/main.roc", app),
+        ("app/Shapes.roc", shapes),
+        ("app/Hidden.roc", ""),
+        ("more/main.roc", ""),
+        ("more/Tools.roc", "Tools := [].{ run = |x| x }\n"),
+        (
+            "platform/main.roc",
+            "platform \"\"\n    requires {} { main! : {} => {} }\n    exposes []\n    packages {}\n",
+        ),
+    ];
+    let unreadable = ["app/Hidden.roc", "more/main.roc"];
+    let run = resolve_without(&files, &unreadable);
+    assert_eq!(
+        names(&run, "app/main.roc", ..),
+        "\
+1: app/main/main!().
+2: app/Shapes/Shapes#
+3: ?Hidden
+4: app/main/more/ ?Tools
+7: 8:4 app/Shapes/Shapes#
+8: app/Shapes/Shapes# app/Shapes/Shapes#size.
+9: 8:4 app/Shapes/Shapes#area().
+10: ?Hidden ?make 8:4 ?draw
+11: ?Tools ?run 8:4 ?area"
+    );
+}
+
+/// Two types whose values can be told apart by the name of a field, a tag and a method.
+const PETS: &str = r#"Dog := { name : Str }.{
+    new : {} -> Dog
+    new = |_| Dog.{ name: "dog" }
+    call : Dog -> Str
+    call = |_| "Dog.call"
+}
+
+Cat := { name : Str }.{
+    new : {} -> Cat
+    new = |_| Cat.{ name: "cat" }
+    call : Cat -> Str
+    call = |_| "Cat.call"
+}
+
+Mood := [Good, Bad]
+"#;
+
+#[test]
+fn a_value_can_have_another_type_for_each_use() {
+    let main = r#"import Pets
+import Util
+
+dog = Pets.Dog.new({})
+cat = Pets.Cat.new({})
+id = |it| it
+same = id
+kept = Util.keep
+one = if 1 == 1 (|it, _| it) else (|it, _| it)
+held = { f: |it| it }
+constant = |it| |_| it
+turned = constant(id)
+
+all = |_| [
+    same(dog).call(), same(cat).call(),
+    kept(dog).call(), kept(cat).call(),
+    one(dog, 1).call(), one(cat, 1).call(),
+    (held.f)(dog).call(), (held.f)(cat).call(),
+    turned(1)(dog).call(), turned(1)(cat).call(),
+]
+
+inner = |_| {
+    other = id
+    again = (|it| it)
+    [
+        other(dog).call(), other(cat).call(),
+        again(dog).call(), again(cat).call(),
+    ]
+}
+
+name = |pet| pet.name
+name_of_dog = |pet| pet.name
+names = |_| (name(dog), name({ name: "none" }), name_of_dog(dog))
+
+is_good = |mood| match mood { Good => 1, _ => 0 }
+is_bad = |mood| match mood { Bad => 1, _ => 0 }
+moods = |_| (is_good(Pets.Mood.Good), is_good(Good), is_bad(Pets.Mood.Bad))
+
+called = |pet| pet.call()
+dog_called = |pet| pet.call()
+calls = |_| (called(dog), called(Util.unread({})), dog_called(dog))
+"#;
+    let run = resolve(&[
+        ("Pets.roc", &format!("Pets := [].{{\n{PETS}}}\n")),
+        (
+            "Util.roc",
+            "Util := [].{\n    keep : a -> a\n    keep = |it| it\n    unread = |_| Missing.make({})\n}\n",
+        ),
+        ("main.roc", main),
+    ]);
+    assert_eq!(
+        names(&run, "main.roc", 15..=19),
+        "\
+15: main/same. main/dog. Pets/Pets#Dog#call(). main/same. main/cat. Pets/Pets#Cat#call().
+16: main/kept. main/dog. Pets/Pets#Dog#call(). main/kept. main/cat. Pets/Pets#Cat#call().
+17: main/one. main/dog. Pets/Pets#Dog#call(). main/one. main/cat. Pets/Pets#Cat#call().
+18: main/held. main/dog. Pets/Pets#Dog#call(). main/held. main/cat. Pets/Pets#Cat#call().
+19: main/turned. main/dog. Pets/Pets#Dog#call(). main/turned. main/cat. Pets/Pets#Cat#call()."
+    );
+    assert_eq!(
+        names(&run, "main.roc", 23..=28),
+        "\
+23: main/id().
+24: 24:14
+26: 23:4 main/dog. Pets/Pets#Dog#call(). 23:4 main/cat. Pets/Pets#Cat#call().
+27: 24:4 main/dog. Pets/Pets#Dog#call(). 24:4 main/cat. Pets/Pets#Cat#call()."
+    );
+    assert_eq!(names(&run, "main.roc", 31..), "\
+31: 31:8 ?name
+32: 32:15 Pets/Pets#Dog#name.
+33: main/name(). main/dog. main/name(). ?name main/name_of_dog(). main/dog.
+35: 35:11 ?Good
+36: 36:10 Pets/Pets#Mood#Bad.
+37: main/is_good(). Pets/Pets# Pets/Pets#Mood# Pets/Pets#Mood#Good. main/is_good(). ?Good main/is_bad(). Pets/Pets# Pets/Pets#Mood# Pets/Pets#Mood#Bad.
+39: 39:10 ?call
+40: 40:14 Pets/Pets#Dog#call().
+41: main/called(). main/dog. main/called(). Util/Util# Util/Util#unread(). main/dog_called(). main/dog.");
+}
+
+#[test]
+fn a_method_is_not_the_only_one_if_another_could_exist() {
+    let shape = "Shape := { size : U64 }.{\n    make : U64 -> Shape\n    make = |size| Shape.{ size }\n    area : Shape -> Str\n    area = |_| \"Shape.area\"\n}\n";
+    let util = "Util := [].{\n    same = |it| it\n}\n";
+    // A type in a function has a method of the same name.
+    let local = r#"import Shape
+import Util
+
+main! : List(Str) => Try({}, _)
+main! = |_| {
+    Local := { a : U64 }.{
+        area : Local -> Str
+        area = |_| "Local.area"
+    }
+    local = Local.{ a: 1 }
+    echo!(local.area())
+    echo!(Util.same(local).area())
+    echo!(Shape.make(1).area())
+    Ok({})
+}
+"#;
+    let run = resolve(&[
+        ("Shape.roc", shape),
+        ("Util.roc", util),
+        ("main.roc", local),
+    ]);
+    assert_eq!(
+        names(&run, "main.roc", 11..),
+        "\
+11: 10:4 8:8
+12: Util/Util# Util/Util#same(). 10:4 ?area
+13: Shape/Shape# Shape/Shape#make(). Shape/Shape#area()."
+    );
+    // A module that is not there could have one.
+    let missing = r#"import Shape
+import Circle
+
+main! : List(Str) => Try({}, _)
+main! = |_| {
+    echo!(Circle.grow({}).area())
+    echo!(Shape.make(1).area())
+    Ok({})
+}
+"#;
+    let run = resolve(&[
+        ("Shape.roc", shape),
+        ("Util.roc", util),
+        ("main.roc", missing),
+    ]);
+    assert_eq!(
+        names(&run, "main.roc", 6..),
+        "\
+6: ?area
+7: Shape/Shape# Shape/Shape#make(). Shape/Shape#area()."
+    );
+}
+
+#[test]
+fn a_name_that_is_imported_and_declared_stays_open() {
+    let util = "Util := [].{\n    name = \"Util.name\"\n    other = \"Util.other\"\n}\n";
+    let main = r#"import Util exposing [name, other]
+
+before = |_| (name, other)
+
+name = "main.name"
+
+after = |_| (name, other)
+"#;
+    let run = resolve(&[("Util.roc", util), ("main.roc", main)]);
+    assert_eq!(
+        names(&run, "main.roc", 3..),
+        "\
+3: ?name Util/Util#other.
+7: ?name Util/Util#other."
+    );
+}
+
+#[test]
+fn another_file_can_mean_the_type_at_the_top_instead_of_the_one_in_the_module() {
+    // For `Bar.Foo.make` the compiler takes the `Foo` at the top, against its documentation.
+    // Annotations, values made from the type, and code in the same file mean the other one.
+    let bar = r#"Bar := [].{
+    Foo := { size : U64 }.{
+        make = |size| Foo.{ size }
+        map2 = |a, _, _| a
+        inner = 1
+    }
+    Same : Same
+    here = Bar.Foo.make(1)
+}
+
+Foo := { size : U64 }.{
+    make = |size| Foo.{ size }
+    map2 = |a, _, _| a
+}
+
+Same := [].{
+    one = 1
+}
+"#;
+    let main = r#"import Bar
+import Bar exposing [Foo]
+
+typed : Bar.Foo -> U64
+typed = |foo| foo.size
+made = Bar.Foo.{ size: 1 }
+path = Bar.Foo.make(1)
+exposed = Foo.make(1)
+built = |a, b| { a, b }.Bar.Foo
+only = Bar.Foo.inner
+same = Bar.Same.one
+main! = |_| Ok({})
+"#;
+    let run = resolve(&[("Bar.roc", bar), ("main.roc", main)]);
+    assert_eq!(
+        names(&run, "Bar.roc", 8..=8),
+        "8: Bar/Bar# Bar/Bar#Foo# Bar/Bar#Foo#make()."
+    );
+    assert_eq!(
+        names(&run, "main.roc", 4..=11),
+        "\
+4: main/typed(). Bar/Bar# Bar/Bar#Foo#
+5: 5:9 Bar/Bar#Foo#size.
+6: Bar/Bar# Bar/Bar#Foo# Bar/Bar#Foo#size.
+7: ?Bar ?Foo ?make
+8: ?Foo ?make
+9: 9:9 9:12 ?Bar ?Foo
+10: Bar/Bar# Bar/Bar#Foo# Bar/Bar#Foo#inner.
+11: Bar/Bar# Bar/Bar#Same# Bar/Same#one."
+    );
+}
+
+#[test]
+fn the_type_behind_a_literal_can_be_in_another_one() {
+    let money = r#"Money := [].{
+    Cents := { v : Str }.{
+        from_quote : Str -> Try(Cents, [BadQuotedBytes(Str)])
+        from_quote = |v| Ok({ v: v })
+        from_numeral : Numeral -> Try(Cents, [InvalidNumeral(Str)])
+        from_numeral = |_| Ok({ v: "" })
+        name = |_| "Money.Cents"
+    }
+}
+"#;
+    let main = r#"import Money
+
+Cents := [].{
+    name = |_| "Cents"
+}
+
+text = "1".Money.Cents.name()
+number = 1.5.Money.Cents.name()
+main! = |_| Ok({})
+"#;
+    let run = resolve(&[("Money.roc", money), ("main.roc", main)]);
+    assert_eq!(
+        names(&run, "main.roc", 7..=8),
+        "\
+7: Money/Money# Money/Money#Cents# Money/Money#Cents#name().
+8: Money/Money# Money/Money#Cents# Money/Money#Cents#name()."
+    );
+}
+
+#[test]
+fn an_import_goes_up_only_at_its_start() {
+    let shape = "Shape := [].{\n    area = 1\n}\n";
+    let run = resolve(&[
+        ("app/lib/Shape.roc", shape),
+        ("lib/Shape.roc", shape),
+        ("app/up.roc", "import ../lib/Shape\n\narea = Shape.area\n"),
+        (
+            "app/later.roc",
+            "import ./../lib/Shape\n\narea = Shape.area\n",
+        ),
+    ]);
+    assert_eq!(
+        names(&run, "app/up.roc", ..),
+        "\
+1: lib/Shape/Shape#
+3: lib/Shape/Shape# lib/Shape/Shape#area."
+    );
+    assert_eq!(
+        names(&run, "app/later.roc", ..),
+        "\
+1: ?Shape
+3: ?Shape ?area"
+    );
+}
+
+#[test]
+fn names_after_an_error_do_not_mean_what_was_before_it() {
+    // Without the `)` all that follows is a part of the call.
+    let call = r#"comments = |data, base| {
+    len = word(data, base
+
+comment = |raw, offset, len, cut| {
+    split = match raw.split('=') {
+        _ => {
+        }
+    }
+    {
+        frame: { id: key.text, offset, size: len, flags: [], warnings: cut.concat(split.warnings).concat(bad), encoding: got.encoding, body: got.body },
+    }
+}
+
+picture = |data| {
+    kind = word(data, 0)
+    }
+"#;
+    let run = resolve(&[("flac.roc", call)]);
+    assert_eq!(
+        names(&run, "flac.roc", ..),
+        "\
+2: ?word 1:12 ?base
+5: 4:11
+10: ?key 4:16 4:24 4:29 5:4 ?bad ?got ?got
+15: ?data"
+    );
+    // Nobody has written the name of the member yet.
+    let member = r#"import Styles
+
+view = |form, target| {
+    button(Styles., form.update(target))
+    button(form., target)
+}
+
+button = |_, _| 1
+"#;
+    let styles = "Styles := [].{\n    form = 1\n    target = 2\n}\n";
+    let run = resolve(&[("Styles.roc", styles), ("view.roc", member)]);
+    assert_eq!(
+        names(&run, "view.roc", 3..),
+        "\
+4: view/button(). ?Styles ?form ?target
+5: view/button(). 3:8 ?target"
+    );
+    // The end of a function is missing.
+    let end = r#"sort = |var $all| {
+    len = $all.len()
+    while len > 1 {
+        $all = swap($all, len)
+
+swap = |all, _| all
+"#;
+    let run = resolve(&[("sort.roc", end)]);
+    assert_eq!(
+        names(&run, "sort.roc", ..),
+        "\
+1: ?sort ?$all
+2: ?$all ?len
+3: sort/len.
+4: ?$all ?swap ?$all sort/len.
+6: ?swap 6:8"
+    );
+}
+
+#[test]
+fn a_function_sees_its_own_variable_parameters() {
+    let code = r#"sum = |var $all, var $n| {
+    $n = $n + $all.len()
+    inner = |_| $n
+    $n
+}
+"#;
+    let run = resolve(&[("main.roc", code)]);
+    assert_eq!(
+        names(&run, "main.roc", ..),
+        "\
+2: 1:21 1:21 1:11
+3: ?$n
+4: 1:21"
+    );
+}
+
+#[test]
+fn what_grows_faster_than_the_code_is_counted() {
+    let check = |files: &[(&str, &str)], path: &str, line: u32, expected: &str| {
+        let run = run(&Roc, &texts(files), None);
+        assert_eq!(names(&run, path, line..=line), expected);
+        assert!(run.summary.unfinished > 0);
+    };
+    // The type has 2^28 parts, which are the same one in memory.
+    let doubled = format!(
+        "P(a) : (a, a)\nA := [].{{\n    x : {}U8{}\n    x = 1\n}}\n",
+        "P(".repeat(28),
+        ")".repeat(28)
+    );
+    let main = format!("import A exposing [x]\ny = x\n{}", "#".repeat(2_000_000));
+    check(
+        &[("A.roc", &doubled), ("main.roc", &main)],
+        "main.roc",
+        2,
+        "2: ?x",
+    );
+    // Every use of `Big` has all its parameters.
+    let parameters = format!(
+        "Big({}a) := {{}}\nf : {}Big -> Big\nf = |it| it\nx = f\n",
+        "a, ".repeat(20_000),
+        "Big, ".repeat(20_000)
+    );
+    check(&[("A.roc", &parameters)], "A.roc", 4, "4: ?f");
+    // Every use of `f` has all that it asks of its type.
+    let methods = format!(
+        "A := [].{{\n    f : a -> a where [{}a.m : a -> a]\n    f = |it| it\n}}\n",
+        "a.m : a -> a, ".repeat(5_000)
+    );
+    let uses = format!("import A exposing [f]\nx = [{}f]\n", "f, ".repeat(5_000));
+    check(
+        &[("A.roc", &methods), ("main.roc", &uses)],
+        "main.roc",
+        1,
+        "1: ?A ?f",
+    );
+}
+
+#[test]
+fn imports_with_the_same_name_are_compared_by_where_they_lead() {
+    // The type has 2^40 parts.
+    let doubled = format!(
+        "P(a) : (a, a)\nA := [].{{\n    x : {}U8{}\n    x = 1\n}}\n",
+        "P(".repeat(40),
+        ")".repeat(40)
+    );
+    let main = "y = x\nimport A exposing [x]\nimport A exposing [x]\n";
+    let run = run(
+        &Roc,
+        &texts(&[("A.roc", &doubled), ("main.roc", main)]),
+        None,
+    );
+    assert_eq!(names(&run, "main.roc", 1..=1), "1: ?x");
+}
+
+fn project() -> Texts {
+    let files = PARTS.iter().map(|(path, parts)| {
+        let text = parts.iter().map(|variants| variants[0]).collect::<String>();
+        ((*path).to_owned(), text)
+    });
+    files.collect()
+}
+
+#[test]
+fn an_edit_leads_to_the_same_as_a_fresh_run() {
+    check::edits(&Roc, PARTS, 3);
+}
+
+#[test]
+fn code_that_only_moves_changes_nothing_elsewhere() {
+    check::moves(&Roc, &project());
+}
+
+#[test]
+fn an_unreadable_file_could_contain_anything() {
+    check::unreadable_files(&Roc, &project(), &[]);
+}
+
+#[test]
+fn broken_code_and_states_are_survived() {
+    check::broken_code(&Roc, &project(), 15);
+    check::broken_states(&Roc, &project(), 8);
+}
+
+/// Something is nested `depth` times between a start and an end.
+fn nested(before: &str, open: &str, inner: &str, close: &str, after: &str, depth: usize) -> Texts {
+    let code = format!(
+        "{before}{}{inner}{}{after}",
+        open.repeat(depth),
+        close.repeat(depth)
+    );
+    texts(&[("Other.roc", OTHER), ("Nested.roc", &code)])
+}
+
+/// What a wrong link could lead to.
+const OTHER: &str = "\
+Other := [].{
+    Point := { x : Point, y : List(Point) }.{
+        id : Point -> Point
+        id = |it| it
+    }
+    id : Str -> Str
+    id = |it| it
+}
+";
+
+const START: &str = "\
+import Other
+Mine := { x : Mine, y : U64 }.{
+    id : Mine -> Mine
+    id = |it| it
+    plus : Mine, Mine -> Mine
+    plus = |one, _| one
+}
+id : Mine -> Mine
+id = |it| it
+a : Mine
+a = crash \"a\"
+b : Other.Point
+b = crash \"b\"
+it = b
+";
+
+#[test]
+fn what_is_nested_too_deep_stays_open() {
+    let check = |before: &str, open: &str, inner: &str, close: &str, after: &str| {
+        let before = format!("{START}{before}");
+        check::nesting(&Roc, |depth| {
+            nested(&before, open, inner, close, after, depth)
+        });
+    };
+    // Expressions, where every level takes its type from the one inside.
+    check("c = ", "id(", "a", ")", ".y\n");
+    check("c = a", ".x", "", "", ".y\n");
+    check("c = a", ".id()", "", "", ".y\n");
+    check("c = ", "(", "a", ")", ".y\n");
+    check("c = ", "(b, ", "a", ").1", ".y\n");
+    check("c =\n    a", " + a", "", "", "\nd = c.y\n");
+    check("c =\n    a", " |> id", "", "", "\nd = c.y\n");
+    check(
+        "c =\n    ",
+        "if True { ",
+        "a",
+        " } else { a }",
+        "\nd = c.y\n",
+    );
+    check("c =\n    ", "match b {\n_ => ", "a", "\n}", "\nd = c.y\n");
+    check("c =\n    ", "{\n", "a", "\n}", "\nd = c.y\n");
+    check("c =\n    ", "(|_| ", "a", ")(b)", "\nd = c.y\n");
+    check("c =\n    ", "Err(b) ?? (", "a", ")", "\nd = c.y\n");
+    check("c = |_| Ok(", "Ok(", "a", ")?", ".y)\n");
+    check("c = ", "\"${", "a.y.to_str()", "}\"", "\n");
+    check("c = |_| {\n", "for _ in [1] {\n", "a.y\n", "}\n", "}\n");
+    // Patterns.
+    check("c = |", "(", "it\n", ", _)", "| it\n");
+    check("c = |", "{ y: ", "it\n", " }", "| it\n");
+    check("c = match b {\n", "[", "it\n", "]", " => it\n}\n");
+    // Types.
+    check(
+        "c : ",
+        "List(",
+        "Other.Point",
+        ")",
+        "\nc = []\nd = c.id()\n",
+    );
+    check(
+        "c :\n    ",
+        "{ y :\n",
+        "Other.Point",
+        " }",
+        "\nc = a\nd = c.y\n",
+    );
+    check("c : ", "[Mine(", "Mine", ")]", "\nc = a\n");
+    check("c :\n    ", "(U8 -> ", "Mine", ")", "\nc = a\nd = c(1)\n");
+    // Declarations inside of others.
+    check("", "T := [].{\n", "v = a.y\n", "}\n", "d = a.y\n");
+}

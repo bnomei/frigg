@@ -1,0 +1,743 @@
+//! Reads what a file declares from its syntax tree.
+
+use frigg_scip::{Budget, Name};
+use frigg_syntax::{Node, Tree};
+
+use crate::facts::{
+    Annotation, Facts, FieldCode, Header, HeaderKind, Ident, Import, Item, Mark, Package,
+    Requirement, Rest, Root, TagCode, TypeCode, TypeItem, TypeKind, Value, WhereCode, WhereItem,
+};
+use crate::syntax::{Kind, NodeExt, parse, words};
+
+/// What the file declares. `None` if the parser gave up or the file has too much in it.
+pub(crate) fn declare(text: &str, budget: &Budget) -> Option<Facts> {
+    let tree = parse(text)?;
+    declare_tree(text, &tree, budget)
+}
+
+pub(crate) fn declare_tree(text: &str, tree: &Tree, budget: &Budget) -> Option<Facts> {
+    let mut lower = Lower::new(text, budget);
+    let root = tree.root_node();
+    let mut facts = Facts {
+        header: None,
+        imports: Vec::new(),
+        items: Vec::new(),
+        broken: broken_words(text, root, budget),
+        inner: inner_values(text, root, budget),
+        is_cut: false,
+    };
+    for part in root.parts() {
+        match part.k() {
+            Kind::AppHeader | Kind::PackageHeader | Kind::PlatformHeader | Kind::ModuleHeader => {
+                facts.header = Some(lower.header(part, &mut facts.items));
+            }
+            Kind::Import => facts.imports.extend(lower.import(part)),
+            _ => {}
+        }
+    }
+    let items = lower.items(root);
+    facts.items.extend(items);
+    facts.is_cut = lower.is_cut;
+    (!budget.is_spent()).then_some(facts)
+}
+
+/// The names of the values in types that functions declare.
+fn inner_values(text: &str, root: Node<'_>, budget: &Budget) -> Vec<Name> {
+    let mut found = Vec::new();
+    // The end of the last such type.
+    let mut end = 0;
+    for node in root.descendants() {
+        if node.k() == Kind::Members {
+            let around = node.parent().and_then(|ty| ty.parent());
+            let around = around.map_or(Kind::File, NodeExt::k);
+            if !matches!(around, Kind::File | Kind::Members) {
+                end = end.max(node.end_byte());
+            }
+        }
+        if node.start_byte() >= end {
+            continue;
+        }
+        if !budget.spend(1) {
+            break;
+        }
+        let name = match node.k() {
+            Kind::Value => single_name(node),
+            Kind::Annotation | Kind::DerivedMethod => node
+                .part(Kind::AnnotatedName)
+                .and_then(|name| name.part(Kind::Identifier)),
+            _ => None,
+        };
+        let is_member = |node: Node<'_>| node.parent().is_some_and(|it| it.k() == Kind::Members);
+        found.extend(
+            name.filter(|_| is_member(node))
+                .map(|name| Name::of(name.text(text))),
+        );
+    }
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
+/// The words in everything that the parser could not read.
+fn broken_words(text: &str, root: Node<'_>, budget: &Budget) -> Vec<Name> {
+    let mut found = Vec::new();
+    if !root.has_error() {
+        return found;
+    }
+    let mut waiting = vec![root];
+    while let Some(node) = waiting.pop() {
+        if !budget.spend(1) {
+            break;
+        }
+        if node.is_error() {
+            let code = node.text(text);
+            if budget.spend(code.len() / 4) {
+                found.extend(words(code).map(|(_, word)| Name::of(word)));
+            }
+        } else if node.has_error() {
+            waiting.extend(node.children());
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
+/// Reads types and declarations.
+pub(crate) struct Lower<'a> {
+    text: &'a str,
+    budget: &'a Budget,
+    /// What the type that is read says about its variables.
+    wheres: Vec<WhereCode>,
+    /// How many `_` there were in the annotation that is read.
+    unnamed: Option<u32>,
+    /// Whether something was nested too deep to be read.
+    pub is_cut: bool,
+}
+
+impl<'a> Lower<'a> {
+    pub(crate) fn new(text: &'a str, budget: &'a Budget) -> Self {
+        Self {
+            text,
+            budget,
+            wheres: Vec::new(),
+            unnamed: None,
+            is_cut: false,
+        }
+    }
+
+    /// The text of a node, which is copied.
+    fn copy(&self, node: Node<'_>) -> Box<str> {
+        let text = node.text(self.text);
+        match self.budget.spend(1 + text.len() / 16) {
+            true => text.into(),
+            false => Box::default(),
+        }
+    }
+
+    fn name(&self, node: Node<'_>) -> Name {
+        let text = node.text(self.text);
+        let _ = self.budget.spend(1 + text.len() / 16);
+        Name::of(text)
+    }
+
+    pub(crate) fn ident(&self, node: Node<'_>) -> Ident {
+        Ident {
+            text: self.copy(node),
+            mark: Mark {
+                start: node.start_byte() as u32,
+                end: node.end_byte() as u32,
+                key: None,
+            },
+        }
+    }
+
+    // ---- headers and imports ----
+
+    /// Things that the platform requires from an app are names in it like others.
+    fn header(&mut self, node: Node<'_>, items: &mut Vec<Item>) -> Header {
+        let mut header = Header {
+            kind: match node.k() {
+                Kind::AppHeader => HeaderKind::App,
+                Kind::PackageHeader => HeaderKind::Package,
+                Kind::PlatformHeader => HeaderKind::Platform,
+                _ => HeaderKind::Module,
+            },
+            packages: Vec::new(),
+            exposes: Vec::new(),
+            requires: Vec::new(),
+        };
+        for part in node.descendants() {
+            if !self.budget.spend(1) {
+                break;
+            }
+            let is_word = matches!(part.k(), Kind::Identifier | Kind::Module);
+            match part.k() {
+                Kind::PackageRef | Kind::PlatformRef => {
+                    header.packages.extend(self.package(part));
+                }
+                // The packages of a platform are written like a pattern.
+                Kind::RecordFieldPattern => {
+                    if let (Some(name), Some(path)) =
+                        (part.part(Kind::FieldName), part.parts().last())
+                    {
+                        header.packages.push(Package {
+                            name: self.ident(name),
+                            path: self.path_text(path),
+                        });
+                    }
+                }
+                Kind::PlatformExposed => header.exposes.push(self.copy(part)),
+                Kind::TypedName | Kind::RequiresFor => {
+                    let names = part.parts().filter(|part| part.k() == Kind::Module);
+                    let names: Vec<_> = names.collect();
+                    let variables = part.parts().filter(|part| part.k() == Kind::TypeVariable);
+                    let types: Vec<_> = variables
+                        .map(|variable| self.name(variable))
+                        .zip(names.iter().map(|name| self.name(*name)))
+                        .collect();
+                    // The name of the type stands for the same as the variable, which has its name
+                    // only in this requirement.
+                    items.extend(names.into_iter().map(|name| {
+                        Item::Type(TypeItem {
+                            name: self.ident(name),
+                            parameters: Vec::new(),
+                            kind: TypeKind::Alias,
+                            backing: TypeCode::Variable(self.name(name)),
+                            items: Vec::new(),
+                        })
+                    }));
+                    if let Some(value) = self.typed_name(part) {
+                        header.requires.push(Requirement {
+                            name: value.ident().name(),
+                            types,
+                        });
+                        items.push(value);
+                    }
+                }
+                _ if is_word
+                    && part.parent().is_some_and(|around| {
+                        around.k() == Kind::ProvidedNames && node.k() == Kind::PackageHeader
+                    }) =>
+                {
+                    header.exposes.push(self.copy(part));
+                }
+                _ => {}
+            }
+        }
+        header
+    }
+
+    fn package(&self, node: Node<'_>) -> Option<Package> {
+        Some(Package {
+            name: self.ident(node.part(Kind::Identifier)?),
+            path: self.path_text(node.parts().last()?),
+        })
+    }
+
+    /// What is in quotes.
+    fn path_text(&self, node: Node<'_>) -> Box<str> {
+        self.copy(node).trim_matches('"').into()
+    }
+
+    /// `main! : List(Str) => Try({}, _)`
+    fn typed_name(&mut self, node: Node<'_>) -> Option<Item> {
+        let name = self.ident(node.part(Kind::Identifier)?);
+        let annotation = self.annotation(node.parts().filter(|part| part.is_type()).last()?);
+        Some(Item::Value(Value {
+            name,
+            is_function: matches!(annotation.ty, TypeCode::Function { .. }),
+            annotation: Some(annotation),
+            is_derived: false,
+        }))
+    }
+
+    pub(crate) fn import(&self, node: Node<'_>) -> Option<Import> {
+        let path = node.parts().find(|part| {
+            let kind = part.k();
+            matches!(kind, Kind::ImportName | Kind::ImportPath)
+        })?;
+        let text = path.text(self.text);
+        let mut root = match text.starts_with('/') {
+            true => Root::Package,
+            false => Root::Up(text.split('/').take_while(|part| *part == "..").count() as u32),
+        };
+        if let Root::Up(up) = root
+            && text.split('/').skip(up as usize).any(|part| part == "..")
+        {
+            root = Root::Nowhere;
+        }
+        let mut directories = Vec::new();
+        let mut modules = Vec::new();
+        for part in path.children() {
+            if !self.budget.spend(1) {
+                return None;
+            }
+            match (path.k(), part.k()) {
+                (Kind::ImportName, Kind::Identifier) => root = Root::Shorthand(self.copy(part)),
+                (_, Kind::Module) => modules.push(part),
+                (_, Kind::Identifier) => directories.push(self.copy(part)),
+                // A sign after a word says whether it was a directory.
+                (Kind::ImportPath, _) if part.text(self.text) == "/" => {
+                    directories.extend(modules.pop().map(|module| self.copy(module)));
+                }
+                _ => {}
+            }
+        }
+        let nested = modules.split_off(1.min(modules.len()));
+        let module = *modules.first()?;
+        let alias = node.parts().find(|part| part.k() == Kind::Module);
+        let last = alias.or(nested.last().copied()).unwrap_or(module);
+        let exposing = node.part(Kind::Exposing);
+        let exposing = exposing.into_iter().flat_map(|names| names.parts());
+        Some(Import {
+            root,
+            directories,
+            module: self.copy(module),
+            nested: nested.iter().map(|part| self.name(*part)).collect(),
+            name: self.name(last),
+            exposing: exposing.map(|name| self.name(name)).collect(),
+        })
+    }
+
+    // ---- declarations ----
+
+    /// The declarations at the top of a file, or in the `.{ }` of a type.
+    pub(crate) fn items(&mut self, around: Node<'_>) -> Vec<Item> {
+        let mut items = Vec::new();
+        // An annotation belongs to the value that follows it.
+        let mut annotated: Option<Value> = None;
+        for part in around.parts() {
+            if !self.budget.spend(1) {
+                break;
+            }
+            let mut value = None;
+            if part.k() == Kind::Value {
+                value = self.single_value(part);
+                if let (Some(value), Some(before)) = (&mut value, &annotated)
+                    && value.name == before.name
+                {
+                    value.is_function |= before.is_function;
+                    value.annotation = annotated.take().and_then(|before| before.annotation);
+                }
+            }
+            items.extend(annotated.take().map(Item::Value));
+            if let Some(value) = value {
+                items.push(Item::Value(value));
+                continue;
+            }
+            match part.k() {
+                Kind::Annotation | Kind::DerivedMethod => annotated = self.annotated(part),
+                Kind::Value | Kind::Var => self.pattern_values(part, &mut items),
+                Kind::Alias | Kind::Nominal | Kind::Opaque => {
+                    let budget = self.budget;
+                    match budget.deeper(|| self.type_item(part)) {
+                        Some(item) => items.extend(item),
+                        None => self.is_cut = true,
+                    }
+                }
+                Kind::WhereAlias => items.extend(self.where_alias(part)),
+                Kind::ImportFile => items.extend(self.imported_file(part)),
+                _ => {}
+            }
+        }
+        items.extend(annotated.map(Item::Value));
+        items
+    }
+
+    fn annotated(&mut self, node: Node<'_>) -> Option<Value> {
+        let name = node.part(Kind::AnnotatedName)?.part(Kind::Identifier)?;
+        let name = self.ident(name);
+        let annotation = self.annotation_of(node);
+        let ty = annotation.as_ref().map(|annotation| &annotation.ty);
+        let is_derived = matches!(ty, None | Some(TypeCode::Any));
+        Some(Value {
+            name,
+            is_function: is_derived || matches!(ty, Some(TypeCode::Function { .. })),
+            annotation: annotation.filter(|_| !is_derived),
+            is_derived,
+        })
+    }
+
+    /// The type in `name : Type`.
+    pub(crate) fn annotation_of(&mut self, node: Node<'_>) -> Option<Annotation> {
+        let ty = node.parts().find(|part| part.is_type())?;
+        Some(self.annotation(ty))
+    }
+
+    /// `name = value`
+    fn single_value(&mut self, node: Node<'_>) -> Option<Value> {
+        let name = single_name(node)?;
+        // This gives another value to a variable that is there.
+        if name.text(self.text).starts_with('$') {
+            return None;
+        }
+        Some(Value {
+            name: self.ident(name),
+            annotation: None,
+            is_function: is_lambda(node),
+            is_derived: false,
+        })
+    }
+
+    /// `(a, { b }) = value`
+    fn pattern_values(&mut self, node: Node<'_>, items: &mut Vec<Item>) {
+        let Some(left) = node
+            .part(Kind::DeclaredPattern)
+            .or(node.part(Kind::Identifier))
+        else {
+            return;
+        };
+        for name in declared_names(left, self.budget) {
+            // A variable of a function whose end is missing.
+            if name.text(self.text).starts_with('$') {
+                continue;
+            }
+            items.push(Item::Value(Value {
+                name: self.ident(name),
+                annotation: None,
+                is_function: false,
+                is_derived: false,
+            }));
+        }
+    }
+
+    fn imported_file(&mut self, node: Node<'_>) -> Option<Item> {
+        let ty = node.part(Kind::ConcreteType)?;
+        Some(Item::Value(Value {
+            name: self.ident(node.part(Kind::Identifier)?),
+            annotation: Some(Annotation {
+                ty: TypeCode::Named {
+                    path: self.path(ty),
+                    arguments: Vec::new(),
+                },
+                wheres: Vec::new(),
+            }),
+            is_function: false,
+            is_derived: false,
+        }))
+    }
+
+    /// The declaration of a type.
+    pub(crate) fn type_item(&mut self, node: Node<'_>) -> Option<Item> {
+        let head = node.part(Kind::ApplyType)?;
+        let name = head.part(Kind::ConcreteType)?;
+        let kind = match node.k() {
+            Kind::Nominal => TypeKind::Nominal,
+            Kind::Opaque => TypeKind::Opaque,
+            _ => TypeKind::Alias,
+        };
+        let backing = node.parts().filter(|part| part.is_type()).nth(1);
+        let backing = backing.map_or(TypeCode::Any, |ty| self.annotation(ty).ty);
+        let members = node.part(Kind::Members);
+        Some(Item::Type(TypeItem {
+            name: self.ident(name),
+            parameters: self.parameters(head),
+            kind,
+            backing,
+            items: members.map_or_else(Vec::new, |members| self.items(members)),
+        }))
+    }
+
+    /// `a, b` of `Name(a, b)`
+    fn parameters(&self, head: Node<'_>) -> Vec<Name> {
+        let arguments = head.parts().filter(|part| part.k() == Kind::TypeArgument);
+        arguments.map(|part| self.name(part)).collect()
+    }
+
+    fn where_alias(&mut self, node: Node<'_>) -> Option<Item> {
+        let head = node.part(Kind::ApplyType)?;
+        let list = node.part(Kind::WhereList)?;
+        self.wheres.clear();
+        self.where_list(list);
+        Some(Item::Where(WhereItem {
+            variable: self.name(node.part(Kind::Variable)?),
+            name: self.ident(head.part(Kind::ConcreteType)?),
+            parameters: self.parameters(head),
+            wheres: std::mem::take(&mut self.wheres),
+        }))
+    }
+
+    // ---- types ----
+
+    pub(crate) fn annotation(&mut self, node: Node<'_>) -> Annotation {
+        self.wheres.clear();
+        self.unnamed = Some(0);
+        let ty = match node.k() {
+            Kind::AnyType => TypeCode::Any,
+            _ => self.ty(node),
+        };
+        self.unnamed = None;
+        Annotation {
+            ty,
+            wheres: std::mem::take(&mut self.wheres),
+        }
+    }
+
+    pub(crate) fn path(&self, node: Node<'_>) -> Vec<Name> {
+        let text = node.text(self.text);
+        match self.budget.spend(1 + text.len() / 16) {
+            true => words(text).map(|(_, word)| Name::of(word)).collect(),
+            false => Vec::new(),
+        }
+    }
+
+    fn ty(&mut self, node: Node<'_>) -> TypeCode {
+        let budget = self.budget;
+        budget
+            .deeper(|| self.read_type(node))
+            .unwrap_or(TypeCode::Any)
+    }
+
+    fn read_type(&mut self, node: Node<'_>) -> TypeCode {
+        match node.k() {
+            Kind::TypeVariable if !node.text(self.text).starts_with('_') => {
+                TypeCode::Variable(self.name(node))
+            }
+            Kind::TypeVariable | Kind::AnyType => match &mut self.unnamed {
+                Some(number) => {
+                    *number += 1;
+                    TypeCode::Variable(Name::of(&format!("_{number}")))
+                }
+                None => TypeCode::Any,
+            },
+            Kind::ApplyType => {
+                let arguments = node.parts().filter(|part| part.k() == Kind::TypeArgument);
+                let arguments = arguments.map(|part| self.inner(part)).collect();
+                let path = node.part(Kind::ConcreteType);
+                TypeCode::Named {
+                    path: path.map_or_else(Vec::new, |path| self.path(path)),
+                    arguments,
+                }
+            }
+            Kind::ParenthesizedType | Kind::TypeArgument => self.inner(node),
+            Kind::WhereType => {
+                if let Some(list) = node.part(Kind::WhereList) {
+                    self.where_list(list);
+                }
+                node.field("type")
+                    .map_or(TypeCode::Any, |inner| self.ty(inner))
+            }
+            Kind::TupleType => {
+                let mut parts: Vec<_> = node.parts().map(|part| self.ty(part)).collect();
+                // `(state, item -> state)` is a function that gets both.
+                let last = node
+                    .parts()
+                    .last()
+                    .filter(|last| last.k() == Kind::FunctionType);
+                match last.and_then(|_| parts.pop()) {
+                    Some(TypeCode::Function { parameters, result }) => {
+                        parts.extend(parameters);
+                        TypeCode::Function {
+                            parameters: parts,
+                            result,
+                        }
+                    }
+                    last => {
+                        parts.extend(last);
+                        TypeCode::Tuple(parts)
+                    }
+                }
+            }
+            Kind::FunctionType => {
+                let result = node.parts().filter(|part| part.is_type()).last();
+                let parameters = node.fields("param").map(|part| self.ty(part)).collect();
+                TypeCode::Function {
+                    parameters,
+                    result: result.map_or(TypeCode::Any, |ty| self.ty(ty)).into(),
+                }
+            }
+            Kind::RecordType => {
+                let fields = node
+                    .parts()
+                    .filter(|part| part.k() == Kind::RecordFieldType);
+                TypeCode::Record {
+                    fields: fields.filter_map(|field| self.field(field)).collect(),
+                    rest: self.rest(node),
+                }
+            }
+            Kind::TagsType => {
+                let tags = node.parts().filter(|part| part.k() == Kind::TagType);
+                TypeCode::Tags {
+                    tags: tags.map(|tag| self.tag(tag)).collect(),
+                    rest: self.rest(node),
+                }
+            }
+            _ => TypeCode::Any,
+        }
+    }
+
+    /// The type in brackets.
+    fn inner(&mut self, node: Node<'_>) -> TypeCode {
+        node.parts()
+            .next()
+            .map_or(TypeCode::Any, |inner| self.ty(inner))
+    }
+
+    fn field(&mut self, node: Node<'_>) -> Option<FieldCode> {
+        let name = self.ident(node.part(Kind::FieldName)?);
+        let ty = node.parts().find(|part| part.is_type());
+        Some(FieldCode {
+            name,
+            is_optional: node.part(Kind::OptionalField).is_some(),
+            ty: ty.map_or(TypeCode::Any, |ty| self.ty(ty)),
+        })
+    }
+
+    fn tag(&mut self, node: Node<'_>) -> TagCode {
+        let range = tag_name(node, self.text);
+        let text = self.text.get(range.clone()).unwrap_or("");
+        let _ = self.budget.spend(1 + text.len() / 16);
+        let values = node.parts().filter(|part| part.k() == Kind::TypeArgument);
+        TagCode {
+            name: Ident {
+                text: text.into(),
+                mark: Mark {
+                    start: range.start as u32,
+                    end: range.end as u32,
+                    key: None,
+                },
+            },
+            values: values.map(|value| self.inner(value)).collect(),
+        }
+    }
+
+    fn rest(&self, node: Node<'_>) -> Rest {
+        let Some(spread) = node.part(Kind::SpreadType) else {
+            return Rest::Nothing;
+        };
+        match spread.parts().next() {
+            Some(name) if !name.text(self.text).starts_with('_') => Rest::Variable(self.name(name)),
+            _ => Rest::Anything,
+        }
+    }
+
+    fn where_list(&mut self, list: Node<'_>) {
+        for part in list.parts() {
+            if !self.budget.spend(1) {
+                return;
+            }
+            let found = match (part.part(Kind::WhereTarget), part.part(Kind::TypeVariable)) {
+                (Some(target), _) => self.where_method(part, target),
+                (None, Some(variable)) => part.part(Kind::ApplyType).map(|ty| {
+                    let arguments = ty.parts().filter(|part| part.k() == Kind::TypeArgument);
+                    WhereCode::Alias {
+                        variable: self.name(variable),
+                        path: ty
+                            .part(Kind::ConcreteType)
+                            .map_or_else(Vec::new, |path| self.path(path)),
+                        arguments: arguments.map(|part| self.inner(part)).collect(),
+                    }
+                }),
+                _ => None,
+            };
+            self.wheres.extend(found);
+        }
+    }
+
+    fn where_method(&mut self, node: Node<'_>, target: Node<'_>) -> Option<WhereCode> {
+        let ty = node.parts().find(|part| part.is_type());
+        Some(WhereCode::Method {
+            variable: self.name(target.part(Kind::TypeVariable)?),
+            name: self.ident(target.part(Kind::Identifier)?),
+            ty: ty.map_or(TypeCode::Any, |ty| self.ty(ty)),
+        })
+    }
+}
+
+/// Where the name of a tag is in `Name(Str)`.
+pub(crate) fn tag_name(node: Node<'_>, text: &str) -> std::ops::Range<usize> {
+    let start = node.start_byte();
+    let word = words(node.text(text))
+        .next()
+        .map_or(0, |(_, word)| word.len());
+    start..start + word
+}
+
+/// Whether a value is written as a function.
+pub(crate) fn is_lambda(declaration: Node<'_>) -> bool {
+    let body = declaration.field("body");
+    let value = body.and_then(|body| body.parts().next());
+    value.is_some_and(|value| value.k() == Kind::Lambda)
+}
+
+/// Whether each use of a value in a function can have another type: only of a function, and of
+/// another name for something.
+pub(crate) fn is_general(declaration: Node<'_>) -> bool {
+    let mut value = declaration.field("body");
+    while let Some(around) = value
+        && matches!(around.k(), Kind::Body | Kind::Parenthesized)
+    {
+        value = around.parts().next();
+    }
+    value.is_some_and(|value| matches!(value.k(), Kind::Lambda | Kind::Variable))
+}
+
+/// The name in `name = value`.
+pub(crate) fn single_name(node: Node<'_>) -> Option<Node<'_>> {
+    let pattern = node.part(Kind::DeclaredPattern)?.parts().next()?;
+    match pattern.k() {
+        Kind::NamePattern => pattern.part(Kind::Identifier),
+        _ => None,
+    }
+}
+
+/// Places where the parser could not read something. Without a `)` all that follows is one statement,
+/// whatever functions it belongs to. So from there to the end of the statement, a name can mean
+/// something that was declared before only if the code were right.
+///
+/// Each entry says from which place on that is so for which place, and 0 stands for none.
+pub(crate) fn cuts(root: Node<'_>, budget: &Budget) -> Vec<(u32, u32)> {
+    let mut found = Vec::new();
+    if !root.has_error() {
+        return found;
+    }
+    // The statements around a node: where they end, and the last such place in them.
+    let mut around: Vec<(usize, u32)> = Vec::new();
+    for node in root.descendants() {
+        if !budget.spend(1) {
+            break;
+        }
+        let start = node.start_byte();
+        while let Some((end, _)) = around.pop_if(|(end, _)| *end <= start) {
+            found.push((end as u32, around.last().map_or(0, |(_, before)| *before)));
+        }
+        let before = around.last().map_or(0, |(_, before)| *before);
+        let is_statement = node
+            .parent()
+            .is_none_or(|around| matches!(around.k(), Kind::File | Kind::Members | Kind::Block));
+        if is_statement {
+            around.push((node.end_byte(), before));
+        }
+        if node.is_error()
+            && let Some((_, before)) = around.last_mut()
+        {
+            *before = start as u32;
+            found.push((start as u32, start as u32));
+        }
+    }
+    found
+}
+
+/// Every place where a pattern gives something a name.
+fn declared_names<'t>(pattern: Node<'t>, budget: &Budget) -> Vec<Node<'t>> {
+    let mut found = Vec::new();
+    for part in pattern.descendants() {
+        if !budget.spend(1) {
+            break;
+        }
+        let is_name = match part.k() {
+            Kind::Identifier => part
+                .parent()
+                .is_some_and(|around| !matches!(around.k(), Kind::Tag)),
+            Kind::FieldName => part
+                .parent()
+                .is_some_and(|around| around.parts().count() == 1),
+            _ => false,
+        };
+        if is_name {
+            found.push(part);
+        }
+    }
+    found
+}
