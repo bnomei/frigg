@@ -7,8 +7,9 @@ use std::time::Instant;
 use super::*;
 use crate::mcp::types::{
     ResultIncompleteReason, SearchHybridParams, SearchHybridResponse, SearchSymbolParams,
-    SearchSymbolResponse, WorkspaceGateAction, WorkspaceParams, ZeroHitReason,
+    SearchSymbolResponse, SearchTextParams, WorkspaceGateAction, WorkspaceParams, ZeroHitReason,
 };
+use rmcp::ErrorData;
 
 #[test]
 fn read_only_tool_execution_context_scopes_session_repository_with_manifest_freshness() {
@@ -1534,6 +1535,63 @@ async fn answers_during_the_first_index_say_that_results_can_be_missing() {
     assert_eq!(coming.recovery.message, None);
     assert!(!index.rank("stored_099").await.recovery.announces_index());
     assert_eq!(index.total("parsed_").await, Some(300));
+}
+
+/// Embeddings alone keep an index task active for minutes, and without a watcher an edited file stays
+/// unindexed until the next `workspace` call.
+#[tokio::test]
+async fn searches_can_be_continued_during_index_runs_and_after_edits() {
+    let index = FirstIndex::start("pages-without-cache");
+    let page = async |continuation: Option<&String>| {
+        let params = SearchTextParams {
+            query: "pub fn".to_owned(),
+            repository_id: Some(index.repository_id.clone()),
+            limit: Some(30),
+            continuation: continuation.cloned(),
+            ..SearchTextParams::default()
+        };
+        let answer = index.server.search_text(Parameters(params)).await?.0;
+        let paths = answer.matches.into_iter().map(|row| row.path).collect();
+        Ok::<(Vec<String>, String), ErrorData>((
+            paths,
+            answer.completeness.continuation.expect("400 rows match"),
+        ))
+    };
+    let files = |range: std::ops::Range<usize>| {
+        range
+            .map(|file| format!("src/file_{file:03}.rs"))
+            .collect::<Vec<_>>()
+    };
+
+    let (paths, during_run) = page(None).await.expect("first page");
+    assert_eq!(paths, files(0..30));
+    let (paths, _) = page(Some(&during_run)).await.expect("second page");
+    assert_eq!(paths, files(30..60));
+    index.end_run(RuntimeTaskStatus::Succeeded);
+    let (paths, _) = page(Some(&during_run))
+        .await
+        .expect("the files are the same");
+    assert_eq!(paths, files(30..60));
+
+    for number in 1..=2 {
+        let (_, before_edit) = page(None).await.expect("first page");
+        fs::write(
+            index.root.join("src/file_000.rs"),
+            format!(
+                "pub fn edited() {{}}\n{}",
+                "pub fn more() {}\n".repeat(number)
+            ),
+        )
+        .expect("edit");
+        let error = page(Some(&before_edit)).await.expect_err("rows have moved");
+        assert_eq!(
+            error.data.expect("details")["continuation"]["code"],
+            "STALE_CONTINUATION"
+        );
+    }
+    let (_, after_edit) = page(None).await.expect("first page");
+    let (paths, _) = page(Some(&after_edit)).await.expect("second page");
+    assert_eq!(paths, files(28..58));
 }
 
 /// Nothing but the first call of the next server can notice that a killed run left an index without

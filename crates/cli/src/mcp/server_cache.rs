@@ -394,7 +394,11 @@ pub(crate) struct RepositoryFreshnessCacheScope {
 /// Serialized freshness basis attached to search and navigation responses.
 #[derive(Debug, Clone)]
 pub(crate) struct RepositoryResponseCacheFreshness {
+    /// Set when answers can be cached.
     pub(crate) scopes: Option<Vec<RepositoryFreshnessCacheScope>>,
+    /// What continuations are bound to, also when answers cannot be cached: for each repository the
+    /// snapshot if it has the current files, and otherwise a signature of these files.
+    pub(crate) file_versions: Vec<String>,
     pub(crate) basis: Value,
 }
 

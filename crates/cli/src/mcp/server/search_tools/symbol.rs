@@ -70,18 +70,7 @@ impl FriggMcpServer {
                         .iter()
                         .map(|corpus| corpus.repository_id.clone())
                         .collect::<Vec<_>>();
-                    let snapshot_fingerprints = cache_freshness
-                        .scopes
-                        .as_ref()
-                        .map(|scopes| {
-                            scopes
-                                .iter()
-                                .map(|scope| {
-                                    format!("{}:{}", scope.repository_id, scope.snapshot_id)
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default();
+                    let snapshot_fingerprints = cache_freshness.file_versions.clone();
                     let request_digest = Self::search_symbol_continuation_digest(
                         &query,
                         &params_for_blocking,

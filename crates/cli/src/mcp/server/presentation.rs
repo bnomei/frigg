@@ -238,16 +238,7 @@ impl FriggMcpServer {
             .map(|workspace| workspace.repository_id)
             .collect::<Vec<_>>();
         repository_ids.sort();
-        let snapshot_fingerprints = freshness
-            .scopes
-            .as_ref()
-            .map(|scopes| {
-                scopes
-                    .iter()
-                    .map(|scope| format!("{}:{}", scope.repository_id, scope.snapshot_id))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let snapshot_fingerprints = freshness.file_versions.clone();
         let request_digest = Self::navigation_continuation_digest(tool, params, &repository_ids);
         let request = serde_json::to_value(params)
             .expect("navigation parameter DTOs must serialize for continuation lookup");
@@ -1734,9 +1725,10 @@ impl FriggMcpServer {
     }
 
     /// Says that the same call finds more shortly, if the index or precise data for it is just being
-    /// written.
+    /// written. Then the rows change at any place, so there is no way to continue after this page.
     fn announce_missing_data(
         recovery: &mut RecoveryFields,
+        completeness: &mut ResultCompleteness,
         metadata: Option<&crate::mcp::types::MetadataObject>,
         held_corpora: &[Arc<RepositorySymbolCorpus>],
         is_empty: bool,
@@ -1745,7 +1737,10 @@ impl FriggMcpServer {
             recovery.announce_index(is_empty);
         } else if Self::awaits_precise_data(metadata) {
             recovery.announce_precise_data(is_empty);
+        } else {
+            return;
         }
+        completeness.continuation = None;
     }
 
     pub(super) fn present_find_references_response(
@@ -1783,6 +1778,7 @@ impl FriggMcpServer {
         }
         Self::announce_missing_data(
             &mut response.recovery,
+            &mut response.completeness,
             response.metadata.as_ref(),
             held_corpora,
             response.matches.is_empty(),
@@ -1832,6 +1828,7 @@ impl FriggMcpServer {
         }
         Self::announce_missing_data(
             &mut response.recovery,
+            &mut response.completeness,
             response.metadata.as_ref(),
             held_corpora,
             response.matches.is_empty(),
@@ -1877,6 +1874,7 @@ impl FriggMcpServer {
         }
         Self::announce_missing_data(
             &mut response.recovery,
+            &mut response.completeness,
             response.metadata.as_ref(),
             held_corpora,
             response.matches.is_empty(),
@@ -1922,6 +1920,7 @@ impl FriggMcpServer {
         }
         Self::announce_missing_data(
             &mut response.recovery,
+            &mut response.completeness,
             response.metadata.as_ref(),
             held_corpora,
             response.matches.is_empty(),
@@ -1967,6 +1966,7 @@ impl FriggMcpServer {
         }
         Self::announce_missing_data(
             &mut response.recovery,
+            &mut response.completeness,
             response.metadata.as_ref(),
             held_corpora,
             response.matches.is_empty(),
@@ -2013,6 +2013,7 @@ impl FriggMcpServer {
         }
         Self::announce_missing_data(
             &mut response.recovery,
+            &mut response.completeness,
             response.metadata.as_ref(),
             held_corpora,
             response.matches.is_empty(),

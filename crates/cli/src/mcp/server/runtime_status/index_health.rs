@@ -311,6 +311,7 @@ impl FriggMcpServer {
         let semantic_runtime = self.cache_freshness_runtime(mode);
         let mut cacheable = true;
         let mut scopes = Vec::with_capacity(workspaces.len());
+        let mut file_versions = Vec::with_capacity(workspaces.len());
         let mut repositories = Vec::with_capacity(workspaces.len());
 
         for workspace in workspaces {
@@ -366,6 +367,14 @@ impl FriggMcpServer {
             let cacheable_reason =
                 live_walk_reason.or_else(|| refresh_in_progress.then_some("refresh_in_progress"));
             let using_live_walk = live_walk_reason.is_some();
+            let file_version = match &snapshot_id {
+                Some(snapshot_id) if !using_live_walk => Some(snapshot_id.clone()),
+                _ => crate::manifest_validation::live_files(&workspace.root)
+                    .ok()
+                    .map(|files| format!("live:{}", Self::root_signature(&files.entries))),
+            };
+            file_versions
+                .push(file_version.map(|version| format!("{}:{version}", workspace.repository_id)));
 
             repositories.push(json!({
                 "repository_id": workspace.repository_id,
@@ -424,9 +433,16 @@ impl FriggMcpServer {
         }
 
         scopes.sort();
+        // Without the version of one repository, an edit there would go unnoticed.
+        let mut file_versions = file_versions
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default();
+        file_versions.sort();
 
         let freshness = RepositoryResponseCacheFreshness {
             scopes: cacheable.then_some(scopes),
+            file_versions,
             basis: json!({
                 "mode": mode.as_str(),
                 "cacheable": cacheable,
@@ -1144,6 +1160,7 @@ mod tests {
                 semantic_provider: None,
                 semantic_model: None,
             }]),
+            file_versions: vec![format!("{repository_id}:snapshot-001")],
             basis: json!({
                 "mode": RepositoryResponseCacheFreshnessMode::ManifestOnly.as_str(),
                 "cacheable": true,

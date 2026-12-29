@@ -3524,6 +3524,7 @@ fn rust_navigation_is_precise_without_rust_analyzer() {
                             path: Some(path.to_owned()),
                             line: Some(line),
                             column: Some(column),
+                            limit: Some(1),
                             response_mode: Some(ResponseMode::Full),
                             ..Default::default()
                         };
@@ -3537,6 +3538,10 @@ fn rust_navigation_is_precise_without_rust_analyzer() {
                         assert_eq!(response.recovery.announces_precise_data(), is_awaited);
                         let hint = answer["correction_hint"].as_str().unwrap_or_default();
                         assert_eq!(hint.contains("Repeat the same call"), is_awaited);
+                        // The precise answer has other rows, so no page can follow a heuristic one.
+                        let completeness = response.completeness;
+                        let can_continue = completeness.continuation.is_some();
+                        assert_eq!(can_continue, completeness.truncated && !is_awaited);
                         (stringify!($tool), is_awaited)
                     }),*]
                 };

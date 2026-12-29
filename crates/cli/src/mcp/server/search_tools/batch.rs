@@ -124,14 +124,22 @@ impl FriggMcpServer {
         // A capped or diagnostic child makes coverage incomplete, but it does not make the
         // already merged rows unstable. Continue that known, snapshot-bound merged page rather
         // than forcing callers to lose rows solely because the underlying query was bounded.
-        let continuation = (merge_page_omitted && continuation_binding.is_some())
-            .then(|| {
-                continuation_binding.clone().map(|mut binding| {
-                    binding.next_position = resume_from.saturating_add(returned);
-                    self.store_session_continuation(binding)
+        // The symbols that an index run is still to store would move the rows of later pages.
+        let index_is_being_written = probe_summaries.iter().any(|summary| {
+            summary
+                .completeness
+                .incomplete_reasons
+                .contains(&ResultIncompleteReason::IndexIsBeingWritten)
+        });
+        let continuation =
+            (merge_page_omitted && !index_is_being_written && continuation_binding.is_some())
+                .then(|| {
+                    continuation_binding.clone().map(|mut binding| {
+                        binding.next_position = resume_from.saturating_add(returned);
+                        self.store_session_continuation(binding)
+                    })
                 })
-            })
-            .flatten();
+                .flatten();
         let mut truncation_reasons = Vec::new();
         if child_truncated {
             truncation_reasons.push(ResultTruncationReason::ChildLimit);
@@ -266,6 +274,9 @@ impl FriggMcpServer {
                 actions.extend(target_actions);
                 response.recovery.set_next_actions(actions);
             }
+            if index_is_being_written {
+                response.recovery.announce_index(all_zero);
+            }
             server.validate_recovery_actions(&mut response.recovery);
 
             Json(response)
@@ -297,15 +308,7 @@ impl FriggMcpServer {
                 RepositoryResponseCacheFreshnessMode::ManifestOnly,
             )?;
             repository_ids.extend(scoped.scoped_repository_ids);
-            snapshot_fingerprints.extend(
-                scoped
-                    .cache_freshness
-                    .scopes
-                    .as_ref()
-                    .into_iter()
-                    .flatten()
-                    .map(|scope| format!("{}:{}", scope.repository_id, scope.snapshot_id)),
-            );
+            snapshot_fingerprints.extend(scoped.cache_freshness.file_versions);
         }
         repository_ids.sort();
         repository_ids.dedup();

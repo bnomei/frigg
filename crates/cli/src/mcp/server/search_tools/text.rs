@@ -94,18 +94,7 @@ impl FriggMcpServer {
                     let scoped_workspaces = scoped_execution_context.scoped_workspaces.clone();
                     scoped_repository_ids = scoped_execution_context.scoped_repository_ids.clone();
                     let cache_freshness = scoped_execution_context.cache_freshness.clone();
-                    let snapshot_fingerprints = cache_freshness
-                        .scopes
-                        .as_ref()
-                        .map(|scopes| {
-                            scopes
-                                .iter()
-                                .map(|scope| {
-                                    format!("{}:{}", scope.repository_id, scope.snapshot_id)
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default();
+                    let snapshot_fingerprints = cache_freshness.file_versions.clone();
                     let row_mode = if params_for_blocking.files_with_matches == Some(true)
                         || params_for_blocking.collapse_by_file == Some(true)
                     {
