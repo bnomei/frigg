@@ -3065,21 +3065,26 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
                 RepositoryCacheInvalidation::FilesChanged(&paths),
             );
         };
-        let has_failed = |run: &&(String, _)| run.1 == RuntimeTaskStatus::Failed;
-        let mut failures = 0;
+        // The server remembers only its last tasks, so an old run can be missing at any time.
+        let last_run = || runs().into_iter().next();
+        let mut failures = BTreeSet::new();
         let mut expect_one_failure = || {
             assert_eq!(load().parts.len(), 2);
-            let failed = runs();
-            failures += 1;
-            assert_eq!(failed.iter().filter(has_failed).count(), failures);
+            let last = last_run();
+            let earlier = failures.len();
+            let failed = runs()
+                .into_iter()
+                .filter(|run| run.1 == RuntimeTaskStatus::Failed);
+            failures.extend(failed.map(|run| run.0));
+            assert_eq!(failures.len(), earlier + 1);
             assert_eq!(load().parts.len(), 2);
             assert!(load().ingest_stats.being_written.is_empty());
-            assert_eq!(runs(), failed);
+            assert_eq!(last_run(), last);
         };
         let expect_success = || {
-            let before = runs();
+            let before = last_run();
             report_edit();
-            assert_ne!(runs(), before);
+            assert_ne!(last_run(), before);
             assert_eq!(load().parts.len(), 3);
         };
         let expect_success_without_a_watcher = || {
