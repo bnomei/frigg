@@ -46,6 +46,10 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   as precise and complete with a Rust method of the same name, if only Rust had an index. Such an
   answer is a guess now, and prefers symbols of the file's own language. `find_references` also takes
   a `symbol` together with a `path`.
+- With a SCIP file of another tool, an answer about a place is precise only if the index has a name
+  exactly there. At keywords, words in a text and names from outside the repository,
+  `go_to_definition` used to name the nearest earlier symbol and call it precise. Such an answer
+  comes from the sources now and is marked as a guess, also in a file that the index does not have.
 - Roc files are read in the syntax of Roc 0.1.0. Methods in `.{ … }`, names from patterns, and
   functions that the platform or the compiler provides are symbols now, functions have the kind
   `function`, and `$n = …` no longer counts as a declaration. Names of nodes for `search_structural`

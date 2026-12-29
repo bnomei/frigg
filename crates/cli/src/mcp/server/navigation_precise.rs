@@ -237,10 +237,7 @@ impl FriggMcpServer {
         let relative_path = Self::canonicalize_navigation_path(&corpus.root, raw_path);
         let precise_graph = Self::precise_graph_for_file(precise_graph, &relative_path);
         let graph = precise_graph.graph;
-        // Another index can be older than the file, and then its names are elsewhere.
-        Self::precise_symbol_at(&graph, corpus, &relative_path, line, column)?;
-        let targets =
-            graph.precise_symbols_at_location(&corpus.repository_id, &relative_path, line, column);
+        let targets = Self::precise_symbols_at(&graph, corpus, &relative_path, line, column);
         let mut precise_matches = Vec::new();
         let mut selected = None;
         for precise_target in targets {
@@ -330,30 +327,37 @@ impl FriggMcpServer {
         ))
     }
 
-    /// What a precise index says about the name at a place.
+    /// What a precise index says about the name at a place. It has two meanings if it refers to a field
+    /// and to a variable, as `port` in `Server { port }`. The field comes first.
     ///
     /// Frigg's own index always fits the files, but another one can come from a different state of
     /// them. It counts if it has the name that is there now. Another name can be right too, such as
     /// `Self` or one that an import gives, as long as all that the index defines in the file is still
     /// in its place.
-    fn precise_symbol_at(
+    fn precise_symbols_at(
         graph: &SymbolGraph,
         corpus: &RepositorySymbolCorpus,
         path: &str,
         line: usize,
         column: Option<usize>,
-    ) -> Option<crate::graph::PreciseSymbolRecord> {
+    ) -> Vec<crate::graph::PreciseSymbolRecord> {
         let repository_id = &corpus.repository_id;
-        let found = graph.select_precise_symbol_for_location(repository_id, path, line, column)?;
-        let Some(column) = column.filter(|_| !graph.is_file_of_own_index(repository_id, path))
-        else {
-            return Some(found);
+        let found = graph.precise_symbols_at_location(repository_id, path, line, column);
+        let is_settled = found.is_empty() || graph.is_file_of_own_index(repository_id, path);
+        let Some(column) = column.filter(|_| !is_settled) else {
+            return found;
         };
-        let source = read_text(&corpus.root.join(path))?;
-        let offset = byte_offset_for_line_column(&source, line, column)?;
-        let name = Self::identifier_token_around_offset(&source, offset);
-        if name.is_some_and(|name| name == Self::precise_symbol_label(&found)) {
-            return Some(found);
+        let Some(source) = read_text(&corpus.root.join(path)) else {
+            return Vec::new();
+        };
+        let name = byte_offset_for_line_column(&source, line, column)
+            .and_then(|offset| Self::identifier_token_around_offset(&source, offset));
+        let is_there = |name: String| {
+            let mut names = found.iter().map(Self::precise_symbol_label);
+            names.any(|found| found == name)
+        };
+        if name.is_some_and(is_there) {
+            return found;
         }
 
         let source = OccurrenceSource::new(source, false);
@@ -381,7 +385,11 @@ impl FriggMcpServer {
         };
         let occurrences = graph.precise_occurrences_for_file(repository_id, path);
         let mut definitions = occurrences.iter().filter(|found| found.is_definition());
-        definitions.all(is_in_place).then_some(found)
+        if definitions.all(is_in_place) {
+            found
+        } else {
+            Vec::new()
+        }
     }
 
     /// The precise data for a request that was resolved to a symbol of the corpus, and the symbols in
@@ -438,11 +446,11 @@ impl FriggMcpServer {
         Ok((data, symbols))
     }
 
-    /// Whether a target only shares its name with the place in the request, or is around it, although
-    /// it is in another language or a precise index covers that file. The name there is open then,
-    /// or comes from outside of the repository, so nothing that is known precisely about the target
-    /// answers the request. Without a column, and at the keywords before its name, the target itself
-    /// is meant.
+    /// Whether a target only shares its name with the place in the request, or is around it. No index
+    /// knows the name there then: it is open, comes from outside of the repository, or is in a file or
+    /// language without precise data. So nothing that is known precisely about the target answers the
+    /// request. Without a column the target itself is meant, and in a file of Frigg's own index also at
+    /// the keywords before its name.
     fn is_guess_at_place(
         graph: &SymbolGraph,
         corpus: &RepositorySymbolCorpus,
@@ -461,11 +469,11 @@ impl FriggMcpServer {
         let (Some(line), Some(column)) = (line, column) else {
             return false;
         };
-        if !graph.has_precise_file(repository_id, path) {
-            return false;
-        }
         if resolution_source != "location_enclosing_symbol" {
             return is_token;
+        }
+        if !graph.is_file_of_own_index(repository_id, path) {
+            return true;
         }
         let occurrences = graph.precise_occurrences_for_file(repository_id, path);
         !occurrences.iter().any(|occurrence| {
@@ -507,7 +515,8 @@ impl FriggMcpServer {
     ) -> Option<PreciseTarget> {
         let path = Self::canonicalize_navigation_path(&corpus.root, raw_path);
         let graph = Arc::clone(&precise_graph.graph);
-        let precise_target = Self::precise_symbol_at(&graph, corpus, &path, line, Some(column))?;
+        let symbols = Self::precise_symbols_at(&graph, corpus, &path, line, Some(column));
+        let precise_target = symbols.into_iter().next()?;
         let repository_id = &corpus.repository_id;
         let definitions =
             graph.precise_definitions_for_symbol(repository_id, &precise_target.symbol);
@@ -632,6 +641,8 @@ impl FriggMcpServer {
         target_symbol: &SymbolDefinition,
     ) -> Vec<crate::graph::PreciseSymbolRecord> {
         let language = SymbolLanguage::of_names_in(&target_symbol.path);
+        let file = Self::relative_display_path(root, &target_symbol.path);
+        let is_file_known = graph.has_precise_file(repository_id, &file);
         let mut candidates = graph
             .matching_precise_symbols_for_navigation(
                 repository_id,
@@ -651,11 +662,13 @@ impl FriggMcpServer {
             })
             // A local symbol that is not defined at the target is a variable with the same name.
             // Frigg's own index has every declaration, so there it is another one in any case. So is
-            // a symbol of another language.
+            // a symbol of another language, and every symbol if no index has the file of the target.
             .filter(|((rank, ..), candidate)| {
                 let symbol = &candidate.symbol;
                 *rank <= 1
-                    || !(crate::graph::is_local_symbol(symbol) || is_symbol_of_own_index(symbol))
+                    || is_file_known
+                        && !(crate::graph::is_local_symbol(symbol)
+                            || is_symbol_of_own_index(symbol))
                         && graph.language_of_precise_symbol(repository_id, symbol) == language
             })
             .collect::<Vec<_>>();

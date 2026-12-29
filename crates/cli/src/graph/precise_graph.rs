@@ -201,8 +201,10 @@ impl SymbolGraph {
         let is_there = |occurrence: &&StoredOccurrence| {
             let [start, end] = [occurrence.start_column, occurrence.end_column];
             let columns = start as usize + 1..=end as usize + 1;
-            // Names are in one line. rust-analyzer has a whole file as the definition of its module.
+            // Names are in one line. A module can have its whole file as its definition, or an empty
+            // range at the start of it.
             occurrence.start_line == occurrence.end_line
+                && start < end
                 && occurrence.start_line as usize + 1 == line
                 && column.is_none_or(|column| columns.contains(&column))
         };

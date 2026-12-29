@@ -663,7 +663,7 @@ fn precise_navigation_symbol_selection_matches_symbol_tail_when_display_name_is_
 }
 
 #[test]
-fn precise_navigation_location_selection_prefers_containing_occurrence() {
+fn precise_navigation_location_selection_takes_the_occurrence_at_the_place() {
     let mut graph = SymbolGraph::default();
     let payload = br#"{
           "documents": [
@@ -672,11 +672,13 @@ fn precise_navigation_location_selection_prefers_containing_occurrence() {
               "occurrences": [
                 { "symbol": "scip-rust pkg a#User", "range": [0, 7, 11], "symbol_roles": 1 },
                 { "symbol": "scip-rust pkg a#Entity", "range": [0, 13, 19], "symbol_roles": 1 },
-                { "symbol": "scip-rust pkg a#User", "range": [1, 18, 22], "symbol_roles": 8 }
+                { "symbol": "scip-rust pkg a#User", "range": [1, 18, 22], "symbol_roles": 8 },
+                { "symbol": "scip-rust pkg a/", "range": [2, 0, 0], "symbol_roles": 1 }
               ],
               "symbols": [
                 { "symbol": "scip-rust pkg a#User", "display_name": "User", "kind": "struct", "relationships": [] },
-                { "symbol": "scip-rust pkg a#Entity", "display_name": "Entity", "kind": "struct", "relationships": [] }
+                { "symbol": "scip-rust pkg a#Entity", "display_name": "Entity", "kind": "struct", "relationships": [] },
+                { "symbol": "scip-rust pkg a/", "display_name": "a", "kind": "module", "relationships": [] }
               ]
             }
           ]
@@ -703,6 +705,13 @@ fn precise_navigation_location_selection_prefers_containing_occurrence() {
         .select_precise_symbol_for_location("repo-001", "src/a.rs", 2, Some(20))
         .expect("reference occurrence should resolve");
     assert_eq!(reference.symbol, "scip-rust pkg a#User");
+
+    // Between two names, beside the only name in a line, and where a module has an empty range.
+    for (line, column) in [(1, 13), (2, 5), (2, 30), (3, 1)] {
+        let nothing =
+            graph.select_precise_symbol_for_location("repo-001", "src/a.rs", line, Some(column));
+        assert_eq!(nothing, None, "{line}:{column}");
+    }
 }
 
 #[test]

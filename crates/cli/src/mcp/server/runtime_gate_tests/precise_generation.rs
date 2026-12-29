@@ -3452,6 +3452,129 @@ fn a_place_is_not_answered_precisely_from_another_language() {
     });
 }
 
+const RUST_OF_PLACES: &str = "pub struct Wire { size: u32 }\nimpl Wire {\n\
+    pub fn send(&self) { let size = self.size; drop(size) }\n}\npub fn size() {}\n";
+const GO_OF_PLACES: &str = "package wire\ntype Wire struct { size int }\n\
+    func (w *Wire) Send() { w.size = 1; w.fill() }\n\
+    func (w *Wire) fill() { drain(w); print(\"size\"); Println(nil) }\n\
+    func Idle() {\n\n}\nfunc size() { w := 1 }\n";
+
+/// A file that the index of the other tool lacks.
+const GO_OUTSIDE_INDEX: &str =
+    "package wire\n\nfunc drain(w *Wire) {}\nfunc Println() {}\nfunc Idle() { fill() }\n";
+
+/// The column at which a line has a text.
+fn column_of(source: &str, line: usize, text: &str) -> usize {
+    let line = source.lines().nth(line - 1).expect("the line exists");
+    line.find(text).expect("the line has this text") + 1
+}
+
+/// Rust has Frigg's own index here, and Go one of another tool.
+fn server_with_an_index_of_another_tool(label: &str) -> (PathBuf, FriggMcpServer) {
+    let workspace_root = temp_workspace_root(label);
+    let occurrence = |line: usize, text: &str, length: usize, symbol: &str, roles: u32| {
+        let start = column_of(GO_OF_PLACES, line, text) - 1;
+        json!({"symbol": symbol, "range": [line - 1, start, start + length], "symbol_roles": roles})
+    };
+    let symbol = |symbol: &str, name: &str, kind: &str| json!({"symbol": symbol, "display_name": name, "kind": kind});
+    let go_index = json!({"documents": [{
+        "relative_path": "wire.go",
+        "occurrences": [
+            // Some indexes give a module the range of its whole file.
+            {"symbol": "go wire/", "range": [0, 0, 7, 22], "symbol_roles": 1},
+            occurrence(2, "Wire", 4, "go Wire#", 1),
+            occurrence(2, "size", 4, "go Wire#size.", 1),
+            occurrence(3, "w *", 1, "local 1", 1),
+            occurrence(3, "Send", 4, "go Wire#Send().", 1),
+            occurrence(3, "w.size", 1, "local 1", 0),
+            occurrence(3, "size", 4, "go Wire#size.", 0),
+            occurrence(3, "fill", 4, "go Wire#fill().", 0),
+            occurrence(4, "fill", 4, "go Wire#fill().", 1),
+            occurrence(4, "Println", 7, "go fmt/Println().", 0),
+            occurrence(5, "Idle", 4, "go Idle().", 1),
+            occurrence(8, "size", 4, "go size().", 1),
+        ],
+        "symbols": [
+            symbol("go wire/", "wire", "module"),
+            symbol("go Wire#", "Wire", "struct"),
+            symbol("go Wire#size.", "size", "field"),
+            symbol("local 1", "w", "variable"),
+            symbol("go Wire#Send().", "Send", "method"),
+            symbol("go Wire#fill().", "fill", "method"),
+            symbol("go fmt/Println().", "Println", "function"),
+            symbol("go Idle().", "Idle", "function"),
+            symbol("go size().", "size", "function"),
+        ],
+    }]});
+    for (path, contents) in [
+        ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+        ("src/lib.rs", RUST_OF_PLACES),
+        ("wire.go", GO_OF_PLACES),
+        ("drain.go", GO_OUTSIDE_INDEX),
+        (".frigg/scip/go.json", &go_index.to_string()),
+    ] {
+        let path = workspace_root.join(path);
+        fs::create_dir_all(path.parent().expect("a file is in a directory"))
+            .expect("failed to create a directory");
+        fs::write(path, contents).expect("failed to write fixture");
+    }
+    let server = FriggMcpServer::new(
+        FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
+            .expect("workspace root must produce valid config"),
+    );
+    let workspace = server.known_workspaces().remove(0);
+    server
+        .adopt_workspace(&workspace, true)
+        .expect("server should adopt known workspace");
+    generate_for_command_line(&server, &workspace.repository_id, &[]);
+    (workspace_root, server)
+}
+
+#[test]
+fn a_place_that_no_index_covers_is_answered_from_the_sources() {
+    // No tool, because one that is installed would add its own index at any time.
+    let bin_dir = temp_workspace_root("no-generators");
+    with_fake_precise_generator_path(&bin_dir, || {
+        let (workspace_root, server) = server_with_an_index_of_another_tool("navigation-uncovered");
+        let mut questions = Vec::new();
+        for (line, text) in [
+            // Keywords, a text, and names that the index does not know or that come from outside.
+            (2, "struct"),
+            (3, "func"),
+            (4, "drain"),
+            (4, "size"),
+            (4, "Println"),
+            (4, "nil"),
+            // Nothing at all.
+            (6, ""),
+        ] {
+            let column = column_of(GO_OF_PLACES, line, text);
+            questions.push(json!({"path": "wire.go", "line": line, "column": column}));
+        }
+        // The index has symbols with these names only in the other file.
+        for (line, text) in [(3, "Wire"), (5, "Idle"), (5, "fill")] {
+            let column = column_of(GO_OUTSIDE_INDEX, line, text);
+            questions.push(json!({"path": "drain.go", "line": line, "column": column}));
+        }
+        questions.push(json!({"symbol": "Idle", "path": "drain.go"}));
+        for question in questions {
+            for (tool, answer) in navigation_answers(&server, &question) {
+                assert_eq!(answer["mode"], "heuristic_no_precise", "{tool} {question}");
+                assert_eq!(
+                    answer["completeness"]["complete"], false,
+                    "{tool} {question}"
+                );
+            }
+        }
+        let place =
+            json!({"path": "wire.go", "line": 4, "column": column_of(GO_OF_PLACES, 4, "drain")});
+        let (_, definition) = navigation_answers(&server, &place).remove(0);
+        assert_eq!(definition["matches"][0]["path"], "drain.go");
+
+        let _ = fs::remove_dir_all(workspace_root);
+    });
+}
+
 /// Functions that do not say what their parameters are.
 #[test]
 fn python_calls_without_a_type_count_as_guesses_for_the_only_symbol_with_the_name() {
