@@ -477,7 +477,8 @@ is short (search:m1, nav:m1) or a long opaque string, and never works with anoth
 Handle lifetime (not a durable citation id). handle_expires says which case applies:
 - "session": the pair ends with the session, after 5 minutes, or after 64 newer results.
 - "source_change" (client without a session): the pair works in every later request until the file
-  changes, the repository closes, or the server restarts.
+  changes, no call has used the repository for 15 minutes, the repository closes, or the server
+  restarts.
 - Explicit reindex / detach / whole-repo cache wipe → session handles for that repo drop (StaleHandle).
 - Watch refresh with a known dirty set → only anchors on **dirty paths** drop; untouched-path
   bookmarks may still work. Known-empty success (noop refresh) does not wipe handles.

@@ -132,7 +132,8 @@ and the end of the session closes everything it opened. Without a session, each
 repository. A forgotten one makes calls of other clients fail when they name no repository.
 
 A repository that no call has used for 15 minutes stays open but loses its watcher and caches. The
-next call restores both and takes longer; you need to do nothing.
+next call restores both and takes longer; you need to do nothing. Without a session, handles of
+earlier results end then too; ask again for new ones.
 
 Use CLI `frigg init` and `frigg index` for explicit maintenance refreshes.
 

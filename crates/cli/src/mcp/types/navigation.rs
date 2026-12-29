@@ -88,7 +88,8 @@ pub struct FindReferencesResponse {
     /// Short scope label for `match_id` values (for example `nav`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handle_scope: Option<String>,
-    /// Handle lifetime: `"session"`, or `"source_change"` for a client without a session.
+    /// Handle lifetime: `"session"`, or `"source_change"` for a client without a session. Those also
+    /// end when no call has used the repository for 15 minutes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handle_expires: Option<String>,
     pub mode: NavigationMode,
@@ -158,7 +159,8 @@ pub struct GoToDefinitionResponse {
     /// Short scope label for `match_id` values (for example `nav`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handle_scope: Option<String>,
-    /// Handle lifetime: `"session"`, or `"source_change"` for a client without a session.
+    /// Handle lifetime: `"session"`, or `"source_change"` for a client without a session. Those also
+    /// end when no call has used the repository for 15 minutes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handle_expires: Option<String>,
     pub mode: NavigationMode,

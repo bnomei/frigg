@@ -16,7 +16,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
     with this key closes the repository, once every client that opened it has done so.
   - Result handles and continuations work in every later request. They end when a file changes, the
     repository closes, or the server restarts, and not after five minutes or 64 results.
-  - A repository without calls for 15 minutes loses its watcher until the next call.
+  - A repository without calls for 15 minutes loses its watcher until the next call, and its result
+    handles and continuations end.
   - A search stops when its client closes the connection.
 - The server provides the `frigg-first-code-search` skill over MCP, with the extension
   `io.modelcontextprotocol/skills`. Clients that load skills from servers get the version that fits

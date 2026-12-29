@@ -96,6 +96,15 @@ impl HandleFile {
 }
 
 impl HandleFiles {
+    /// Ends all match ids. The numbers go on, because the checksum of a match id does not cover the
+    /// path: an old one would name another file with the same text.
+    fn forget_all(&mut self) {
+        *self = Self {
+            issued_numbers: self.issued_numbers,
+            ..Self::default()
+        };
+    }
+
     fn forget_deleted(&mut self, root: &Path) {
         self.numbers.retain(|path, number| {
             let exists = root.join(path).is_file();
@@ -379,15 +388,15 @@ impl SessionlessState {
         }
     }
 
-    /// Returns what holds the watcher of a repository that no call uses, and ends its continuations:
-    /// nobody will report its changes until the next call.
+    /// Ends the match ids and continuations of a repository that no call uses, and returns what holds
+    /// its watcher: nobody will report its changes until the next call.
     pub(super) fn take_watcher(&self, repository_id: &str) -> Option<FriggMcpSessionState> {
         let repository = Arc::clone(&lock(&self.open).get(repository_id)?.repository);
+        lock(&repository.files).forget_all();
         let watcher = lock(&repository.watching).take()?;
         repository
             .revision
             .store(self.next_number(), Ordering::Relaxed);
-        lock(&repository.files).forget_deleted(&repository.workspace.root);
         Some(watcher)
     }
 }
@@ -492,8 +501,8 @@ impl SessionlessCall {
     }
 
     /// Returns what a match id of this server holds and the tool that issued it. There is none for
-    /// a match id of another result, of a closed repository, or of a file that a later result
-    /// showed changed.
+    /// a match id of another result, of a repository that was closed or unused for a while, or of a
+    /// file that a later result showed changed.
     pub(super) fn anchor(
         &self,
         result_handle: &str,

@@ -863,7 +863,8 @@ impl FriggMcpServer {
         )
     }
 
-    /// When the handles of this answer end: with the session, or once the file has changed.
+    /// When the handles of this answer end: with the session, or once the file has changed or no call
+    /// has used the repository for a while.
     pub(super) fn handle_expires(&self) -> String {
         match &self.session_state.call {
             Some(_) => "source_change".to_owned(),

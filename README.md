@@ -318,7 +318,7 @@ What clients share depends on the transport and on their MCP version:
 | --- | --- | --- |
 | Stdio, any version | Belong to the process, which serves one client | Last for 5 minutes, up to 64 results |
 | HTTP, MCP `2025-11-25` or older | Belong to the client's session | Last for 5 minutes, up to 64 results per session |
-| HTTP, MCP `2026-07-28` | Shared by all clients of this version | Last until the file changes, the repository closes, or the server restarts |
+| HTTP, MCP `2026-07-28` | Shared by all clients of this version | Last until the file changes, no call has used the repository for 15 minutes, the repository closes, or the server restarts |
 
 For all clients, a repository that no call has used for 15 minutes gives its caches back, which can be hundreds of megabytes. Edits and index runs do not count as use. While a session has the repository open, its watcher goes on and the index stays up to date. The next call loads the caches again and takes up to about a second longer in a large repository.
 

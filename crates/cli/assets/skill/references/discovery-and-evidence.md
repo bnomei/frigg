@@ -259,7 +259,7 @@ Default behavior:
 Handle lifetime:
 - Bookmarks, not durable citation ids
 - `handle_expires="session"`: the pair ends with the session, after 5 minutes, or after 64 newer results
-- `handle_expires="source_change"` (client without a session): the pair works in every later request until its file changes, the repository closes, or the server restarts
+- `handle_expires="source_change"` (client without a session): the pair works in every later request until its file changes, no call has used the repository for 15 minutes, the repository closes, or the server restarts
 
 The remaining rules are for session handles:
 - Dropped on explicit reindex / detach / whole-repo cache wipe for that repository

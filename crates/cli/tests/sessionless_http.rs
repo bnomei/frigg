@@ -685,11 +685,48 @@ async fn an_unused_repository_loses_its_watcher_and_the_next_call_works_again() 
         .call("read_match", first_match(&library))
         .await
         .expect_err("file changed while nobody watched");
-    server
+    let error = server
         .call("read_match", first_match(&other))
         .await
-        .expect("this file has not changed");
+        .expect_err("nobody has used the repository for a while");
+    assert_eq!(error["data"]["error_code"], "STALE_HANDLE", "{error}");
     server.wait_until_released().await;
+}
+
+#[tokio::test]
+async fn the_handle_of_an_unused_repository_never_leads_to_another_file() {
+    let fixture = Fixture::new();
+    let root = fixture.repository("library");
+    write(&root, "src/first.rs", "// same text\n");
+    write(&root, "src/second.rs", "// same text\n");
+    let server = Server::start(&[&root]).await;
+    // Handles must also end when no watcher does.
+    server.frigg.set_watch_runtime(None);
+    server
+        .frigg
+        .test_set_kept_unused(Duration::from_millis(200));
+
+    let search = |file| {
+        let arguments = json!({"query": "same text", "path_regex": file});
+        server.call("search_text", arguments)
+    };
+    let first = search("first").await.expect("search");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    // Each try uses the repository.
+    while server.call("read_match", first_match(&first)).await.is_ok() {
+        assert!(Instant::now() < deadline, "handle did not end");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let second = search("second").await.expect("search");
+    server
+        .call("read_match", first_match(&second))
+        .await
+        .expect("handle is new");
+    let error = server
+        .call("read_match", first_match(&first))
+        .await
+        .expect_err("handle has ended");
+    assert_eq!(error["data"]["error_code"], "STALE_HANDLE", "{error}");
 }
 
 #[tokio::test]
