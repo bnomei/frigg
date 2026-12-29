@@ -3,6 +3,8 @@
 #[path = "toy/language.rs"]
 mod language;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use frigg_scip::check::{self, Run, Texts, run};
 use frigg_scip::{File, update};
 use language::Toy;
@@ -199,6 +201,35 @@ fn a_spent_budget_leaves_names_open() {
     assert_eq!(links(&run, "app.toy"), "toy One start start size? start?");
 }
 
+/// A run in which `read` says what is in a file. The signatures say that nothing ever changes.
+fn run_reading(
+    texts: &Texts,
+    earlier: Option<&Run>,
+    read: impl Fn(&str) -> Option<String> + Sync,
+) -> Run {
+    let files = texts.iter().map(|(path, text)| File {
+        path: path.clone(),
+        bytes: text.len() as u64,
+        signature: 1,
+    });
+    let mut run = Run::default();
+    let updated = update(
+        &Toy,
+        1,
+        &files.collect::<Vec<_>>(),
+        read,
+        earlier.map(|earlier| earlier.state.as_slice()),
+        |document| document,
+        |path, document| {
+            let document = document.map(|document| (path.to_owned(), document));
+            run.documents.extend(document);
+            Ok(())
+        },
+    );
+    (run.state, run.summary) = updated.expect("nothing here can fail");
+    run
+}
+
 /// Two files declare the name, and it means what is in the last one.
 #[test]
 fn a_file_that_cannot_be_read_hides_no_name_that_it_could_declare() {
@@ -209,27 +240,8 @@ fn a_file_that_cannot_be_read_hides_no_name_that_it_could_declare() {
         ("two/shapes.toy", "type Circle\n"),
     ]);
     let run_without = |unreadable: &str, earlier: Option<&Run>| {
-        let files = texts.iter().map(|(path, text)| File {
-            path: path.clone(),
-            bytes: text.len() as u64,
-            signature: 1,
-        });
-        let mut run = Run::default();
-        let updated = update(
-            &Toy,
-            1,
-            &files.collect::<Vec<_>>(),
-            |path| texts.get(path).filter(|_| path != unreadable).cloned(),
-            earlier.map(|earlier| earlier.state.as_slice()),
-            |document| document,
-            |path, document| {
-                let document = document.map(|document| (path.to_owned(), document));
-                run.documents.extend(document);
-                Ok(())
-            },
-        );
-        (run.state, run.summary) = updated.expect("nothing here can fail");
-        run
+        let read = |path: &str| texts.get(path).filter(|_| path != unreadable).cloned();
+        run_reading(&texts, earlier, read)
     };
     let first = run_without("two/shapes.toy", None);
     assert_eq!(links(&first, "app.toy"), "shapes? Circle?");
@@ -245,6 +257,42 @@ fn a_file_that_cannot_be_read_hides_no_name_that_it_could_declare() {
             app.contains("-> frigg toy shop . `two/shapes.toy`/Circle#"),
             "{app}"
         );
+    }
+}
+
+/// The state has no record of a file that nobody could read, or that changed after its declarations
+/// were read. Names in other files depend on it all the same.
+#[test]
+fn a_file_without_a_record_is_missed_when_it_is_deleted() {
+    let texts = texts(&[
+        ("app.toy", "use shapes\nstart() : Circle\n"),
+        ("shapes.toy", "type Circle\n"),
+        ("work.toy", "stop()\n"),
+    ]);
+    let is_deleted = |path: &str| path == "shapes.toy";
+    let unreadable = run_reading(&texts, None, |path| {
+        texts.get(path).filter(|_| !is_deleted(path)).cloned()
+    });
+    assert_eq!(links(&unreadable, "app.toy"), "shapes? Circle?");
+    let reads = AtomicUsize::new(0);
+    let changed = run_reading(&texts, None, |path| {
+        let is_later = is_deleted(path) && reads.fetch_add(1, Ordering::Relaxed) > 0;
+        let text = texts.get(path)?;
+        Some(format!("{text}{}", if is_later { "stop()\n" } else { "" }))
+    });
+    assert_eq!(links(&changed, "app.toy"), "toy Circle");
+
+    let mut texts = texts;
+    texts.retain(|path, _| !is_deleted(path));
+    for work in ["stop()\n", "\nstop()\n"] {
+        texts.insert("work.toy".to_owned(), work.to_owned());
+        let fresh = run(&Toy, &texts, None);
+        for earlier in [&unreadable, &changed] {
+            let next = run(&Toy, &texts, Some(earlier));
+            assert!(!next.summary.is_unchanged);
+            assert_eq!(document(&next, "app.toy"), document(&fresh, "app.toy"));
+            assert!(next.documents == fresh.documents && next.state == fresh.state);
+        }
     }
 }
 

@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// Raise this when the layout of the state or of documents changes.
-const VERSION: u64 = 1;
+const VERSION: u64 = 2;
 
 /// Resolving follows the nesting of the code. Only what is used of a stack takes memory.
 const STACK_BYTES: usize = 32 << 20;
@@ -67,6 +67,8 @@ struct Earlier<'a, L: Language> {
     library: Vec<Option<&'a [u8]>>,
     /// Questions, sorted by their bytes, with the prints and costs of their answers.
     questions: Vec<(L::Question, u64, u64)>,
+    /// How many files there were, also without a record because nobody could read them.
+    count: u64,
     files: FxHashMap<&'a str, Record<'a>>,
 }
 
@@ -166,6 +168,7 @@ impl<'a, L: Language> Earlier<'a, L> {
         for _ in 0..from.count()? {
             questions.push((L::Question::read(from)?, from.word()?, from.number()?));
         }
+        let count = from.number()?;
         let mut files = FxHashMap::default();
         for _ in 0..from.count()? {
             let path = from.text()?;
@@ -183,6 +186,7 @@ impl<'a, L: Language> Earlier<'a, L> {
             state,
             library,
             questions,
+            count,
             files,
         })
     }
@@ -339,7 +343,7 @@ where
     fn state_of_same_texts(&self, files: &[&File]) -> Option<Vec<u8>> {
         let earlier = self
             .earlier
-            .filter(|earlier| earlier.files.len() == files.len())?;
+            .filter(|earlier| earlier.count == files.len() as u64)?;
         let is_same = |file: &&File| {
             let record = self
                 .record(&file.path)
@@ -414,7 +418,7 @@ where
 
         // Without another fact there is no other answer.
         let is_same_project = self.earlier.is_some_and(|earlier| {
-            earlier.files.len() == files.len()
+            earlier.count == files.len() as u64
                 && files.iter().all(|current| {
                     let record = self.record(&current.file.path);
                     record.is_some_and(|record| record.facts == current.facts.as_deref())
@@ -525,6 +529,7 @@ where
             state.extend(known.print.to_le_bytes());
             put_number(&mut state, known.cost);
         }
+        put_number(&mut state, files.len() as u64);
         // The next run treats the others as new files.
         let files = files.iter().zip(resolved);
         let files = files.filter(|(_, resolved)| resolved.is_current);
@@ -653,8 +658,8 @@ mod tests {
         let text = "1";
         let read_with = |facts: Option<&[u8]>| {
             let mut state = version(&Greedy).to_le_bytes().to_vec();
-            // No library, no questions, and one file.
-            state.extend([0, 0, 1]);
+            // No library, no questions, and one file with a record.
+            state.extend([0, 0, 1, 1]);
             put_bytes(&mut state, b"a");
             state.extend(5u64.to_le_bytes());
             state.extend(hash_bytes(text.as_bytes()).to_le_bytes());
