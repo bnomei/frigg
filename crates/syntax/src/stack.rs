@@ -84,11 +84,30 @@ struct Path {
     count: u32,
 }
 
+/// A path from the top of a version to the first node.
+#[derive(Clone)]
+pub(crate) struct WholePath {
+    /// The last node that it reached.
+    node: u32,
+    /// The links that it takes at the nodes that have several. A path can pass millions of trees, and
+    /// most nodes have one link.
+    links: Vec<u8>,
+    tree_count: usize,
+}
+
+impl WholePath {
+    /// Goes on over a link, with its number if the node has several.
+    fn follow(&mut self, link: Link, number: Option<u8>) {
+        self.links.extend(number);
+        self.node = link.node;
+        self.tree_count += usize::from(!link.tree.is_none());
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
     Continue,
     Stop,
-    Pop,
     PopAndStop,
 }
 
@@ -767,26 +786,67 @@ impl Stack {
         Some(slice.trees)
     }
 
-    /// Pops everything. An ambiguous file can have thousands of paths to the first node, each with
-    /// most of its trees, so this returns `None` when the slices take more than `max_bytes`.
-    pub(crate) fn pop_all(
+    /// Finds the paths from a version to the first node. An ambiguous file can have thousands, each
+    /// with most of its trees, so this returns `None` when they have more than `max_trees` together.
+    pub(crate) fn whole_paths(
         &mut self,
-        arena: &Arena,
         version: usize,
-        max_bytes: usize,
-    ) -> Option<Vec<Slice>> {
-        let mut bytes = 0;
-        let slices = self.iterate(arena, version, true, |node, _, trees| {
-            if bytes > max_bytes {
-                Action::Stop
-            } else if node.link_count == 0 {
-                bytes += size_of_val(trees);
-                Action::Pop
-            } else {
-                Action::Continue
+        max_trees: usize,
+    ) -> Option<Vec<WholePath>> {
+        let mut found = Vec::new();
+        let mut paths = vec![WholePath {
+            node: self.heads[version].node,
+            links: Vec::new(),
+            tree_count: 0,
+        }];
+        let mut left = max_trees;
+        while !paths.is_empty() {
+            let (mut index, mut size) = (0, paths.len());
+            while index < size {
+                self.steps += 1;
+                let node = self.nodes[paths[index].node as usize];
+                if node.link_count == 0 {
+                    let path = paths.remove(index);
+                    left = left.checked_sub(path.tree_count)?;
+                    found.push(path);
+                    size -= 1;
+                    continue;
+                }
+                // The other links get paths of their own, in the order of `Stack::iterate`.
+                for link in 1..node.link_count {
+                    if paths.len() < MAX_ITERATOR_COUNT {
+                        let mut path = paths[index].clone();
+                        path.follow(self.link_at(&node, link.into()), Some(link));
+                        paths.push(path);
+                    }
+                }
+                let link = (node.link_count > 1).then_some(0);
+                paths[index].follow(self.link_at(&node, 0), link);
+                index += 1;
             }
-        });
-        (bytes <= max_bytes).then_some(slices)
+        }
+        Some(found)
+    }
+
+    /// The trees on a path that starts at `version`, from the lowest to the highest.
+    pub(crate) fn trees_on(&mut self, version: usize, path: &WholePath) -> Vec<NodeId> {
+        let mut trees = self.spare_trees();
+        let mut links = path.links.iter();
+        let mut node = &self.nodes[self.heads[version].node as usize];
+        while node.link_count > 0 {
+            let choice = if node.link_count > 1 {
+                links.next()
+            } else {
+                None
+            };
+            let link = self.link_at(node, choice.map_or(0, |&link| link.into()));
+            if !link.tree.is_none() {
+                trees.push(link.tree);
+            }
+            node = &self.nodes[link.node as usize];
+        }
+        trees.reverse();
+        trees
     }
 
     pub(crate) fn record_summary(&mut self, arena: &Arena, version: usize, max_depth: u32) {
@@ -865,10 +925,7 @@ impl Stack {
                 let node = self.nodes[node_id as usize];
                 let action = visit(&node, iterator.count, &iterator.trees);
                 steps += 1;
-                let should_pop = matches!(action, Action::Pop | Action::PopAndStop);
-                let should_stop =
-                    matches!(action, Action::Stop | Action::PopAndStop) || node.link_count == 0;
-                if should_pop {
+                if action == Action::PopAndStop {
                     let mut trees = self.spare_trees();
                     trees.extend(iterator.trees.iter().rev());
                     steps += trees.len() / TREES_PER_STEP;
@@ -882,7 +939,7 @@ impl Stack {
                         slices.push(Slice { version, trees });
                     }
                 }
-                if should_stop {
+                if action != Action::Continue || node.link_count == 0 {
                     let iterator = iterators.remove(index);
                     self.recycle(iterator.trees);
                     size -= 1;

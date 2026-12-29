@@ -4,6 +4,7 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use frigg_syntax::Parser;
 
@@ -31,9 +32,26 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
+/// Lets one test at a time measure.
+fn alone() -> MutexGuard<'static, ()> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    ALONE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The most bytes that `work` takes, and what it leaves.
+fn bytes_of(work: impl FnOnce()) -> (usize, usize) {
+    let before = HELD_BYTES.load(Ordering::Relaxed);
+    MOST_BYTES.store(before, Ordering::Relaxed);
+    work();
+    let most = MOST_BYTES.load(Ordering::Relaxed);
+    let after = HELD_BYTES.load(Ordering::Relaxed);
+    (most - before, after.saturating_sub(before))
+}
+
 /// Frigg keeps a parser for each thread and grammar.
 #[test]
 fn a_parser_takes_little_memory_and_keeps_less() {
+    let _alone = alone();
     let blocks: String = (0..200).map(|i| " ".repeat(i) + "if a:\n").collect();
     for (language, source) in [
         (
@@ -57,12 +75,21 @@ fn a_parser_takes_little_memory_and_keeps_less() {
     ] {
         let mut parser = Parser::new(language.into());
         drop(parser.parse("a").unwrap());
-        let before = HELD_BYTES.load(Ordering::Relaxed);
-        MOST_BYTES.store(before, Ordering::Relaxed);
-        assert!(!parser.parse(&source).unwrap().root_node().has_error());
-        let most = MOST_BYTES.load(Ordering::Relaxed) - before;
-        let kept = HELD_BYTES.load(Ordering::Relaxed) - before;
+        let (most, kept) =
+            bytes_of(|| assert!(!parser.parse(&source).unwrap().root_node().has_error()));
         assert!(most < 64 << 20, "{most} bytes for {}...", &source[..20]);
         assert!(kept < 5 << 20, "{kept} bytes after {}...", &source[..20]);
     }
+}
+
+/// Nothing closes these blocks, and many of the lines can go on in several ways. So many paths lead
+/// from the end of the file to its start, and each has nearly all trees.
+#[test]
+fn many_ways_to_read_a_file_take_little_memory() {
+    let _alone = alone();
+    let line = "fn g() {\n".to_owned() + &"let a: B = { ".repeat(590) + "\n";
+    let source = line.repeat(20);
+    let mut parser = Parser::new(frigg_grammar_blood::LANGUAGE.into());
+    let (most, _) = bytes_of(|| drop(parser.parse(&source).unwrap()));
+    assert!(most < 50 << 20, "{most} bytes");
 }

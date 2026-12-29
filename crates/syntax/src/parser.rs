@@ -10,6 +10,7 @@ use frigg_syntax_tables::{
 
 use crate::arena::{
     Arena, EXTERNAL, EXTRA, KEYWORD, MISSING, NAMED, NEW_STATE, NodeId, Parent, Totals, VISIBLE,
+    extent_cost,
 };
 use crate::language::{
     BUILTIN_SYM_ERROR_REPEAT, ERROR_COST_PER_RECOVERY, ERROR_COST_PER_SKIPPED_CHAR,
@@ -999,6 +1000,12 @@ impl Parse<'_> {
             .summarize(self.language, &mut self.lines, symbol, production, children)
     }
 
+    /// What `children` add to the totals of an error.
+    fn sum_in_error(&mut self, children: &[NodeId]) -> Totals {
+        self.arena
+            .sum(self.language, &mut self.lines, true, 0, children)
+    }
+
     fn push_node(
         &mut self,
         (symbol, flags, production): (Symbol, u16, u16),
@@ -1021,13 +1028,19 @@ impl Parse<'_> {
     /// Finishes a tree with all that is on the stack of `version`.
     fn accept(&mut self, version: usize, lookahead: NodeId) {
         self.stack.push(self.arena, version, lookahead, START_STATE);
-        let Some(slices) = self.stack.pop_all(self.arena, version, self.max_bytes) else {
+        let max_trees = self.max_bytes / size_of::<NodeId>();
+        let Some(paths) = self.stack.whole_paths(version, max_trees) else {
             self.give_up();
             return;
         };
-        let popped_version = slices[0].version;
-        for slice in slices {
-            let mut trees = slice.trees;
+        // Each path can make a root of a million children, so only the best one stays, in the place of
+        // the first one that was better than what the parser had.
+        let mut place_of_best = None;
+        // Most paths of a file with an error differ only near its end. So the sum over the children
+        // of the error goes on from the path before.
+        let (mut last_trees, mut sum) = (Vec::new(), Totals::default());
+        for path in paths {
+            let mut trees = self.stack.trees_on(version, &path);
             // The extras before and after the start symbol become its children.
             let place = trees
                 .iter()
@@ -1036,9 +1049,22 @@ impl Parse<'_> {
             let start = trees[place];
             let (symbol, production) = (self.arena.symbol(start), self.arena.production(start));
             trees.splice(place..=place, self.arena.children(start).iter().copied());
-            let totals = self.summarize(symbol, production, &trees);
+            let totals = if symbol == BUILTIN_SYM_ERROR {
+                let pairs = trees.iter().zip(&last_trees);
+                let shared = pairs.take_while(|(tree, last)| tree == last).count();
+                sum = sum.minus(self.sum_in_error(&last_trees[shared..]));
+                sum = sum.plus(self.sum_in_error(&trees[shared..]));
+                let mut totals = sum;
+                totals.error_cost += extent_cost(&mut self.lines, self.arena.span(&trees, 0));
+                totals
+            } else {
+                self.summarize(symbol, production, &trees)
+            };
             let flags = symbol_flags(self.language, symbol);
             let root = self.push_node((symbol, flags, production), totals, &trees, 0);
+            if symbol == BUILTIN_SYM_ERROR {
+                std::mem::swap(&mut trees, &mut last_trees);
+            }
             self.stack.recycle(trees);
             self.accept_count += 1;
             let is_better = self.finished.is_none_or(|finished| {
@@ -1046,11 +1072,19 @@ impl Parse<'_> {
                 self.select_right((left, &[finished]), (right, &[root]))
             });
             // The comparison can be the work that was too much.
-            if is_better && !self.gave_up() {
-                self.finished = Some(root);
+            if self.gave_up() {
+                break;
+            }
+            if is_better {
+                let place = *place_of_best.get_or_insert(root);
+                if place != root {
+                    self.arena.remove_root(place);
+                }
+                self.finished = Some(place);
+            } else {
+                self.arena.remove_root(root);
             }
         }
-        self.stack.remove_version(popped_version);
         self.stack.halt(version);
     }
 

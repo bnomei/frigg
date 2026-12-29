@@ -438,6 +438,14 @@ impl Arena {
         node
     }
 
+    /// Removes a root. A root after it takes its place. No node has a root as its child, so nobody
+    /// asks for what [`Arena::compare`] noted about it.
+    pub(crate) fn remove_root(&mut self, root: NodeId) {
+        let first = root.0 as usize;
+        let end = first + self.size(root) as usize;
+        self.words.drain(first..end);
+    }
+
     /// The span of a parent. Without children, it is empty and at `position`.
     pub(crate) fn span(&self, children: &[NodeId], position: u32) -> (u32, u32) {
         match children {
@@ -456,6 +464,22 @@ impl Arena {
         children: &[NodeId],
     ) -> Totals {
         let is_error = symbol == BUILTIN_SYM_ERROR || symbol == BUILTIN_SYM_ERROR_REPEAT;
+        let mut totals = self.sum(language, lines, is_error, production, children);
+        if is_error {
+            totals.error_cost += extent_cost(lines, self.span(children, 0));
+        }
+        totals
+    }
+
+    /// What each of `children` adds to the totals of its parent.
+    pub(crate) fn sum(
+        &mut self,
+        language: &LanguageTables,
+        lines: &mut Lines<'_>,
+        is_error: bool,
+        production: u16,
+        children: &[NodeId],
+    ) -> Totals {
         let aliases = alias_sequence(language, production);
         let mut totals = Totals::default();
         let mut structural_index = 0;
@@ -484,9 +508,6 @@ impl Arena {
                 }
             }
             structural_index += usize::from(flags & EXTRA == 0);
-        }
-        if is_error {
-            totals.error_cost += extent_cost(lines, self.span(children, 0));
         }
         totals
     }
@@ -626,7 +647,7 @@ fn parent_words(flags: u16) -> usize {
 }
 
 /// The part of an error's cost for the text that it covers.
-fn extent_cost(lines: &mut Lines<'_>, (start, end): (u32, u32)) -> u32 {
+pub(crate) fn extent_cost(lines: &mut Lines<'_>, (start, end): (u32, u32)) -> u32 {
     ERROR_COST_PER_RECOVERY
         + ERROR_COST_PER_SKIPPED_CHAR * (end - start)
         + ERROR_COST_PER_SKIPPED_LINE * lines.between(start, end)
