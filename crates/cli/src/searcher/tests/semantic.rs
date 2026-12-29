@@ -1,6 +1,7 @@
 //! Regression tests for hybrid semantic-channel ranking across docs, runtime, test, and contract witness surfaces.
 
 use super::*;
+use crate::manifest_validation::with_listed_files;
 use crate::searcher::{ProjectionStoreService, SearchRepositoryId};
 
 #[test]
@@ -1053,21 +1054,23 @@ fn graph_channel_shares_a_graph_only_for_the_same_files() -> FriggResult<()> {
     // As long as the linked version, so only the root or the modification time tells them apart.
     const UNLINKED: &str = "<?php\nclass OrderListener extends OtherHandler {}\n";
     let service = ProjectionStoreService::new();
-    let finds_listener = |root: &Path| -> FriggResult<bool> {
+    let finds_listener_watched = |root: &Path, language: Option<&str>| -> FriggResult<bool> {
         // A searcher per request, as in the server. Both repositories get the id `repo-001`.
         let searcher = TextSearcher::with_runtime_projection_store_service(
             FriggConfig::from_workspace_roots(vec![root.to_path_buf()])?,
             Arc::new(RwLock::new(ValidatedManifestCandidateCache::default())),
             service.clone(),
         );
-        let universe = searcher.build_candidate_universe(
-            &SearchTextQuery {
-                query: String::new(),
-                path_regex: None,
-                limit: 5,
-            },
-            &normalize_search_filters(SearchFilters::default())?,
-        );
+        let query = SearchTextQuery {
+            query: String::new(),
+            path_regex: None,
+            limit: 5,
+        };
+        let filters = normalize_search_filters(SearchFilters {
+            language: language.map(str::to_owned),
+            ..SearchFilters::default()
+        })?;
+        let universe = searcher.build_candidate_universe(&query, &filters);
         let hits = super::graph_channel::search_graph_channel_hits(
             &searcher,
             "OrderHandler",
@@ -1082,6 +1085,10 @@ fn graph_channel_shares_a_graph_only_for_the_same_files() -> FriggResult<()> {
         Ok(hits
             .iter()
             .any(|hit| hit.document.path == "OrderListener.php"))
+    };
+    // Without a watcher a request lists the files.
+    let finds_listener = |root: &Path, language: Option<&str>| {
+        with_listed_files(root, None, || finds_listener_watched(root, language))
     };
 
     let linked = temp_workspace_root("hybrid-graph-shared-linked");
@@ -1103,15 +1110,39 @@ fn graph_channel_shares_a_graph_only_for_the_same_files() -> FriggResult<()> {
                 .map_err(FriggError::Io)?;
         }
     }
-    assert!(finds_listener(&linked)?);
-    assert!(finds_listener(&linked)?);
-    assert_eq!(service.hybrid_graphs.len(), 1, "the second request reuses");
-    assert!(!finds_listener(&unlinked)?, "another repository's graph");
-    assert!(finds_listener(&linked)?);
-    assert_eq!(service.hybrid_graphs.len(), 2);
+    let graphs = || service.hybrid_graphs.len();
+    assert!(finds_listener(&linked, None)?);
+    assert!(finds_listener(&linked, None)?);
+    assert_eq!(graphs(), 1, "the second request reuses");
+    assert!(
+        !finds_listener(&unlinked, None)?,
+        "another repository's graph"
+    );
+    assert!(finds_listener(&linked, None)?);
+    assert_eq!(graphs(), 2);
+
+    // Requests with and without a filter use different files, and do not drop each other's graph.
+    fs::write(linked.join("order.blade.php"), "<p>Order</p>\n").map_err(FriggError::Io)?;
+    assert!(finds_listener(&linked, None)?);
+    assert_eq!(graphs(), 2, "the graph without the new file is dropped");
+    assert!(finds_listener(&linked, Some("php"))?);
+    assert!(finds_listener(&linked, None)?);
+    assert_eq!(graphs(), 3);
+    fs::write(linked.join("notes.md"), "Order\n").map_err(FriggError::Io)?;
+    assert!(finds_listener(&linked, None)?);
+    assert_eq!(graphs(), 3, "no graph has this file");
+    assert!(finds_listener_watched(&linked, None)?);
+    assert_eq!(graphs(), 3, "a request that does not list the files reuses");
 
     fs::write(linked.join("OrderListener.php"), UNLINKED).map_err(FriggError::Io)?;
-    assert!(!finds_listener(&linked)?, "the graph from before the edit");
+    assert!(
+        !finds_listener(&linked, None)?,
+        "the graph from before the edit"
+    );
+    assert_eq!(graphs(), 2, "only the new graph and the other repository's");
+    assert!(!finds_listener_watched(&linked, Some("php"))?);
+    assert!(!finds_listener(&linked, None)?);
+    assert_eq!(graphs(), 3, "with a watcher only the watcher drops graphs");
 
     cleanup_workspace(&linked);
     cleanup_workspace(&unlinked);

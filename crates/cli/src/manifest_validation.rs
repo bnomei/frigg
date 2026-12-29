@@ -190,9 +190,9 @@ fn walk_live_files(root: &Path) -> FriggResult<Arc<LiveFiles>> {
     }))
 }
 
-/// When the current request listed the files of `root`, if it has done so.
-pub(crate) fn listed_at_in_request(root: &Path) -> Option<Moment> {
-    in_request(root, |checks| Some(checks.files.as_ref()?.listed_at)).flatten()
+/// The files of `root` as the current request listed them, if it has done so.
+pub(crate) fn list_of_request(root: &Path) -> Option<Arc<LiveFiles>> {
+    in_request(root, |checks| checks.files.clone()).flatten()
 }
 
 /// The list of the current request, if it has made one with the files of `files`: `files` comes from

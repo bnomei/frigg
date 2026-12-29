@@ -15,7 +15,7 @@ use rustc_hash::FxHashSet;
 
 use crate::indexer::{FileMetadataDigest, FileState};
 use crate::manifest_validation::{
-    changes_since_snapshot, latest_validated_manifest_snapshot, listed_at_in_request,
+    changes_since_snapshot, latest_validated_manifest_snapshot, list_of_request,
     live_files_in_request,
 };
 use crate::storage::{Storage, resolve_provenance_db_path};
@@ -91,7 +91,7 @@ impl TextSearcher {
         let listed_at = repositories
             .iter()
             .filter_map(|(_, (repository, _))| {
-                listed_at_in_request(Path::new(&repository.root_path))
+                Some(list_of_request(Path::new(&repository.root_path))?.listed_at)
             })
             .min()
             .unwrap_or_else(Moment::now);
@@ -442,6 +442,9 @@ impl TextSearcher {
     ) -> (SearchCandidateFiles, bool) {
         let service = &self.projection_store_service;
         let listed = service.listed_files(repository_id, root, files);
+        if let Some(live) = list_of_request(root) {
+            service.hybrid_graphs.forget_outdated(root, &live);
+        }
         let live = live_files_in_request(root, files);
         let are_confirmed = live.is_some_and(|live| listed.confirm(&live));
         (Arc::clone(&listed.files), are_confirmed)

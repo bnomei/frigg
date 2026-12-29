@@ -104,9 +104,9 @@ impl<K: Ord + Clone, V: Clone> ByteLruCache<K, V> {
         self.entries.remove(key).map(|entry| entry.value)
     }
 
-    /// Keeps only the entries whose key satisfies `keep`.
-    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) {
-        self.entries.retain(|key, _| keep(key));
+    /// Keeps only the entries that satisfy `keep`.
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&K, &V) -> bool) {
+        self.entries.retain(|key, entry| keep(key, &entry.value));
     }
 
     /// Estimated heap bytes of all cached values.
@@ -114,7 +114,6 @@ impl<K: Ord + Clone, V: Clone> ByteLruCache<K, V> {
         self.entries.values().map(|entry| entry.bytes).sum()
     }
 
-    #[cfg(test)]
     pub(crate) fn keys(&self) -> impl Iterator<Item = &K> {
         self.entries.keys()
     }

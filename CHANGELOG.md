@@ -94,11 +94,14 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   functions that the platform or the compiler provides are symbols now, functions have the kind
   `function`, and `$n = …` no longer counts as a declaration. Names of nodes for `search_structural`
   changed too. Files in the older syntax, with functions like `\x -> x`, can lose symbols.
-- `frigg serve` uses far less memory under searches and edits. Requests share one symbol corpus and
-  one PHP and Blade graph per repository, matched lines are copied only for the rows that are
+- `frigg serve` uses far less memory under searches and edits. Requests share a symbol corpus and
+  PHP and Blade graphs per repository. Matched lines are copied only for the rows that are
   returned, file-open events stay out of the watch queue, each thread keeps one parser instead of one
   per language, and on Linux with glibc freed memory goes back to the system, also during
   `frigg index`.
+- With the watcher off, `search_text` and `search_hybrid` now drop old graphs when they see that
+  PHP or Blade files changed. Switching versions of Koel 72 times left the server at 67 MB after
+  hybrid searches, down from 218 MB.
 - The symbols that `frigg serve` keeps for `search_symbol` and navigation take about half the memory:
   118 instead of 264 MB for Symfony, 69 instead of 125 MB for VS Code. The first such call on a new
   server takes a fifth to a third less time.

@@ -5,13 +5,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, UNIX_EPOCH};
 
 use rayon::prelude::*;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxBuildHasher, FxHashSet};
 
 use crate::domain::{
     EvidenceAnchor, EvidenceAnchorKind, EvidenceChannel, FriggError, FriggResult, model::TextMatch,
@@ -25,6 +26,7 @@ use crate::indexer::{
 use crate::languages::{
     BladeSourceEvidence, PhpSourceEvidence, SymbolLanguage, resolve_blade_relation_evidence_edges,
 };
+use crate::manifest_validation::{LiveFiles, list_of_request};
 use crate::mcp::{ByteLruCache, search_work_should_stop, string_vec_map_bytes, symbol_vec_bytes};
 use crate::workspace_file;
 use blake3::Hasher as SignatureHasher;
@@ -85,6 +87,9 @@ struct HybridGraph {
     graph: SymbolGraph,
     symbols: Vec<SymbolDefinition>,
     symbols_by_relative_path: BTreeMap<String, Vec<usize>>,
+    /// [`hash_of_listed_files`] when it was built. `None` if a watcher reports changes, because
+    /// requests do not list the files then. A question with a filter uses only some of them.
+    listed_files: Option<u64>,
 }
 
 impl HybridGraph {
@@ -121,7 +126,20 @@ impl Default for HybridGraphStore {
 
 impl HybridGraphStore {
     pub(in crate::searcher) fn invalidate_repository(&self, repository_id: &str) {
-        lock(&self.graphs).retain(|key| key.repository_id != repository_id);
+        lock(&self.graphs).retain(|key, _| key.repository_id != repository_id);
+    }
+
+    /// Drops the graphs of a repository that were made when it had other PHP and Blade files than
+    /// `live`. Without a watcher nobody else notices that they changed.
+    pub(in crate::searcher) fn forget_outdated(&self, root: &Path, live: &LiveFiles) {
+        // Most repositories have no graph, and to hash a long list takes milliseconds.
+        if !lock(&self.graphs).keys().any(|key| key.root == root) {
+            return;
+        }
+        let listed_files = hash_of_listed_files(live);
+        lock(&self.graphs).retain(|key, graph| {
+            key.root != root || graph.listed_files.is_none_or(|files| files == listed_files)
+        });
     }
 
     #[cfg(test)]
@@ -1077,6 +1095,21 @@ fn hybrid_graph_key(
     }
 }
 
+/// Differs if a PHP or Blade file was added, removed, renamed or edited.
+fn hash_of_listed_files(live: &LiveFiles) -> u64 {
+    let files = live.entries.par_iter().enumerate().filter(|(_, file)| {
+        let path = file.path.as_os_str().as_encoded_bytes();
+        path.ends_with(b".php")
+    });
+    let hashes = files.map(|(place, file)| {
+        // Windows has no states, and a state stays the same when a directory gets another name.
+        let state = live.states.as_ref().map(|states| states[place]);
+        let path = file.path.as_os_str();
+        FxBuildHasher.hash_one((path, file.size_bytes, file.mtime_ns, state))
+    });
+    FxBuildHasher.hash_one(hashes.collect::<Vec<_>>())
+}
+
 fn build_hybrid_graph(
     repository: &super::RepositoryCandidateUniverse,
     files: &[&Arc<SearchCandidateFile>],
@@ -1162,6 +1195,7 @@ fn build_hybrid_graph(
         graph,
         symbols,
         symbols_by_relative_path,
+        listed_files: list_of_request(&repository.root).map(|live| hash_of_listed_files(&live)),
     })
 }
 
