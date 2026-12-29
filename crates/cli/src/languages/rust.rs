@@ -68,7 +68,13 @@ pub(crate) enum RustSelf {
         name: String,
         member: (usize, usize),
     },
-    /// A type without a name of its own, or one that depends on a macro.
+    /// A type that nothing declares, such as `&Dot` or `(Dot, u8)`: its text, and the lines and
+    /// columns of the first names of types in it.
+    Undeclared {
+        text: String,
+        parts: Vec<(usize, usize)>,
+    },
+    /// A type that depends on a macro.
     Unclear,
 }
 
@@ -499,6 +505,9 @@ pub(crate) fn is_member_of_type(symbol: &str, name: &str) -> bool {
 /// Each level is parsed once more.
 const MAX_MACROS_AROUND_SELF: usize = 3;
 
+/// A type can have any number of names in it.
+const MAX_PARTS_OF_TYPE: usize = 8;
+
 /// What this `Self` stands for, or `None` if no item is around it.
 fn rust_self_in_items(
     parser: &mut Parser,
@@ -558,23 +567,43 @@ fn rust_self_in_items(
             _ => {}
         }
     };
-    let mut name = head;
-    while let Some(generic) = name.filter(|name| name.kind() == "generic_type") {
-        name = generic.child_by_field_name("type");
+    // `Self` cannot stand for a type that it is a part of.
+    let mut name = head.filter(|head| !head.byte_range().contains(&word.start_byte()));
+    while let Some(outer) = name {
+        name = match outer.kind() {
+            "generic_type" => outer.child_by_field_name("type"),
+            // `(Dot)` is `Dot`, but `(Dot,)` is a tuple.
+            "tuple_type" if outer.children().all(|part| part.kind() != ",") => {
+                outer.named_children().find(|part| !part.is_extra())
+            }
+            _ => break,
+        };
     }
     if let Some(path) = name.filter(|name| name.kind() == "scoped_type_identifier") {
         name = path.child_by_field_name("name");
     }
-    let is_name = |name: &Node<'_>| {
-        let kinds = ["type_identifier", "primitive_type", "identifier"];
-        kinds.contains(&name.kind()) && *name != word
+    let place_of = |name: Node<'_>| {
+        let start = name.start_position();
+        (start.row + 1, start.column + 1)
     };
-    let found = name.filter(is_name).and_then(|name| {
-        let place_of = |name: Node<'_>| {
-            let start = name.start_position();
-            (start.row + 1, start.column + 1)
-        };
+    let found = name.and_then(|name| {
         let (line, column) = place_of(name);
+        match name.kind() {
+            "type_identifier" | "primitive_type" | "identifier" => {}
+            "array_type" | "bounded_type" | "dynamic_type" | "function_type" | "never_type"
+            | "pointer_type" | "reference_type" | "tuple_type" | "unit_type"
+                if !is_in_macro =>
+            {
+                let names = name
+                    .descendants()
+                    .filter(|part| part.kind() == "type_identifier");
+                return Some(RustSelf::Undeclared {
+                    text: name.utf8_text(source.as_bytes()).ok()?.to_owned(),
+                    parts: names.take(MAX_PARTS_OF_TYPE).map(place_of).collect(),
+                });
+            }
+            _ => return None,
+        }
         if !is_in_macro {
             return Some(RustSelf::Named { line, column });
         }
@@ -1248,8 +1277,10 @@ mod tests {
             "struct «Node» { next: Option<Box<Self>> }",
             "impl Dot { fn new() { impl «Pair» { fn of() -> Self { todo!() } } } }",
             "impl «Dot» { fn new() { assert_eq!(1, size_of::<Self>()); } }",
-            "impl Play for &Dot { fn play(&self) -> Self { self } }",
-            "impl Play for (Dot, u8) { fn play(&self) -> Self { todo!() } }",
+            "impl Play for («Dot»<u8>) { fn play(&self) -> Self { todo!() } }",
+            "impl Play for &Self { fn play(&self) {} }",
+            "impl Play for sound!(Dot) { fn play(&self) -> Self { todo!() } }",
+            "items! { impl Play for &Dot { fn play(&self) -> Self { self } } }",
             "macro_rules! new { ($t:ident) => { impl $t { fn new() -> Self { $t } } }; }",
             "impl «Dot» { fn new() { items! { struct Pair; Self::pair(); } } }",
             "impl From<Dot> for «u8» { fn from(dot: Dot) -> Self { 0 } }",
@@ -1271,6 +1302,40 @@ mod tests {
         for source in ["// Self", "fn run() { \"Self\" }", "impl Selfish {}"] {
             let column = source.find("Self").expect("it has the letters") + 1;
             assert_eq!(self_at(Path::new("src/lib.rs"), source, 1, column), None);
+        }
+    }
+
+    /// `‹›` is around the names of types in it.
+    #[test]
+    fn self_can_stand_for_a_type_that_nothing_declares() {
+        for (head, own_type) in [
+            ("Play for &'a ‹Dot›", "&'a Dot"),
+            (
+                "Play for (shapes::‹Pair›<‹Dot›>, u8)",
+                "(shapes::Pair<Dot>, u8)",
+            ),
+            ("Play for (‹Dot›,)", "(Dot,)"),
+            ("Play for ()", "()"),
+            ("Play for [‹Dot›]", "[Dot]"),
+            ("Play for [‹Dot›; 3]", "[Dot; 3]"),
+            ("Play for (((&‹Dot›)))", "&Dot"),
+            ("Play for *const ‹Dot›", "*const Dot"),
+            ("Play for fn(‹Dot›) -> u8", "fn(Dot) -> u8"),
+            ("dyn ‹Play›", "dyn Play"),
+            ("dyn ‹Play› + 'static", "dyn Play + 'static"),
+        ] {
+            let marked = format!("impl {head} {{ fn play(&self) -> Self {{ todo!() }} }}");
+            let starts = marked.match_indices('‹').enumerate();
+            let mark_length = '‹'.len_utf8() + '›'.len_utf8();
+            let parts = starts.map(|(number, (start, _))| (1, start - number * mark_length + 1));
+            let expected = RustSelf::Undeclared {
+                text: own_type.to_owned(),
+                parts: parts.collect(),
+            };
+            let source = marked.replace(['‹', '›'], "");
+            let column = source.find("Self").expect("it has `Self`") + 1;
+            let found = self_at(Path::new("src/lib.rs"), &source, 1, column);
+            assert_eq!(found, Some(expected), "{marked}");
         }
     }
 

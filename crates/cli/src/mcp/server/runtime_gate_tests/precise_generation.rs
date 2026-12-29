@@ -3412,11 +3412,28 @@ fn ask_beside_open_names(
     questions: &[QuestionBesideOpenNames],
     mut check: impl FnMut(QuestionBesideOpenNames, &'static str, Value),
 ) {
+    let files = BTreeMap::from(FILES_WITH_OPEN_NAMES);
+    with_indexed_files(&FILES_WITH_OPEN_NAMES, |server| {
+        for (path, line, text) in questions {
+            let mut question = json!({"path": path, "line": line});
+            if let Some(text) = text {
+                question["column"] = json!(column_of(files[path], *line, text));
+            }
+            for (tool, answer) in navigation_answers(server, &question) {
+                check((*path, *line, *text), tool, answer);
+            }
+        }
+    });
+}
+
+/// Runs a test with a server for a repository that has these files, an index and the precise data of
+/// Frigg.
+fn with_indexed_files(files: &[(&str, &str)], test: impl FnOnce(&FriggMcpServer)) {
     // No tool, because one that is installed would add its own index at any time.
     let bin_dir = temp_workspace_root("no-generators");
     with_fake_precise_generator_path(&bin_dir, || {
-        let workspace_root = temp_workspace_root("navigation-open-names");
-        for (path, contents) in FILES_WITH_OPEN_NAMES {
+        let workspace_root = temp_workspace_root("navigation-indexed-files");
+        for (path, contents) in files {
             let path = workspace_root.join(path);
             fs::create_dir_all(path.parent().expect("a file is in a directory"))
                 .expect("failed to create a directory");
@@ -3427,20 +3444,19 @@ fn ask_beside_open_names(
                 .expect("workspace root must produce valid config"),
         );
         let workspace = server.known_workspaces().remove(0);
+        fs::create_dir_all(workspace_root.join(".frigg")).expect("failed to create a directory");
+        crate::indexer::index_repository(
+            &workspace.runtime_repository_id,
+            &workspace.root,
+            &workspace.db_path,
+            IndexMode::Full,
+        )
+        .expect("the repository should be indexed");
         server
             .adopt_workspace(&workspace, true)
             .expect("server should adopt known workspace");
         generate_for_command_line(&server, &workspace.repository_id, &[]);
-        let files = BTreeMap::from(FILES_WITH_OPEN_NAMES);
-        for (path, line, text) in questions {
-            let mut question = json!({"path": path, "line": line});
-            if let Some(text) = text {
-                question["column"] = json!(column_of(files[path], *line, text));
-            }
-            for (tool, answer) in navigation_answers(&server, &question) {
-                check((*path, *line, *text), tool, answer);
-            }
-        }
+        test(&server);
         let _ = fs::remove_dir_all(&workspace_root);
     });
 }
@@ -3523,6 +3539,55 @@ fn self_means_its_type_and_is_no_reference_to_it() {
             }
             "find_references" => assert_eq!(found, Some(lines), "{name}"),
             _ => assert_ne!(answer["error_code"], "UNRESOLVED_NAME", "{tool} {name}"),
+        }
+    });
+}
+
+#[test]
+fn self_can_stand_for_a_type_without_a_declaration() {
+    let long = format!("({})", vec!["u8"; 5_000].join(", "));
+    let types = [
+        // What the message calls it, and a type in it that the repository declares.
+        ("&'a Reel", "&'a Reel", Some("Reel")),
+        (
+            "(String,\n    shapes::Case<T>)",
+            "(String, shapes::Case<T>)",
+            Some("Case"),
+        ),
+        ("[u8]", "[u8]", None),
+        ("&'a T", "&'a T", None),
+        (&long, &format!("{}...", &long[..512]), None),
+    ];
+    let mut source = "pub mod shapes { pub struct Case<T>(pub T); }\npub struct Reel;\n\
+                      pub trait Small { fn small() -> Self; }\n"
+        .to_owned();
+    let lines = types.map(|(written, ..)| {
+        source += &format!("impl<'a, T> Small for {written} {{\nfn small() -> Self {{}}\n}}\n");
+        source.lines().count() - 1
+    });
+    let files = [
+        ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+        ("src/lib.rs", &source),
+    ];
+    with_indexed_files(&files, |server| {
+        for ((_, named, part), line) in types.into_iter().zip(lines) {
+            let question = json!({"path": "src/lib.rs", "line": line, "column": 15});
+            for (tool, answer) in navigation_answers(server, &question) {
+                let expected = format!(
+                    "`Self` stands for the type `{named}` here, which has no declaration of its own."
+                );
+                assert_eq!(answer["message"], expected, "{tool}");
+                assert_eq!(answer["matches"], json!([]), "{tool} {named}");
+                assert_eq!(answer["completeness"]["complete"], false, "{tool} {named}");
+                assert!(answer.to_string().len() < 10_000, "{tool} {named}");
+                let next = &answer["next_actions"][0]["arguments"];
+                assert_eq!(next.is_object(), part.is_some(), "{tool} {named}");
+                if let Some(part) = part {
+                    let (_, found) = navigation_answers(server, next).remove(0);
+                    assert_eq!(found["matches"][0]["symbol"], part, "{next}");
+                    assert_eq!(found["mode"], "precise", "{next}");
+                }
+            }
         }
     });
 }

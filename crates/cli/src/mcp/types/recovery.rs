@@ -7,7 +7,7 @@
 use super::{
     FindReferencesParams, GoToDefinitionParams, IncomingCallsParams, ListFilesParams, NextAction,
     NextActionId, NextActionOrigin, NextActionRole, NextActionTarget, ReadFileParams,
-    SearchPatternType, SearchSymbolParams, SearchSymbolPathClass, SearchTextParams,
+    SearchPatternType, SearchSymbolParams, SearchSymbolPathClass, SearchTextParams, UndeclaredType,
     WorkspaceDirtyScope, WorkspaceFreshnessSummary, WorkspaceParams, WorkspacePostEditStrategy,
 };
 
@@ -1537,6 +1537,33 @@ impl RecoveryFields {
         .with_next_actions(legacy_actions([legacy_suggestion("search_text")
             .with_query(name)
             .with_reason("find where the repository writes this name")]))
+    }
+
+    /// `Self` stands for a type that nothing declares.
+    pub(crate) fn undeclared_type(own_type: &UndeclaredType) -> Self {
+        let mut recovery = Self {
+            error_code: Some("UNRESOLVED_NAME".to_owned()),
+            message: Some(format!(
+                "`Self` stands for the type `{}` here, which has no declaration of its own.",
+                own_type.text
+            )),
+            zero_hit_reason: Some(ZeroHitReason::QueryMiss),
+            ..Self::default()
+        };
+        if let Some((name, question)) = &own_type.part {
+            recovery.correction_hint = Some(format!(
+                "`go_to_definition` finds the declaration of `{name}`, which is a part of this type."
+            ));
+            recovery.related_tools = vec!["go_to_definition".to_owned()];
+            recovery.set_next_actions([canonical_next_action(
+                "part-of-type-definition",
+                NextActionRole::ResolveTarget,
+                0,
+                NextActionTarget::GoToDefinition(question.clone()),
+                format!("find the declaration of `{name}`"),
+            )]);
+        }
+        recovery
     }
 
     /// Multiple same-rank definition candidates require a tighter anchor.

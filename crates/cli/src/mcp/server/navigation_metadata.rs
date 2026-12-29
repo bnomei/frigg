@@ -228,6 +228,7 @@ impl FriggMcpServer {
             same_rank_candidate_count: target.selected_rank_candidate_count,
             ambiguous_query: target.selected_rank_candidate_count > 1,
             candidates: Vec::new(),
+            self_type: None,
         }
     }
 
@@ -250,6 +251,7 @@ impl FriggMcpServer {
                 .iter()
                 .map(|candidate| Self::symbol_match_from_symbol_candidate(corpora, candidate))
                 .collect(),
+            self_type: None,
         }
     }
 
@@ -275,14 +277,17 @@ impl FriggMcpServer {
                     resolution_source,
                 )
             }
-            NavigationTargetSelection::Outside { .. } | NavigationTargetSelection::Unresolved => {
+            NavigationTargetSelection::Outside { .. }
+            | NavigationTargetSelection::Unresolved(_) => {
+                let (status, self_type) = match selection {
+                    NavigationTargetSelection::Unresolved(self_type) => (
+                        NavigationTargetSelectionStatus::Unresolved,
+                        self_type.clone(),
+                    ),
+                    _ => (NavigationTargetSelectionStatus::OutsideRepository, None),
+                };
                 NavigationTargetSelectionSummary {
-                    status: match selection {
-                        NavigationTargetSelection::Unresolved => {
-                            NavigationTargetSelectionStatus::Unresolved
-                        }
-                        _ => NavigationTargetSelectionStatus::OutsideRepository,
-                    },
+                    status,
                     resolution_source: Self::public_navigation_resolution_source(resolution_source),
                     symbol_query: symbol_query.to_owned(),
                     selected_stable_symbol_id: None,
@@ -290,6 +295,7 @@ impl FriggMcpServer {
                     same_rank_candidate_count: 0,
                     ambiguous_query: false,
                     candidates: Vec::new(),
+                    self_type,
                 }
             }
         }
@@ -311,7 +317,7 @@ impl FriggMcpServer {
             NavigationTargetSelection::Outside { .. } => {
                 (NavigationMode::PrecisePartial, "precise_partial")
             }
-            NavigationTargetSelection::Unresolved => {
+            NavigationTargetSelection::Unresolved(_) => {
                 (NavigationMode::HeuristicNoPrecise, "heuristic")
             }
             _ => (NavigationMode::UnavailableNoPrecise, "unavailable"),
@@ -335,7 +341,7 @@ impl FriggMcpServer {
     ) -> NavigationAvailability {
         let reason = match selection {
             NavigationTargetSelection::Outside { .. } => "outside_repository",
-            NavigationTargetSelection::Unresolved => "unresolved_name",
+            NavigationTargetSelection::Unresolved(_) => "unresolved_name",
             _ => "disambiguation_required",
         };
         NavigationAvailability {
@@ -359,6 +365,7 @@ impl FriggMcpServer {
             same_rank_candidate_count: 1,
             ambiguous_query: false,
             candidates: Vec::new(),
+            self_type: None,
         }
     }
 

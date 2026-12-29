@@ -66,10 +66,10 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   to answer about the function around the place, and in a template about a part of the name, such as a
   method `price()` at `<x-price.missing />`.
 - At `Self` in Rust, navigation tools answer about the type or trait that it stands for, also in the
-  arguments of macros such as `cfg_rt!` and `bitflags!`. The answer is `UNRESOLVED_NAME` if the type
-  has no name of its own, as in `impl Play for &Dot`, or if no index tells what a macro makes of it.
-  They used to answer about the function around the place. `Self` does not count as a reference to the
-  type.
+  arguments of macros such as `cfg_rt!` and `bitflags!`. The answer is `UNRESOLVED_NAME` if nothing
+  declares the type, as in `impl Play for &Dot`, and its message names the type. It is also
+  `UNRESOLVED_NAME` if no index tells what a macro makes of the block. They used to answer about the
+  function around the place. `Self` does not count as a reference to the type.
 - At a place, all navigation tools answer about the symbol that `go_to_definition` names, also if it
   is a field, a variable or another name that is in no outline. `find_references`, the call tools and
   `find_implementations` used to answer about a function with the same name, or about the one around

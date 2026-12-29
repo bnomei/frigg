@@ -74,6 +74,17 @@ pub struct NavigationTargetSelectionSummary {
     pub ambiguous_query: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub candidates: Vec<crate::domain::model::SymbolMatch>,
+    /// For the message of an answer without rows.
+    #[serde(skip)]
+    pub(crate) self_type: Option<Box<UndeclaredType>>,
+}
+
+/// A type that `Self` stands for and that nothing declares, such as `&Dot` in Rust.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UndeclaredType {
+    pub(crate) text: String,
+    /// The first type in it that the repository declares, and the question that finds it.
+    pub(crate) part: Option<(String, GoToDefinitionParams)>,
 }
 
 /// Response from `find_references` with navigation mode and optional target-selection notes.
@@ -106,7 +117,7 @@ pub struct FindReferencesResponse {
 }
 
 /// Parameters for `go_to_definition` (default agent route for definition/body anchors).
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GoToDefinitionParams {
     pub target: Option<TargetRef>,
     /// Recommended: symbol name to resolve. Prefer this over path+line alone on dense lines.

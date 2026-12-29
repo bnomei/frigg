@@ -18,7 +18,7 @@ use crate::mcp::types::{
     ExploreLineWindow, ExploreResponse, FindReferencesResponse, ReadFileResponse, RuntimeTaskKind,
     RuntimeTaskStatus, RuntimeTaskSummary, SearchHybridChannelMetadata,
     SearchHybridChannelWeightsParams, SearchHybridResponse, SearchPatternType,
-    SearchSymbolResponse, SearchTextResponse,
+    SearchSymbolResponse, SearchTextResponse, UndeclaredType,
 };
 use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Json;
@@ -280,8 +280,9 @@ pub(crate) enum NavigationTargetSelection {
         /// The symbol of the precise data, if all its places mean the same thing.
         uses: Option<Box<DirectPreciseNavigationTarget>>,
     },
-    /// Nobody knows what the name means, and no symbol in the outlines fits.
-    Unresolved,
+    /// Nobody knows what the name means, and no symbol in the outlines fits. Or it is `Self`, and
+    /// stands for this type.
+    Unresolved(Option<Box<UndeclaredType>>),
 }
 
 /// Navigation target resolution envelope shared by read-only navigation tools.

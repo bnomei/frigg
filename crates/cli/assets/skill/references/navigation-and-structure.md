@@ -32,7 +32,9 @@ that no symbol in an outline fits. A field, a parameter or a variable can still 
 `search_text` finds where it is written.
 
 At `Self` in Rust, navigation tools answer about the type or trait that it stands for. `find_references`
-does not list the places of `Self` among the references of the type.
+does not list the places of `Self` among the references of the type. In `impl Play for &Dot`, nothing
+declares the type of `Self`. Then the `error_code` is `UNRESOLVED_NAME`, the `message` names the type
+`&Dot`, and `next_actions` finds `Dot` if the repository declares it.
 
 ## Navigation completeness is separate from navigation precision
 

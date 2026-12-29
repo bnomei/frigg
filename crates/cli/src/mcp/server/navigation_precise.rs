@@ -9,8 +9,10 @@ use super::precise_graph::read_text;
 use super::*;
 use crate::graph::{PreciseRange, is_symbol_of_own_index};
 use crate::indexer::SymbolKind;
-use crate::languages::{Resolver, lua_is_called, resolver_of_outside_name, resolver_of_symbol};
-use crate::mcp::types::{PRECISE_DATA_HINT, ResultUnit};
+use crate::languages::{
+    Resolver, RustSelf, lua_is_called, resolver_of_outside_name, resolver_of_symbol,
+};
+use crate::mcp::types::{PRECISE_DATA_HINT, ResultUnit, UndeclaredType};
 
 /// A symbol of a precise index that a name can mean.
 struct Meaning {
@@ -635,21 +637,58 @@ impl FriggMcpServer {
             let words = name.split(|letter: char| letter != '_' && !letter.is_alphanumeric());
             words.filter(|word| !word.is_empty()).count() > 1
         };
+        let mut self_type = None;
         let name = if is_about_word {
             open_name().filter(has_several_words)
         } else {
-            let own_type = Self::rust_self_at_place(corpora, (path, line, column), None);
-            own_type.map(|_| "Self".to_owned()).or_else(open_name)
+            match Self::rust_self_at_place(corpora, (path, line, column), None) {
+                Some(own_type) => {
+                    let found = Self::undeclared_type(own_type, corpus, precise_graph, path);
+                    self_type = found.map(Box::new);
+                    Some("Self".to_owned())
+                }
+                None => open_name(),
+            }
         };
         match name {
             Some(symbol_query) => Ok(ResolvedNavigationTarget {
                 symbol_query,
-                selection: NavigationTargetSelection::Unresolved,
+                selection: NavigationTargetSelection::Unresolved(self_type),
                 resolution_source: "location_token",
                 precise_graph: None,
             }),
             None => resolved,
         }
+    }
+
+    /// What an answer says about a type that nothing declares.
+    fn undeclared_type(
+        own_type: RustSelf,
+        corpus: &Arc<RepositorySymbolCorpus>,
+        precise_graph: Option<&CachedPreciseGraph>,
+        path: &str,
+    ) -> Option<UndeclaredType> {
+        let RustSelf::Undeclared { text, parts } = own_type else {
+            return None;
+        };
+        let part = parts.into_iter().find_map(|(line, column)| {
+            let found = Self::target_in_precise_index(corpus, precise_graph?, path, line, column);
+            // A type parameter of the block is in no outline.
+            let declared = found?.1?;
+            let question = GoToDefinitionParams {
+                repository_id: Some(corpus.repository_id.clone()),
+                path: Some(Self::canonicalize_navigation_path(&corpus.root, path)),
+                line: Some(line),
+                column: Some(column),
+                ..GoToDefinitionParams::default()
+            };
+            Some((Self::bounded_text(&declared.symbol_query), question))
+        });
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        Some(UndeclaredType {
+            text: Self::bounded_text(&text),
+            part,
+        })
     }
 
     /// Whether a file that no index has declares this name in the language of another file. An index

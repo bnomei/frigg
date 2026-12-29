@@ -1729,7 +1729,10 @@ impl FriggMcpServer {
         });
         if let Some(selection) = unresolved {
             let name = Self::bounded_text(&selection.symbol_query);
-            let mut recovery = RecoveryFields::unresolved_name(&name);
+            let mut recovery = match &selection.self_type {
+                Some(own_type) => RecoveryFields::undeclared_type(own_type),
+                None => RecoveryFields::unresolved_name(&name),
+            };
             Self::attach_recovery_index_if_missing(&mut recovery, index);
             return recovery;
         }
@@ -3624,6 +3627,7 @@ mod tests {
                     same_rank_candidate_count: 2,
                     ambiguous_query: true,
                     candidates: Vec::new(),
+                    self_type: None,
                 }),
                 metadata: None,
                 note: None,
@@ -3671,6 +3675,7 @@ mod tests {
                     same_rank_candidate_count: 2,
                     ambiguous_query: true,
                     candidates: Vec::new(),
+                    self_type: None,
                 }),
                 metadata: None,
                 note: None,
