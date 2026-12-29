@@ -343,7 +343,7 @@ pub(crate) enum Command {
     },
     /// Create `.frigg/storage.sqlite3`.
     ///
-    /// Prepares Frigg's local database without scanning source files.
+    /// Prepares the local database and the data for precise navigation, without filling the search index.
     Init,
     /// Scan files and refresh the local search index.
     ///

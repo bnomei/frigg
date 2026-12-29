@@ -573,7 +573,7 @@ Related contracts and operator guidance:
 | `frigg` | Start the MCP server over stdio when no subcommand and no HTTP port are provided. |
 | `frigg serve` | Start the shared MCP service over loopback HTTP by default. |
 | `frigg adopt` | Add or remove managed Frigg entries in agent docs and MCP configs. |
-| `frigg init` | Create `.frigg/storage.sqlite3` without scanning source files. |
+| `frigg init` | Create `.frigg/storage.sqlite3` and the data for precise navigation, without filling the search index. |
 | `frigg index` | Scan files, refresh the local search index, and refresh semantic rows when semantic runtime is enabled. |
 | `frigg index --changed` | Recheck files changed since the last index. |
 | `frigg hash` | Print the stable CI cache fingerprint as `frigg-hash=<hex>`. |
