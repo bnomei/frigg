@@ -58,6 +58,7 @@
 //! Frigg uses a language as soon as it is in the list `RESOLVERS` of
 //! `crates/cli/src/languages/resolvers.rs`.
 
+mod asked;
 mod budget;
 pub mod check;
 mod document;

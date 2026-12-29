@@ -1,42 +1,23 @@
 //! What a file sees of the project.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use rustc_hash::{FxBuildHasher, FxHashMap};
+use rustc_hash::FxHashMap;
 
+use crate::asked::{Asked, Known, Packed};
 use crate::stored::hash_bytes;
 use crate::{Budget, Language, Out, Written};
-
-const SHARDS: usize = 64;
 
 /// How many bytes an answer can have when it is written out. In memory it can share its parts, so
 /// that a short type such as `Pair(Pair(Pair(A)))` can have billions of them. The largest answer in
 /// repositories in Lua, Nim, PHP, Python and Roc has half a megabyte.
 const MAX_ANSWER: usize = 16 << 20;
 
-/// The answer to a question in this run.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Known {
-    /// Of the question, in the order in which they were asked.
-    pub number: u32,
-    /// Stands for the content of the answer and what it costs.
-    pub print: u64,
-    pub cost: u64,
-}
-
-/// All questions that were asked in a run.
-pub(crate) struct Asked<Q> {
-    shards: Vec<Mutex<FxHashMap<Q, Known>>>,
-    count: AtomicU32,
-}
-
 /// The project as all files see it.
 pub(crate) struct Ground<'p, L: Language> {
     pub language: &'p L,
     pub project: &'p L::Project,
-    pub asked: Asked<L::Question>,
+    pub asked: Asked,
 }
 
 /// The number of a question and its answer.
@@ -50,50 +31,6 @@ pub struct View<'p, L: Language> {
     answers: RefCell<FxHashMap<L::Question, Answered<'p, L>>>,
 }
 
-impl<Q: std::hash::Hash + Eq> Asked<Q> {
-    /// `expected` is how many questions there were the last time.
-    pub(crate) fn new(expected: usize) -> Self {
-        let shard = || {
-            let questions = FxHashMap::with_capacity_and_hasher(expected / SHARDS, FxBuildHasher);
-            Mutex::new(questions)
-        };
-        Self {
-            shards: std::iter::repeat_with(shard).take(SHARDS).collect(),
-            count: AtomicU32::new(0),
-        }
-    }
-
-    fn shard(&self, question: &Q) -> MutexGuard<'_, FxHashMap<Q, Known>> {
-        use std::hash::BuildHasher;
-
-        // The upper bits tell entries of the map apart.
-        let shard = FxBuildHasher.hash_one(question) as usize >> 20;
-        let shard = self.shards[shard % SHARDS].lock();
-        shard.unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn get(&self, question: &Q) -> Option<Known> {
-        self.shard(question).get(question).copied()
-    }
-
-    pub(crate) fn add(&self, question: Q, print: u64, cost: u64) -> Known {
-        let mut shard = self.shard(&question);
-        *shard.entry(question).or_insert_with(|| Known {
-            number: self.count.fetch_add(1, Ordering::Relaxed),
-            print,
-            cost,
-        })
-    }
-
-    /// All questions, without an order.
-    pub(crate) fn into_all(self) -> impl Iterator<Item = (Q, Known)> {
-        self.shards.into_iter().flat_map(|shard| {
-            let shard = shard.into_inner();
-            shard.unwrap_or_else(PoisonError::into_inner)
-        })
-    }
-}
-
 impl<'p, L: Language> Ground<'p, L> {
     /// Answers a question. Returns `None` if the budget does not last.
     ///
@@ -102,10 +39,11 @@ impl<'p, L: Language> Ground<'p, L> {
     fn answer(
         &self,
         question: &L::Question,
+        packed: &Packed,
         budget: &Budget,
     ) -> Option<(Known, Option<L::Answer<'p>>)> {
         let before = budget.left();
-        let known = self.asked.get(question);
+        let known = self.asked.get(packed);
         if known.is_some_and(|known| known.cost > before) {
             budget.exhaust();
             return None;
@@ -128,7 +66,7 @@ impl<'p, L: Language> Ground<'p, L> {
                     return None;
                 };
                 let cost = work + bytes.len() as u64 / 16;
-                self.asked.add(question.clone(), hash_bytes(&bytes), cost)
+                self.asked.add(packed, hash_bytes(&bytes), cost)
             }
         };
         // The cost can come from an earlier run, whose state could say anything.
@@ -138,10 +76,11 @@ impl<'p, L: Language> Ground<'p, L> {
 
     /// What the answer to a question looks like now.
     pub(crate) fn print(&self, question: &L::Question, budget: &Budget) -> Option<Known> {
-        match self.asked.get(question) {
-            Some(known) => Some(known),
-            None => self.answer(question, budget).map(|(known, _)| known),
-        }
+        let packed = Packed::new(question);
+        self.asked.get(&packed).or_else(|| {
+            let (known, _) = self.answer(question, &packed, budget)?;
+            Some(known)
+        })
     }
 }
 
@@ -165,7 +104,9 @@ impl<'p, L: Language> View<'p, L> {
         if let Some((_, answer)) = self.answers.borrow().get(&question) {
             return answer.clone();
         }
-        let (known, answer) = self.ground.answer(&question, self.budget)?;
+        let (known, answer) =
+            self.ground
+                .answer(&question, &Packed::new(&question), self.budget)?;
         let entry = (known.number, answer.clone());
         self.answers.borrow_mut().insert(question, entry);
         answer
@@ -279,8 +220,8 @@ pub(crate) mod tests {
     #[test]
     fn work_counts_whatever_the_state_says() {
         with_view(10_000, |ground, view| {
-            ground.asked.add(Question::Work(6_000), 0, 0);
-            ground.asked.add(Question::Work(5_000), 0, 0);
+            ground.asked.add(&Packed::new(&Question::Work(6_000)), 0, 0);
+            ground.asked.add(&Packed::new(&Question::Work(5_000)), 0, 0);
             assert_eq!(view.ask(Question::Work(6_000)), Some(vec![true]));
             assert_eq!(view.ask(Question::Work(5_000)), None);
             assert!(view.budget().is_spent());

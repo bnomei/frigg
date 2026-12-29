@@ -8,8 +8,9 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
+use crate::asked::{Asked, Known, Packed, Part};
 use crate::stored::{Mixer, hash_bytes};
-use crate::view::{Asked, Ground, Known};
+use crate::view::Ground;
 use crate::{
     Budget, Document, In, Language, Out, Role, Source, Stored, Symbols, View, Writer, Written,
 };
@@ -119,7 +120,10 @@ fn declare<L: Language>(language: &L, path: &str, text: &str) -> Option<Vec<u8>>
     let facts = language.declare(path, text, &budget)?;
     let mut out = Out::new(facts_limit(text.len() as u64));
     facts.write(&mut out);
-    out.finish().filter(|_| !budget.is_spent())
+    let mut bytes = out.finish().filter(|_| !budget.is_spent())?;
+    // They are kept until the state is written.
+    bytes.shrink_to_fit();
+    Some(bytes)
 }
 
 /// Reads the facts of a file with this many bytes, or returns `None` if they are damaged or take
@@ -483,14 +487,13 @@ where
         collect.unwrap_or_else(PoisonError::into_inner).result?;
         drop(resolver);
 
-        // The project is large, and nothing needs it any more.
+        // The state needs memory, too. These are large, and nothing uses them any more.
         let asked = ground.asked;
-        let mut state = Vec::new();
         rayon::in_place_scope(|scope| {
-            scope.spawn(|_| state = self.state(&library, &files, &resolved, asked));
+            scope.spawn(|_| drop(symbols));
             drop(project);
         });
-        Ok((state, summary))
+        Ok((self.state(&library, &files, &resolved, asked), summary))
     }
 
     /// Writes down what the next run needs. The result does not depend on the order in which the
@@ -500,21 +503,19 @@ where
         library: &[Bytes<'_>],
         files: &[Current<'_>],
         resolved: &[Resolved],
-        asked: Asked<L::Question>,
+        asked: Asked,
     ) -> Vec<u8> {
-        let mut questions = Vec::new();
-        let mut bytes = Out::new(usize::MAX);
-        for (question, known) in asked.into_all() {
-            let start = bytes.bytes.len();
-            question.write(&mut bytes);
-            questions.push((start..bytes.bytes.len(), known));
-        }
-        let mut positions = vec![u32::MAX; questions.len()];
+        let asked = asked.into_parts();
+        let count = asked.iter().map(|part| part.all().len()).sum();
+        let mut positions = vec![u32::MAX; count];
         let used = resolved.iter().filter(|resolved| resolved.is_current);
         let used = used.flat_map(|resolved| resolved.asked.iter().flatten());
         used.for_each(|number| positions[*number as usize] = 0);
-        questions.retain(|(_, known)| positions[known.number as usize] == 0);
-        questions.par_sort_unstable_by_key(|(range, _)| &bytes.bytes[range.clone()]);
+        let is_used = |known: Known| positions[known.number as usize] == 0;
+        let mut questions = Vec::with_capacity(count);
+        let all = asked.iter().flat_map(Part::all);
+        questions.extend(all.filter(|(_, known)| is_used(*known)));
+        questions.par_sort_unstable_by_key(|(question, _)| *question);
 
         let mut state = Vec::new();
         state.extend(version(self.language).to_le_bytes());
@@ -523,9 +524,9 @@ where
             put_option(&mut state, facts.as_deref());
         }
         put_number(&mut state, questions.len() as u64);
-        for (position, (range, known)) in questions.into_iter().enumerate() {
+        for (position, (question, known)) in questions.into_iter().enumerate() {
             positions[known.number as usize] = position as u32;
-            state.extend_from_slice(&bytes.bytes[range]);
+            state.extend_from_slice(question);
             state.extend(known.print.to_le_bytes());
             put_number(&mut state, known.cost);
         }
@@ -599,7 +600,7 @@ where
                 Some(known) => *known,
                 None => {
                     let now = match self.is_same_project {
-                        true => self.ground.asked.add(question.clone(), *print, *cost),
+                        true => self.ground.asked.add(&Packed::new(question), *print, *cost),
                         false => self.ground.print(question, &budget)?,
                     };
                     *known.get_or_init(|| now)
