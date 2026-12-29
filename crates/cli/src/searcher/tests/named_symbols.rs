@@ -89,3 +89,48 @@ fn hybrid_search_puts_files_with_a_named_symbol_first() -> FriggResult<()> {
     cleanup_workspace(&root);
     Ok(())
 }
+
+/// `many.rs` has more matches than the ranking looks at, and a question about tests also finds
+/// tests that lack the name.
+#[test]
+fn hybrid_search_lists_every_file_with_a_named_symbol_before_the_others() -> FriggResult<()> {
+    let many = "fn draw(sum: ByteMultiple) -> ByteMultiple { sum }\n".repeat(40);
+    let root = temp_workspace_root("hybrid-named-symbols-first");
+    prepare_workspace(
+        &root,
+        &[
+            ("src/many.rs", &many),
+            ("src/table.rs", "// Shows a ByteMultiple.\n"),
+            ("src/units.rs", "pub enum ByteMultiple { Kilo }\n"),
+            ("src/zebra.rs", "// Prints a ByteMultiple.\n"),
+            (
+                "tests/size_test.rs",
+                "#[test]\nfn size() { ByteMultiple::Kilo; }\n",
+            ),
+            ("tests/start_test.rs", "#[test]\nfn start() {}\n"),
+            (
+                "tests/tests_cover_all_test.rs",
+                "#[test]\nfn tests_cover() {}\n",
+            ),
+        ],
+    )?;
+    index(&root, IndexMode::Full)?;
+    let searcher = TextSearcher::new(FriggConfig::from_workspace_roots(vec![root.clone()])?);
+
+    let expected = [
+        "src/units.rs",
+        "src/many.rs",
+        "tests/size_test.rs",
+        "src/table.rs",
+        "src/zebra.rs",
+        "tests/tests_cover_all_test.rs",
+        "tests/start_test.rs",
+    ];
+    for limit in [2, 5, 7] {
+        let files = answer(&searcher, "Which tests cover ByteMultiple?", limit)?;
+        assert_eq!(files, expected[..limit], "limit {limit}");
+    }
+
+    cleanup_workspace(&root);
+    Ok(())
+}

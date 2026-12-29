@@ -196,7 +196,7 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   file now fills the empty rows. Files that were in the answer before stay in it.
 - `search_hybrid` finds the symbol that a question names, as in "How does ByteMultiple work?". The
   other words used to fill the search limit first, and most answers lacked the file that defines the
-  symbol. That file now comes first. The other files that contain the name follow, and then the
+  symbol. That file now comes first. All other files that contain the name follow, and then the
   rest. A word counts when it is written like code, such as `load_config` or `LoadConfig`, when the
   repository has a symbol with exactly this name, and when it has fewer matches than the search
   limit. Symbols of new and edited files count before they are indexed.

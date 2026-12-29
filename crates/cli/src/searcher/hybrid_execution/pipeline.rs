@@ -12,8 +12,8 @@ use std::time::Instant;
 use regex::{Regex, escape};
 
 use crate::domain::{
-    ChannelHealthStatus, ChannelResult, ChannelStats, EvidenceChannel, EvidenceHit, FriggError,
-    FriggResult, model::TextMatch,
+    ChannelHealthStatus, ChannelResult, ChannelStats, EvidenceChannel, FriggError, FriggResult,
+    model::TextMatch,
 };
 use crate::indexer::StoredSourceFacts;
 use crate::languages::{LanguageSupportCapability, SymbolLanguage};
@@ -24,16 +24,19 @@ use crate::searcher::lexical_channel::{
 use crate::searcher::lexical_recall::{build_hybrid_lexical_recall_regex_from_terms, code_names};
 use crate::searcher::path_witness_search::PathWitnessRecall;
 use crate::searcher::policy;
+use crate::searcher::ranker::{
+    RankedAnchor, blend_hybrid_anchors, group_all_hybrid_ranked_evidence,
+};
 use crate::searcher::{
-    HYBRID_LEXICAL_RECALL_MAX_TOKENS, HybridChannelWeights, HybridRankedEvidence,
-    HybridRankingIntent, SearchCandidateUniverse, SearchExecutionOutput, SearchFilters,
-    SearchHybridExecutionOutput, SearchHybridQuery, SearchStageAttribution, SearchStageSample,
-    SearchTextQuery, TextSearcher, apply_post_selection_guardrails_with_trace,
+    HYBRID_LEXICAL_RECALL_MAX_TOKENS, HybridChannelWeights, HybridDocumentRef,
+    HybridRankedEvidence, HybridRankingIntent, SearchCandidateUniverse, SearchExecutionOutput,
+    SearchFilters, SearchHybridExecutionOutput, SearchHybridQuery, SearchStageAttribution,
+    SearchStageSample, SearchTextQuery, TextSearcher, apply_post_selection_guardrails_with_trace,
     build_hybrid_lexical_recall_regex, build_hybrid_path_witness_hits_with_intent,
     empty_channel_result, hybrid_execution_note_from_channel_results, hybrid_lexical_only_mode,
     hybrid_lexical_recall_tokens, hybrid_path_has_exact_stem_match,
-    merge_hybrid_lexical_search_output, normalize_search_filters, rank_hybrid_evidence,
-    search_graph_channel_hits, search_semantic_channel_hits,
+    merge_hybrid_lexical_search_output, normalize_search_filters, search_graph_channel_hits,
+    search_semantic_channel_hits,
 };
 use crate::settings::SemanticRuntimeCredentials;
 
@@ -533,14 +536,23 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
             None,
         )
     };
+    if !named_matches.is_empty() {
+        let anchors = blend_hybrid_anchors(
+            [&lexical_hits, &witness_hits],
+            &graph_hits,
+            &semantic_channel_result.hits,
+            query.weights,
+        )?;
+        lead_with_named_files(
+            &mut matches,
+            &named_matches,
+            &named.defining_files,
+            &anchors,
+            query.weights,
+        );
+        matches.truncate(query.limit);
+    }
     witness_recall.name_witness_sources(&mut matches);
-    let matches = lead_with_definitions(
-        matches,
-        &named.defining_files,
-        &lexical_hits,
-        query.weights,
-        query.limit,
-    )?;
     let mut diagnostics = lexical_output.diagnostics.clone();
     merge_execution_diagnostics(&mut diagnostics, witness_output.diagnostics.clone());
     let lexical_match_count = lexical_output.matches.len();
@@ -693,29 +705,41 @@ fn files_that_define(
     defining_files
 }
 
-/// Puts the best ranked file that defines each named symbol at the front.
+/// Puts all files that contain a named symbol before the others, also those that the answer lacks.
 ///
-/// Only one file per symbol moves. A question can mention a symbol and ask for its callers or
-/// tests, and a name can have dozens of definitions that would push those files out of the answer.
-fn lead_with_definitions(
-    mut matches: Vec<HybridRankedEvidence>,
+/// The best ranked file that defines each symbol comes first of all. Only one file per symbol does.
+/// A question can mention a symbol and ask for its callers or tests, and a name can have dozens of
+/// definitions that would push those files out of the answer.
+fn lead_with_named_files(
+    matches: &mut Vec<HybridRankedEvidence>,
+    named_matches: &[TextMatch],
     defining_files: &[BTreeSet<(String, String)>],
-    lexical_hits: &[EvidenceHit],
+    anchors: &[RankedAnchor<'_>],
     weights: HybridChannelWeights,
-    limit: usize,
-) -> FriggResult<Vec<HybridRankedEvidence>> {
+) {
+    let named_files = named_matches
+        .iter()
+        .map(|found| (found.repository_id.as_str(), found.path.as_str()))
+        .collect::<BTreeSet<_>>();
+    let has_name = |document: &HybridDocumentRef| {
+        named_files.contains(&(document.repository_id.as_str(), document.path.as_str()))
+    };
+    let listed = matches.iter().map(file_key).collect::<BTreeSet<_>>();
+    let anchors = anchors
+        .iter()
+        .filter(|anchor| has_name(anchor.document))
+        .map(RankedAnchor::to_evidence)
+        .collect::<Vec<_>>();
+    let mut unlisted = group_all_hybrid_ranked_evidence(&anchors, weights);
+    unlisted.retain(|entry| !listed.contains(&file_key(entry)));
+    matches.extend(unlisted);
+    matches.sort_by_key(|entry| !has_name(&entry.document));
     for files in defining_files.iter().rev() {
         let defines = |entry: &HybridRankedEvidence| files.contains(&file_key(entry));
-        let definition = match matches.iter().position(defines) {
-            Some(place) => Some(matches.remove(place)),
-            None => rank_hybrid_evidence(lexical_hits, &[], &[], weights, usize::MAX)?
-                .into_iter()
-                .find(defines),
-        };
-        matches.splice(..0, definition);
+        if let Some(place) = matches.iter().position(defines) {
+            matches[..=place].rotate_right(1);
+        }
     }
-    matches.truncate(limit);
-    Ok(matches)
 }
 
 fn search_case_insensitive_recall_terms_with_universe(
