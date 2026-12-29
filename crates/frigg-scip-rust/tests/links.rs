@@ -494,6 +494,65 @@ fn a_name_of_the_standard_library_has_the_symbol_of_what_it_means() {
     assert_eq!(found.collect::<Vec<_>>(), expected);
 }
 
+/// `std` passes on most modules of `core` and `alloc`, but it has some of its own.
+#[test]
+fn core_and_alloc_are_other_crates_than_std() {
+    let found = symbols(&[(
+        "src/lib.rs",
+        "use <<core>>::<<fmt>>::<<Debug>>;\nuse <<std>>::<<fmt>>::{self, <<Debug>> as _};\n\
+         use core::<<marker>>::Send as _;\nuse std::<<marker>>::Send as _;\n\
+         fn run(a: <<alloc>>::<<fmt>>::Error, b: <<fmt>>::Error) { use core::fmt; <<fmt>>::write(); }\n",
+    )]);
+    let expected = [
+        "core/",
+        "core/fmt/",
+        "std/Debug#",
+        "std/",
+        "std/fmt/",
+        "std/Debug#",
+        "std/marker/",
+        "std/marker/",
+        "alloc/",
+        "std/fmt/",
+        "std/fmt/",
+        "core/fmt/",
+    ];
+    assert_eq!(
+        found,
+        expected.map(|name| format!("frigg outside rust . {name}"))
+    );
+}
+
+/// The list of what the standard library declares has no macros, and not what only some systems have.
+/// Still nothing below `std` can be in the project.
+#[test]
+fn what_is_missing_in_the_standard_library_is_outside() {
+    let found = links(&[(
+        "src/lib.rs",
+        "use alloc::<<format>>;\nuse std::<<os>>::<<unix>>::fs::OpenOptionsExt as <<Unix>>;\n\
+         mod inner { use super::*; use std::arch::x86_64::*;\n\
+         fn run(a: <<Own>>, b: <<Vec>><u8>, c: &dyn <<Unix>>) { <<format>>!(\"\"); <<_mm_pause>>(); } }\n\
+         pub struct Own;\n\
+         // The type and not the module.\n\
+         use std::str;\ntrait T { fn t(&self); }\nimpl T for str { fn t(&self) {} }\n\
+         fn run() { str::<<t>>(\"\"); }\n",
+    )]);
+    let own = "lib/Own#";
+    let expected = [
+        "outside",
+        "outside",
+        "outside",
+        "outside",
+        own,
+        "outside",
+        "outside",
+        "outside",
+        "open",
+        "lib/impl#[`T for str`]t().",
+    ];
+    assert_eq!(found, expected);
+}
+
 #[test]
 fn every_name_that_is_not_understood_is_open() {
     let found = links(&[(

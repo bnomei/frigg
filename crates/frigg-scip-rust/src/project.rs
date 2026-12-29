@@ -37,8 +37,13 @@ pub(crate) struct ModuleId(pub u32);
 pub(crate) type CrateId = u32;
 pub(crate) type FileId = u32;
 
-/// The standard library is the first crate and has no file.
+/// The standard library is the first crate and has no file. `core` and `alloc` are modules of it that
+/// code can use like crates.
 pub(crate) const STD: CrateId = 0;
+const CORE: CrateId = 1;
+const ALLOC: CrateId = 2;
+/// Where the crates of the project start.
+const FIRST: usize = 3;
 pub(crate) const NO_FILE: FileId = u32::MAX;
 
 const PRIMITIVES: [&str; 19] = [
@@ -966,7 +971,12 @@ impl Project {
                         Name::SELF => Meaning::ty(Res::Module(module)),
                         name => {
                             let found = self.in_module(module, name);
-                            if found.is_empty() && self.module(module).has_foreign_glob {
+                            let is_type = self.as_type(Res::Module(module)) != Res::Module(module);
+                            let module = self.module(module);
+                            if found.is_empty() && module.krate == STD && !is_type {
+                                // `std.rs` leaves out macros and what only some systems have.
+                                Meaning::everywhere(Res::External)
+                            } else if found.is_empty() && module.has_foreign_glob {
                                 Meaning::everywhere(Res::Unknown)
                             } else {
                                 found
@@ -1452,9 +1462,8 @@ impl Builder<'_> {
     }
 
     fn add_crates(&mut self) {
-        let root = self.add_root(STD, None);
-        self.project.crates.push(Crate {
-            name: "std".to_owned(),
+        let library = |name: &str, root| Crate {
+            name: name.to_owned(),
             package: usize::MAX,
             kind: TargetKind::Lib,
             edition: 2021,
@@ -1462,8 +1471,21 @@ impl Builder<'_> {
             mark: 0,
             library: None,
             dependencies: Arc::default(),
-        });
+        };
+        let root = self.add_root(STD, None);
+        self.project.crates.push(library("std", root));
         self.collect(0, root, "".into(), None, Removal::KEPT);
+        for (name, module) in [("core", "core_crate"), ("alloc", "alloc_crate")] {
+            let module = self.project.names.get(module);
+            let found = module.and_then(|module| {
+                let meaning = self.project.in_module(root, module);
+                meaning.get(Space::Types)
+            });
+            let Some(Res::Module(root)) = found else {
+                unreachable!("the standard library has a module for `{name}`");
+            };
+            self.project.crates.push(library(name, root));
+        }
 
         let targets = self.project.workspace.targets.clone();
         let mut library_of = FxHashMap::default();
@@ -1475,16 +1497,16 @@ impl Builder<'_> {
         }
         self.library_of = library_of;
         let crates = self.project.crates.len();
-        for number in 1..crates {
+        for number in FIRST..crates {
             self.link_dependencies(number);
         }
-        for krate in &self.project.crates[1..] {
+        for krate in &self.project.crates[FIRST..] {
             if let Some(name) = self.project.names.get(&krate.name) {
                 self.project.declared.insert(name);
             }
         }
         // Libraries come first, so a file that several crates use belongs to the library.
-        let mut order = (1..crates).collect::<Vec<_>>();
+        let mut order = (FIRST..crates).collect::<Vec<_>>();
         order.sort_by_key(|number| (self.project.crates[*number].kind, *number));
         for number in order {
             let root = self.project.crates[number].root;
@@ -1524,8 +1546,8 @@ impl Builder<'_> {
         let same = self.dependencies_of.entry(package);
         let linked = same.or_insert_with(|| {
             let mut linked = Dependencies::default();
-            for name in [Name::STD, Name::CORE, Name::ALLOC] {
-                linked.insert(name, Some(STD));
+            for (name, found) in [(Name::STD, STD), (Name::CORE, CORE), (Name::ALLOC, ALLOC)] {
+                linked.insert(name, Some(found));
             }
             for name in ["proc_macro", "test"] {
                 linked.insert(project.names.intern(name), None);

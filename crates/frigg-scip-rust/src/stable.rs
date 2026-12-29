@@ -10,7 +10,7 @@ use rustc_hash::FxHashMap;
 
 use crate::ast::{Item, ItemData, Name, Visibility};
 use crate::cfg::Removal;
-use crate::project::{CrateId, DefId, Head, ModuleId, Project, Reach, Res, Space, TextPlace};
+use crate::project::{DefId, Head, ModuleId, Project, Reach, Res, Space, TextPlace};
 use crate::types::{Bound, DefTypes, Signature, Target, Ty};
 use crate::work::min_work;
 
@@ -58,7 +58,6 @@ pub(crate) enum Question {
 pub(crate) struct Ids {
     defs: Vec<Option<Key>>,
     modules: Vec<Option<Key>>,
-    crates: Vec<Key>,
     /// Variants, fields with a name, and type parameters.
     parts: FxHashMap<Target, Key>,
 }
@@ -81,9 +80,9 @@ impl Ids {
             symbols,
             ids,
         };
-        for number in 0..project.crates.len() as CrateId {
+        for (number, krate) in (0..).zip(&project.crates) {
             let key = project.name_crate(builder.symbols, number);
-            builder.ids.crates.push(key);
+            builder.ids.modules[krate.root.0 as usize] = Some(key);
         }
         for number in 0..project.defs.len() as u32 {
             builder.def(DefId(number));
@@ -190,7 +189,7 @@ impl IdBuilder<'_> {
                 Around::Module(around) => self.module(around),
             },
             Some(def) => self.def(def),
-            None => self.ids.crates[module.krate as usize],
+            None => unreachable!("the roots of all crates have a symbol"),
         };
         self.ids.modules[id.0 as usize] = Some(key);
         key

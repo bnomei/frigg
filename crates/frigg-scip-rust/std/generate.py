@@ -7,7 +7,9 @@ read, never the source of the library. Items that are private or unstable are le
 documentation, bodies, lifetimes, allocators, and implementations that say nothing about a type.
 
 Every item gets one unique name in the root of the file, so a signature names it without a path. The
-modules below only re-export those names.
+modules below only re-export those names. `core` and `alloc` are the modules `core_crate` and
+`alloc_crate`. They re-export the modules that `std` has from them, such as `core::marker`, and have
+their own where `std` declares another one: `core::fmt` is not `std::fmt`.
 """
 
 import json
@@ -44,6 +46,7 @@ class Library:
         self.taken = set()
         self.items = []  # (crate, id) in the order they are found
         self.modules = {}
+        self.paths = {}  # (crate, id) of a module -> where the file has it
 
     def item(self, key):
         crate, id = key
@@ -67,6 +70,7 @@ class Library:
         if path in self.modules:
             return
         entries = self.modules[path] = {}
+        self.paths.setdefault(key, path)
         module = self.item(key)["inner"]["module"]
         for id in module["items"]:
             self.enter((key[0], str(id)), path, entries, None)
@@ -92,7 +96,9 @@ class Library:
             return
         name = rename or item["name"]
         if kind == "module":
-            if name not in SKIPPED_MODULES and len(path) < 4:
+            if key in self.paths and path[:1] in (("core_crate",), ("alloc_crate",)):
+                entries[name] = "::".join(self.paths[key])
+            elif name not in SKIPPED_MODULES and len(path) < 4:
                 self.walk(key, path + (name,))
                 entries.setdefault(name, None)
         elif kind in ("struct", "enum", "union", "trait", "function", "type_alias", "constant", "static"):
@@ -420,6 +426,9 @@ def main():
     library = Library(directory)
     root = ("std", str(library.crates["std"]["root"]))
     library.walk(root, ())
+    for name in ("core", "alloc"):
+        library.walk((name, str(library.crates[name]["root"])), (f"{name}_crate",))
+        library.modules[()][f"{name}_crate"] = None
     printer = Printer(library)
     version = library.crates["std"]["crate_version"].split()
     lines = [

@@ -31,7 +31,7 @@ impl Project {
     /// What everything in a crate is inside of, such as `bat . bin/bat/`.
     pub(crate) fn name_crate(&self, symbols: &mut Symbols, id: CrateId) -> Key {
         let krate = &self.crates[id as usize];
-        if id == STD {
+        if self.module(krate.root).krate == STD {
             return symbols.outside_package(&krate.name);
         }
         let package = self.workspace.packages.get(krate.package);
