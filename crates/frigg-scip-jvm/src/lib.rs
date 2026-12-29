@@ -72,6 +72,8 @@
 //! - Frigg does not read files with more than 2 MB. It only lists them, so they count as files that
 //!   cannot be read.
 //!
+//! Frigg does not begin a run at all if [`peak_memory`](Language::peak_memory) is too high.
+//!
 //! # Known gaps
 //!
 //! These can lead to a wrong or missing link in valid code:
@@ -163,6 +165,14 @@ impl Language for Jvm {
     /// 84,519 of them in five Java projects, and about 21,894 of 21,896 in seven of Kotlin.
     fn is_sure_of_outside(&self, _written: &str) -> bool {
         true
+    }
+
+    /// Fits 17 repositories with 271 to 184,799 files, for the larger one of a full run and one after
+    /// an edit: the real peak is at most 36% above this and 24% below it. What counts is how much is
+    /// declared, but nobody knows that before the files are read.
+    fn peak_memory(&self, sizes: impl Iterator<Item = u64>) -> u64 {
+        let (files, bytes) = sizes.fold((0, 0), |(files, bytes), size| (files + 1, bytes + size));
+        (20 << 20) + files * (20 << 10) + bytes * 2
     }
 
     fn declare(&self, path: &str, text: &str, budget: &Budget) -> Option<ast::Facts> {

@@ -810,6 +810,9 @@ impl FriggMcpServer {
                  definitions, references, implementations and calls can be heuristic or incomplete."
                     .to_owned()
             }),
+            precise_left_out: current_workspace
+                .as_ref()
+                .and_then(|workspace| self.why_languages_are_left_out(workspace)),
             semantic_hint: creating_embeddings.then(|| {
                 "The embeddings of this repository are still being created. Until this hint is \
                  gone, `search_hybrid` ranks without them."

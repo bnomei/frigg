@@ -48,6 +48,10 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   off, list the languages in `.frigg/precise.json`, as in `"disabled_generators": ["rust", "go",
   "typescript", "kotlin", "php", "python", "lua", "roc", "nim", "goose", "blood"]`, where `kotlin`
   stands for Java too.
+- Frigg skips its own Java and Kotlin index when it estimates that the run will need more than
+  1.5 GB of memory, as in the repositories of Kotlin and IntelliJ IDEA. It estimates that from the
+  number and size of the files before reading them. Navigation there is heuristic, `workspace` says
+  so in `precise_left_out`, and a SCIP file in `.frigg/scip/` makes it precise.
 - A SCIP index answers only about the languages that it has. A TypeScript method used to be answered
   as precise and complete with a Rust method of the same name, if only Rust had an index. Such an
   answer is a guess now, and prefers symbols of the file's own language. `find_references` also takes

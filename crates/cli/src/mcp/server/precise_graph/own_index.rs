@@ -41,6 +41,13 @@ const PANIC: &str = "index.panic";
 /// because they could declare what it does not find. This is not the limit of the command line,
 /// because all processes have to agree on what the index is made from.
 const MAX_SOURCE_BYTES: u64 = DEFAULT_MAX_FILE_BYTES as u64;
+/// Frigg leaves a language out where a run would need more memory than this. The run shares it with
+/// all that a server keeps in memory, and people have other programs open.
+const MAX_MEMORY: u64 = 1536 * 1024 * 1024;
+/// Tests set lower limits for their repositories, because nobody wants to write so many files.
+#[cfg(test)]
+pub(in crate::mcp::server) static LOWER_LIMITS: Mutex<BTreeMap<PathBuf, u64>> =
+    Mutex::new(BTreeMap::new());
 /// How long a run waits for the clock of the file system.
 const LONGEST_STEP: Duration = Duration::from_millis(20);
 
@@ -55,24 +62,35 @@ pub(in crate::mcp::server) type OwnIndexChecks = BTreeMap<&'static str, OwnIndex
 pub(in crate::mcp::server) struct OwnIndexCheck {
     /// Whether the index is not wanted, by the precise config and the SCIP files that there are.
     is_unwanted: Answered<ScipFileSet>,
-    /// Whether the index fits the sources, by the signature of the symbol corpus, the files of the
-    /// index and the hidden ones that it is made from, and what `is_unwanted` depends on.
-    is_current: Answered<(String, Vec<FileMetadataDigest>, ScipFileSet)>,
+    /// By the signature of the symbol corpus, the files of the index and the hidden ones that it is
+    /// made from, and what `is_unwanted` depends on.
+    state: Answered<(String, Vec<FileMetadataDigest>, ScipFileSet), IndexState>,
     is_being_written: bool,
+    /// Whether the last one who looked found that the repository is too large.
+    is_left_out: bool,
     /// The signature of the symbol corpus when a request last found the index outdated.
     outdated_since: Option<String>,
     /// Whether the watcher reported an edit since the last request. It also started the run for it.
     is_reported: bool,
 }
 
-type Answered<Q> = Option<(Q, bool)>;
+/// How an index and the sources fit together.
+#[derive(Clone, Copy, PartialEq)]
+enum IndexState {
+    Current,
+    Outdated,
+    /// There are more sources than Frigg makes an index of.
+    TooLarge,
+}
+
+type Answered<Q, A = bool> = Option<(Q, A)>;
 
 /// Returns the last answer if the question is the same, or finds out the new one.
-fn remembered<Q: PartialEq>(
-    last: &mut Answered<Q>,
+fn remembered<Q: PartialEq, A: Copy>(
+    last: &mut Answered<Q, A>,
     question: Q,
-    find_out: impl FnOnce() -> bool,
-) -> bool {
+    find_out: impl FnOnce() -> A,
+) -> A {
     match last {
         Some((asked, answer)) if *asked == question => *answer,
         _ => {
@@ -336,6 +354,13 @@ fn is_regular_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|found| found.is_file())
 }
 
+fn remove_if_there(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        removed => removed,
+    }
+}
+
 impl<'a> OwnIndex<'a> {
     /// The index that stands in for a generator, if Frigg resolves its language itself.
     pub(super) fn of(root: &'a Path, spec: &PreciseGeneratorSpec) -> Option<Self> {
@@ -516,6 +541,38 @@ impl<'a> OwnIndex<'a> {
         })
     }
 
+    /// Whether an index would take too much memory to make. Only the sizes in the list count, so
+    /// that nothing is read.
+    pub(super) fn is_too_large(&self, files: &RepositoryFiles<'_>) -> bool {
+        let covered = std::iter::once_with(|| self.covered(files)).flatten();
+        let mut sizes = covered.map(|(_, file)| match file.size_bytes {
+            read @ ..=MAX_SOURCE_BYTES => read,
+            _ => 0,
+        });
+        self.resolver.peak_memory(&mut sizes) > self.max_memory()
+    }
+
+    fn max_memory(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(lower) = lock(&LOWER_LIMITS).get(self.root) {
+            return *lower;
+        }
+        MAX_MEMORY
+    }
+
+    /// Tells users about a language that is left out because of its size.
+    pub(super) fn why_left_out(&self) -> String {
+        let languages = match self.resolver.name() {
+            "jvm" => "Java and Kotlin",
+            name => name,
+        };
+        format!(
+            "Frigg makes no precise index of {languages} here, because this repository is too large \
+             for it, so navigation there stays heuristic unless `.frigg/scip/` has a SCIP file of \
+             another tool."
+        )
+    }
+
     /// Whether the user switched the generator off, or there is another index of such files. One from
     /// an external tool or from the user always wins.
     pub(super) fn is_unwanted(&self) -> bool {
@@ -651,6 +708,23 @@ impl<'a> OwnIndex<'a> {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    /// Removes what was written before the repository became too large. Otherwise every edit would
+    /// start a run that looks at all files, only to leave the index as it is.
+    pub(super) fn remove(&self) -> io::Result<()> {
+        let directory = self.directory();
+        let mut directories = [self.root.join(".frigg"), directory.clone()].into_iter();
+        let is_directory = |path| fs::symlink_metadata(path).is_ok_and(|found| found.is_dir());
+        if !directories.all(is_directory) {
+            return Ok(());
+        }
+        let lock = self.open_lock()?;
+        let _ = lock.lock();
+        for name in [SOURCES, STATE, INDEX, PANIC] {
+            remove_if_there(&directory.join(name))?;
+        }
+        Ok(())
     }
 
     /// Brings the index up to date.
@@ -834,10 +908,7 @@ impl<'a> OwnIndex<'a> {
             false => &[STATE, INDEX],
         };
         for name in [SOURCES].iter().chain(replaced) {
-            match fs::remove_file(directory.join(name)) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                removed => removed?,
-            }
+            remove_if_there(&directory.join(name))?;
         }
         for name in replaced {
             fs::rename(self.unfinished(name), directory.join(name))?;
@@ -912,7 +983,10 @@ impl FriggMcpServer {
             }
             // Only a run that was stopped, or damage, leaves some of the files.
             let Some(mut digests) = own.digests() else {
-                outdated.push(own);
+                last.is_left_out = own.is_too_large(&files);
+                if !last.is_left_out {
+                    outdated.push(own);
+                }
                 continue;
             };
             let index = ScipArtifactDigest {
@@ -922,17 +996,23 @@ impl FriggMcpServer {
                 mtime_ns: digests[0].mtime_ns,
             };
             digests.extend_from_slice(files.settings());
-            let check = || own.is_current(&files);
-            let is_current = match lookup {
+            let check = || match own.is_too_large(&files) {
+                true => IndexState::TooLarge,
+                false if own.is_current(&files) => IndexState::Current,
+                false => IndexState::Outdated,
+            };
+            let state = match lookup {
                 ScipLookup::Question(signature) | ScipLookup::Ahead(signature) => {
                     let question = (signature.to_owned(), digests, others.clone());
-                    remembered(&mut last.is_current, question, check)
+                    remembered(&mut last.state, question, check)
                 }
                 ScipLookup::Status => check(),
             };
             let is_reported = is_question && std::mem::take(&mut last.is_reported);
-            match is_current {
-                true => usable.push(ScipFileSet {
+            last.is_left_out = state == IndexState::TooLarge;
+            match state {
+                IndexState::TooLarge => {}
+                IndexState::Current => usable.push(ScipFileSet {
                     resolver: Some(own.resolver.name()),
                     discovery: ScipArtifactDiscovery {
                         candidate_directories: vec![own.directory().display().to_string()],
@@ -940,7 +1020,7 @@ impl FriggMcpServer {
                     },
                     config_digest: others.config_digest,
                 }),
-                false => {
+                IndexState::Outdated => {
                     outdated.push(own);
                     if let ScipLookup::Question(signature) = lookup {
                         let last = last.outdated_since.replace(signature.to_owned());
@@ -960,6 +1040,35 @@ impl FriggMcpServer {
             being_written.extend(outdated.iter().map(|own| own.resolver.name()));
         }
         (usable, being_written)
+    }
+
+    /// Notes whether a run left a language out, for [`Self::why_languages_are_left_out`].
+    pub(super) fn note_whether_left_out(
+        &self,
+        repository_id: &str,
+        own: &OwnIndex<'_>,
+        is_left_out: bool,
+    ) {
+        let builds = self.symbol_corpus_builds(repository_id);
+        let mut checks = lock(&builds.own_indexes);
+        checks.entry(own.resolver.name()).or_default().is_left_out = is_left_out;
+    }
+
+    /// Tells about the languages that are too large for an index of Frigg's own, and that no other
+    /// index covers.
+    pub(in crate::mcp::server) fn why_languages_are_left_out(
+        &self,
+        workspace: &AttachedWorkspace,
+    ) -> Option<String> {
+        let builds = self.symbol_corpus_builds(&workspace.repository_id);
+        let checks = lock(&builds.own_indexes);
+        let is_left_out = |own: &OwnIndex<'_>| {
+            let last = checks.get(own.resolver.name());
+            last.is_some_and(|last| last.is_left_out) && !own.is_unwanted()
+        };
+        let left_out = OwnIndex::all(&workspace.root).filter(is_left_out);
+        let reasons = left_out.map(|own| own.why_left_out()).collect::<Vec<_>>();
+        (!reasons.is_empty()).then(|| reasons.join(" "))
     }
 
     /// Writes an index. As long as there is none, requests learn that it is coming.
@@ -992,7 +1101,7 @@ impl FriggMcpServer {
     ) {
         let builds = self.symbol_corpus_builds(repository_id);
         for last in lock(&builds.own_indexes).values_mut() {
-            last.is_current = None;
+            last.state = None;
         }
     }
 
@@ -1032,7 +1141,7 @@ impl FriggMcpServer {
         outdated.retain(|own| {
             let last = checks.entry(own.resolver.name()).or_default();
             // The symbol corpus can have the same signature as before the edit.
-            last.is_current = None;
+            last.state = None;
             last.is_reported = true;
             !remembered(&mut last.is_unwanted, others.clone(), || own.is_unwanted())
         });

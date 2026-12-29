@@ -142,6 +142,15 @@ pub trait Language: Sync + Sized {
         false
     }
 
+    /// How many bytes of memory a run needs at its peak for files of these sizes.
+    ///
+    /// Frigg does not begin a run that needs too much. A language that needs little even for the
+    /// largest repositories can leave this out. Nobody lists the files before the first size is asked
+    /// for.
+    fn peak_memory(&self, _sizes: impl Iterator<Item = u64>) -> u64 {
+        0
+    }
+
     /// Reads what a file declares. `None` says that this is not known, for example because the
     /// parser gave up, and not that there is nothing.
     fn declare(&self, path: &str, text: &str, budget: &Budget) -> Option<Self::Facts>;

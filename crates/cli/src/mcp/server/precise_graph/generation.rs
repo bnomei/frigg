@@ -574,19 +574,21 @@ impl FriggMcpServer {
         spec: &PreciseGeneratorSpec,
     ) -> PreciseToolLookup {
         let found = Self::probe_external_precise_generator_tool(workspace_root, spec);
-        if OwnIndex::of(workspace_root, spec).is_none_or(|own| own.is_unwanted()) {
+        let own = OwnIndex::of(workspace_root, spec).filter(|own| !own.is_unwanted());
+        let Some(own) = own else {
             return found;
-        }
+        };
         let fits = Self::workspace_has_precise_generator_markers(workspace_root, spec);
-        found.ok().filter(|_| fits).map_or_else(
-            || {
-                let command = OWN_TOOL.to_owned();
-                let display = command.clone();
-                let tool = ResolvedPreciseGeneratorTool { command, display };
-                Ok((tool, env!("CARGO_PKG_VERSION").to_owned()))
-            },
-            Ok,
-        )
+        if let Some(found) = found.ok().filter(|_| fits) {
+            return Ok(found);
+        }
+        if own.is_too_large(&RepositoryFiles::new(workspace_root)) {
+            return Err(PreciseToolProbeError::TooLarge(own.why_left_out()));
+        }
+        let command = OWN_TOOL.to_owned();
+        let display = command.clone();
+        let tool = ResolvedPreciseGeneratorTool { command, display };
+        Ok((tool, env!("CARGO_PKG_VERSION").to_owned()))
     }
 
     fn probe_external_precise_generator_tool(
@@ -1041,8 +1043,10 @@ impl FriggMcpServer {
             ) {
                 None => own.map_or_else(|| !expected_artifact.is_file(), |own| !own.is_complete()),
                 Some(summary) => match summary.status {
+                    // A tool can be installed, and a repository can become small enough.
                     WorkspacePreciseGenerationStatus::Failed
                     | WorkspacePreciseGenerationStatus::MissingTool
+                    | WorkspacePreciseGenerationStatus::Unsupported
                     | WorkspacePreciseGenerationStatus::Timeout => true,
                     WorkspacePreciseGenerationStatus::Succeeded => match own {
                         Some(own) => !own.is_current(files),
@@ -1057,7 +1061,6 @@ impl FriggMcpServer {
                         }),
                     },
                     WorkspacePreciseGenerationStatus::Skipped
-                    | WorkspacePreciseGenerationStatus::Unsupported
                     | WorkspacePreciseGenerationStatus::NotConfigured => false,
                 },
             };
@@ -1362,7 +1365,8 @@ impl FriggMcpServer {
                             "workspace precise generator completed"
                         );
                     }
-                    WorkspacePreciseGenerationStatus::NotConfigured => {
+                    WorkspacePreciseGenerationStatus::NotConfigured
+                    | WorkspacePreciseGenerationStatus::Unsupported => {
                         tracing::info!(
                             repository_id = %workspace.repository_id,
                             root = %workspace.root.display(),
@@ -1430,8 +1434,30 @@ impl FriggMcpServer {
 
         let found =
             looked_up.unwrap_or_else(|| Self::probe_precise_generator_tool(&workspace.root, spec));
+        let own = OwnIndex::of(&workspace.root, spec);
+        if let Some(own) = &own {
+            let is_left_out = matches!(found, Err(PreciseToolProbeError::TooLarge(_)));
+            self.note_whether_left_out(&workspace.repository_id, own, is_left_out);
+        }
         let (tool, version) = match found {
             Ok((tool, version)) => (tool, version),
+            Err(PreciseToolProbeError::TooLarge(reason)) => {
+                if let Some(Err(error)) = own.map(|own| own.remove()) {
+                    warn!(%error, "failed to remove the index of a repository that is too large");
+                }
+                return finish(WorkspacePreciseGenerationSummary {
+                    status: WorkspacePreciseGenerationStatus::Unsupported,
+                    generated_at_ms,
+                    duration_ms: None,
+                    artifact_path: None,
+                    artifact_count: None,
+                    artifact_bytes: None,
+                    artifact_sample_paths: Vec::new(),
+                    failure_class: None,
+                    recommended_action: Some(WorkspaceRecommendedAction::UseHeuristicMode),
+                    detail: Some(reason),
+                });
+            }
             Err(PreciseToolProbeError::MissingTool) => {
                 let tool_candidates =
                     Self::precise_generator_tool_candidates(&workspace.root, spec);
@@ -1458,7 +1484,7 @@ impl FriggMcpServer {
         self.end_precise_tool_lookup(&workspace.repository_id);
 
         if tool.command == OWN_TOOL
-            && let Some(own) = OwnIndex::of(&workspace.root, spec)
+            && let Some(own) = own
         {
             let repository_id = &workspace.repository_id;
             return finish(self.run_own_index(repository_id, &own, generated_at_ms, threads));

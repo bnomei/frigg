@@ -56,6 +56,8 @@ Important `workspace` outputs:
   moment before you conclude anything from what is missing
 - `precise_hint` — present only while precise navigation data is being generated. Keep working, but
   treat definitions, references, implementations and calls as heuristic or incomplete until it is gone
+- `precise_left_out` — names languages that the repository has too much code of. Do not wait: navigation
+  in them stays heuristic, so check what it finds, and what it does not find, with `search_text`
 - `semantic_hint` — present only while the first embeddings are being created. Keep working.
   `search_hybrid` ranks without them until then, and uses them as soon as they are done
 - `lexical_ready` / `semantic_ready` — optional substrate flags only; not full health scorecards; do not install generators mid-task from these alone

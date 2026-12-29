@@ -574,6 +574,9 @@ pub struct WorkspaceResponse {
     /// Present while precise navigation data is being generated: navigation answers can be heuristic.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub precise_hint: Option<String>,
+    /// Present if a language has no precise navigation data because the repository is too large.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub precise_left_out: Option<String>,
     /// Present while the first embeddings are being created: `search_hybrid` ranks without them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub semantic_hint: Option<String>,
@@ -1109,6 +1112,7 @@ mod tests {
             gate_hint: workspace_gate_hint(WorkspaceGateAction::Reindex),
             index_hint: None,
             precise_hint: None,
+            precise_left_out: None,
             semantic_hint: None,
             working_tree_dirty: None,
             changed_paths_since_snapshot: Vec::new(),
@@ -1139,6 +1143,7 @@ mod tests {
             gate_hint: None,
             index_hint: None,
             precise_hint: None,
+            precise_left_out: None,
             semantic_hint: None,
             working_tree_dirty: Some(false),
             changed_paths_since_snapshot: Vec::new(),

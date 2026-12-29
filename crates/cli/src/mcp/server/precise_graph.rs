@@ -28,6 +28,8 @@ mod own_index;
 
 use index_run::BegunGeneration;
 pub use index_run::PreciseGenerationRun;
+#[cfg(test)]
+pub(in crate::mcp::server) use own_index::LOWER_LIMITS;
 use own_index::{OWN_TOOL, OwnIndex};
 pub(in crate::mcp::server) use own_index::{OwnIndexChecks, RepositoryFiles, read_text};
 
@@ -91,6 +93,8 @@ pub(super) struct PreciseGeneratorSpec {
 #[derive(Debug)]
 pub(super) enum PreciseToolProbeError {
     MissingTool,
+    /// Frigg would stand in, but the repository is too large. Tells what users can do.
+    TooLarge(String),
     Failed(String),
 }
 

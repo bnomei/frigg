@@ -1085,14 +1085,16 @@ impl FriggMcpServer {
             };
         }
 
+        let mut generators = health.precise_generators.iter();
+        let left_out = generators
+            .find(|generator| generator.state == WorkspacePreciseGeneratorState::Unsupported);
         WorkspacePreciseSummary {
             state: WorkspacePreciseState::Unavailable,
             failure_tool: None,
             failure_class: None,
-            failure_summary: health
-                .precise_ingest
-                .as_ref()
-                .and_then(|summary| summary.reason.clone())
+            failure_summary: left_out
+                .and_then(|generator| generator.reason.clone())
+                .or_else(|| health.precise_ingest.as_ref()?.reason.clone())
                 .or_else(|| health.scip.reason.clone()),
             recommended_action: Some(WorkspaceRecommendedAction::UseHeuristicMode),
             generation_action: default_action,

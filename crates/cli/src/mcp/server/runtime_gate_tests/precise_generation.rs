@@ -3,9 +3,10 @@
 //! Regression tests for precise-graph generation tasks, timeouts, and cache reuse after index.
 
 use super::*;
+use crate::mcp::server::precise_graph::LOWER_LIMITS;
 use crate::mcp::types::{
     FindDeclarationsParams, FindImplementationsParams, ImpactBundleParams, ResponseMode,
-    SearchSymbolParams,
+    SearchSymbolParams, WorkspaceParams,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -3893,6 +3894,212 @@ fn a_place_is_not_answered_precisely_from_another_language() {
 
         let _ = fs::remove_dir_all(workspace_root);
     });
+}
+
+/// The memory that a run needs is only estimated, so this repository has a limit that its first files
+/// just reach.
+#[test]
+fn a_language_with_too_many_sources_is_left_out_until_there_are_fewer() {
+    let workspace_root = temp_workspace_root("too-large")
+        .canonicalize()
+        .expect("workspace root should canonicalize");
+    let bin_dir = temp_workspace_root("too-large-bin");
+    let shape = "interface Shape {\n    int area();\n    int edges();\n}\n";
+    let circle = "class Circle implements Shape {\n    public int area() { return 3; }\n    \
+                  public int edges() { return 0; }\n    int twice(Shape other) { return other.area(); }\n}\n";
+    let write = |path: &str, text: &str| {
+        let path = workspace_root.join(path);
+        fs::create_dir_all(path.parent().expect("a file is in a directory"))
+            .expect("failed to create a directory");
+        fs::write(path, text).expect("failed to write fixture");
+    };
+    write("Cargo.toml", "[package]\nname = \"demo\"\n");
+    write("src/lib.rs", "pub fn run() {}\npub fn edges() { run() }\n");
+    write("Shape.java", shape);
+    write("Circle.java", circle);
+    let java = crate::languages::resolver_named("jvm").expect("there is a resolver");
+    let limit = java.peak_memory(&mut [shape, circle].iter().map(|text| text.len() as u64));
+    LOWER_LIMITS
+        .lock()
+        .expect("no test should panic with the lock")
+        .insert(workspace_root.clone(), limit);
+
+    with_fake_precise_generator_path(&bin_dir, || {
+        let server = FriggMcpServer::new(
+            FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
+                .expect("workspace root must produce valid config"),
+        );
+        let workspace = server.known_workspaces().remove(0);
+        server
+            .adopt_workspace(&workspace, true)
+            .expect("server should adopt known workspace");
+        let repository_id = &workspace.repository_id;
+        // Waits for the end of the last run. The server can have forgotten it.
+        let last_run = || {
+            for _ in 0..400 {
+                let registry = server.runtime_state.runtime_task_registry.read();
+                let registry = registry.expect("runtime task registry should not be poisoned");
+                let kind = RuntimeTaskKind::PreciseGenerate;
+                if !registry.has_active_task_for_repository(kind, repository_id) {
+                    let mut tasks = registry.recent_tasks().into_iter();
+                    return tasks
+                        .find(|task| task.kind == kind)
+                        .map(|task| task.task_id);
+                }
+                drop(registry);
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            panic!("the run should have ended");
+        };
+        let edit = |path: &str, text: Option<&str>| {
+            match text {
+                Some(text) => write(path, text),
+                None => fs::remove_file(workspace_root.join(path)).expect("the file exists"),
+            }
+            let paths = [path.to_owned()];
+            server.repository_cache_invalidation_callback()(
+                repository_id,
+                RepositoryCacheInvalidation::FilesChanged(&paths),
+            );
+        };
+        let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
+        let open = || {
+            let params = WorkspaceParams {
+                path: Some(workspace_root.display().to_string()),
+                resolve_mode: Some(WorkspaceResolveMode::Direct),
+                ..WorkspaceParams::default()
+            };
+            let answer = runtime.block_on(server.workspace(Parameters(params)));
+            last_run();
+            answer.expect("the workspace should open").0
+        };
+        let left_out = || {
+            let params = Parameters(WorkspaceParams::default());
+            let answer = runtime.block_on(server.workspace(params));
+            answer.expect("there should be a status").0.precise_left_out
+        };
+        let index = workspace_root.join(".frigg/jvm/index.scip");
+        // `area` has a use, and `edges` has none, which only an index can know.
+        let use_of_area = column_of(circle, 4, "area");
+        let questions = [("Circle.java", 4, use_of_area), ("Shape.java", 3, 9)];
+        let questions = questions
+            .map(|(path, line, column)| json!({"path": path, "line": line, "column": column}));
+        let expect_precise = || {
+            assert!(index.is_file());
+            for question in &questions {
+                for (tool, answer) in navigation_answers(&server, question) {
+                    assert_eq!(answer["mode"], "precise", "{tool} {question}: {answer}");
+                }
+            }
+            assert_eq!(left_out(), None);
+        };
+        let expect_heuristic = || {
+            for question in &questions {
+                for (tool, answer) in navigation_answers(&server, question) {
+                    let context = format!("{tool} {question}: {answer}");
+                    assert_eq!(answer["mode"], "heuristic_no_precise", "{context}");
+                    assert_eq!(answer["completeness"]["complete"], false, "{context}");
+                    assert!(!answer.to_string().contains("Trust this zero"), "{context}");
+                    assert!(!answer.to_string().contains("still writing"), "{context}");
+                }
+            }
+            let rust = json!({"path": "src/lib.rs", "line": 2, "column": 20});
+            let (_, answer) = navigation_answers(&server, &rust).remove(0);
+            assert_eq!(answer["mode"], "precise", "Rust has its index: {answer}");
+        };
+        let expect_left_out = || {
+            expect_heuristic();
+            let reason = left_out().expect("the status should say why");
+            assert!(reason.starts_with("Frigg makes no precise index of Java and Kotlin here"));
+            assert!(reason.contains("`.frigg/scip/`"), "{reason}");
+            let summary = server.workspace_precise_summary_for_workspace(&workspace, None);
+            let generators = server.workspace_precise_generator_summaries(&workspace);
+            let mut generators = generators.into_iter();
+            let kotlin = generators.find(|found| found.language.as_deref() == Some("kotlin"));
+            let kotlin = kotlin.expect("the generator should be listed");
+            assert_eq!(kotlin.state, WorkspacePreciseGeneratorState::Unsupported);
+            assert_eq!(kotlin.reason, Some(reason));
+            assert_eq!(summary.failure_class, None);
+            assert!(!index.exists());
+        };
+
+        open();
+        expect_precise();
+
+        // One byte too much. The run for this edit removes the index, and no request starts another.
+        edit("Circle.java", Some(&format!("{circle}\n")));
+        expect_heuristic();
+        let run = last_run();
+        expect_left_out();
+        for text in [format!("{circle}\n\n"), format!("{circle}\n\n\n")] {
+            edit("Circle.java", Some(&text));
+            expect_left_out();
+        }
+        assert!([None, run].contains(&last_run()));
+        // Neither does the command line write one, nor a server that opens the repository.
+        let changed = ["Circle.java".to_owned()];
+        let mut generated = generate_for_command_line(&server, repository_id, &changed).generators;
+        let kotlin = generated.remove(0);
+        assert!(generated.is_empty());
+        let unsupported = crate::mcp::types::WorkspacePreciseGenerationStatus::Unsupported;
+        assert_eq!(kotlin.summary.status, unsupported);
+        assert!(open().precise_left_out.is_some());
+        expect_left_out();
+
+        // An index of another tool counts.
+        let area = |line: usize, column: usize, roles: usize| json!({"symbol": "java area().", "range": [line, column, column + 4], "symbol_roles": roles});
+        let other = json!({"documents": [
+            {"relative_path": "Shape.java", "occurrences": [area(1, 8, 1)],
+                "symbols": [{"symbol": "java area().", "display_name": "area", "kind": "method"}]},
+            {"relative_path": "Circle.java", "occurrences": [area(3, use_of_area - 1, 0)]},
+        ]});
+        write(".frigg/scip/other.json", &other.to_string());
+        assert_eq!(left_out(), None);
+        let (_, answer) = navigation_answers(&server, &questions[0]).remove(0);
+        assert_eq!(answer["mode"], "precise", "{answer}");
+        assert_eq!(answer["matches"][0]["path"], "Shape.java");
+        fs::remove_file(workspace_root.join(".frigg/scip/other.json"))
+            .expect("failed to remove an index");
+        expect_left_out();
+
+        // Only the files that an index would cover count. A run notices that, whatever the last one said.
+        let generate = || {
+            server.maybe_spawn_workspace_precise_generation(&workspace, &[], &[]);
+            last_run();
+        };
+        generate();
+        assert!(!index.exists());
+        let excludes = r#"{"precise": {"generation_excludes": ["Circle.java"]}}"#;
+        write(".frigg/precise.json", excludes);
+        generate();
+        assert!(index.is_file());
+        assert_eq!(left_out(), None);
+        fs::remove_file(workspace_root.join(".frigg/precise.json"))
+            .expect("failed to remove the config");
+
+        // Small enough again without a watcher, and then too large because of a new file. An index that
+        // was not removed does not count either.
+        write("Circle.java", circle);
+        assert_eq!(open().precise_left_out, None);
+        expect_precise();
+        write("Extra.java", "");
+        assert_eq!(
+            server.usable_scip_files(&workspace).artifact_digests.len(),
+            1
+        );
+        expect_heuristic();
+        assert!(index.is_file() && left_out().is_some());
+        edit("Extra.java", None);
+        last_run();
+        expect_precise();
+    });
+
+    LOWER_LIMITS
+        .lock()
+        .expect("no test should panic with the lock")
+        .remove(&workspace_root);
+    let _ = fs::remove_dir_all(workspace_root);
+    let _ = fs::remove_dir_all(bin_dir);
 }
 
 const RUST_OF_PLACES: &str = "pub struct Wire { size: u32, part: u8 }\nimpl Wire {\n\

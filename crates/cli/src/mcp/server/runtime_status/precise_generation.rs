@@ -329,6 +329,12 @@ impl FriggMcpServer {
                                     spec.tool_name
                                 )),
                             ),
+                            Err(super::precise_graph::PreciseToolProbeError::TooLarge(reason)) => (
+                                WorkspacePreciseGeneratorState::Unsupported,
+                                None,
+                                None,
+                                Some(reason),
+                            ),
                             Err(super::precise_graph::PreciseToolProbeError::Failed(error)) => (
                                 WorkspacePreciseGeneratorState::Error,
                                 None,

@@ -66,6 +66,10 @@ pub(crate) trait Resolver: Sync {
     fn can_guess(&self, guess: &Guess<'_>) -> bool;
     /// See [`Language::is_sure_of_outside`].
     fn is_sure_of_outside(&self, written: &str) -> bool;
+    /// See [`Language::peak_memory`].
+    fn peak_memory(&self, _sizes: &mut dyn Iterator<Item = u64>) -> u64 {
+        0
+    }
     /// Does what [`frigg_scip::update`] does, with documents as a SCIP file has them.
     fn update(
         &self,
@@ -104,6 +108,10 @@ impl<L: Language> Resolver for L {
 
     fn is_sure_of_outside(&self, written: &str) -> bool {
         Language::is_sure_of_outside(self, written)
+    }
+
+    fn peak_memory(&self, sizes: &mut dyn Iterator<Item = u64>) -> u64 {
+        Language::peak_memory(self, sizes)
     }
 
     fn update(

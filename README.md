@@ -723,6 +723,8 @@ Rust, Go, TypeScript, Java, Kotlin, PHP, Python, Lua, Roc, Nim, Goose and Blood 
 
 Java and Kotlin share one index in `.frigg/jvm/`, so navigation works between them. The `"kotlin"` setting controls both languages. Frigg uses an installed `scip-java` for Gradle projects with Kotlin sources and its own index for Java-only projects.
 
+Frigg skips its own Java and Kotlin index if it estimates that the run will need more than 1.5 GB of memory. The estimate depends on the number and size of the files. When `workspace` reports this in `precise_left_out`, navigation stays heuristic until you add a SCIP file to `.frigg/scip/` or exclude enough directories with `generation_excludes`.
+
 Optional repository-local precise configuration lives at `.frigg/precise.json`:
 
 ```json
@@ -848,7 +850,7 @@ Treat `.frigg/` as cacheable runtime state, not as source and not as a secret st
 - Frigg honors root `.gitignore` and `.ignore` files and hard-excludes `.frigg`, `.git`, and `target`.
 - Put secrets and generated private artifacts in ignored paths before indexing. Frigg stores indexed source-derived state locally.
 - Normal indexing does not edit project source files.
-- `workspace` may refresh lexical and semantic state under `.frigg/` and waits up to the attach timeout when adopting a target. When the index takes longer, it shows an `index_hint`, and symbol search and navigation can lack results until it is done. It does not wait for precise generators or embeddings. It shows a `precise_hint` while a generator runs, and a `semantic_hint` while the first embeddings are created.
+- `workspace` may refresh lexical and semantic state under `.frigg/` and waits up to the attach timeout when adopting a target. When the index takes longer, it shows an `index_hint`, and symbol search and navigation can lack results until it is done. It does not wait for precise generators or embeddings. It shows a `precise_hint` while a generator runs, `precise_left_out` for a language that has too much code for one, and a `semantic_hint` while the first embeddings are created.
 - Explicit maintenance remains available through CLI commands such as `frigg init` and `frigg index`.
 - OpenAI and Google semantic providers call their external embedding APIs. Optional OpenAI-compatible providers call their configured external embedding APIs as well. The local provider does not require an API key.
 - Optional precise generators may execute repo-local or PATH-discovered tools and write `.frigg/scip/` artifacts. The built-in one for Rust only reads files. Inspect `workspace` runtime status or CLI output for generator progress and failures.
