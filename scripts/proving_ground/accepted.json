@@ -9733,5 +9733,95 @@
     "answer": "precise:outgoing_calls/go:target:V2ProxyTransportSpec",
     "reason": "search_symbol finds names outside of runtime code, so there is a target to ask about, and find_declarations asks the SCIP file what stands at a place.",
     "differences": "87718d5292d55c70"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "edited:incoming_calls/nim:target:requireSep",
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
+    "differences": "e9344de6d77ba039"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "find_declarations/nim:location:requireSep",
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
+    "differences": "89f24221721f68af"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "find_declarations/nim:location:srcPath",
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
+    "differences": "b318ffc32c557989"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "find_declarations/nim:target:requireSep",
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
+    "differences": "89db88d4025b32f6"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "find_declarations/nim:variable",
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
+    "differences": "1618938f39720452"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "find_implementations/nim:location:requireSep",
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
+    "differences": "8b5f508ab0f5479a"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "find_references/nim:variable",
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
+    "differences": "56d0b76673fc15a5"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "go_to_definition/nim:target:requireSep",
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
+    "differences": "397f3bb118d0cbbc"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "go_to_definition/nim:variable",
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
+    "differences": "1618938f39720452"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "impact_bundle/nim:target:requireSep",
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
+    "differences": "91428bb4c9321a05"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "incoming_calls/nim:target:requireSep",
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
+    "differences": "e9344de6d77ba039"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "outgoing_calls/nim:target:requireSep",
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
+    "differences": "ef2a00a8b0dc3697"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:find_declarations/nim:variable",
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
+    "differences": "1618938f39720452"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:find_references/nim:variable",
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
+    "differences": "56d0b76673fc15a5"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:incoming_calls/nim:target:requireSep",
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
+    "differences": "e9344de6d77ba039"
   }
 ]
