@@ -395,6 +395,30 @@ impl TextSearcher {
     }
 }
 
+/// Whether a directory between `root` and one of the files is a link, or a file is not below `root`.
+fn has_linked_directory(root: &Path, files: &[(String, PathBuf)]) -> bool {
+    let mut directories = HashSet::new();
+    let mut previous = None;
+    for (_, path) in files {
+        let Some(mut directory) = path.parent() else {
+            return true;
+        };
+        // Files are sorted, so most of them are in the same directory as the one before.
+        if previous.replace(directory.as_os_str()) == Some(directory.as_os_str()) {
+            continue;
+        }
+        while directory != root && directories.insert(directory.as_os_str()) {
+            let Some(above) = directory.parent() else {
+                return true;
+            };
+            directory = above;
+        }
+    }
+    directories
+        .into_par_iter()
+        .any(|directory| fs::symlink_metadata(directory).is_ok_and(|found| found.is_symlink()))
+}
+
 fn contained_search_candidate_files(
     repository_id: &str,
     root: &Path,
@@ -406,23 +430,29 @@ fn contained_search_candidate_files(
         Ok(canonical_path) => canonical_path.starts_with(&canonical_root),
         Err(_) => true,
     };
-    // Resolving a path reads every directory above it, so a directory is resolved once for all of
-    // its files.
-    let directories = candidates
-        .iter()
-        .filter_map(|(_, path)| path.parent())
-        .collect::<HashSet<_>>()
-        .into_par_iter()
-        .map(|directory| (directory, resolves_inside_root(directory)))
-        .collect::<HashMap<_, _>>();
+    // Resolving a directory looks at every directory above it. If none of them is a link, they are all
+    // inside the root, and only the files that are links themselves have to be resolved.
+    let resolved_directories = has_linked_directory(root, &candidates).then(|| {
+        candidates
+            .iter()
+            .filter_map(|(_, path)| path.parent())
+            .collect::<HashSet<_>>()
+            .into_par_iter()
+            .map(|directory| (directory, resolves_inside_root(directory)))
+            .collect::<HashMap<_, _>>()
+    });
     let inside_root = candidates
         .par_iter()
         .map(|(_, path)| {
-            let is_link = fs::symlink_metadata(path).is_ok_and(|file| file.is_symlink());
-            match path.parent().and_then(|parent| directories.get(parent)) {
-                Some(inside_root) if !is_link => *inside_root,
-                _ => resolves_inside_root(path),
+            if fs::symlink_metadata(path).is_ok_and(|file| file.is_symlink()) {
+                return resolves_inside_root(path);
             }
+            resolved_directories.as_ref().is_none_or(|directories| {
+                let directory = path.parent().and_then(|parent| directories.get(parent));
+                directory
+                    .copied()
+                    .unwrap_or_else(|| resolves_inside_root(path))
+            })
         })
         .collect::<Vec<_>>();
     candidates
@@ -476,6 +506,10 @@ mod tests {
         let outside_path = workspace.join("outside-secret.rs");
         fs::write(&outside_path, "pub fn outside_secret() {}\n")
             .expect("failed to seed outside fixture");
+        let deep_path = workspace.join("other/deep.rs");
+        fs::create_dir(workspace.join("other"))
+            .and_then(|()| fs::write(&deep_path, "pub fn deep_secret() {}\n"))
+            .expect("failed to seed nested outside fixture");
         let link_path = src_root.join("leak.rs");
         let linked_directory = src_root.join("linked");
         std::os::unix::fs::symlink(&outside_path, &link_path)
@@ -490,6 +524,7 @@ mod tests {
             "src/alias.rs",
             "src/leak.rs",
             "src/lib.rs",
+            "src/linked/other/deep.rs",
             "src/linked/outside-secret.rs",
             "src/missing.rs",
         ];
@@ -511,7 +546,11 @@ mod tests {
             .entries
             .iter()
             .map(|entry| entry.path.as_deref());
-        assert!(skipped.eq([Some("src/leak.rs"), Some("src/linked/outside-secret.rs")]));
+        assert!(skipped.eq([
+            Some("src/leak.rs"),
+            Some("src/linked/other/deep.rs"),
+            Some("src/linked/outside-secret.rs"),
+        ]));
 
         let _ = fs::remove_dir_all(&workspace);
     }
