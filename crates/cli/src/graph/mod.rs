@@ -19,6 +19,7 @@ pub(crate) use precise_graph::{is_open_in_own_index, is_symbol_of_own_index};
 use precise_store::{PreciseRepository, symbol_tail};
 pub use scip_support::ScipOverlay;
 pub(crate) use scip_support::scip_index_covers;
+pub(crate) use string_table::{Interner, TableFull};
 
 /// In-memory symbol node keyed by stable symbol id for graph navigation.
 #[derive(Debug, Clone, PartialEq, Eq)]

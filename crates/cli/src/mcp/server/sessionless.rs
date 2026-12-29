@@ -8,8 +8,11 @@
 
 use super::workspace::WorkspaceResolutionGuard;
 use super::*;
+use crate::graph::{Interner, TableFull};
+use crate::indexer::StableSymbolId;
 use crate::mcp::server_cache::{
-    ContinuationBinding, ResultHandleMatchAnchor, ResultHandleSourceSnapshot,
+    ContinuationBinding, ResultHandleMatchAnchor, ResultHandleSourceRevision,
+    ResultHandleSourceSnapshot,
 };
 use crate::mcp::types::{
     ContinuationValidationError, OpenRepositorySummary, PUBLIC_TOOL_NAMES, WorkspaceClosing,
@@ -18,7 +21,7 @@ use crate::mcp::types::{
 use crate::watch::DirectoryIdentity;
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
-use std::collections::HashMap;
+use std::fmt;
 use std::sync::{MutexGuard, atomic::AtomicBool};
 
 /// A repository with fewer files in its handles is not searched for deleted ones.
@@ -71,26 +74,45 @@ struct OpenRepository {
     _registered: Option<WorkspaceResolutionGuard>,
 }
 
-/// Files that appeared in results, by the number their match ids use.
+/// Files that appeared in results. They are there as long as the repository is in use, which can be
+/// weeks. Small allocations of that age keep the freed memory around them from the system, so all
+/// paths share one and each file has at most one more.
 #[derive(Default)]
 struct HandleFiles {
-    numbers: HashMap<String, u64>,
-    files: HashMap<u64, HandleFile>,
+    paths: Interner,
+    /// The file of each path, in the order of their numbers.
+    files: Vec<HandleFile>,
     issued_numbers: u64,
     sweep_at: usize,
 }
 
 /// The last revision of a file that a result showed, with the symbols results named in it.
 struct HandleFile {
-    source: Arc<ResultHandleSourceSnapshot>,
-    symbols: BTreeMap<String, u64>,
+    /// What match ids call the file. No other file ever gets the same one.
+    number: u64,
+    revision: ResultHandleSourceRevision,
+    /// Match ids name a symbol by its place here, starting at 1.
+    symbols: Vec<HandleSymbol>,
 }
 
-impl HandleFile {
-    fn new(source: &Arc<ResultHandleSourceSnapshot>) -> Self {
-        Self {
-            source: Arc::clone(source),
-            symbols: BTreeMap::new(),
+#[derive(PartialEq, Eq)]
+enum HandleSymbol {
+    Indexed(StableSymbolId),
+    /// One that only a SCIP file knows.
+    Named(Box<str>),
+}
+
+impl From<&str> for HandleSymbol {
+    fn from(id: &str) -> Self {
+        StableSymbolId::parse(id).map_or_else(|| Self::Named(id.into()), Self::Indexed)
+    }
+}
+
+impl fmt::Display for HandleSymbol {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Indexed(id) => id.fmt(formatter),
+            Self::Named(id) => id.fmt(formatter),
         }
     }
 }
@@ -106,41 +128,61 @@ impl HandleFiles {
     }
 
     fn forget_deleted(&mut self, root: &Path) {
-        self.numbers.retain(|path, number| {
-            let exists = root.join(path).is_file();
-            if !exists {
-                self.files.remove(number);
-            }
-            exists
+        let mut paths = Interner::default();
+        let mut position = 0;
+        self.files.retain(|_| {
+            let path = self.paths.get(position);
+            position += 1;
+            root.join(path).is_file() && paths.intern(path).is_ok()
         });
-        self.sweep_at = (2 * self.numbers.len()).max(MIN_FILES_BEFORE_SWEEP);
+        paths.shrink_to_fit();
+        self.paths = paths;
+        self.files.shrink_to_fit();
+        self.sweep_at = (2 * self.files.len()).max(MIN_FILES_BEFORE_SWEEP);
     }
 
     /// Returns the numbers of the file and the symbol of `anchor`.
-    fn numbers_of(&mut self, root: &Path, anchor: &ResultHandleMatchAnchor) -> (u64, u64) {
-        let number = if let Some(number) = self.numbers.get(&anchor.path) {
-            *number
+    fn numbers_of(
+        &mut self,
+        root: &Path,
+        anchor: &ResultHandleMatchAnchor,
+    ) -> Result<(u64, u64), TableFull> {
+        let position = if let Some(position) = self.paths.find(&anchor.path) {
+            position
         } else {
-            if self.numbers.len() >= self.sweep_at.max(MIN_FILES_BEFORE_SWEEP) {
+            if self.files.len() >= self.sweep_at.max(MIN_FILES_BEFORE_SWEEP) {
                 self.forget_deleted(root);
             }
+            let position = self.paths.intern(&anchor.path)?;
             self.issued_numbers += 1;
-            self.numbers
-                .insert(anchor.path.clone(), self.issued_numbers);
-            self.issued_numbers
+            self.files.push(HandleFile {
+                number: self.issued_numbers,
+                revision: anchor.revision,
+                symbols: Vec::new(),
+            });
+            position
         };
-        let file = self
-            .files
-            .entry(number)
-            .or_insert_with(|| HandleFile::new(&anchor.source));
-        if file.source.revision != anchor.revision {
-            *file = HandleFile::new(&anchor.source);
+        let file = &mut self.files[position as usize];
+        if file.revision != anchor.revision {
+            file.revision = anchor.revision;
+            file.symbols = Vec::new();
         }
-        let symbol = anchor.stable_symbol_id.as_ref().map_or(0, |id| {
-            let next = file.symbols.len() as u64 + 1;
-            *file.symbols.entry(id.clone()).or_insert(next)
+        let symbol = anchor.stable_symbol_id.as_deref().map_or(0, |id| {
+            let id = HandleSymbol::from(id);
+            let known = file.symbols.iter().position(|symbol| *symbol == id);
+            known.unwrap_or_else(|| {
+                file.symbols.push(id);
+                file.symbols.len() - 1
+            }) + 1
         });
-        (number, symbol)
+        Ok((file.number, symbol as u64))
+    }
+
+    /// Returns the path and the file with this number.
+    fn numbered(&self, number: u64) -> Option<(&str, &HandleFile)> {
+        let position = self.files.binary_search_by_key(&number, |file| file.number);
+        let position = position.ok()?;
+        Some((self.paths.get(position as u32), &self.files[position]))
     }
 }
 
@@ -482,7 +524,9 @@ impl SessionlessCall {
             .iter()
             .position(|tool| *tool == origin_tool)?;
         let repository = self.used_repository(&anchor.repository_id)?;
-        let (file, symbol) = lock(&repository.files).numbers_of(&repository.workspace.root, anchor);
+        let (file, symbol) = lock(&repository.files)
+            .numbers_of(&repository.workspace.root, anchor)
+            .ok()?;
         let numbers = [
             tool as u64,
             repository.number,
@@ -522,30 +566,31 @@ impl SessionlessCall {
             open.find(is_meant).map(Arc::clone)
         })?;
         let files = lock(&repository.files);
-        let file = files.files.get(&file)?;
-        let stable_symbol_id = match symbol {
-            0 => None,
-            _ => Some(
-                file.symbols
-                    .iter()
-                    .find(|(_, number)| **number == symbol)?
-                    .0,
-            ),
+        let (path, file) = files.numbered(file)?;
+        let stable_symbol_id = match usize::try_from(symbol).ok()?.checked_sub(1) {
+            None => None,
+            Some(place) => Some(file.symbols.get(place)?.to_string()),
         };
+        let source = ResultHandleSourceSnapshot {
+            repository_id: repository.workspace.repository_id.clone(),
+            path: path.to_owned(),
+            revision: file.revision,
+        };
+        drop(files);
         let expected = self.match_checksum(
             result_handle,
             &numbers,
-            &file.source,
-            stable_symbol_id.map(String::as_str),
+            &source,
+            stable_symbol_id.as_deref(),
         );
         if checksum != expected {
             return None;
         }
         let anchor = ResultHandleMatchAnchor {
-            source: Arc::clone(&file.source),
+            source: Arc::new(source),
             line: usize::try_from(line).ok()?,
             column: usize::try_from(column).ok().filter(|column| *column > 0),
-            stable_symbol_id: stable_symbol_id.cloned(),
+            stable_symbol_id,
         };
         Some((PUBLIC_TOOL_NAMES.get(usize::try_from(tool).ok()?)?, anchor))
     }

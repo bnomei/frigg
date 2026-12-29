@@ -534,7 +534,7 @@ impl FriggMcpServer {
             ));
         };
         let expectation = ReadMatchProofExpectation {
-            revision: anchor.revision.clone(),
+            revision: anchor.revision,
             origin_tool,
             origin: None,
             result_handle: result_handle.to_owned(),
@@ -811,7 +811,7 @@ impl FriggMcpServer {
                 read_params,
                 ReadFileProvenanceContext::read_match(&params.result_handle, &params.match_id),
                 Some(ReadMatchProofExpectation {
-                    revision: anchor.revision.clone(),
+                    revision: anchor.revision,
                     origin_tool: origin_tool.unwrap_or("read_match"),
                     origin: params.origin.clone(),
                     result_handle: params.result_handle.clone(),

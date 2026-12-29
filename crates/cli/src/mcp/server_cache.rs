@@ -452,7 +452,7 @@ pub(crate) struct CachedHeuristicReferences {
 ///
 /// This is deliberately session-memory-only: it proves an observed file revision without
 /// retaining another copy of the source body.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ResultHandleSourceRevision {
     pub(crate) blake3: blake3::Hash,
     pub(crate) byte_len: usize,

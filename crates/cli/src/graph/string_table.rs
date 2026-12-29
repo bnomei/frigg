@@ -104,11 +104,11 @@ impl StringTable {
 
 /// The table cannot address more text.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct TableFull;
+pub(crate) struct TableFull;
 
 /// Collects distinct strings and numbers them in the order they arrive.
 #[derive(Debug, Clone)]
-pub(super) struct Interner {
+pub(crate) struct Interner {
     table: StringTable,
     /// Open-addressing hash table; the length is a power of two.
     slots: Vec<Slot>,
@@ -138,18 +138,18 @@ impl Interner {
         self.table.heap_bytes() + self.slots.capacity() * size_of::<Slot>()
     }
 
-    pub(super) fn get(&self, id: u32) -> &str {
+    pub(crate) fn get(&self, id: u32) -> &str {
         self.table.get(id)
     }
 
     /// Returns the number of `value` if it was added before.
-    pub(super) fn find(&self, value: &str) -> Option<u32> {
+    pub(crate) fn find(&self, value: &str) -> Option<u32> {
         let id = self.slots[self.slot_for(value, hash(value))].id;
         (id != EMPTY).then_some(id)
     }
 
     /// Returns the number of `value`, adding it when it is new.
-    pub(super) fn intern(&mut self, value: &str) -> Result<u32, TableFull> {
+    pub(crate) fn intern(&mut self, value: &str) -> Result<u32, TableFull> {
         self.intern_hashed(value, hash(value))
     }
 
@@ -198,7 +198,7 @@ impl Interner {
     }
 
     /// Returns memory reserved for growth.
-    pub(super) fn shrink_to_fit(&mut self) {
+    pub(crate) fn shrink_to_fit(&mut self) {
         self.table.text.shrink_to_fit();
         self.table.spans.shrink_to_fit();
     }

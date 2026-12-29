@@ -729,6 +729,54 @@ async fn the_handle_of_an_unused_repository_never_leads_to_another_file() {
     assert_eq!(error["data"]["error_code"], "STALE_HANDLE", "{error}");
 }
 
+/// A server that has shown more than 1,024 files looks for deleted ones and forgets them.
+#[tokio::test]
+async fn handles_keep_their_files_after_deleted_ones_are_forgotten() {
+    let fixture = Fixture::new();
+    let root = fixture.repository("library");
+    for file in 0..1100 {
+        let path = format!("src/part{}/file{file}.rs", file / 100);
+        write(&root, &path, "// same text\n");
+    }
+    let server = Server::start(&[&root]).await;
+    let search = |part: usize| {
+        let arguments =
+            json!({"query": "same text", "path_regex": format!("part{part}/"), "limit": 100});
+        server.call("search_text", arguments)
+    };
+    let mut found = Vec::new();
+    for part in 0..10 {
+        found.push(search(part).await.expect("search"));
+    }
+    std::fs::remove_dir_all(root.join("src/part0")).expect("delete files");
+    for file in (100..1000).step_by(2) {
+        let path = format!("src/part{}/file{file}.rs", file / 100);
+        std::fs::remove_file(root.join(path)).expect("delete file");
+    }
+    found.push(search(10).await.expect("search"));
+
+    let mut read = 0;
+    for part in &found {
+        let rows = part["matches"].as_array().expect("search returns rows");
+        assert_eq!(rows.len(), 100);
+        for row in rows.iter().step_by(33) {
+            let arguments = json!({
+                "result_handle": part["result_handle"],
+                "match_id": row["match_id"],
+                "presentation_mode": "json",
+            });
+            let answer = server.call("read_match", arguments).await;
+            if root.join(text(&row["path"])).exists() {
+                assert_eq!(answer.expect("file is there")["path"], row["path"]);
+                read += 1;
+            } else {
+                answer.expect_err("file is deleted");
+            }
+        }
+    }
+    assert!(read > 10, "{read}");
+}
+
 #[tokio::test]
 async fn a_call_that_panics_is_answered_and_releases_its_repository() {
     let fixture = Fixture::new();
