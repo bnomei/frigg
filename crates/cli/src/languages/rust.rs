@@ -482,6 +482,8 @@ pub(crate) fn self_at(path: &Path, source: &str, line: usize, column: usize) -> 
 /// The name of the type or trait that this `Self` stands for.
 fn rust_name_of_self<'t>(word: Node<'t>, source: &str) -> Option<Node<'t>> {
     let mut around = word;
+    // The text from here to the word is known to have no item.
+    let mut seen = word.start_byte();
     let head = loop {
         around = around.parent()?;
         match around.kind() {
@@ -492,7 +494,8 @@ fn rust_name_of_self<'t>(word: Node<'t>, source: &str) -> Option<Node<'t>> {
             // The macro can bring a type of its own.
             "macro_definition" | "ERROR" => return None,
             "token_tree" => {
-                let before = source.get(around.start_byte()..word.start_byte())?;
+                let before = source.get(around.start_byte()..seen)?;
+                seen = around.start_byte();
                 let mut words = before.split(|letter: char| !letter.is_alphanumeric());
                 if words.any(|word| matches!(word, "impl" | "trait" | "struct" | "enum" | "union"))
                 {
