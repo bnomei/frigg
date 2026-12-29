@@ -11,6 +11,11 @@ use crate::{Budget, Language, Out, Written};
 
 const SHARDS: usize = 64;
 
+/// How many bytes an answer can have when it is written out. In memory it can share its parts, so
+/// that a short type such as `Pair(Pair(Pair(A)))` can have billions of them. The largest answer in
+/// repositories in Lua, Nim, PHP, Python and Roc has half a megabyte.
+const MAX_ANSWER: usize = 16 << 20;
+
 /// The answer to a question in this run.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Known {
@@ -114,7 +119,8 @@ impl<'p, L: Language> Ground<'p, L> {
             None => {
                 // Rounded, so that a little more work does not look like another answer.
                 let work = (before - budget.left() + 1).next_power_of_two();
-                let mut out = Out::new((budget.left() as usize).saturating_mul(16));
+                let limit = (budget.left() as usize).saturating_mul(16);
+                let mut out = Out::new(limit.min(MAX_ANSWER));
                 work.write(&mut out);
                 answer.write(&mut out);
                 let Some(bytes) = out.finish() else {
@@ -190,7 +196,7 @@ pub(crate) mod tests {
         pub(crate) struct Facts { copies: Vec<Box<str>> }
 
         #[derive(Clone, PartialEq, Eq, Hash)]
-        pub(crate) enum Question { Known, Depth, Work(u64) }
+        pub(crate) enum Question { Known, Depth, Work(u64), Large(u64) }
     }
 
     fn depth(budget: &Budget) -> u64 {
@@ -204,7 +210,7 @@ pub(crate) mod tests {
         type Facts = Facts;
         type Project = u64;
         type Question = Question;
-        type Answer<'p> = u64;
+        type Answer<'p> = Vec<bool>;
 
         fn role(&self, _: &str) -> Option<Role> {
             Some(Role::Source)
@@ -222,28 +228,33 @@ pub(crate) mod tests {
             known.count() as u64
         }
 
-        fn answer(&self, project: &u64, question: &Question, budget: &Budget) -> Option<u64> {
-            Some(match question {
+        fn answer(&self, project: &u64, question: &Question, budget: &Budget) -> Option<Vec<bool>> {
+            let count = match question {
                 Question::Known => *project,
                 Question::Depth => depth(budget),
                 Question::Work(steps) => u64::from(budget.spend(*steps as usize)),
-            })
+                Question::Large(count) => *count,
+            };
+            Some(vec![true; count as usize])
         }
 
         fn resolve(&self, _: &str, _: &str, view: &View<'_, Self>, out: &mut Writer<'_, Self>) {
-            let known = view.ask(Question::Known).unwrap_or(0);
+            let known = view.ask(Question::Known).map_or(0, |known| known.len());
             let number = Target::Local(known as u32);
             out.define(0..0, number, Definition::new("known", SymbolKind::Variable));
         }
     }
 
-    fn with_view<T>(test: impl FnOnce(&Ground<'_, Greedy>, &View<'_, Greedy>) -> T) -> T {
+    fn with_view<T>(
+        steps: u64,
+        test: impl FnOnce(&Ground<'_, Greedy>, &View<'_, Greedy>) -> T,
+    ) -> T {
         let ground = Ground {
             language: &Greedy,
             project: &0,
             asked: Asked::new(0),
         };
-        let budget = Budget::new(10_000);
+        let budget = Budget::new(steps);
         test(&ground, &View::new(&ground, &budget))
     }
 
@@ -257,19 +268,31 @@ pub(crate) mod tests {
 
     #[test]
     fn an_answer_is_the_same_however_deep_the_question_is() {
-        let around = with_view(|_, view| view.ask(Question::Depth));
-        let inside = with_view(|_, view| view.budget().deeper(|| view.ask(Question::Depth)));
+        let around = with_view(10_000, |_, view| view.ask(Question::Depth));
+        let inside = with_view(10_000, |_, view| {
+            view.budget().deeper(|| view.ask(Question::Depth))
+        });
         assert_eq!(inside, Some(around));
     }
 
     /// The state of an earlier run could say that an answer costs nothing.
     #[test]
     fn work_counts_whatever_the_state_says() {
-        with_view(|ground, view| {
+        with_view(10_000, |ground, view| {
             ground.asked.add(Question::Work(6_000), 0, 0);
             ground.asked.add(Question::Work(5_000), 0, 0);
-            assert_eq!(view.ask(Question::Work(6_000)), Some(1));
+            assert_eq!(view.ask(Question::Work(6_000)), Some(vec![true]));
             assert_eq!(view.ask(Question::Work(5_000)), None);
+            assert!(view.budget().is_spent());
+        });
+    }
+
+    #[test]
+    fn an_answer_that_is_too_large_ends_the_budget() {
+        with_view(u64::MAX, |_, view| {
+            assert!(view.ask(Question::Large(1 << 20)).is_some());
+            assert!(!view.budget().is_spent());
+            assert!(view.ask(Question::Large(17 << 20)).is_none());
             assert!(view.budget().is_spent());
         });
     }
