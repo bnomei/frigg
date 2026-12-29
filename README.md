@@ -982,6 +982,11 @@ SQLite reports `database is locked`:
 2. Increase `FRIGG_SQLITE_BUSY_TIMEOUT_MS` for test-heavy local workflows.
 3. Disable watch with `--watch-mode off` if another process already maintains the index.
 
+A repository fails with `failed to register watcher` and has more directories than the system lets a program watch:
+
+1. Raise the limit, on Linux with `sysctl fs.inotify.max_user_watches`. Frigg tries again after a minute.
+2. Or start Frigg with `--watch-mode off`.
+
 Non-loopback HTTP bind fails:
 
 1. Pass `--allow-remote-http`.

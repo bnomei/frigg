@@ -35,6 +35,8 @@ use super::scheduler::{
 
 const WATCH_TICK_MS: u64 = 50;
 const MAX_COMMANDS_AT_ONCE: usize = 4096;
+/// How long a repository with too many directories to watch is refused before Frigg tries again.
+const WATCH_LIMIT_RETRY: Duration = Duration::from_secs(60);
 const WATCH_INDEX_WORKER_PANIC_MESSAGE: &str = "watch index worker panicked";
 const WATCH_STALE_DISPATCH_EPOCH_MESSAGE: &str =
     "watch index dispatch epoch stale after lease release";
@@ -290,6 +292,9 @@ pub struct WatchLeaseStatus {
 /// sessions so multiple clients can benefit from incremental freshness without duplicate watchers.
 pub struct WatchRuntime {
     watcher: Mutex<RecommendedWatcher>,
+    /// Repositories with more directories than the system lets Frigg watch. Each try walks them
+    /// until the limit, which can take seconds, and every call needs the watch.
+    beyond_watch_limit: Mutex<BTreeMap<String, (Option<DirectoryIdentity>, Instant)>>,
     repositories: Arc<RwLock<BTreeMap<String, WatchedRepository>>>,
     lease_counts: Arc<RwLock<BTreeMap<String, usize>>>,
     /// Dual-class queue depth / dirty hints for agents (EXP-hotpath-queue D). No third class.
@@ -359,14 +364,12 @@ impl WatchRuntime {
         }
 
         let repository = watched_repository_for_workspace(workspace)?;
-        watcher
-            .watch(&repository.root, RecursiveMode::Recursive)
-            .map_err(|err| {
-                FriggError::Internal(format!(
-                    "failed to register watcher for root {}: {err}",
-                    repository.root.display()
-                ))
-            })?;
+        self.start_watching(watcher, &repository).map_err(|error| {
+            FriggError::Internal(format!(
+                "failed to register watcher for root {}: {error}",
+                repository.root.display()
+            ))
+        })?;
         self.set_watched(&repository.root, true);
         self.repositories
             .write()
@@ -376,6 +379,41 @@ impl WatchRuntime {
             .command_tx
             .send(SupervisorCommand::LeaseAcquired { repository });
         Ok(is_replacement)
+    }
+
+    fn start_watching(
+        &self,
+        watcher: &mut impl Watcher,
+        repository: &WatchedRepository,
+    ) -> Result<(), String> {
+        const TOO_MANY_DIRECTORIES: &str = "it has more directories than the system lets a \
+            program watch. Raise the limit, on Linux `fs.inotify.max_user_watches`, or start \
+            Frigg with `--watch-mode off`";
+        let mut beyond_limit = self
+            .beyond_watch_limit
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((directory, since)) = beyond_limit.get(&repository.repository_id)
+            && *directory == repository.directory
+            && since.elapsed() < WATCH_LIMIT_RETRY
+        {
+            return Err(TOO_MANY_DIRECTORIES.to_owned());
+        }
+        beyond_limit.remove(&repository.repository_id);
+        let Err(error) = watcher.watch(&repository.root, RecursiveMode::Recursive) else {
+            return Ok(());
+        };
+        // The directories that it reached stay watched. They would use up the limit, which all
+        // programs of the user share.
+        let _ = watcher.unwatch(&repository.root);
+        if !matches!(error.kind, ErrorKind::MaxFilesWatch) {
+            return Err(error.to_string());
+        }
+        beyond_limit.insert(
+            repository.repository_id.clone(),
+            (repository.directory.clone(), Instant::now()),
+        );
+        Err(TOO_MANY_DIRECTORIES.to_owned())
     }
 
     /// Releases one watch lease and unregisters the watcher when the last holder drops.
@@ -622,6 +660,7 @@ pub fn maybe_start_watch_runtime_with_reporter(
 
     Ok(Some(WatchRuntime {
         watcher: Mutex::new(watcher),
+        beyond_watch_limit: Mutex::default(),
         repositories,
         lease_counts,
         queue_snapshots,
@@ -1596,9 +1635,9 @@ mod tests {
         assert_eq!(fresh_dispatch_epoch, epochs.current("repo-001"));
     }
 
-    #[tokio::test]
-    async fn a_lease_taken_while_the_last_one_ends_keeps_its_watch() {
-        let root = std::env::temp_dir().join(format!("frigg-lease-race-{}", uuid::Uuid::now_v7()));
+    /// A repository in a new directory, and a runtime that does not watch it yet.
+    fn unwatched_repository(name: &str) -> (WatchRuntime, AttachedWorkspace) {
+        let root = std::env::temp_dir().join(format!("frigg-{name}-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(root.join(".git")).expect("root should be creatable");
         let mut config =
             FriggConfig::from_workspace_roots(vec![root.clone()]).expect("config should load");
@@ -1615,11 +1654,74 @@ mod tests {
         let workspace = AttachedWorkspace {
             repository_id: "repo-001".to_owned(),
             runtime_repository_id: "repo-001".to_owned(),
-            display_name: "lease-race".to_owned(),
+            display_name: name.to_owned(),
             db_path: root.join("storage.sqlite3"),
-            root: root.clone(),
+            root,
+        };
+        (runtime, workspace)
+    }
+
+    /// Watches nothing, like a system at its limit.
+    #[derive(Default)]
+    struct FullWatcher {
+        tries: u32,
+        given_back: u32,
+    }
+
+    impl Watcher for FullWatcher {
+        fn new<F: notify::EventHandler>(_: F, _: Config) -> notify::Result<Self> {
+            Ok(Self::default())
+        }
+
+        fn watch(&mut self, _: &std::path::Path, _: RecursiveMode) -> notify::Result<()> {
+            self.tries += 1;
+            Err(notify::Error::new(ErrorKind::MaxFilesWatch))
+        }
+
+        fn unwatch(&mut self, _: &std::path::Path) -> notify::Result<()> {
+            self.given_back += 1;
+            Ok(())
+        }
+
+        fn kind() -> notify::WatcherKind {
+            notify::WatcherKind::NullWatcher
+        }
+    }
+
+    #[tokio::test]
+    async fn a_repository_with_too_many_directories_is_not_walked_for_every_call() {
+        let (runtime, workspace) = unwatched_repository("too-many-directories");
+        let mut watcher = FullWatcher::default();
+        let mut start = |workspace: &AttachedWorkspace| {
+            let repository = watched_repository_for_workspace(workspace).expect("a repository");
+            let started = runtime.start_watching(&mut watcher, &repository);
+            let error = started.expect_err("the system is at its limit");
+            assert!(error.contains("fs.inotify.max_user_watches"), "{error}");
+            (watcher.tries, watcher.given_back)
         };
 
+        assert_eq!(start(&workspace), (1, 1));
+        assert_eq!(start(&workspace), (1, 1), "the limit is known");
+        let other = AttachedWorkspace {
+            repository_id: "repo-002".to_owned(),
+            ..workspace.clone()
+        };
+        assert_eq!(start(&other), (2, 2), "another repository can be smaller");
+
+        let mut known = runtime.beyond_watch_limit.lock().expect("limits");
+        let (_, since) = known.get_mut("repo-001").expect("a known limit");
+        *since = since
+            .checked_sub(WATCH_LIMIT_RETRY)
+            .expect("the system runs for longer");
+        drop(known);
+        assert_eq!(start(&workspace), (3, 3), "the limit can be higher now");
+        let _ = std::fs::remove_dir_all(&workspace.root);
+    }
+
+    #[tokio::test]
+    async fn a_lease_taken_while_the_last_one_ends_keeps_its_watch() {
+        let (runtime, workspace) = unwatched_repository("lease-race");
+        let root = &workspace.root;
         runtime.acquire_lease(&workspace).expect("first lease");
         // The release needs this lock to forget the repository, so it stops halfway.
         let repositories = runtime.repositories.read().expect("repositories");
@@ -1646,7 +1748,7 @@ mod tests {
             "events of the repository are ignored"
         );
         let mut watcher = runtime.lock_watcher();
-        watcher.unwatch(&root).expect("the root should be watched");
+        watcher.unwatch(root).expect("the root should be watched");
         let _ = std::fs::remove_dir_all(root);
     }
 
