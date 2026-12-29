@@ -561,7 +561,7 @@ impl FriggMcpServer {
                     .trim()
                     .to_owned();
                 // A target without a symbol in the corpus is answered from the precise index alone.
-                let resolved_target = if let Some(resolved_target) = resolved_target_for_blocking.clone() {
+                let mut resolved_target = if let Some(resolved_target) = resolved_target_for_blocking.clone() {
                     Ok(resolved_target)
                 } else if resolve_by_location {
                     let place = (params_for_blocking.path.as_deref(), line, column);
@@ -646,18 +646,21 @@ impl FriggMcpServer {
                         Err(error) => return Err(error),
                     }
                 };
-                let mut is_outside = false;
-                let resolved_target = match resolved_target {
-                    Ok(ResolvedNavigationTarget {
-                        selection: NavigationTargetSelection::Outside { uses: Some(uses), .. },
-                        resolution_source,
-                        ..
-                    }) => {
-                        is_outside = true;
-                        Err((*uses, resolution_source))
-                    }
-                    resolved_target => resolved_target,
-                };
+                // The index can name uses of an external symbol, but there is no local
+                // declaration for a client to open with a stable symbol id.
+                let mut outside_selection = None;
+                if let Ok(target) = &mut resolved_target
+                    && let NavigationTargetSelection::Outside { uses, .. } = &mut target.selection
+                    && let Some(uses) = uses.take()
+                {
+                    outside_selection = Some(Self::navigation_target_selection_summary_for_selection(
+                        &corpora,
+                        &target.symbol_query,
+                        &target.selection,
+                        target.resolution_source,
+                    ));
+                    resolved_target = Err((*uses, target.resolution_source));
+                }
                 let resolved_target = match resolved_target {
                     Ok(resolved_target) => resolved_target,
                     Err((mut direct_precise_target, source)) => {
@@ -795,24 +798,17 @@ impl FriggMcpServer {
                         Self::precise_resolution_precision(direct_precise_target.coverage_mode)
                     };
                     resolution_precision = Some(precision.to_owned());
-                    let mut target_selection =
+                    let target_selection = outside_selection.unwrap_or_else(|| {
                         Self::navigation_target_selection_summary_for_direct(
                             if symbol_query.is_empty() {
                                 &display_symbol
                             } else {
                                 &symbol_query
                             },
-                            Some(
-                                direct_precise_target
-                                    .precise_target
-                                    .symbol
-                                    .clone(),
-                            ),
+                            Some(direct_precise_target.precise_target.symbol.clone()),
                             source,
-                        );
-                    if is_outside {
-                        target_selection.status = NavigationTargetSelectionStatus::OutsideRepository;
-                    }
+                        )
+                    });
                     let mut metadata = json!({
                         "precision": precision,
                         "heuristic": false,

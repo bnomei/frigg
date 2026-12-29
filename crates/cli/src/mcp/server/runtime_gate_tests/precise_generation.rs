@@ -4960,6 +4960,15 @@ fn a_name_from_outside_is_not_answered_with_a_namesake() {
                     "{tool} {question}"
                 );
                 assert_eq!(selection["symbol_query"], name, "{tool} {question}");
+                assert_eq!(selection["candidate_count"], 0, "{tool} {question}");
+                assert_eq!(
+                    selection["same_rank_candidate_count"], 0,
+                    "{tool} {question}"
+                );
+                assert!(
+                    selection["selected_stable_symbol_id"].is_null(),
+                    "{tool} {question}"
+                );
                 let is_complete = match tool {
                     "go_to_definition" | "find_declarations" => is_sure,
                     // The last `insert` can be any of them, because nobody knows the value.
