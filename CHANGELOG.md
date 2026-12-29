@@ -159,6 +159,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   the files that changed, so answers right after an edit or a branch switch are those of the
   finished index. Only relations that come from the content of a file, such as a PHP class and its
   listener, stay as they were until the file is indexed.
+- `search_hybrid` answers much sooner on large repositories. On Django, questions about entry points and
+  tests take 0.1 seconds instead of 4.5 to 5, and the first question to a new server 0.3 instead of
+  6.3. On Symfony, where 0.11.0 ran into its limit of 30 seconds, answers take 0.03 to 0.25 seconds.
 - The first `search_hybrid` after an edit takes about half the time: 0.08 instead of 0.19 seconds in
   Symfony. Without a watcher, as over stdio by default, every search gains, because each one looks for
   changed files.

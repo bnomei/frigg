@@ -1,8 +1,11 @@
 //! Rows of one projection family in memory.
 
 use std::collections::HashMap;
+use std::hash::BuildHasher;
 use std::ops::Index;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::storage::PathAnchorSketchProjection;
 
@@ -15,6 +18,9 @@ pub(crate) struct ProjectionRows<T> {
     blocks: Vec<Arc<RowBlock<T>>>,
     /// Position of the first row of each block.
     starts: Vec<usize>,
+    /// Block and place of the row of each file, by the hash of its path. A question looks up thousands
+    /// of files in no order, and a search among the paths reads a dozen of them for each.
+    places: OnceLock<FxHashMap<u64, (u32, u32)>>,
 }
 
 #[derive(Debug)]
@@ -48,7 +54,11 @@ impl<T> ProjectionRows<T> {
                 Some(start)
             })
             .collect();
-        Self { blocks, starts }
+        Self {
+            blocks,
+            starts,
+            places: OnceLock::new(),
+        }
     }
 
     pub(super) fn blocks_by_hash(&self) -> HashMap<[u8; 32], &Arc<RowBlock<T>>> {
@@ -81,6 +91,20 @@ impl<T: FileRow> ProjectionRows<T> {
 
     /// The block with the row of a file, and the place of the row in it.
     fn place_of_file(&self, path: &str) -> Option<(usize, usize)> {
+        let places = self.places.get_or_init(|| {
+            let blocks = self.blocks.iter().zip(0..);
+            let places = blocks.flat_map(|(block, number)| {
+                let rows = block.rows.iter().zip(0..);
+                rows.map(move |(row, place)| (FxBuildHasher.hash_one(row.path()), (number, place)))
+            });
+            places.collect()
+        });
+        let (block, row) = *places.get(&FxBuildHasher.hash_one(path))?;
+        let (block, row) = (block as usize, row as usize);
+        if self.blocks[block].rows[row].path() == path {
+            return Some((block, row));
+        }
+        // Another path has the same hash.
         let block = self
             .blocks
             .partition_point(|block| block.rows.last().is_some_and(|row| row.path() < path));
