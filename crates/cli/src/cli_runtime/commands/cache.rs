@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
+use std::ffi::c_int;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -341,7 +342,6 @@ fn load_archive(
         root,
         &loaded_db,
         loaded_scip.is_dir().then_some(&loaded_scip),
-        scratch,
     )?;
     Ok(manifest)
 }
@@ -435,11 +435,13 @@ fn single_workspace_root(config: &FriggConfig) -> io::Result<&Path> {
     }
 }
 
+/// Copies a database in one step. Between two steps SQLite would sleep, and start again when another
+/// process has written to the source. A copy that fails leaves the destination as it was.
 fn backup_database(source_path: &Path, destination_path: &Path) -> rusqlite::Result<()> {
     let source = Connection::open(source_path)?;
     let mut destination = Connection::open(destination_path)?;
     let backup = rusqlite::backup::Backup::new(&source, &mut destination)?;
-    backup.run_to_completion(128, Duration::from_millis(10), None)
+    backup.run_to_completion(c_int::MAX, Duration::from_millis(10), None)
 }
 
 fn sole_repository_id(connection: &Connection) -> io::Result<String> {
@@ -666,20 +668,14 @@ fn rebase_file_manifests(
 ///
 /// The database uses SQLite online backup so open WAL-mode connections remain valid. This protects
 /// against reported I/O errors; it is not a crash-atomic filesystem transaction.
-fn install_payloads(
-    root: &Path,
-    loaded_db: &Path,
-    loaded_scip: Option<&Path>,
-    scratch: &Path,
-) -> io::Result<()> {
-    install_payloads_with(root, loaded_db, loaded_scip, scratch, copy_database)
+fn install_payloads(root: &Path, loaded_db: &Path, loaded_scip: Option<&Path>) -> io::Result<()> {
+    install_payloads_with(root, loaded_db, loaded_scip, copy_database)
 }
 
 fn install_payloads_with<F>(
     root: &Path,
     loaded_db: &Path,
     loaded_scip: Option<&Path>,
-    scratch: &Path,
     install_database: F,
 ) -> io::Result<()>
 where
@@ -698,12 +694,7 @@ where
         )));
     }
 
-    let previous_db = scratch.join("previous-storage.sqlite3");
     let had_database = destination_db.is_file();
-    if had_database {
-        copy_database(&destination_db, &previous_db)?;
-    }
-
     let frigg_dir = destination_db
         .parent()
         .ok_or_else(|| io::Error::other("storage destination has no parent"))?;
@@ -728,7 +719,8 @@ where
 
     if let Err(install_error) = install_database(loaded_db, &destination_db) {
         let database_rollback = if had_database {
-            copy_database(&previous_db, &destination_db)
+            // The copy was one transaction, so the database is as it was before.
+            Ok(())
         } else {
             remove_sqlite_database_files(&destination_db)
         };
@@ -1153,8 +1145,17 @@ mod tests {
             &root,
             &loaded_db,
             Some(&loaded_scip),
-            &scratch,
-            |_source, _destination| Err(io::Error::other("injected database install failure")),
+            |source, destination| {
+                let source = Connection::open(source).map_err(io::Error::other)?;
+                let mut destination = Connection::open(destination).map_err(io::Error::other)?;
+                let copy = rusqlite::backup::Backup::new(&source, &mut destination)
+                    .map_err(io::Error::other)?;
+                assert_eq!(
+                    copy.step(1).map_err(io::Error::other)?,
+                    rusqlite::backup::StepResult::More
+                );
+                Err(io::Error::other("injected database install failure"))
+            },
         )
         .expect_err("injected install failure must propagate");
         assert!(
@@ -1201,7 +1202,7 @@ mod tests {
         let loaded_db = scratch.join("loaded.sqlite3");
         fs::write(&loaded_db, b"not reached").expect("write staged fixture");
 
-        let error = install_payloads(&root, &loaded_db, None, &scratch)
+        let error = install_payloads(&root, &loaded_db, None)
             .expect_err("symlinked storage boundary must be rejected");
         assert!(
             error
