@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::io;
 
-use super::own_index::FileParts;
+use super::own_index::{FileParts, read_text};
 use super::symbol_index::lock;
 use super::*;
 use crate::graph::ScipEncoding;
@@ -185,7 +185,14 @@ impl FriggMcpServer {
         let mut processed_artifacts = 0usize;
         let mut processed_bytes = 0u64;
         let total_artifacts = artifact_digests.len();
+        let read_source = |path: &str| {
+            let path = workspace_root.join(path);
+            Self::navigation_path_within_root(workspace_root, &path)
+                .then(|| read_text(&path))
+                .flatten()
+        };
         let mut overlay = graph.scip_overlay(repository_id);
+        overlay.read_source = Some(&read_source);
         let mut document_hashes = HashMap::new();
 
         for (artifact_index, artifact_digest) in artifact_digests.iter().enumerate() {

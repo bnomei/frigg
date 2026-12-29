@@ -59,7 +59,8 @@ fn decode(payload: &[u8]) -> Result<Vec<Document>, WireError> {
                     ))
                 })
                 .collect::<Result<_, WireError>>()?;
-            Ok((document.relative_path()?.to_owned(), occurrences, symbols))
+            let (path, _) = document.path_and_column_unit()?;
+            Ok((path.to_owned(), occurrences, symbols))
         })
         .collect()
 }

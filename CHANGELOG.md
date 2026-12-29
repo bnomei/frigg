@@ -306,6 +306,9 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   file, and Frigg mixed up the ones with the same number, often under the wrong name.
   `go_to_definition` and `find_references` also find local variables by name, if no other symbol has
   that name.
+- SCIP files that count columns in UTF-16 units or characters, such as those of scip-typescript, are
+  read right. Behind an `ü` or an emoji in the same line, navigation used to miss a name or to answer
+  about its neighbor, and gave only guesses in the rest of the file.
 - `find_references` and `find_declarations` at a place answer for the name there with any SCIP index.
   They often took another symbol, such as the function around a variable or a field with the same
   name, and called the answer complete. If a file changed since its index was made, only names that

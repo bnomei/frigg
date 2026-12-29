@@ -81,6 +81,14 @@ impl<R: Read + Seek> ScipIndexReader<R> {
     }
 }
 
+/// What the columns of a document count from the start of a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ColumnUnit {
+    Byte,
+    Utf16,
+    Char,
+}
+
 /// One document of a SCIP index, not decoded yet.
 #[derive(Clone, Copy)]
 pub(crate) struct ScipDocumentReader<'a> {
@@ -95,16 +103,26 @@ impl<'a> ScipDocumentReader<'a> {
         }
     }
 
-    /// The document path. Indexers may write it after the records it applies to.
-    pub(crate) fn relative_path(self) -> Result<&'a str, WireError> {
+    /// The document path, and what its columns count. Indexers may write them after the records they
+    /// apply to.
+    pub(crate) fn path_and_column_unit(self) -> Result<(&'a str, ColumnUnit), WireError> {
         let mut body = self.body;
-        let mut path = "";
-        while let Some((number, value)) = body.next_field()? {
-            if let (field::document::RELATIVE_PATH, Value::Message(text)) = (number, value) {
-                path = text.text()?;
+        let mut found = ("", ColumnUnit::Byte);
+        while let Some(field) = body.next_field()? {
+            match field {
+                (field::document::RELATIVE_PATH, Value::Message(text)) => found.0 = text.text()?,
+                (field::document::POSITION_ENCODING, Value::Varint(number)) => {
+                    found.1 = match number {
+                        2 => ColumnUnit::Utf16,
+                        3 => ColumnUnit::Char,
+                        // Frigg reads an index that does not say it like one that counts bytes.
+                        _ => ColumnUnit::Byte,
+                    };
+                }
+                _ => {}
             }
         }
-        Ok(path)
+        Ok(found)
     }
 
     pub(crate) fn occurrences(

@@ -16,12 +16,13 @@ use super::precise_store::{
 };
 use super::scip::ScipSymbolKind;
 use super::scip::reader::{
-    ScipDocumentReader, ScipIndexReader, ScipKindRecord, ScipOccurrenceRecord, ScipRangeRecord,
-    ScipReadError, ScipRelationshipRecord, ScipSymbolRecord,
+    ColumnUnit, ScipDocumentReader, ScipIndexReader, ScipKindRecord, ScipOccurrenceRecord,
+    ScipRangeRecord, ScipReadError, ScipRelationshipRecord, ScipSymbolRecord,
 };
 use super::scip::wire::WireError;
 use super::string_table::{Interner, TableFull};
 use super::*;
+use crate::languages::ReadText;
 
 #[derive(Debug, Deserialize)]
 struct ScipIndexJson<'a> {
@@ -59,7 +60,8 @@ pub(crate) fn scip_index_covers(
     for document in documents {
         let start = document.start;
         index.read(document, &mut bytes)?;
-        if is_meant(ScipDocumentReader::new(&bytes, start).relative_path()?) {
+        let (path, _) = ScipDocumentReader::new(&bytes, start).path_and_column_unit()?;
+        if is_meant(path) {
             return Ok(true);
         }
     }
@@ -75,6 +77,10 @@ pub(crate) fn scip_index_covers(
 pub struct ScipOverlay<'g> {
     /// Whether `local 3` in two files is two symbols, see [`local_symbol_file`].
     pub(crate) separates_local_symbols: bool,
+    /// Reads a source by its path in the repository. Frigg counts columns in bytes, and an index
+    /// that counts them otherwise can only be read right with the text. Without this, its columns are
+    /// taken for bytes.
+    pub(crate) read_source: Option<ReadText<'g>>,
     target: &'g mut PreciseRepository,
     paths: Interner,
     symbols: Interner,
@@ -139,6 +145,7 @@ impl<'g> ScipOverlay<'g> {
             .collect();
         Self {
             separates_local_symbols: true,
+            read_source: None,
             target,
             paths: Interner::new(stored.paths),
             symbols: Interner::new(stored.symbols),
@@ -260,6 +267,7 @@ impl<'g> ScipOverlay<'g> {
                         })?;
                 enforce_document_limit(count)?;
                 let separates_local_symbols = self.separates_local_symbols;
+                let read_source = self.read_source;
                 // A piece and its decoded documents are in memory together. For a file in one
                 // piece that would be more than the whole file and the graph.
                 let piece_bytes = (size / 4).clamp(MIN_PIECE_BYTES, MAX_PIECE_BYTES);
@@ -278,15 +286,23 @@ impl<'g> ScipOverlay<'g> {
                         .map(|item| {
                             let body = &bytes[item.start - start..item.end - start];
                             let document = ScipDocumentReader::new(body, item.start);
-                            DecodedDocument::new(
+                            let (path, column_unit) = document
+                                .path_and_column_unit()
+                                .map_err(|error| wire_error(artifact_label, error))?;
+                            let mut decoded = DecodedDocument::new(
                                 artifact_label,
                                 separates_local_symbols,
-                                document
-                                    .relative_path()
-                                    .map_err(|error| wire_error(artifact_label, error))?,
+                                path,
                                 document.occurrences(),
                                 document.symbols(),
-                            )
+                            )?;
+                            if column_unit != ColumnUnit::Byte
+                                && let Some(source) =
+                                    read_source.and_then(|read| read(&decoded.path))
+                            {
+                                decoded.count_columns_in_bytes(&source, column_unit);
+                            }
+                            Ok(decoded)
                         })
                         .collect::<Vec<_>>();
                     for document in decoded {
@@ -439,6 +455,44 @@ impl<'g> ScipOverlay<'g> {
 }
 
 impl DecodedDocument {
+    /// Changes the columns to bytes. Within a line they keep their order and stay different, also
+    /// behind the end of the line, so the occurrences stay sorted and distinct.
+    fn count_columns_in_bytes(&mut self, source: &str, unit: ColumnUnit) {
+        if source.is_ascii() {
+            return;
+        }
+        // For each character that takes more bytes than units, by line: the column behind it, and how
+        // many more bytes than units there are up to there.
+        let lines = source.split('\n').map(|line| {
+            let (mut column, mut more) = (0, 0);
+            let mut steps = Vec::new();
+            for character in line.chars() {
+                let units = match unit {
+                    ColumnUnit::Byte => character.len_utf8(),
+                    ColumnUnit::Utf16 => character.len_utf16(),
+                    ColumnUnit::Char => 1,
+                } as u32;
+                column += units;
+                if character.len_utf8() as u32 > units {
+                    more += character.len_utf8() as u32 - units;
+                    steps.push((column, more));
+                }
+            }
+            steps
+        });
+        let lines = lines.collect::<Vec<_>>();
+        let in_bytes = |line: u32, column: u32| {
+            let steps = lines.get(line as usize).map_or(&[][..], Vec::as_slice);
+            let before = steps.partition_point(|(end, _)| *end <= column);
+            let more = before.checked_sub(1).map_or(0, |last| steps[last].1);
+            column.saturating_add(more)
+        };
+        for occurrence in &mut self.occurrences {
+            occurrence.start_column = in_bytes(occurrence.start_line, occurrence.start_column);
+            occurrence.end_column = in_bytes(occurrence.end_line, occurrence.end_column);
+        }
+    }
+
     fn new<'a>(
         artifact_label: &str,
         separates_local_symbols: bool,

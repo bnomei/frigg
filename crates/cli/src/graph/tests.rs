@@ -473,6 +473,70 @@ fn index_of_several_pieces() -> Vec<u8> {
 }
 
 #[test]
+fn scip_columns_in_utf16_units_or_characters_become_bytes() {
+    let source = "let size;\nlet a = \"é😀\"; größe(a);\n";
+    // How indexes number what their columns count, and where these say that `größe` and the last `a` are.
+    for (unit, [name, argument]) in [
+        (1, [(18, 25), (26, 27)]),
+        (2, [(15, 20), (21, 22)]),
+        (3, [(14, 19), (20, 21)]),
+    ] {
+        let on_line = |line, (start, end)| ScipRange::on_line(line, start, end);
+        let ranges = [
+            on_line(0, (4, 8)),
+            on_line(1, (4, 5)),
+            on_line(1, name),
+            on_line(1, argument),
+        ];
+        let occurrences = ranges.map(|range| ScipOccurrence {
+            symbol: "test name.",
+            range,
+            symbol_roles: 0,
+        });
+        let metadata = ScipMetadata {
+            tool_name: "test",
+            tool_version: "1",
+            project_root: "file:///fixture",
+        };
+        let mut writer = ScipWriter::new(Vec::new(), &metadata).expect("metadata should serialize");
+        writer
+            .write_document(&ScipDocument {
+                language: "typescript",
+                relative_path: "src/app.ts",
+                occurrences: &occurrences,
+                symbols: &[],
+            })
+            .expect("document should serialize");
+        let mut payload = writer.finish().expect("index should serialize");
+        // The unit is the last field, and Frigg itself writes 1.
+        assert_eq!(payload.last(), Some(&1));
+        *payload.last_mut().expect("index is not empty") = unit;
+
+        let read = |path: &str| (path == "src/app.ts").then(|| source.to_owned());
+        let mut graph = SymbolGraph::default();
+        let mut overlay = graph.scip_overlay("repo-001");
+        overlay.read_source = Some(&read);
+        overlay
+            .add(
+                "app.scip",
+                ScipEncoding::Protobuf,
+                Cursor::new(&payload),
+                ScipResourceBudgets::unbounded(),
+            )
+            .expect("index should be read");
+        overlay.finish();
+        let found = graph.precise_occurrences_for_file("repo-001", "src/app.ts");
+        let found = found.iter().map(|occurrence| {
+            let range = &occurrence.range;
+            let line = source.lines().nth(range.start_line - 1);
+            line.and_then(|line| line.get(range.start_column - 1..range.end_column - 1))
+        });
+        let names = ["size", "a", "größe", "a"].map(Some);
+        assert_eq!(found.collect::<Vec<_>>(), names, "unit {unit}");
+    }
+}
+
+#[test]
 fn scip_protobuf_documents_of_several_pieces_share_symbols() {
     let mut graph = SymbolGraph::default();
     let summary = add_protobuf(

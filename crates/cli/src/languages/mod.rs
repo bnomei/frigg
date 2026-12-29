@@ -57,7 +57,9 @@ pub(crate) use registry::{
     semantic_chunk_language_for_path, supported_language_for_path, symbol_readers,
     tree_sitter_language_for_path,
 };
-pub(crate) use resolvers::{RESOLVERS, Resolver, resolver_for, resolver_named, resolver_of_symbol};
+pub(crate) use resolvers::{
+    RESOLVERS, ReadText, Resolver, resolver_for, resolver_named, resolver_of_symbol,
+};
 #[allow(unused_imports)]
 pub(crate) use rust::{
     ImplementationMatchCandidate, RustEnclosingSymbolContext, RustImplementationFact,
