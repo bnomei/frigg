@@ -69,14 +69,13 @@ pub use symbols::{
     extract_symbols_from_source, extract_symbols_from_source_with_identity_path,
     inspect_syntax_tree_in_source, inspect_syntax_tree_with_follow_up_in_source,
     navigation_symbol_target_rank, register_symbol_definitions, resolve_heuristic_references,
-    search_structural_grouped_in_source, search_structural_grouped_with_follow_up_in_source,
-    search_structural_in_source, search_structural_with_follow_up_in_source,
 };
 pub(crate) use symbols::{Names, SymbolsByFullName, SymbolsByName, name_order, order_by_name};
 pub(crate) use symbols::{
-    StructuralFollowUpFile, assign_symbol_identity_path, byte_offset_for_line_column,
-    extract_symbols_and_tree, line_column_for_offset, push_symbol_definition, source_span,
-    source_span_from_offsets,
+    StructuralFileRows, StructuralFollowUpContext, StructuralFollowUpFile, StructuralRowCounts,
+    StructuralSearch, assign_symbol_identity_path, byte_offset_for_line_column,
+    extract_symbols_and_tree, line_column_for_offset, push_symbol_definition,
+    search_structural_in_source, source_span, source_span_from_offsets,
 };
 
 const FRIGG_SEMANTIC_RUNTIME_ENABLED_ENV: &str = "FRIGG_SEMANTIC_RUNTIME_ENABLED";

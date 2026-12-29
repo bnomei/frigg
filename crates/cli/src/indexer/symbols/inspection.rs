@@ -3,7 +3,7 @@
 //! Runs capture-based structural searches and emits low-noise follow-up query hints that MCP
 //! structural tools and indexer diagnostics can replay without re-parsing sources.
 
-use super::syntax::{StructuralQuery, SyntaxNode, SyntaxTree};
+use super::syntax::{Captured, StructuralQuery, SyntaxNode, SyntaxQuery, SyntaxTree};
 use super::*;
 use crate::domain::model::{
     GeneratedStructuralFollowUp, GeneratedStructuralFollowUpBasis,
@@ -43,99 +43,120 @@ const LOW_SIGNAL_STRUCTURAL_NODE_KINDS: &[&str] = &[
     "ERROR",
 ];
 
-struct StructuralFollowUpContext<'a> {
-    display_path: &'a str,
-    repository_id: &'a str,
+/// The file that generated follow-up suggestions name.
+pub(crate) struct StructuralFollowUpContext<'a> {
+    pub(crate) display_path: &'a str,
+    pub(crate) repository_id: &'a str,
 }
 
-struct StructuralQueryCaptureNode<'tree> {
-    name: String,
-    node: SyntaxNode<'tree>,
-    item: StructuralQueryCapture,
+/// What a structural search wants from each file.
+pub(crate) struct StructuralSearch<'a> {
+    pub(crate) query: &'a StructuralQuery,
+    pub(crate) result_mode: StructuralQueryResultMode,
+    /// The capture that stands for a match, where the match has it.
+    pub(crate) primary_capture: Option<&'a str>,
 }
 
-/// Runs a structural query and returns capture-oriented matches.
-pub fn search_structural_in_source(
-    language: SymbolLanguage,
-    path: &Path,
-    source: &str,
-    query: &StructuralQuery,
-) -> FriggResult<Vec<StructuralQueryMatch>> {
-    search_structural_matches_in_source(
-        language,
-        path,
-        source,
-        query,
-        StructuralQueryResultMode::Captures,
-        None,
-        None,
-    )
+/// The first rows of a file, in the order of the file.
+#[derive(Default)]
+pub(crate) struct StructuralFileRows {
+    pub(crate) rows: Vec<StructuralQueryMatch>,
+    pub(crate) counts: StructuralRowCounts,
 }
 
-/// Runs a structural query and attaches generated follow-up suggestions per match.
-pub fn search_structural_with_follow_up_in_source(
-    language: SymbolLanguage,
-    path: &Path,
-    display_path: &str,
-    source: &str,
-    query: &StructuralQuery,
-    repository_id: &str,
-) -> FriggResult<Vec<StructuralQueryMatch>> {
-    search_structural_matches_in_source(
-        language,
-        path,
-        source,
-        query,
-        StructuralQueryResultMode::Captures,
-        None,
-        Some(StructuralFollowUpContext {
-            display_path,
-            repository_id,
-        }),
-    )
+/// How many rows a file has in all.
+#[derive(Default)]
+pub(crate) struct StructuralRowCounts {
+    pub(crate) rows: usize,
+    pub(crate) captures: usize,
+    pub(crate) rows_with_several_captures: usize,
 }
 
-/// Runs a structural query and groups captures by query match row.
-pub fn search_structural_grouped_in_source(
-    language: SymbolLanguage,
-    path: &Path,
-    source: &str,
-    query: &StructuralQuery,
-    primary_capture: Option<&str>,
-) -> FriggResult<Vec<StructuralQueryMatch>> {
-    search_structural_matches_in_source(
-        language,
-        path,
-        source,
-        query,
-        StructuralQueryResultMode::Matches,
-        primary_capture,
-        None,
-    )
+/// A row before its texts are read. A broad query finds millions, and a page shows a hundred.
+struct FoundRow {
+    /// Where the captures of the row start in [`FoundRows::captures`].
+    first_capture: usize,
+    capture_count: u32,
+    /// The capture that stands for the row.
+    anchor: Captured,
+    anchor_selection: StructuralQueryAnchorSelection,
 }
 
-/// Groups structural captures and attaches generated follow-up suggestions per match.
-pub fn search_structural_grouped_with_follow_up_in_source(
-    language: SymbolLanguage,
-    path: &Path,
-    display_path: &str,
-    source: &str,
-    query: &StructuralQuery,
-    primary_capture: Option<&str>,
-    repository_id: &str,
-) -> FriggResult<Vec<StructuralQueryMatch>> {
-    search_structural_matches_in_source(
-        language,
-        path,
-        source,
-        query,
-        StructuralQueryResultMode::Matches,
-        primary_capture,
-        Some(StructuralFollowUpContext {
-            display_path,
-            repository_id,
-        }),
-    )
+/// All rows of a file.
+struct FoundRows<'a> {
+    tree: &'a SyntaxTree,
+    query: &'a SyntaxQuery,
+    source: &'a str,
+    captures: Vec<Captured>,
+    rows: Vec<FoundRow>,
+}
+
+impl<'a> FoundRows<'a> {
+    fn range(&self, capture: Captured) -> (usize, usize) {
+        let range = self.tree.node(capture.node).byte_range();
+        (range.start, range.end)
+    }
+
+    /// The text of a captured node. A node without one is no result.
+    fn excerpt(&self, capture: Captured) -> Option<&'a str> {
+        let (start, end) = self.range(capture);
+        let excerpt = self.source.get(start..end)?.trim();
+        (!excerpt.is_empty()).then_some(excerpt)
+    }
+
+    fn captures_of(&self, row: &FoundRow) -> &[Captured] {
+        &self.captures[row.first_capture..][..row.capture_count as usize]
+    }
+
+    fn add_capture(&mut self, capture: Captured) {
+        if self.excerpt(capture).is_some() {
+            self.captures.push(capture);
+            self.rows.push(FoundRow {
+                first_capture: self.captures.len() - 1,
+                capture_count: 1,
+                anchor: capture,
+                anchor_selection: StructuralQueryAnchorSelection::CaptureRow,
+            });
+        }
+    }
+
+    fn add_match(&mut self, captures: &[Captured], primary_capture: Option<&str>) {
+        let first_capture = self.captures.len();
+        for &capture in captures {
+            if self.excerpt(capture).is_some() {
+                self.captures.push(capture);
+            }
+        }
+        if self.captures.len() == first_capture {
+            return;
+        }
+        let (tree, query) = (self.tree, self.query);
+        let captures = &mut self.captures[first_capture..];
+        captures.sort_by_key(|capture| {
+            let range = tree.node(capture.node).byte_range();
+            (range.start, range.end, query.capture_name(capture.name))
+        });
+        let (anchor, anchor_selection) =
+            select_structural_anchor(tree, query, captures, primary_capture);
+        self.rows.push(FoundRow {
+            first_capture,
+            capture_count: captures.len() as u32,
+            anchor,
+            anchor_selection,
+        });
+    }
+
+    /// Whether two rows look the same. Their captures can be other nodes with the same text.
+    fn is_same_row(&self, left: &FoundRow, right: &FoundRow) -> bool {
+        let is_same = |left: Captured, right: Captured| {
+            left.name == right.name && self.range(left) == self.range(right)
+        };
+        is_same(left.anchor, right.anchor)
+            && left.anchor_selection == right.anchor_selection
+            && left.capture_count == right.capture_count
+            && std::iter::zip(self.captures_of(left), self.captures_of(right))
+                .all(|(&left, &right)| is_same(left, right))
+    }
 }
 
 /// Inspects the syntax-tree neighborhood around one byte offset in source.
@@ -266,89 +287,80 @@ impl StructuralFollowUpFile {
     }
 }
 
-fn search_structural_matches_in_source(
+/// Runs a structural query on a file. It counts all rows and returns the first `max_rows`. With a
+/// context, they suggest further searches.
+pub(crate) fn search_structural_in_source(
+    search: &StructuralSearch<'_>,
     language: SymbolLanguage,
     path: &Path,
     source: &str,
-    query: &StructuralQuery,
-    result_mode: StructuralQueryResultMode,
-    primary_capture: Option<&str>,
-    follow_up_context: Option<StructuralFollowUpContext<'_>>,
-) -> FriggResult<Vec<StructuralQueryMatch>> {
-    let compiled_query = query.compiled_for(language, path)?;
-    if !compiled_query.can_match(source) {
-        return Ok(Vec::new());
+    max_rows: usize,
+    follow_up_context: Option<&StructuralFollowUpContext<'_>>,
+) -> FriggResult<StructuralFileRows> {
+    let query = search.query.compiled_for(language, path)?;
+    if !query.can_match(source) {
+        return Ok(StructuralFileRows::default());
     }
     let tree = SyntaxTree::parse(language, path, source, "structural search")?;
-    let mut matches = Vec::new();
-    match result_mode {
+    let mut found = FoundRows {
+        tree: &tree,
+        query: &query,
+        source,
+        captures: Vec::new(),
+        rows: Vec::new(),
+    };
+    match search.result_mode {
         StructuralQueryResultMode::Captures => {
-            for (capture_name, node) in compiled_query.captures(&tree, source)? {
-                let follow_up_structural = follow_up_context
-                    .as_ref()
-                    .map(|context| {
-                        structural_follow_up_queries_for_node(
-                            language,
-                            context.display_path,
-                            context.repository_id,
-                            node,
-                        )
-                    })
-                    .unwrap_or_default();
-                let Some(matched) = structural_query_capture_row(
-                    source,
-                    path,
-                    capture_name,
-                    node,
-                    follow_up_structural,
-                ) else {
-                    continue;
-                };
-                matches.push(matched);
-            }
+            query.visit_captures(&tree, source, |capture| found.add_capture(capture))?;
         }
         StructuralQueryResultMode::Matches => {
-            for query_match in compiled_query.matches(&tree, source)? {
-                let mut capture_nodes = query_match
-                    .into_iter()
-                    .filter_map(|(capture_name, node)| {
-                        structural_query_capture_node(source, capture_name, node)
-                    })
-                    .collect::<SmallVec<[StructuralQueryCaptureNode<'_>; 8]>>();
-                if capture_nodes.is_empty() {
-                    continue;
-                }
-                capture_nodes.sort_by(structural_capture_node_order);
-                let (anchor_index, anchor_selection) =
-                    select_structural_anchor(&capture_nodes, primary_capture);
-                let anchor_node = capture_nodes[anchor_index].node;
-                let follow_up_structural = follow_up_context
-                    .as_ref()
-                    .map(|context| {
-                        structural_follow_up_queries_for_node(
-                            language,
-                            context.display_path,
-                            context.repository_id,
-                            anchor_node,
-                        )
-                    })
-                    .unwrap_or_default();
-                let Some(matched) = structural_query_grouped_match(
-                    path,
-                    &capture_nodes,
-                    anchor_index,
-                    anchor_selection,
-                    follow_up_structural,
-                ) else {
-                    continue;
-                };
-                matches.push(matched);
-            }
+            query.visit_matches(&tree, source, |captures| {
+                found.add_match(captures, search.primary_capture);
+            })?;
         }
     }
-    matches.sort_by(structural_query_match_order);
-    matches.dedup();
-    Ok(matches)
+    let follow_ups = |row: &FoundRow| {
+        follow_up_context.map_or_else(Vec::new, |context| {
+            structural_follow_up_queries_for_node(
+                language,
+                context.display_path,
+                context.repository_id,
+                tree.node(row.anchor.node),
+            )
+        })
+    };
+    let mut rows = std::mem::take(&mut found.rows);
+    rows.sort_by_key(|row| found.range(row.anchor));
+    rows.dedup_by(|row, before| {
+        found.is_same_row(row, before)
+            && (row.anchor.node == before.anchor.node || follow_ups(row) == follow_ups(before))
+    });
+    let counts = StructuralRowCounts {
+        rows: rows.len(),
+        captures: rows.iter().map(|row| row.capture_count as usize).sum(),
+        rows_with_several_captures: rows.iter().filter(|row| row.capture_count > 1).count(),
+    };
+    rows.truncate(max_rows);
+    let item = |capture: Captured| StructuralQueryCapture {
+        name: query.capture_name(capture.name).to_owned(),
+        span: tree.node(capture.node).span(),
+        excerpt: found.excerpt(capture).unwrap_or_default().to_owned(),
+    };
+    let rows = rows
+        .iter()
+        .map(|row| {
+            let anchor = item(row.anchor);
+            StructuralQueryMatch {
+                span: anchor.span,
+                excerpt: anchor.excerpt,
+                anchor_capture_name: Some(anchor.name),
+                anchor_selection: row.anchor_selection,
+                captures: found.captures_of(row).iter().copied().map(item).collect(),
+                follow_up_structural: follow_ups(row),
+            }
+        })
+        .collect();
+    Ok(StructuralFileRows { rows, counts })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -459,118 +471,34 @@ fn build_syntax_tree_inspection(
     }
 }
 
-fn structural_query_capture_node<'tree>(
-    source: &str,
-    capture_name: &str,
-    node: SyntaxNode<'tree>,
-) -> Option<StructuralQueryCaptureNode<'tree>> {
-    let span = node.span();
-    let (start_byte, end_byte) = (span.start_byte, span.end_byte);
-    let excerpt = if start_byte <= end_byte && end_byte <= source.len() {
-        String::from_utf8_lossy(&source.as_bytes()[start_byte..end_byte])
-            .trim()
-            .to_owned()
-    } else {
-        String::new()
-    };
-    if excerpt.is_empty() {
-        return None;
-    }
-    Some(StructuralQueryCaptureNode {
-        name: capture_name.to_owned(),
-        node,
-        item: StructuralQueryCapture {
-            name: capture_name.to_owned(),
-            span,
-            excerpt,
-        },
-    })
-}
-
-fn structural_query_capture_row(
-    source: &str,
-    path: &Path,
-    capture_name: &str,
-    node: SyntaxNode<'_>,
-    follow_up_structural: Vec<GeneratedStructuralFollowUp>,
-) -> Option<StructuralQueryMatch> {
-    let capture = structural_query_capture_node(source, capture_name, node)?;
-    Some(StructuralQueryMatch {
-        path: path.to_path_buf(),
-        span: capture.item.span.clone(),
-        excerpt: capture.item.excerpt.clone(),
-        anchor_capture_name: Some(capture.name.clone()),
-        anchor_selection: StructuralQueryAnchorSelection::CaptureRow,
-        captures: vec![capture.item],
-        follow_up_structural,
-    })
-}
-
-fn structural_query_grouped_match(
-    path: &Path,
-    captures: &[StructuralQueryCaptureNode<'_>],
-    anchor_index: usize,
-    anchor_selection: StructuralQueryAnchorSelection,
-    follow_up_structural: Vec<GeneratedStructuralFollowUp>,
-) -> Option<StructuralQueryMatch> {
-    let anchor = captures.get(anchor_index)?;
-    Some(StructuralQueryMatch {
-        path: path.to_path_buf(),
-        span: anchor.item.span.clone(),
-        excerpt: anchor.item.excerpt.clone(),
-        anchor_capture_name: Some(anchor.name.clone()),
-        anchor_selection,
-        captures: captures
-            .iter()
-            .map(|capture| capture.item.clone())
-            .collect(),
-        follow_up_structural,
-    })
-}
-
-fn structural_capture_node_order(
-    left: &StructuralQueryCaptureNode<'_>,
-    right: &StructuralQueryCaptureNode<'_>,
-) -> std::cmp::Ordering {
-    left.item
-        .span
-        .start_byte
-        .cmp(&right.item.span.start_byte)
-        .then(left.item.span.end_byte.cmp(&right.item.span.end_byte))
-        .then(left.item.name.cmp(&right.item.name))
-        .then(left.item.excerpt.cmp(&right.item.excerpt))
-}
-
+/// The capture that stands for a match, from its captures in the order of the file.
 fn select_structural_anchor(
-    captures: &[StructuralQueryCaptureNode<'_>],
+    tree: &SyntaxTree,
+    query: &SyntaxQuery,
+    captures: &[Captured],
     primary_capture: Option<&str>,
-) -> (usize, StructuralQueryAnchorSelection) {
-    let preferred_capture = primary_capture
-        .map(str::trim)
-        .filter(|capture| !capture.is_empty());
-    if let Some(primary_capture) = preferred_capture
-        && let Some(index) = captures
+) -> (Captured, StructuralQueryAnchorSelection) {
+    let named = |name: &str| {
+        captures
             .iter()
-            .position(|capture| capture.name == primary_capture)
-    {
-        return (index, StructuralQueryAnchorSelection::PrimaryCapture);
+            .find(|capture| query.capture_name(capture.name) == name)
+    };
+    if let Some(&capture) = primary_capture.and_then(named) {
+        return (capture, StructuralQueryAnchorSelection::PrimaryCapture);
     }
-    if let Some(index) = captures
-        .iter()
-        .position(|capture| capture.name == GENERATED_STRUCTURAL_CAPTURE_NAME)
-    {
-        return (index, StructuralQueryAnchorSelection::MatchCapture);
+    if let Some(&capture) = named(GENERATED_STRUCTURAL_CAPTURE_NAME) {
+        return (capture, StructuralQueryAnchorSelection::MatchCapture);
     }
-    if let Some(index) = captures
+    if let Some(&capture) = captures
         .iter()
-        .position(|capture| is_useful_named_node(capture.node))
+        .find(|capture| is_useful_named_node(tree.node(capture.node)))
     {
         return (
-            index,
+            capture,
             StructuralQueryAnchorSelection::FirstUsefulNamedCapture,
         );
     }
-    (0, StructuralQueryAnchorSelection::FirstCapture)
+    (captures[0], StructuralQueryAnchorSelection::FirstCapture)
 }
 
 fn structural_follow_up_queries_for_node(
@@ -768,17 +696,4 @@ fn trim_syntax_excerpt(source: &str, start_byte: usize, end_byte: usize) -> Stri
     let mut excerpt = trimmed.chars().take(MAX_EXCERPT_CHARS).collect::<String>();
     excerpt.push_str("...");
     excerpt
-}
-
-fn structural_query_match_order(
-    left: &StructuralQueryMatch,
-    right: &StructuralQueryMatch,
-) -> std::cmp::Ordering {
-    left.path
-        .cmp(&right.path)
-        .then(left.span.start_byte.cmp(&right.span.start_byte))
-        .then(left.span.end_byte.cmp(&right.span.end_byte))
-        .then(left.span.start_line.cmp(&right.span.start_line))
-        .then(left.span.start_column.cmp(&right.span.start_column))
-        .then(left.excerpt.cmp(&right.excerpt))
 }

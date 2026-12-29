@@ -121,8 +121,10 @@ impl Tree {
         self.parser_gave_up
     }
 
+    /// The node with this [`Node::id`]. The number is smaller to keep than the node.
     #[inline]
-    pub(crate) fn node(&self, index: u32) -> Node<'_> {
+    #[must_use]
+    pub fn node(&self, index: u32) -> Node<'_> {
         Node { tree: self, index }
     }
 }

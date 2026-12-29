@@ -149,6 +149,10 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   seconds with the same retryable `timeout` error as the other search tools.
 - `search_structural` no longer parses a file that lacks a text the query needs, such as the name in
   `(#eq? @name "QuerySet")`. A query for one name takes a tenth to a half of the time.
+- `search_structural` counts the matches behind the requested page without reading their texts. A
+  query that captures large nodes again and again no longer runs out of memory: on telescope.nvim,
+  `(_ (_) @x (_) @y) @z` passed 9 GB and now takes 72 MB. Queries that match most of a repository,
+  such as `(identifier) @i`, take about a third less time.
 - Symbol search and navigation answer much sooner after an edit. In repositories of 5,000 to 14,000
   files the first call took 0.6 to 1.6 seconds, and so did the first one after the index run that
   follows. Now only the changed files are read again, and the index run costs nothing.

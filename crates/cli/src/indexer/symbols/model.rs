@@ -186,7 +186,7 @@ pub enum StructuralQueryResultMode {
     Captures,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 /// Policy for choosing the anchor capture that defines a structural query match excerpt.
 pub enum StructuralQueryAnchorSelection {
@@ -208,7 +208,6 @@ pub struct StructuralQueryCapture {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 /// One structural query hit with anchor capture metadata and optional follow-up suggestions.
 pub struct StructuralQueryMatch {
-    pub path: PathBuf,
     pub span: SourceSpan,
     pub excerpt: String,
     pub anchor_capture_name: Option<String>,

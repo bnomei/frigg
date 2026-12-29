@@ -89,8 +89,13 @@ impl StructuralQuery {
     }
 }
 
-/// A captured node and the name the query gives it.
-pub(super) type Capture<'q, 't> = (&'q str, SyntaxNode<'t>);
+/// A captured node and the name that the query gives it, as numbers for [`SyntaxTree::node`] and
+/// [`SyntaxQuery::capture_name`]. A broad query captures millions of nodes.
+#[derive(Clone, Copy)]
+pub(super) struct Captured {
+    pub(super) name: u32,
+    pub(super) node: u32,
+}
 
 impl SyntaxTree {
     pub(super) fn parse(
@@ -121,6 +126,14 @@ impl SyntaxTree {
         match self {
             Self::TreeSitter(tree) => SyntaxNode::TreeSitter(tree.root_node()),
             Self::Blade(tree) => SyntaxNode::Blade(tree, 0),
+        }
+    }
+
+    #[inline]
+    pub(super) fn node(&self, number: u32) -> SyntaxNode<'_> {
+        match self {
+            Self::TreeSitter(tree) => SyntaxNode::TreeSitter(tree.node(number)),
+            Self::Blade(tree) => SyntaxNode::Blade(tree, number as usize),
         }
     }
 }
@@ -203,66 +216,76 @@ impl SyntaxQuery {
         }
     }
 
-    /// The captured nodes of every match.
-    pub(super) fn matches<'q, 't>(
-        &'q self,
-        tree: &'t SyntaxTree,
-        source: &str,
-    ) -> FriggResult<Vec<Vec<Capture<'q, 't>>>> {
-        match (self, tree) {
-            (Self::TreeSitter(query), SyntaxTree::TreeSitter(tree)) => {
-                let names = query.capture_names();
-                let mut matches = query.matches(tree, source.as_bytes());
-                let mut rows = Vec::new();
-                while let Some(captures) = matches.next_match() {
-                    let row = captures.map(|capture| {
-                        let name = &*names[capture.index];
-                        (name, SyntaxNode::TreeSitter(capture.node))
-                    });
-                    rows.push(row.collect());
-                }
-                Ok(rows)
-            }
-            (Self::Blade(query), SyntaxTree::Blade(tree)) => {
-                let names = query.capture_names();
-                let matches = query
-                    .matches(&tree.tree, source)
-                    .map_err(|error| invalid_query(SymbolLanguage::Blade, error))?;
-                Ok(matches
-                    .into_iter()
-                    .map(|captures| {
-                        captures
-                            .into_iter()
-                            .map(|(name, node)| {
-                                (names[name].as_str(), SyntaxNode::Blade(tree, node))
-                            })
-                            .collect()
-                    })
-                    .collect())
-            }
-            _ => Err(FriggError::Internal(
-                "a structural query ran on a tree of another language".to_owned(),
-            )),
+    pub(super) fn capture_name(&self, number: u32) -> &str {
+        match self {
+            Self::TreeSitter(query) => &query.capture_names()[number as usize],
+            Self::Blade(query) => &query.capture_names()[number as usize],
         }
     }
 
-    /// Every captured node on its own.
-    pub(super) fn captures<'q, 't>(
-        &'q self,
-        tree: &'t SyntaxTree,
+    /// Calls `visit` with the captured nodes of every match.
+    pub(super) fn visit_matches(
+        &self,
+        tree: &SyntaxTree,
         source: &str,
-    ) -> FriggResult<Vec<Capture<'q, 't>>> {
-        let (Self::TreeSitter(query), SyntaxTree::TreeSitter(tree)) = (self, tree) else {
-            return Ok(self.matches(tree, source)?.into_iter().flatten().collect());
-        };
-        let names = query.capture_names();
-        Ok(query
-            .captures(tree, source.as_bytes())
-            .map(|capture| {
-                let name = &*names[capture.index];
-                (name, SyntaxNode::TreeSitter(capture.node))
-            })
-            .collect())
+        mut visit: impl FnMut(&[Captured]),
+    ) -> FriggResult<()> {
+        let mut captured = Vec::new();
+        match (self, tree) {
+            (Self::TreeSitter(query), SyntaxTree::TreeSitter(tree)) => {
+                let mut matches = query.matches(tree, source.as_bytes());
+                while let Some(captures) = matches.next_match() {
+                    captured.clear();
+                    captured.extend(captures.map(Captured::from));
+                    visit(&captured);
+                }
+            }
+            (Self::Blade(query), SyntaxTree::Blade(tree)) => {
+                let matches = query
+                    .matches(&tree.tree, source)
+                    .map_err(|error| invalid_query(SymbolLanguage::Blade, error))?;
+                for captures in matches {
+                    captured.clear();
+                    captured.extend(captures.into_iter().map(|(name, node)| Captured {
+                        name: name as u32,
+                        node: node as u32,
+                    }));
+                    visit(&captured);
+                }
+            }
+            _ => {
+                return Err(FriggError::Internal(
+                    "a structural query ran on a tree of another language".to_owned(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Calls `visit` with every captured node on its own.
+    pub(super) fn visit_captures(
+        &self,
+        tree: &SyntaxTree,
+        source: &str,
+        mut visit: impl FnMut(Captured),
+    ) -> FriggResult<()> {
+        if let (Self::TreeSitter(query), SyntaxTree::TreeSitter(tree)) = (self, tree) {
+            let captures = query.captures(tree, source.as_bytes());
+            captures.map(Captured::from).for_each(visit);
+            return Ok(());
+        }
+        self.visit_matches(tree, source, |captures| {
+            captures.iter().copied().for_each(&mut visit);
+        })
+    }
+}
+
+impl From<frigg_syntax::Capture<'_>> for Captured {
+    fn from(capture: frigg_syntax::Capture<'_>) -> Self {
+        Self {
+            name: capture.index as u32,
+            node: capture.node.id() as u32,
+        }
     }
 }
 

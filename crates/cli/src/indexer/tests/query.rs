@@ -4,8 +4,50 @@
 
 use super::support::*;
 use crate::indexer::{
-    StructuralQuery, StructuralQueryAnchorSelection, search_structural_grouped_in_source,
+    StructuralFileRows, StructuralQuery, StructuralQueryAnchorSelection, StructuralQueryMatch,
+    StructuralQueryResultMode, StructuralSearch,
 };
+
+fn search_structural(
+    search: &StructuralSearch<'_>,
+    language: SymbolLanguage,
+    path: &Path,
+    source: &str,
+    max_rows: usize,
+) -> FriggResult<StructuralFileRows> {
+    crate::indexer::search_structural_in_source(search, language, path, source, max_rows, None)
+}
+
+/// Every captured node on its own.
+fn search_structural_in_source(
+    language: SymbolLanguage,
+    path: &Path,
+    source: &str,
+    query: &StructuralQuery,
+) -> FriggResult<Vec<StructuralQueryMatch>> {
+    let search = StructuralSearch {
+        query,
+        result_mode: StructuralQueryResultMode::Captures,
+        primary_capture: None,
+    };
+    Ok(search_structural(&search, language, path, source, usize::MAX)?.rows)
+}
+
+/// A row for each match.
+fn search_structural_grouped_in_source(
+    language: SymbolLanguage,
+    path: &Path,
+    source: &str,
+    query: &StructuralQuery,
+    primary_capture: Option<&str>,
+) -> FriggResult<Vec<StructuralQueryMatch>> {
+    let search = StructuralSearch {
+        query,
+        result_mode: StructuralQueryResultMode::Matches,
+        primary_capture,
+    };
+    Ok(search_structural(&search, language, path, source, usize::MAX)?.rows)
+}
 
 #[test]
 fn structural_search_rust_returns_deterministic_captures() -> FriggResult<()> {
@@ -32,18 +74,9 @@ fn structural_search_rust_returns_deterministic_captures() -> FriggResult<()> {
     assert_eq!(
         first
             .iter()
-            .map(|matched| {
-                (
-                    matched.path.clone(),
-                    matched.span.start_line,
-                    matched.span.start_column,
-                )
-            })
+            .map(|matched| { (matched.span.start_line, matched.span.start_column) })
             .collect::<Vec<_>>(),
-        vec![
-            (PathBuf::from("fixtures/structural.rs"), 1, 1),
-            (PathBuf::from("fixtures/structural.rs"), 2, 1),
-        ]
+        vec![(1, 1), (2, 1),]
     );
     Ok(())
 }
@@ -58,7 +91,6 @@ fn structural_search_typescript_tsx_uses_extension_aware_grammar() -> FriggResul
     )?;
 
     assert_eq!(matches.len(), 1);
-    assert_eq!(matches[0].path, PathBuf::from("fixtures/component.tsx"));
     assert_eq!(matches[0].span.start_line, 1);
     assert_eq!(matches[0].excerpt, "<Button />");
 
@@ -292,7 +324,7 @@ fn structural_search_grouped_mode_groups_multi_capture_matches() -> FriggResult<
     let source = "pub fn first() {}\n\
              pub fn second() {}\n";
     let path = Path::new("fixtures/structural.rs");
-    let query = "(function_item name: (identifier) @name) @match";
+    let query = "(function_item name: (identifier) @name @id) @match";
 
     let grouped = search_structural_grouped_in_source(
         SymbolLanguage::Rust,
@@ -308,11 +340,45 @@ fn structural_search_grouped_mode_groups_multi_capture_matches() -> FriggResult<
         grouped[0].anchor_selection,
         StructuralQueryAnchorSelection::MatchCapture
     );
-    assert_eq!(grouped[0].captures.len(), 2);
-    assert_eq!(grouped[0].captures[0].name, "match");
-    assert_eq!(grouped[0].captures[1].name, "name");
+    let names = grouped[0].captures.iter().map(|capture| &*capture.name);
+    assert_eq!(names.collect::<Vec<_>>(), ["match", "id", "name"]);
     assert_eq!(grouped[0].excerpt, "pub fn first() {}");
 
+    Ok(())
+}
+
+/// Both patterns find the same nodes, and an answer shows each row once.
+#[test]
+fn structural_search_counts_the_rows_behind_the_page() -> FriggResult<()> {
+    let pattern = "(parameter pattern: (_) @name type: (_) @type)";
+    let query = StructuralQuery::new(&format!("{pattern} {pattern}"));
+    for (result_mode, excerpts, counts) in [
+        (StructuralQueryResultMode::Matches, ["b", "c"], (3, 6, 3)),
+        (StructuralQueryResultMode::Captures, ["b", "B"], (6, 6, 0)),
+    ] {
+        let search = StructuralSearch {
+            query: &query,
+            result_mode,
+            primary_capture: None,
+        };
+        let found = search_structural(
+            &search,
+            SymbolLanguage::Rust,
+            Path::new("fixtures/structural.rs"),
+            "fn a(b: B, c: C, d: D) {}\n",
+            2,
+        )?;
+        let shown = found.rows.iter().map(|row| row.excerpt.as_str());
+        assert_eq!(shown.collect::<Vec<_>>(), excerpts);
+        assert_eq!(
+            (
+                found.counts.rows,
+                found.counts.captures,
+                found.counts.rows_with_several_captures
+            ),
+            counts
+        );
+    }
     Ok(())
 }
 

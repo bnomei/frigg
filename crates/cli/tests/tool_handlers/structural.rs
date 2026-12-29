@@ -664,6 +664,13 @@ async fn search_structural_v2_continuation_walks_all_files_in_path_order() {
     ] {
         fs::write(src_root.join(path), source).expect("failed to seed structural fixture");
     }
+    // Files are searched in parallel, so later ones can fill a page before an earlier one is read.
+    let more_files = (0..60).map(|number| format!("src/c{number:02}.rs"));
+    let more_files = more_files.collect::<Vec<_>>();
+    for path in &more_files {
+        fs::write(workspace_root.join(path), "fn more() {}\n")
+            .expect("failed to seed structural fixture");
+    }
     let server = server_for_workspace_root(&workspace_root).await;
     let mut continuation = None;
     let mut pages = Vec::new();
@@ -683,7 +690,7 @@ async fn search_structural_v2_continuation_walks_all_files_in_path_order() {
             .await
             .expect("structural page should succeed")
             .0;
-        assert_eq!(page.completeness.total, Some(6));
+        assert_eq!(page.completeness.total, Some(66));
         pages.push(
             page.matches
                 .iter()
@@ -697,6 +704,10 @@ async fn search_structural_v2_continuation_walks_all_files_in_path_order() {
         }
     }
     let row = |path: &str, line, name: &str| (path.to_owned(), line, name.to_owned());
+    let more_pages = more_files
+        .chunks(2)
+        .map(|files| [row(&files[0], 1, "more"), row(&files[1], 1, "more")]);
+    assert_eq!(pages.split_off(3), more_pages.collect::<Vec<_>>());
     assert_eq!(
         pages,
         [

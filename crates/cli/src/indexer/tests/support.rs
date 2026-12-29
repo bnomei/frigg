@@ -25,8 +25,7 @@ pub(super) use super::super::{
     index_repository_with_runtime_config_and_dirty_paths_and_progress_and_commit_callback,
     index_repository_with_semantic_executor, index_repository_with_semantic_executor_and_progress,
     inspect_syntax_tree_with_follow_up_in_source, navigation_symbol_target_rank,
-    register_symbol_definitions, resolve_heuristic_references, search_structural_in_source,
-    semantic_chunk_language_for_path,
+    register_symbol_definitions, resolve_heuristic_references, semantic_chunk_language_for_path,
 };
 pub(super) use crate::domain::{FriggError, FriggResult};
 pub(super) use crate::graph::{RelationKind, SymbolGraph};

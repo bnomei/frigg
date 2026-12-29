@@ -36,14 +36,13 @@ pub(crate) use extraction::{
     assign_symbol_identity_path, extract_symbols_and_tree, push_symbol_definition,
 };
 pub use heuristics::{HeuristicReferenceResolver, resolve_heuristic_references};
-pub(crate) use inspection::StructuralFollowUpFile;
 #[cfg(test)]
 pub use inspection::generated_follow_up_structural_for_focus;
-pub use inspection::{
-    inspect_syntax_tree_in_source, inspect_syntax_tree_with_follow_up_in_source,
-    search_structural_grouped_in_source, search_structural_grouped_with_follow_up_in_source,
-    search_structural_in_source, search_structural_with_follow_up_in_source,
+pub(crate) use inspection::{
+    StructuralFileRows, StructuralFollowUpContext, StructuralFollowUpFile, StructuralRowCounts,
+    StructuralSearch, search_structural_in_source,
 };
+pub use inspection::{inspect_syntax_tree_in_source, inspect_syntax_tree_with_follow_up_in_source};
 pub use model::*;
 pub(crate) use names::{Names, SymbolsByFullName, SymbolsByName, name_order, order_by_name};
 pub(crate) use spans::{

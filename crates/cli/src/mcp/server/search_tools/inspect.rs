@@ -5,8 +5,8 @@
 
 use super::*;
 use crate::indexer::{
-    StructuralQuery, search_structural_grouped_in_source,
-    search_structural_grouped_with_follow_up_in_source,
+    StructuralFileRows, StructuralFollowUpContext, StructuralQuery, StructuralQueryResultMode,
+    StructuralRowCounts, StructuralSearch, search_structural_in_source,
 };
 use crate::languages::BladeSourceEvidence;
 use crate::mcp::server_cache::ContinuationBinding;
@@ -25,9 +25,7 @@ use std::sync::atomic::AtomicUsize;
 /// What one file adds to the totals of a `search_structural` answer.
 struct StructuralFileTotals {
     fingerprint: String,
-    rows: usize,
-    capture_rows: usize,
-    rows_with_several_captures: usize,
+    counts: StructuralRowCounts,
     blade_evidence: Option<BladeSourceEvidence>,
 }
 
@@ -41,6 +39,14 @@ struct StructuralPageRows<'a> {
 }
 
 impl<'a> StructuralPageRows<'a> {
+    /// How many rows a file has to return. Behind files with enough rows it has none on the page.
+    fn wanted_from(&self, file: (&'a str, &'a str, usize)) -> usize {
+        match self.by_file.last_key_value() {
+            Some((&last, _)) if last < file && self.kept >= self.wanted => 0,
+            _ => self.wanted,
+        }
+    }
+
     fn add(
         &mut self,
         file: (&'a str, &'a str, usize),
@@ -599,6 +605,14 @@ impl FriggMcpServer {
                     None => 0,
                 };
                 let page_end = page_start.saturating_add(limit);
+                let search = StructuralSearch {
+                    query: &structural_query,
+                    result_mode: match result_mode {
+                        StructuralResultMode::Matches => StructuralQueryResultMode::Matches,
+                        StructuralResultMode::Captures => StructuralQueryResultMode::Captures,
+                    },
+                    primary_capture,
+                };
                 let page_rows = Mutex::new(StructuralPageRows {
                     wanted: page_end,
                     kept: 0,
@@ -638,84 +652,39 @@ impl FriggMcpServer {
                         blake3::hash(source.as_bytes()).to_hex()
                     );
 
-                    let mut structural_matches = match if include_follow_up_structural {
-                        match result_mode {
-                            StructuralResultMode::Matches =>
-                                search_structural_grouped_with_follow_up_in_source(
-                                    language,
-                                    source_path,
-                                    display_path,
-                                    &source,
-                                    &structural_query,
-                                    primary_capture,
-                                    &corpus.repository_id,
-                                ),
-                            StructuralResultMode::Captures =>
-                                search_structural_with_follow_up_in_source(
-                                    language,
-                                    source_path,
-                                    display_path,
-                                    &source,
-                                    &structural_query,
-                                    &corpus.repository_id,
-                                ),
+                    let follow_up_context =
+                        include_follow_up_structural.then_some(StructuralFollowUpContext {
+                            display_path,
+                            repository_id: &corpus.repository_id,
+                        });
+                    let file = (corpus.repository_id.as_str(), display_path.as_str(), index);
+                    let max_rows = page_rows
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .wanted_from(file);
+                    let StructuralFileRows { rows, counts } = search_structural_in_source(
+                        &search,
+                        language,
+                        source_path,
+                        &source,
+                        max_rows,
+                        follow_up_context.as_ref(),
+                    )
+                    .map_err(|error| match error {
+                        FriggError::InvalidInput(message)
+                            if message.starts_with("invalid structural query") =>
+                        {
+                            Self::structural_invalid_query_error(&query, language, &message)
                         }
-                    } else {
-                        match result_mode {
-                            StructuralResultMode::Matches =>
-                                search_structural_grouped_in_source(
-                                    language,
-                                    source_path,
-                                    &source,
-                                    &structural_query,
-                                    primary_capture,
-                                ),
-                            StructuralResultMode::Captures =>
-                                search_structural_in_source(
-                                    language,
-                                    source_path,
-                                    &source,
-                                    &structural_query,
-                                ),
-                        }
-                    } {
-                            Ok(matches) => matches,
-                            Err(FriggError::InvalidInput(message))
-                                if message.starts_with("invalid structural query") =>
-                            {
-                                return Err(Self::structural_invalid_query_error(
-                                    &query,
-                                    language,
-                                    &message,
-                                ));
-                            }
-                            Err(err) => return Err(Self::map_frigg_error(err)),
-                        };
+                        error => Self::map_frigg_error(error),
+                    })?;
                     let totals = StructuralFileTotals {
                         fingerprint,
-                        rows: structural_matches.len(),
-                        capture_rows: structural_matches
-                            .iter()
-                            .map(|matched| matched.captures.len().max(1))
-                            .sum(),
-                        rows_with_several_captures: structural_matches
-                            .iter()
-                            .filter(|matched| matched.captures.len() > 1)
-                            .count(),
+                        counts,
                         blade_evidence: (language == SymbolLanguage::Blade)
                             .then(|| extract_blade_source_evidence_from_source(&source, &[])),
                     };
-                    structural_matches.sort_by(|left, right| {
-                        left.span
-                            .start_line
-                            .cmp(&right.span.start_line)
-                            .then(left.span.start_column.cmp(&right.span.start_column))
-                            .then(left.span.end_line.cmp(&right.span.end_line))
-                            .then(left.span.end_column.cmp(&right.span.end_column))
-                            .then(left.excerpt.cmp(&right.excerpt))
-                    });
-                    structural_matches.truncate(page_end);
-                    let matches = structural_matches
+                    let matches = rows
                         .into_iter()
                         .map(|structural_match| crate::mcp::types::StructuralMatch {
                             repository_id: corpus.repository_id.clone(),
@@ -744,7 +713,7 @@ impl FriggMcpServer {
                     page_rows
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
-                        .add((&corpus.repository_id, display_path, index), matches);
+                        .add(file, matches);
                     Ok(Some(totals))
                 };
                 // The first failing file decides the answer, so files behind one are left out.
@@ -787,13 +756,14 @@ impl FriggMcpServer {
                         blade_wire_directives.extend(blade_evidence.wire_directives);
                         blade_flux_components.extend(blade_evidence.flux_components);
                     }
-                    files_matched = files_matched.saturating_add(usize::from(totals.rows > 0));
-                    total_rows = total_rows.saturating_add(totals.rows);
-                    capture_rows_total = capture_rows_total.saturating_add(totals.capture_rows);
+                    let counts = totals.counts;
+                    files_matched = files_matched.saturating_add(usize::from(counts.rows > 0));
+                    total_rows = total_rows.saturating_add(counts.rows);
+                    capture_rows_total = capture_rows_total.saturating_add(counts.captures);
                     if result_mode == StructuralResultMode::Matches {
-                        grouped_rows_total = grouped_rows_total.saturating_add(totals.rows);
+                        grouped_rows_total = grouped_rows_total.saturating_add(counts.rows);
                         grouped_rows_with_multiple_captures = grouped_rows_with_multiple_captures
-                            .saturating_add(totals.rows_with_several_captures);
+                            .saturating_add(counts.rows_with_several_captures);
                     }
                 }
 

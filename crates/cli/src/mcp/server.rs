@@ -33,8 +33,7 @@ use crate::indexer::{
     inspect_syntax_tree_in_source, inspect_syntax_tree_with_follow_up_in_source,
     navigation_symbol_target_rank, php_declaration_relation_edges_for_relations,
     php_heuristic_implementation_candidates_for_target, register_symbol_definitions,
-    resolve_php_target_evidence_edges, search_structural_in_source,
-    search_structural_with_follow_up_in_source,
+    resolve_php_target_evidence_edges,
 };
 use crate::languages::{
     FLUX_REGISTRY_VERSION, HeuristicImplementationStrategy, LanguageCapability,
