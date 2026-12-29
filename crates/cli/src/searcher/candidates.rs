@@ -7,13 +7,15 @@ use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use crate::indexer::{FileMetadataDigest, ManifestDiagnosticKind};
-use crate::manifest_validation::live_files;
+use crate::manifest_validation::{LiveFiles, live_files};
 use crate::workspace_ignores::hard_excluded_runtime_path;
 use ignore::{WalkBuilder, WalkState};
+use rayon::prelude::*;
 
-use super::file_pieces::FilePiecesStore;
+use super::file_pieces::{FilePiecesStore, settled_before};
 use super::surfaces::{
     NESTED_ROOT_SCOPED_RUNTIME_CONFIG_PATHS, is_ci_workflow_path,
     is_entrypoint_build_workflow_path, is_root_scoped_runtime_config_path,
@@ -77,6 +79,22 @@ impl ListedFiles {
             files: candidate_files(files.collect()),
             places,
         }
+    }
+
+    /// Notes the state in which `live`, a list of the same files, found each of them. Returns `false` if
+    /// it does not know them.
+    pub(super) fn confirm(&self, live: &LiveFiles) -> bool {
+        let Some(states) = &live.states else {
+            return false;
+        };
+        let settled = settled_before(SystemTime::now());
+        let files = self.files.par_iter().zip(&self.places);
+        files.for_each(|(file, place)| {
+            if let Some(state) = states[*place as usize] {
+                file.pieces.confirm(state, live.listed_at, settled);
+            }
+        });
+        true
     }
 
     /// Whether a list made from `files` would be this one.

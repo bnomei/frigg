@@ -13,7 +13,11 @@ use std::time::{Instant, SystemTime};
 use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 
-use crate::manifest_validation::{changes_since_snapshot, latest_validated_manifest_snapshot};
+use crate::indexer::{FileMetadataDigest, FileState};
+use crate::manifest_validation::{
+    changes_since_snapshot, latest_validated_manifest_snapshot, listed_at_in_request,
+    live_files_in_request,
+};
 use crate::storage::{Storage, resolve_provenance_db_path};
 use crate::workspace_ignores::{build_root_ignore_matcher, should_ignore_runtime_path};
 
@@ -77,13 +81,20 @@ impl TextSearcher {
         filters: &NormalizedSearchFilters,
         ranked: bool,
     ) -> SearchCandidateUniverseBuild {
-        let listed_at = Moment::now();
         let mut diagnostics = SearchExecutionDiagnostics::default();
         let mut repositories = self
             .repositories()
             .into_iter()
             .enumerate()
             .collect::<Vec<_>>();
+        // The request may have looked at the files already.
+        let listed_at = repositories
+            .iter()
+            .filter_map(|(_, (repository, _))| {
+                listed_at_in_request(Path::new(&repository.root_path))
+            })
+            .min()
+            .unwrap_or_else(Moment::now);
         let mut candidate_intake_elapsed_us = 0_u64;
         let mut freshness_validation_elapsed_us = 0_u64;
         let mut manifest_backed_repository_count = 0_usize;
@@ -113,6 +124,7 @@ impl TextSearcher {
                         ranked,
                     );
                 let mut changed_files = Arc::default();
+                let mut are_confirmed = false;
                 let (snapshot_id, mut candidates) = match manifest_candidates {
                     Ok(Some(manifest)) => {
                         candidate_intake_elapsed_us = candidate_intake_elapsed_us
@@ -122,6 +134,7 @@ impl TextSearcher {
                         manifest_backed_repository_count =
                             manifest_backed_repository_count.saturating_add(1);
                         changed_files = manifest.changed_files;
+                        are_confirmed = manifest.are_confirmed;
                         (Some(manifest.snapshot_id), manifest.candidates)
                     }
                     Ok(None) => {
@@ -159,6 +172,14 @@ impl TextSearcher {
                         (None, candidate_files(walked))
                     }
                 };
+                drop_candidate_files_outside_root(
+                    &repository_id,
+                    &root,
+                    &mut candidates,
+                    are_confirmed,
+                    listed_at,
+                    &mut diagnostics,
+                );
                 let path_scope_excludes_root =
                     query.path_regex.as_ref().is_some_and(|path_regex| {
                         !path_regex.is_match("Cargo.toml") && !path_regex.is_match("package.json")
@@ -172,20 +193,21 @@ impl TextSearcher {
                         filters,
                         &mut diagnostics,
                     );
-                    let added = unlisted_candidate_files(&candidates, root_config);
+                    let mut added = unlisted_candidate_files(&candidates, root_config);
                     if !added.is_empty() {
+                        drop_candidate_files_outside_root(
+                            &repository_id,
+                            &root,
+                            &mut added,
+                            false,
+                            listed_at,
+                            &mut diagnostics,
+                        );
                         Arc::make_mut(&mut candidates).extend_from_slice(&added);
                     }
                     candidate_intake_elapsed_us = candidate_intake_elapsed_us
                         .saturating_add(elapsed_us(root_config_started_at));
                 }
-                drop_candidate_files_outside_root(
-                    &repository_id,
-                    &root,
-                    &mut candidates,
-                    listed_at,
-                    &mut diagnostics,
-                );
                 RepositoryCandidateUniverse {
                     repository_id,
                     storage_repository_id,
@@ -245,6 +267,7 @@ impl TextSearcher {
                 &repository.repository_id,
                 &repository.root,
                 &mut added,
+                false,
                 candidate_universe.listed_at,
                 &mut candidate_universe.diagnostics,
             );
@@ -328,48 +351,50 @@ impl TextSearcher {
                 &self.validated_manifest_candidate_cache,
             )?;
         }
-        let (snapshot_id, files, changes) = if let (Some(snapshot_id), Some(since_index)) =
-            (indexed_id, since_index)
-        {
-            // These files were listed just now, with the current ignore rules.
-            let relative = |path: &PathBuf| normalize_repository_relative_path(root, path);
-            let files = &since_index.files;
-            let listed = self
-                .projection_store_service
-                .listed_files(repository_id, root, files);
-            let changes = FileChanges {
-                snapshot_id: snapshot_id.clone(),
-                changed: since_index
-                    .changed
-                    .into_iter()
-                    .map(|(path, hash)| (relative(&path), hash))
-                    .collect(),
-                all_paths: since_index
-                    .other_files
-                    .then(|| files.iter().map(|file| relative(&file.path)).collect()),
-            };
-            (snapshot_id, listed, Some(changes))
-        } else if let Some(snapshot) = validated {
-            let mut files =
-                self.projection_store_service
-                    .listed_files(repository_id, root, &snapshot.digests);
-            let root_is_dirty = self
-                .validated_manifest_candidate_cache
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .is_dirty_root(root);
-            if root_is_dirty {
-                let matcher = build_root_ignore_matcher(root);
-                retain_candidate_files(&mut files, |file| {
-                    !should_ignore_runtime_path(root, &file.absolute_path, Some(&matcher))
-                });
-            }
-            self.projection_store_service
-                .forget_changed_files(repository_id);
-            (snapshot.snapshot_id, files, None)
-        } else {
-            return Ok(None);
+        let list_of = |files: &Arc<Vec<FileMetadataDigest>>| {
+            let service = &self.projection_store_service;
+            let listed = service.listed_files(repository_id, root, files);
+            let live = live_files_in_request(root, files);
+            let are_confirmed = live.is_some_and(|live| listed.confirm(&live));
+            (Arc::clone(&listed.files), are_confirmed)
         };
+        let (snapshot_id, (files, are_confirmed), changes) =
+            if let (Some(snapshot_id), Some(since_index)) = (indexed_id, since_index) {
+                // These files were listed just now, with the current ignore rules.
+                let relative = |path: &PathBuf| normalize_repository_relative_path(root, path);
+                let files = &since_index.files;
+                let listed = list_of(files);
+                let changes = FileChanges {
+                    snapshot_id: snapshot_id.clone(),
+                    changed: since_index
+                        .changed
+                        .into_iter()
+                        .map(|(path, hash)| (relative(&path), hash))
+                        .collect(),
+                    all_paths: since_index
+                        .other_files
+                        .then(|| files.iter().map(|file| relative(&file.path)).collect()),
+                };
+                (snapshot_id, listed, Some(changes))
+            } else if let Some(snapshot) = validated {
+                let (mut files, are_confirmed) = list_of(&snapshot.digests);
+                let root_is_dirty = self
+                    .validated_manifest_candidate_cache
+                    .read()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .is_dirty_root(root);
+                if root_is_dirty {
+                    let matcher = build_root_ignore_matcher(root);
+                    retain_candidate_files(&mut files, |file| {
+                        !should_ignore_runtime_path(root, &file.absolute_path, Some(&matcher))
+                    });
+                }
+                self.projection_store_service
+                    .forget_changed_files(repository_id);
+                (snapshot.snapshot_id, (files, are_confirmed), None)
+            } else {
+                return Ok(None);
+            };
         // Without a readable key the cached rows stay, which is better than failing the search.
         if let Ok(Some(scip_key)) =
             storage.load_projection_scip_key(storage_repository_id, &snapshot_id)
@@ -404,6 +429,7 @@ impl TextSearcher {
             snapshot_id,
             changed_files,
             candidates,
+            are_confirmed,
             candidate_intake_elapsed_us: elapsed_us(candidate_intake_started_at),
             freshness_validation_elapsed_us,
         }))
@@ -438,6 +464,7 @@ fn drop_candidate_files_outside_root(
     repository_id: &str,
     root: &Path,
     candidates: &mut SearchCandidateFiles,
+    are_confirmed: bool,
     listed_at: Moment,
     diagnostics: &mut SearchExecutionDiagnostics,
 ) {
@@ -457,20 +484,29 @@ fn drop_candidate_files_outside_root(
             .map(|directory| (directory, resolves_inside_root(directory)))
             .collect::<HashMap<_, _>>()
     });
+    if are_confirmed && resolved_directories.is_none() {
+        return;
+    }
     let settled = settled_before(SystemTime::now());
+    let confirm = |file: &SearchCandidateFile, metadata: &fs::Metadata| {
+        if let Some(state) = FileState::of(metadata) {
+            file.pieces.confirm(state, listed_at, settled);
+        }
+    };
     let inside_root = candidates
         .par_iter()
         .map(|file| {
             let path = file.absolute_path.as_path();
-            match fs::symlink_metadata(path) {
-                Ok(metadata) if metadata.is_symlink() => {
+            // A confirmed file was found by the walk, which leaves out links.
+            match (!are_confirmed).then(|| fs::symlink_metadata(path)) {
+                Some(Ok(metadata)) if metadata.is_symlink() => {
                     if let Ok(target) = fs::metadata(path) {
-                        file.pieces.confirm(&target, listed_at, settled);
+                        confirm(file, &target);
                     }
                     return resolves_inside_root(path);
                 }
-                Ok(metadata) => file.pieces.confirm(&metadata, listed_at, settled),
-                Err(_) => {}
+                Some(Ok(metadata)) => confirm(file, &metadata),
+                Some(Err(_)) | None => {}
             }
             resolved_directories.as_ref().is_none_or(|directories| {
                 let directory = path.parent().and_then(|parent| directories.get(parent));
@@ -557,6 +593,7 @@ mod tests {
             "repo",
             &repo_root,
             &mut candidates,
+            false,
             listed_at,
             &mut diagnostics,
         );

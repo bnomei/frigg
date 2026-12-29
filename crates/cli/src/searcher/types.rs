@@ -320,6 +320,8 @@ pub(crate) struct ManifestCandidateFilesBuild {
     pub(crate) snapshot_id: String,
     pub(crate) changed_files: Arc<ChangedFiles>,
     pub(crate) candidates: SearchCandidateFiles,
+    /// The current request has noted the state of each candidate.
+    pub(crate) are_confirmed: bool,
     pub(crate) candidate_intake_elapsed_us: u64,
     pub(crate) freshness_validation_elapsed_us: u64,
 }

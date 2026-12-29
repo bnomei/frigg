@@ -42,7 +42,7 @@ where
     }
 }
 
-type LastListedFiles = (Weak<Vec<FileMetadataDigest>>, ListedFiles);
+type LastListedFiles = (Weak<Vec<FileMetadataDigest>>, Arc<ListedFiles>);
 
 /// Repository id and root of a [`FamilyCache`] entry.
 type RepositoryKey = (String, PathBuf);

@@ -34,7 +34,6 @@ use super::super::retrieval_projection::{
     normalize_path_relation_projection_records, read_file_rows, scip_anchors_by_path,
     words_in_any_case,
 };
-use super::super::types::SearchCandidateFiles;
 use super::ProjectionStoreService;
 use super::relations::PathRelations;
 
@@ -263,12 +262,12 @@ impl ProjectionStoreService {
 
     /// The files of a repository in the order of an answer. Every question starts from this list, so it
     /// is made anew only when files were added or removed.
-    pub(crate) fn listed_files(
+    pub(in crate::searcher) fn listed_files(
         &self,
         repository_id: &str,
         root: &Path,
         files: &Arc<Vec<FileMetadataDigest>>,
-    ) -> SearchCandidateFiles {
+    ) -> Arc<ListedFiles> {
         // Held while a list is made, so that questions asked at once share it.
         let mut lists = lock(&self.listed_files);
         let made_from = Arc::downgrade(files);
@@ -279,16 +278,15 @@ impl ProjectionStoreService {
                 listed
             }
             last => {
-                let listed = ListedFiles::new(root, files);
+                let listed = Arc::new(ListedFiles::new(root, files));
                 if let Some((_, last)) = last {
                     FilePiecesStore::of_process().forget_unlisted(&last.files);
                 }
                 listed
             }
         };
-        let files = Arc::clone(&listed.files);
-        lists.insert(repository_id.to_owned(), (made_from, listed));
-        files
+        lists.insert(repository_id.to_owned(), (made_from, Arc::clone(&listed)));
+        listed
     }
 
     pub(super) fn forget_listed_files(&self, repository_id: &str) {

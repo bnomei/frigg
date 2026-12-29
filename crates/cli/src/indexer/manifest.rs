@@ -9,7 +9,38 @@ use crate::workspace_ignores::hard_excluded_runtime_path;
 use ignore::WalkState;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
+use std::fs::Metadata;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+
+/// What tells one state of a file from another. Programs can set a modification time back, but not
+/// the time of the last change of any kind. On macOS, text written through a memory map changes
+/// neither until the program syncs or closes the map, so searches miss it for as long as the index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileState {
+    file: (u64, u64),
+    pub(crate) size: u64,
+    modified: (i64, i64),
+    /// Seconds and nanoseconds.
+    pub(crate) changed: (i64, i64),
+}
+
+impl FileState {
+    #[cfg(unix)]
+    pub(crate) fn of(metadata: &Metadata) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            file: (metadata.dev(), metadata.ino()),
+            size: metadata.size(),
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        })
+    }
+
+    #[cfg(not(unix))]
+    pub(crate) fn of(_metadata: &Metadata) -> Option<Self> {
+        None
+    }
+}
 
 impl ManifestBuilder {
     /// Walks the workspace, hashes every discovered file, and returns a sorted manifest snapshot.
@@ -83,6 +114,15 @@ impl ManifestBuilder {
         &self,
         root: &Path,
     ) -> FriggResult<ManifestMetadataBuildOutput> {
+        self.build_metadata_with_states(root)
+            .map(|(output, _)| output)
+    }
+
+    /// Like [`Self::build_metadata_with_diagnostics`], with the state in which each entry was found.
+    pub(crate) fn build_metadata_with_states(
+        &self,
+        root: &Path,
+    ) -> FriggResult<(ManifestMetadataBuildOutput, Vec<Option<FileState>>)> {
         if !root.exists() {
             return Err(FriggError::InvalidInput(format!(
                 "index root does not exist: {}",
@@ -91,11 +131,14 @@ impl ManifestBuilder {
         }
 
         let read = |path: PathBuf| match path.metadata() {
-            Ok(metadata) => Ok(FileMetadataDigest {
-                path,
-                size_bytes: metadata.len(),
-                mtime_ns: metadata.modified().ok().and_then(system_time_to_unix_nanos),
-            }),
+            Ok(metadata) => {
+                let digest = FileMetadataDigest {
+                    path,
+                    size_bytes: metadata.len(),
+                    mtime_ns: metadata.modified().ok().and_then(system_time_to_unix_nanos),
+                };
+                Ok((digest, FileState::of(&metadata)))
+            }
             Err(err) => Err(ManifestBuildDiagnostic {
                 path: Some(path),
                 kind: ManifestDiagnosticKind::Read,
@@ -103,14 +146,16 @@ impl ManifestBuilder {
             }),
         };
         let (mut entries, mut diagnostics) = walk_manifest_files(root, self.follow_symlinks, read);
-        entries.par_sort_by(file_metadata_digest_order);
-        entries.dedup_by(|left, right| left.path == right.path);
+        entries.par_sort_by(|(left, _), (right, _)| file_metadata_digest_order(left, right));
+        entries.dedup_by(|(left, _), (right, _)| left.path == right.path);
         diagnostics.sort_by(manifest_build_diagnostic_order);
 
-        Ok(ManifestMetadataBuildOutput {
+        let (entries, states) = entries.into_iter().unzip();
+        let output = ManifestMetadataBuildOutput {
             entries,
             diagnostics,
-        })
+        };
+        Ok((output, states))
     }
 
     /// Rehashes only files whose metadata changed since `previous_entries`.

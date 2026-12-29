@@ -3,7 +3,7 @@
 //! One thread collects them after the answer, so no search takes longer because of it.
 
 use std::collections::HashMap;
-use std::fs::{File, Metadata};
+use std::fs::File;
 use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
@@ -14,6 +14,8 @@ use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use memchr::{memchr, memchr_iter};
+
+use crate::indexer::FileState;
 
 use super::super::content_scrub::should_scrub_leading_markdown_comment;
 use super::super::scan_engine::{decode, searched_text, without_byte_order_mark};
@@ -36,39 +38,10 @@ const KEEP_UNUSED: Duration = Duration::from_secs(15 * 60);
 /// The set of a file that every search has to read.
 const ANY_PIECE: [u64; 1] = [u64::MAX];
 
-/// What tells one state of a file from another. Programs can set a modification time back, but not
-/// the time of the last change of any kind. On macOS, text written through a memory map changes
-/// neither until the program syncs or closes the map, so searches miss it for as long as the index.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FileState {
-    file: (u64, u64),
-    size: u64,
-    modified: (i64, i64),
-    changed: (i64, i64),
-}
-
-impl FileState {
-    #[cfg(unix)]
-    fn of(metadata: &Metadata) -> Option<Self> {
-        use std::os::unix::fs::MetadataExt;
-        Some(Self {
-            file: (metadata.dev(), metadata.ino()),
-            size: metadata.size(),
-            modified: (metadata.mtime(), metadata.mtime_nsec()),
-            changed: (metadata.ctime(), metadata.ctime_nsec()),
-        })
-    }
-
-    #[cfg(not(unix))]
-    fn of(_metadata: &Metadata) -> Option<Self> {
-        None
-    }
-
-    /// Whether another change would get another time. `settled` comes from [`settled_before`].
-    fn is_settled(&self, settled: SystemTime) -> bool {
-        let settled = settled.duration_since(UNIX_EPOCH);
-        settled.is_ok_and(|time| self.changed.0 < time.as_secs() as i64)
-    }
+/// Whether another change would give the file another time. `settled` comes from [`settled_before`].
+fn is_settled(state: &FileState, settled: SystemTime) -> bool {
+    let settled = settled.duration_since(UNIX_EPOCH);
+    settled.is_ok_and(|time| state.changed.0 < time.as_secs() as i64)
 }
 
 /// Files that last changed before this time get a new one with the next edit. Every search asks again,
@@ -241,22 +214,14 @@ pub(in crate::searcher) struct KeptPieces {
 }
 
 impl KeptPieces {
-    /// Notes that the file is in this state. `at` is from before the metadata was read, and `settled`
-    /// comes from [`settled_before`].
-    pub(in crate::searcher) fn confirm(
-        &self,
-        metadata: &Metadata,
-        at: Moment,
-        settled: SystemTime,
-    ) {
-        let Some(state) = FileState::of(metadata) else {
-            return;
-        };
+    /// Notes that the file is in this state. `at` is from before that was looked up, and `settled` comes
+    /// from [`settled_before`].
+    pub(in crate::searcher) fn confirm(&self, state: FileState, at: Moment, settled: SystemTime) {
         match &*self.known.read().unwrap_or_else(PoisonError::into_inner) {
             Some(known) if known.state == state => {
                 known.seen_at.fetch_max(at.0, Ordering::Relaxed);
             }
-            _ if !state.is_settled(settled) => {
+            _ if !is_settled(&state, settled) => {
                 self.unsettled_at.fetch_max(at.0, Ordering::Relaxed);
             }
             _ => {}
@@ -478,7 +443,7 @@ fn read_settled(
 ) -> io::Result<Option<(FileState, Moment, bool)>> {
     let seen_at = Moment::now();
     let file = File::open(path)?;
-    let state = FileState::of(&file.metadata()?).filter(|state| state.is_settled(settled));
+    let state = FileState::of(&file.metadata()?).filter(|state| is_settled(state, settled));
     let Some(state) = state else {
         return Ok(None);
     };
@@ -633,8 +598,9 @@ mod tests {
         let look_up_after = |wait: Duration, text| {
             let listed_at = Moment::now();
             let live = fs::symlink_metadata(&path).expect("metadata");
+            let live = FileState::of(&live).expect("state");
             let settled = SystemTime::now() + wait - SETTLED_AFTER;
-            list[0].pieces.confirm(&live, listed_at, settled);
+            list[0].pieces.confirm(live, listed_at, settled);
             let needed = Needed::by_text(text).expect("pieces");
             store.look_up(&list[0], &needed, listed_at)
         };

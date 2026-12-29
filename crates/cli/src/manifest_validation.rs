@@ -15,10 +15,11 @@ use rayon::prelude::*;
 use crate::domain::{FriggError, FriggResult};
 use crate::embeddings::provider_factory::canonical_provider_model;
 use crate::indexer::{
-    FileMetadataDigest, IndexPlan, IndexSummary, ManifestBuildDiagnostic, ManifestBuilder,
-    ManifestDiagnosticKind, stream_file_blake3_digest,
+    FileMetadataDigest, FileState, IndexPlan, IndexSummary, ManifestBuildDiagnostic,
+    ManifestBuilder, ManifestDiagnosticKind, stream_file_blake3_digest,
 };
 use crate::languages::semantic_chunk_language_for_path;
+use crate::searcher::Moment;
 use crate::settings::SemanticRuntimeConfig;
 use crate::storage::{ManifestEntry, RepositoryManifestSnapshot, Storage};
 
@@ -35,6 +36,11 @@ pub(crate) fn system_time_to_unix_nanos(system_time: SystemTime) -> Option<u64> 
 pub(crate) struct LiveFiles {
     pub entries: Arc<Vec<FileMetadataDigest>>,
     pub diagnostics: Vec<ManifestBuildDiagnostic>,
+    /// The state in which the walk found each of `entries`. An index run does not know it.
+    pub states: Option<Vec<Option<FileState>>>,
+    /// From before the walk.
+    pub listed_at: Moment,
+    listed_at_seconds: i64,
     number: u64,
 }
 
@@ -68,9 +74,22 @@ impl LiveFiles {
         Some(Arc::new(Self {
             entries: Arc::new(entries.collect()),
             diagnostics: plan.diagnostics.entries.clone(),
+            states: None,
+            listed_at: Moment::now(),
+            listed_at_seconds: seconds_now(),
             // Older than any other list.
             number: 0,
         }))
+    }
+
+    /// The time of the last change of a file, if every later change gets another one. It does not where
+    /// programs can set the time back, or if the change is very recent.
+    fn last_change_of(&self, place: usize) -> Option<(i64, i64)> {
+        let changed = match &self.states {
+            Some(states) => states[place].map(|state| state.changed),
+            None => last_change(&self.entries[place].path),
+        };
+        changed.filter(|(seconds, _)| cfg!(unix) && *seconds < self.listed_at_seconds - 2)
     }
 }
 
@@ -136,12 +155,38 @@ pub(crate) fn live_files(root: &Path) -> FriggResult<Arc<LiveFiles>> {
 
 fn walk_live_files(root: &Path) -> FriggResult<Arc<LiveFiles>> {
     let number = next_list_number();
-    let output = ManifestBuilder::default().build_metadata_with_diagnostics(root)?;
+    let (listed_at, listed_at_seconds) = (Moment::now(), seconds_now());
+    let (output, states) = ManifestBuilder::default().build_metadata_with_states(root)?;
     Ok(Arc::new(LiveFiles {
         entries: Arc::new(output.entries),
         diagnostics: output.diagnostics,
+        states: Some(states),
+        listed_at,
+        listed_at_seconds,
         number,
     }))
+}
+
+/// When the current request listed the files of `root`, if it has done so.
+pub(crate) fn listed_at_in_request(root: &Path) -> Option<Moment> {
+    in_request(root, |checks| Some(checks.files.as_ref()?.listed_at)).flatten()
+}
+
+/// The list of the current request, if it has made one with the files of `files`: `files` comes from
+/// that list, or the request has checked it against the list.
+pub(crate) fn live_files_in_request(
+    root: &Path,
+    files: &Arc<Vec<FileMetadataDigest>>,
+) -> Option<Arc<LiveFiles>> {
+    in_request(root, |checks| {
+        let live = checks.files.as_ref()?;
+        let mut checked = checks.checked.values().flatten();
+        // A checked snapshot can lack files that nobody can read.
+        let is_checked = live.entries.len() == files.len()
+            && checked.any(|checked| Arc::ptr_eq(&checked.digests, files));
+        (is_checked || Arc::ptr_eq(&live.entries, files)).then(|| Arc::clone(live))
+    })
+    .flatten()
 }
 
 /// Orders the lists of all requests. The list that [`live_files`] returns next has every edit made
@@ -293,12 +338,6 @@ pub(crate) fn change_time(found: &Metadata) -> Option<(i64, i64)> {
     Some((modified.as_secs() as i64, modified.subsec_nanos().into()))
 }
 
-/// The time of the last change, if every later change gets another one. It does not where programs can
-/// set the time back, or if the change is very recent.
-fn changed_at(path: &Path, now: i64) -> Option<(i64, i64)> {
-    last_change(path).filter(|(seconds, _)| cfg!(unix) && *seconds < now - 2)
-}
-
 /// Checks the live files of `root` against a snapshot. Files are read only once their names, sizes
 /// and dates all match, and only those that did not stay as they were since `checked`.
 fn check_manifest_snapshot(
@@ -321,16 +360,14 @@ fn check_manifest_snapshot(
     stored.sort_by(|left, right| file_metadata_digest_order(&left.0, &right.0));
     let (digests, hashes): (Vec<_>, Vec<_>) = stored.into_iter().unzip();
 
-    if !has_live_files(root, &digests) {
-        return None;
-    }
-    let now = seconds_now();
+    // Looked up before the contents, so a later write always shows up as a newer time.
+    let last_changes = last_changes_of_live_files(root, &digests)?;
     let contents = digests
         .par_iter()
         .zip(hashes)
-        .map(|(digest, hash)| {
-            // Looked up before the contents, so a later write always shows up as a newer time.
-            let contents = (hash, changed_at(&digest.path, now));
+        .zip(last_changes)
+        .map(|((digest, hash), last_change)| {
+            let contents = (hash, last_change);
             let current = checked.is_some_and(|checked| checked.covers(digest, &contents))
                 || stream_file_blake3_digest(&digest.path)
                     .is_ok_and(|(_, hash)| hash == contents.0);
@@ -347,23 +384,22 @@ fn check_manifest_snapshot(
 /// Checks the live files of `root` against the snapshot that `last` has checked. Returns `last` itself
 /// if no file has changed since.
 fn check_manifest_again(root: &Path, last: &Arc<CheckedManifest>) -> Option<Arc<CheckedManifest>> {
-    if !has_live_files(root, &last.digests) {
+    // Looked up before the contents, so a later write always shows up as a newer time.
+    let last_changes = last_changes_of_live_files(root, &last.digests)?;
+    let files = last.digests.par_iter().zip(&last.contents);
+    let is_current = files
+        .zip(&last_changes)
+        .all(|((digest, (hash, known)), change)| {
+            (change.is_some() && change == known)
+                || stream_file_blake3_digest(&digest.path).is_ok_and(|(_, found)| found == *hash)
+        });
+    if !is_current {
         return None;
     }
-    let now = seconds_now();
-    let changed = last.digests.par_iter().zip(&last.contents);
-    let changed = changed.map(|(digest, (hash, last_changed))| {
-        // Looked up before the contents, so a later write always shows up as a newer time.
-        let changed = changed_at(&digest.path, now);
-        let current = (changed.is_some() && changed == *last_changed)
-            || stream_file_blake3_digest(&digest.path).is_ok_and(|(_, found)| found == *hash);
-        current.then_some(changed)
-    });
-    let changed = changed.collect::<Option<Vec<_>>>()?;
-    let contents = last.contents.iter().zip(changed);
+    let contents = last.contents.iter().zip(last_changes);
     if contents
         .clone()
-        .all(|((_, last), changed)| *last == changed)
+        .all(|((_, known), change)| *known == change)
     {
         return Some(Arc::clone(last));
     }
@@ -371,27 +407,34 @@ fn check_manifest_again(root: &Path, last: &Arc<CheckedManifest>) -> Option<Arc<
         snapshot_id: last.snapshot_id.clone(),
         digests: Arc::clone(&last.digests),
         contents: contents
-            .map(|((hash, _), changed)| (hash.clone(), changed))
+            .map(|((hash, _), change)| (hash.clone(), change))
             .collect(),
     }))
 }
 
-/// Whether the live files of `root` have the names, sizes and dates of `digests`, as far as a
-/// snapshot can have them: indexing skips files that it cannot read.
-fn has_live_files(root: &Path, digests: &[FileMetadataDigest]) -> bool {
-    let Ok(live) = live_files(root) else {
-        return false;
-    };
+/// When each file of `digests` last changed, or `None` if the live files of `root` have other names,
+/// sizes or dates. Indexing skips files that it cannot read, so a snapshot can lack those.
+fn last_changes_of_live_files(
+    root: &Path,
+    digests: &[FileMetadataDigest],
+) -> Option<Vec<Option<(i64, i64)>>> {
+    let live = live_files(root).ok()?;
     let more_files = live.entries.len() > digests.len();
-    let readable = live.entries.iter().filter(|entry| {
+    let readable = live.entries.iter().enumerate().filter(|(_, entry)| {
         !more_files
             || digests
                 .binary_search_by(|digest| digest.path.cmp(&entry.path))
                 .is_ok()
             || std::fs::File::open(&entry.path).is_ok()
     });
-    digests.iter().eq(readable)
-        && !manifest_diagnostics_invalidate_snapshot(root, digests, &live.diagnostics)
+    let (places, entries) = readable.unzip::<_, _, Vec<_>, Vec<_>>();
+    if !digests.iter().eq(entries)
+        || manifest_diagnostics_invalidate_snapshot(root, digests, &live.diagnostics)
+    {
+        return None;
+    }
+    let last_change_of = |place| live.last_change_of(place);
+    Some(places.into_par_iter().map(last_change_of).collect())
 }
 
 fn seconds_now() -> i64 {
@@ -1205,6 +1248,9 @@ mod tests {
             &snapshot_digests,
             &LiveFiles {
                 number: 0,
+                states: None,
+                listed_at: Moment(0),
+                listed_at_seconds: 0,
                 entries: Arc::clone(&live_entries),
                 diagnostics: vec![ManifestBuildDiagnostic {
                     path: Some(workspace_root.join("generated/unreadable.rs")),
@@ -1224,6 +1270,9 @@ mod tests {
                 &snapshot_digests,
                 &LiveFiles {
                     number: 0,
+                    states: None,
+                    listed_at: Moment(0),
+                    listed_at_seconds: 0,
                     entries: Arc::clone(&live_entries),
                     diagnostics: vec![ManifestBuildDiagnostic {
                         path: Some(workspace_root.join("src/lib.rs")),
@@ -1241,6 +1290,9 @@ mod tests {
                 &snapshot_digests,
                 &LiveFiles {
                     number: 0,
+                    states: None,
+                    listed_at: Moment(0),
+                    listed_at_seconds: 0,
                     entries: Arc::clone(&live_entries),
                     diagnostics: vec![ManifestBuildDiagnostic {
                         path: None,
