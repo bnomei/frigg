@@ -12,7 +12,8 @@ use rayon::prelude::*;
 use serde::Deserialize;
 
 use super::precise_store::{
-    Partition, PreciseRepository, StoredOccurrence, StoredRelationship, SymbolLabels,
+    PackedOccurrence, Partition, PreciseRepository, StoredOccurrence, StoredRelationship,
+    SymbolLabels, WidePlace,
 };
 use super::scip::ScipSymbolKind;
 use super::scip::reader::{
@@ -87,7 +88,8 @@ pub struct ScipOverlay<'g> {
     labels: Interner,
     symbol_labels: Vec<Option<SymbolLabels>>,
     /// Grouped into `runs`, and sorted and distinct within a run.
-    occurrences: Vec<StoredOccurrence>,
+    occurrences: Vec<PackedOccurrence>,
+    wide: Vec<WidePlace>,
     runs: Vec<OccurrenceRun>,
     relationships: Vec<StoredRelationship>,
     /// Symbol information of the artifact being added, in document order.
@@ -132,6 +134,7 @@ struct Checkpoint {
     symbols: usize,
     labels: usize,
     occurrences: usize,
+    wide: usize,
     runs: usize,
     relationships: usize,
 }
@@ -152,6 +155,7 @@ impl<'g> ScipOverlay<'g> {
             labels: Interner::new(stored.labels),
             symbol_labels: stored.symbol_labels,
             occurrences: stored.occurrences,
+            wide: stored.wide,
             runs,
             relationships: stored.relationships,
             descriptions: Vec::new(),
@@ -171,6 +175,7 @@ impl<'g> ScipOverlay<'g> {
             symbols: self.symbols.len(),
             labels: self.labels.len(),
             occurrences: self.occurrences.len(),
+            wide: self.wide.len(),
             runs: self.runs.len(),
             relationships: self.relationships.len(),
         };
@@ -182,6 +187,7 @@ impl<'g> ScipOverlay<'g> {
             self.symbols.truncate(checkpoint.symbols);
             self.labels.truncate(checkpoint.labels);
             self.occurrences.truncate(checkpoint.occurrences);
+            self.wide.truncate(checkpoint.wide);
             self.runs.truncate(checkpoint.runs);
             self.relationships.truncate(checkpoint.relationships);
         }
@@ -319,7 +325,7 @@ impl<'g> ScipOverlay<'g> {
     /// Adds a document under the numbers of the overlay.
     fn add_document(
         &mut self,
-        mut document: DecodedDocument,
+        document: DecodedDocument,
         summary: &mut ScipIngestSummary,
     ) -> ScipIngestResult<()> {
         let full = || store_full(&summary.artifact_label);
@@ -334,10 +340,12 @@ impl<'g> ScipOverlay<'g> {
             .intern_all(&document.labels)
             .map_err(table_full)?;
 
-        for occurrence in &mut document.occurrences {
+        self.occurrences.reserve(document.occurrences.len());
+        for mut occurrence in document.occurrences {
             occurrence.symbol = symbols[occurrence.symbol as usize];
+            self.occurrences
+                .push(PackedOccurrence::pack(occurrence, &mut self.wide).map_err(table_full)?);
         }
-        self.occurrences.append(&mut document.occurrences);
         let end = u32::try_from(self.occurrences.len()).map_err(|_| full())?;
         self.runs.push(OccurrenceRun { path, end });
 
@@ -409,29 +417,51 @@ impl<'g> ScipOverlay<'g> {
             runs.push((path_ranks[run.path as usize], start..run.end as usize));
             start = run.end as usize;
         }
-        // The sort is stable, so runs of the same path stay in the order they were added.
-        runs.sort_by_key(|(path, _)| *path);
-        let mut occurrences = Vec::with_capacity(self.occurrences.len());
-        let mut path_ends = Vec::with_capacity(paths.len());
-        let mut in_file = Vec::new();
-        for file in runs.chunk_by(|left, right| left.0 == right.0) {
-            for (_, run) in file {
-                in_file.extend(self.occurrences[run.clone()].iter().map(|occurrence| {
-                    StoredOccurrence {
-                        symbol: symbol_ranks[occurrence.symbol as usize],
-                        ..*occurrence
-                    }
-                }));
+        // Frigg writes files in path order. Keep the array in place in that case.
+        let mut occurrences = self.occurrences;
+        if !runs.is_sorted_by_key(|(path, _)| *path) {
+            // Stable, so runs of the same path stay in the order they were added.
+            runs.sort_by_key(|(path, _)| *path);
+            let mut sorted = Vec::with_capacity(occurrences.len());
+            for (_, run) in &runs {
+                sorted.extend_from_slice(&occurrences[run.clone()]);
             }
-            in_file.sort_by_key(|occurrence| StoredOccurrence {
-                roles: 0,
-                ..*occurrence
-            });
-            keep_last_of_each_site(&mut in_file);
-            occurrences.append(&mut in_file);
-            path_ends.push(occurrences.len() as u32);
+            occurrences = sorted;
         }
-        drop(self.occurrences);
+        for occurrence in &mut occurrences {
+            occurrence.symbol = symbol_ranks[occurrence.symbol as usize];
+        }
+        let mut path_ends = Vec::with_capacity(paths.len());
+        let mut start = 0;
+        let mut kept = 0;
+        for file in runs.chunk_by(|left, right| left.0 == right.0) {
+            let end = start + file.iter().map(|(_, run)| run.len()).sum::<usize>();
+            // Only ties on range can have changed order within a run. Across runs, the last
+            // occurrence of each site wins, even when it has fewer roles.
+            occurrences[start..end].sort_by_key(|item| StoredOccurrence {
+                roles: 0,
+                ..item.unpack(&self.wide)
+            });
+            if file.len() == 1 {
+                occurrences.copy_within(start..end, kept);
+                kept += end - start;
+            } else {
+                for at in start..end {
+                    let item = occurrences[at];
+                    if at + 1 == end
+                        || !item
+                            .unpack(&self.wide)
+                            .is_same_site(&occurrences[at + 1].unpack(&self.wide))
+                    {
+                        occurrences[kept] = item;
+                        kept += 1;
+                    }
+                }
+            }
+            path_ends.push(kept as u32);
+            start = end;
+        }
+        occurrences.truncate(kept);
         occurrences.shrink_to_fit();
 
         let mut relationships = self.relationships;
@@ -450,6 +480,7 @@ impl<'g> ScipOverlay<'g> {
             labels: self.labels.into_table(),
             symbol_labels,
             occurrences,
+            wide: self.wide,
             occurrences_by_path: Partition::from_ends(path_ends),
             relationships,
             ..PreciseRepository::default()

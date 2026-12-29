@@ -117,9 +117,7 @@ impl SymbolGraph {
                 precise
                     .positions_of(symbol)
                     .iter()
-                    .filter(move |position| {
-                        has_wanted_roles(precise.occurrences[**position as usize].roles)
-                    })
+                    .filter(move |position| has_wanted_roles(precise.occurrence(**position).roles))
                     .map(move |position| precise.occurrence_record(repository_id, *position))
             })
             .into_iter()
@@ -138,7 +136,7 @@ impl SymbolGraph {
         precise
             .occurrences_in(path)
             .iter()
-            .map(|occurrence| precise.to_record(repository_id, path, occurrence))
+            .map(|item| precise.to_record(repository_id, path, item.unpack(&precise.wide)))
             .collect()
     }
 
@@ -167,9 +165,11 @@ impl SymbolGraph {
         precise.into_iter().flat_map(move |precise| {
             let occurrences = precise.occurrences_in(path);
             let line_of = |occurrence: &StoredOccurrence| occurrence.start_line as usize + 1;
-            let start = occurrences.partition_point(|occurrence| line_of(occurrence) < line);
+            let start =
+                occurrences.partition_point(|item| line_of(&item.unpack(&precise.wide)) < line);
             occurrences[start..]
                 .iter()
+                .map(|item| item.unpack(&precise.wide))
                 .take_while(move |occurrence| line_of(occurrence) == line)
                 .filter(|occurrence| is_definition(occurrence.roles))
                 .map(move |occurrence| precise.to_record(repository_id, path, occurrence))
@@ -196,8 +196,8 @@ impl SymbolGraph {
         let other = precise.occurrences_in(path).iter().find(|other| {
             let is_same_place = StoredOccurrence {
                 symbol: selected.symbol,
-                ..**other
-            } == *selected;
+                ..other.unpack(&precise.wide)
+            } == selected;
             is_same_place
                 && !is_definition(selected.roles)
                 && is_selectable(precise, other.symbol)
@@ -218,7 +218,7 @@ impl SymbolGraph {
         path: &str,
         line: usize,
         column: Option<usize>,
-    ) -> Option<(&PreciseRepository, &StoredOccurrence)> {
+    ) -> Option<(&PreciseRepository, StoredOccurrence)> {
         let precise = self.part_with_file(repository_id, path)?;
         // Symbol order breaks ties.
         let selected = occurrences_at(precise, path, line, column)
@@ -237,7 +237,7 @@ impl SymbolGraph {
         columns: &[usize],
     ) -> Option<Vec<PreciseOccurrenceRecord>> {
         let precise = self.part_with_file(repository_id, path)?;
-        let is_asked = |found: &&StoredOccurrence| {
+        let is_asked = |found: &StoredOccurrence| {
             let first = columns.partition_point(|column| *column <= found.start_column as usize);
             let next = columns.get(first);
             next.is_some_and(|column| *column <= found.end_column as usize + 1)
@@ -274,7 +274,7 @@ impl SymbolGraph {
         column: usize,
     ) -> Option<PreciseOccurrenceRecord> {
         let precise = self.part_with_file(repository_id, path)?;
-        let is_open = |found: &&StoredOccurrence| {
+        let is_open = |found: &StoredOccurrence| {
             let symbol = precise.symbols.get(found.symbol);
             symbol.starts_with(frigg_scip::OPEN_PREFIX)
         };
@@ -296,7 +296,7 @@ impl SymbolGraph {
             let positions = precise.symbol_index_by_symbol.range(symbol);
             let mut positions = precise.symbol_index[positions].iter();
             precise.symbol_labels[symbol as usize].is_some()
-                || positions.any(|at| is_definition(precise.occurrences[*at as usize].roles))
+                || positions.any(|at| is_definition(precise.occurrence(*at).roles))
         };
         !self.precise_parts(repository_id).any(|precise| {
             let mut symbols = precise.symbols.starting_with(package);
@@ -492,8 +492,8 @@ fn occurrences_at<'g>(
     path: &str,
     line: usize,
     column: Option<usize>,
-) -> impl Iterator<Item = &'g StoredOccurrence> + use<'g> {
-    let is_there = move |occurrence: &&StoredOccurrence| {
+) -> impl Iterator<Item = StoredOccurrence> + use<'g> {
+    let is_there = move |occurrence: &StoredOccurrence| {
         let [start, end] = [occurrence.start_column, occurrence.end_column];
         let columns = start as usize + 1..=end as usize + 1;
         // Names are in one line. A module can have its whole file as its definition, or an empty range
@@ -503,7 +503,11 @@ fn occurrences_at<'g>(
             && occurrence.start_line as usize + 1 == line
             && column.is_none_or(|column| columns.contains(&column))
     };
-    precise.occurrences_in(path).iter().filter(is_there)
+    precise
+        .occurrences_in(path)
+        .iter()
+        .map(|item| item.unpack(&precise.wide))
+        .filter(is_there)
 }
 
 /// Whether a symbol says what a name means. That of an open place does not.

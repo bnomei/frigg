@@ -1,15 +1,15 @@
 //! Compact storage for the precise SCIP data of one repository.
 //!
 //! Records refer to paths, symbols, and labels by number. Numbers follow string order, so sorting
-//! and comparing numbers gives the order that callers see. Everything is a sorted array: one
-//! occurrence takes 24 bytes plus 4 bytes in the symbol index, and lookups are binary searches.
+//! and comparing numbers gives the order that callers see. Most occurrences take 8 bytes plus
+//! 4 bytes in the symbol index, and lookups are binary searches.
 
 use std::collections::HashSet;
 
 use rayon::prelude::*;
 
 use super::precise_graph::is_definition;
-use super::string_table::{Interner, StringTable};
+use super::string_table::{Interner, StringTable, TableFull};
 use super::*;
 
 /// One occurrence. Lines and columns count from zero as in SCIP, and the field order is the order
@@ -28,6 +28,79 @@ impl StoredOccurrence {
     /// A file holds one occurrence per range and symbol.
     pub(super) fn is_same_site(&self, other: &Self) -> bool {
         Self { roles: 0, ..*self } == Self { roles: 0, ..*other }
+    }
+}
+
+/// Keep a symbol number and a place. A place is usually a short name on one line, with just
+/// the definition and read flags. The high bit distinguishes an index into `wide` for everything
+/// else, including multiline ranges, long lines and roles we do not know.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PackedOccurrence {
+    pub symbol: u32,
+    place: u32,
+}
+
+pub(super) type WidePlace = [u32; 5];
+
+impl PackedOccurrence {
+    const WIDE: u32 = 1 << 31;
+
+    pub(super) fn pack(
+        item: StoredOccurrence,
+        wide: &mut Vec<WidePlace>,
+    ) -> Result<Self, TableFull> {
+        let StoredOccurrence {
+            start_line,
+            start_column,
+            end_line,
+            end_column,
+            symbol,
+            roles,
+        } = item;
+        let length = end_column.wrapping_sub(start_column);
+        // From high to low: line (14 bits), column (9), length (6), read and definition (2).
+        let place = if start_line == end_line
+            && start_line < 1 << 14
+            && start_column < 1 << 9
+            && length < 1 << 6
+            && roles & !9 == 0
+        {
+            (start_line << 17) | (start_column << 8) | (length << 2) | (roles >> 2) | (roles & 1)
+        } else {
+            let number = wide.len() as u32;
+            if number >= Self::WIDE {
+                return Err(TableFull);
+            }
+            wide.push([start_line, start_column, end_line, end_column, roles]);
+            Self::WIDE | number
+        };
+        Ok(Self { symbol, place })
+    }
+
+    pub(super) fn unpack(self, wide: &[WidePlace]) -> StoredOccurrence {
+        let place = self.place;
+        let [start_line, start_column, end_line, end_column, roles] = if place & Self::WIDE == 0 {
+            let line = place >> 17;
+            let column = (place >> 8) & 511;
+            let length = (place >> 2) & 63;
+            [
+                line,
+                column,
+                line,
+                column + length,
+                ((place & 2) << 2) | (place & 1),
+            ]
+        } else {
+            wide[(place ^ Self::WIDE) as usize]
+        };
+        StoredOccurrence {
+            start_line,
+            start_column,
+            end_line,
+            end_column,
+            symbol: self.symbol,
+            roles,
+        }
     }
 }
 
@@ -84,7 +157,8 @@ pub(super) struct PreciseRepository {
     /// By symbol; `None` for symbols without symbol information.
     pub symbol_labels: Vec<Option<SymbolLabels>>,
     /// Sorted by path, then by [`StoredOccurrence`] order.
-    pub occurrences: Vec<StoredOccurrence>,
+    pub occurrences: Vec<PackedOccurrence>,
+    pub wide: Vec<WidePlace>,
     pub occurrences_by_path: Partition,
     /// Positions in `occurrences`, grouped by symbol and ascending within a symbol.
     pub symbol_index: Vec<u32>,
@@ -118,6 +192,7 @@ impl PreciseRepository {
             .sum::<usize>()
             + size_of_val(self.symbol_labels.as_slice())
             + size_of_val(self.occurrences.as_slice())
+            + size_of_val(self.wide.as_slice())
             + size_of_val(self.occurrences_by_path.ends())
             + size_of_val(self.symbol_index.as_slice())
             + size_of_val(self.symbol_index_by_symbol.ends())
@@ -166,7 +241,7 @@ impl PreciseRepository {
         let mut outdated_symbols = HashSet::new();
         for (path, _) in (0..).zip(&is_outdated).filter(|(_, outdated)| **outdated) {
             let occurrences = self.occurrences[self.occurrences_by_path.range(path)].iter();
-            let defined = occurrences.filter(|item| is_definition(item.roles));
+            let defined = occurrences.filter(|item| is_definition(item.unpack(&self.wide).roles));
             outdated_symbols.extend(defined.map(|item| item.symbol));
         }
         let described = newer.described_symbols();
@@ -176,7 +251,7 @@ impl PreciseRepository {
         let is_defined_elsewhere = |symbol: &u32| {
             let positions = &self.symbol_index[self.symbol_index_by_symbol.range(*symbol)];
             positions.iter().any(|position| {
-                is_definition(self.occurrences[*position as usize].roles)
+                is_definition(self.occurrence(*position).roles)
                     && !is_outdated[self.occurrences_by_path.owner(*position) as usize]
             })
         };
@@ -196,6 +271,7 @@ impl PreciseRepository {
         }
 
         // First the occurrences that stay move to the start, one file after the other.
+        let mut wide = Vec::new();
         let mut own_of_path = vec![0..0; self.paths.len()];
         let mut end = 0;
         for (number, path) in (0..).zip(&path_numbers) {
@@ -204,6 +280,10 @@ impl PreciseRepository {
             }
             let range = self.occurrences_by_path.range(number);
             for occurrence in &mut self.occurrences[range.clone()] {
+                if occurrence.place & PackedOccurrence::WIDE != 0 {
+                    *occurrence =
+                        PackedOccurrence::pack(occurrence.unpack(&self.wide), &mut wide).ok()?;
+                }
                 occurrence.symbol = symbol_numbers[occurrence.symbol as usize];
             }
             let start = end;
@@ -223,10 +303,9 @@ impl PreciseRepository {
                 let start = end - range.len();
                 let places = self.occurrences[start..end].iter_mut();
                 for (place, occurrence) in places.zip(&newer.occurrences[range]) {
-                    *place = StoredOccurrence {
-                        symbol: newer_symbol_numbers[occurrence.symbol as usize],
-                        ..*occurrence
-                    };
+                    *place =
+                        PackedOccurrence::pack(occurrence.unpack(&newer.wide), &mut wide).ok()?;
+                    place.symbol = newer_symbol_numbers[occurrence.symbol as usize];
                 }
                 end = start;
             } else {
@@ -235,6 +314,7 @@ impl PreciseRepository {
                 end = start;
             }
         }
+        self.wide = wide;
         self.occurrences_by_path = Partition::from_ends(path_ends);
 
         let mut labels = Interner::new(std::mem::take(&mut self.labels));
@@ -385,7 +465,7 @@ impl PreciseRepository {
         let in_file = |file| self.occurrences_by_path.range(file);
         let defined_in = move |file| {
             let occurrences = self.occurrences[in_file(file)].iter();
-            let defined = occurrences.filter(|place| is_definition(place.roles));
+            let defined = occurrences.filter(|place| is_definition(place.unpack(&self.wide).roles));
             defined.map(|place| place.symbol)
         };
         let places_of = |symbol| {
@@ -395,7 +475,7 @@ impl PreciseRepository {
 
         let mut users = vec![false; self.paths.len()];
         let own = self.positions_of(symbol).iter();
-        let mut own = own.filter(|place| is_definition(self.occurrences[**place as usize].roles));
+        let mut own = own.filter(|place| is_definition(self.occurrence(**place).roles));
         if let Some(own) = own.next() {
             let own = self.occurrences_by_path.owner(*own);
             users[own as usize] = true;
@@ -424,6 +504,10 @@ impl PreciseRepository {
         }
     }
 
+    pub(super) fn occurrence(&self, position: u32) -> StoredOccurrence {
+        self.occurrences[position as usize].unpack(&self.wide)
+    }
+
     pub(super) fn occurrence_record(
         &self,
         repository_id: &str,
@@ -433,12 +517,12 @@ impl PreciseRepository {
         self.to_record(
             repository_id,
             self.paths.get(path),
-            &self.occurrences[position as usize],
+            self.occurrence(position),
         )
     }
 
     /// Occurrences in one file, ordered by range and symbol.
-    pub(super) fn occurrences_in(&self, path: &str) -> &[StoredOccurrence] {
+    pub(super) fn occurrences_in(&self, path: &str) -> &[PackedOccurrence] {
         self.paths.find(path).map_or(&[], |path| {
             &self.occurrences[self.occurrences_by_path.range(path)]
         })
@@ -448,7 +532,7 @@ impl PreciseRepository {
         &self,
         repository_id: &str,
         path: &str,
-        occurrence: &StoredOccurrence,
+        occurrence: StoredOccurrence,
     ) -> PreciseOccurrenceRecord {
         let one_based = |value: u32| value as usize + 1;
         PreciseOccurrenceRecord {

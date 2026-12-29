@@ -1274,6 +1274,55 @@ fn scip_overlay_resolves_collisions_by_order_and_rolls_back_failed_artifacts() {
     );
 }
 
+#[test]
+fn precise_occurrences_keep_long_ranges_and_all_roles_across_edits() {
+    let id = "repo";
+    let load = |path, line| {
+        let input = serde_json::json!({"documents": [{
+            "relative_path": path,
+            "occurrences": [
+                {"symbol": "s", "range": [line, 600, line + 1, 0], "symbol_roles": 8},
+                {"symbol": "s", "range": [line, 511, 574], "symbol_roles": 9},
+                {"symbol": "s", "range": [line, 511, 575], "symbol_roles": 1},
+                {"symbol": "s", "range": [line, 512, 514], "symbol_roles": 0},
+                {"symbol": "s", "range": [line, 511, 512], "symbol_roles": 4294967295u32}
+            ]
+        }]})
+        .to_string();
+        let mut graph = SymbolGraph::default();
+        add_json(&mut graph, id, "index", input.as_bytes()).expect("valid index");
+        graph
+    };
+    let graph = load("b", 16_383)
+        .with_documents_of(id, load("a", 16_384), &HashSet::new())
+        .expect("added one file");
+    let found = graph.precise_occurrences_for_symbol(id, "s");
+    assert_eq!(found.len(), 10);
+    for (path, line, rows) in [("a", 16_385, &found[..5]), ("b", 16_384, &found[5..])] {
+        let places = rows.iter().map(|row| {
+            assert_eq!(row.path, path);
+            let r = &row.range;
+            (
+                r.start_line,
+                r.start_column,
+                r.end_line,
+                r.end_column,
+                row.symbol_roles,
+            )
+        });
+        assert_eq!(
+            places.collect::<Vec<_>>(),
+            [
+                (line, 512, line, 513, u32::MAX),
+                (line, 512, line, 575, 9),
+                (line, 512, line, 576, 1),
+                (line, 513, line, 515, 0),
+                (line, 601, line + 1, 1, 8),
+            ]
+        );
+    }
+}
+
 /// Files change at random and are removed. Most symbols belong to one file, and some to several, as
 /// namespaces do.
 #[test]
