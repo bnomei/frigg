@@ -10,6 +10,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
+use rayon::prelude::*;
+
 use crate::graph::RelationKind;
 use crate::indexer::{
     SourceEvidence, SourceFacts, StableSymbolId, SymbolDefinition, SymbolKind, SymbolsByFullName,
@@ -379,35 +381,37 @@ pub(super) fn push_symbol_relations(
     let positions_by_full_name = order_by_name(full_names.as_slice(), named);
     let symbols_by_full_name = SymbolsByFullName::new(&full_names, &positions_by_full_name);
 
-    let mut push_edges = |edges: Vec<(usize, usize, RelationKind)>| {
-        for (source, target, relation) in edges {
-            let (src, dst) = (witness_by_symbol[source], witness_by_symbol[target]);
-            if src.path != dst.path {
-                path_relations.push(symbol_relation(src, (&symbols[target], dst), relation));
-            }
-        }
+    let (symbols, witness_by_symbol) = (symbols.as_slice(), witness_by_symbol.as_slice());
+    let relations = |edges: Vec<(usize, usize, RelationKind)>| {
+        edges
+            .into_iter()
+            .filter_map(move |(source, target, relation)| {
+                let (src, dst) = (witness_by_symbol[source], witness_by_symbol[target]);
+                let is_other_file = src.path != dst.path;
+                is_other_file.then(|| symbol_relation(src, (&symbols[target], dst), relation))
+            })
     };
-    for evidence in &php_evidence {
-        push_edges(resolve_php_target_evidence_edges(
-            &symbols,
+    path_relations.par_extend(php_evidence.par_iter().flat_map_iter(|evidence| {
+        relations(resolve_php_target_evidence_edges(
+            symbols,
             |id| symbol_index_by_stable_id.get(&id).copied(),
             symbols_by_full_name,
             evidence,
-        ));
-    }
+        ))
+    }));
     if !blade_evidence.is_empty() {
         let php_symbols = (0..symbols.len())
             .filter(|position| symbols[*position].language == SymbolLanguage::Php);
-        let positions_by_name = order_by_name(symbols.as_slice(), php_symbols);
-        let symbols_by_name = SymbolsByName::new(&symbols, &positions_by_name);
-        for evidence in &blade_evidence {
-            push_edges(resolve_blade_relation_evidence_edges(
-                &symbols,
+        let positions_by_name = order_by_name(symbols, php_symbols);
+        let symbols_by_name = SymbolsByName::new(symbols, &positions_by_name);
+        path_relations.par_extend(blade_evidence.par_iter().flat_map_iter(|evidence| {
+            relations(resolve_blade_relation_evidence_edges(
+                symbols,
                 |id| symbol_index_by_stable_id.get(&id).copied(),
                 symbols_by_name,
                 evidence,
-            ));
-        }
+            ))
+        }));
     }
 }
 

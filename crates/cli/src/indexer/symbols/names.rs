@@ -5,6 +5,8 @@
 
 use std::cmp::Ordering;
 
+use rayon::prelude::*;
+
 use super::SymbolDefinition;
 
 /// Names that belong to positions of symbols.
@@ -80,11 +82,11 @@ pub(crate) fn name_order(left: &str, right: &str) -> Ordering {
 }
 
 /// Brings `positions` into the order that [`NameLookup`] needs.
-pub(crate) fn order_by_name<N: Names + ?Sized>(
+pub(crate) fn order_by_name<N: Names + Sync + ?Sized>(
     names: &N,
     positions: impl Iterator<Item = usize>,
 ) -> Vec<usize> {
     let mut positions = positions.collect::<Vec<_>>();
-    positions.sort_by(|left, right| name_order(names.name(*left), names.name(*right)));
+    positions.par_sort_by(|left, right| name_order(names.name(*left), names.name(*right)));
     positions
 }
