@@ -49,8 +49,7 @@ impl SemanticRuntimeEmbeddingExecutor for FixtureSemanticEmbeddingExecutor {
         Box::pin(async move {
             Ok(input
                 .into_iter()
-                .enumerate()
-                .map(|(index, text)| deterministic_fixture_embedding(&text, index))
+                .map(|text| deterministic_fixture_embedding(&text))
                 .collect::<Vec<_>>())
         })
     }
@@ -86,8 +85,7 @@ impl SemanticRuntimeEmbeddingExecutor for CountingSemanticEmbeddingExecutor {
                 .extend(input.iter().cloned());
             Ok(input
                 .into_iter()
-                .enumerate()
-                .map(|(index, text)| deterministic_fixture_embedding(&text, index))
+                .map(|text| deterministic_fixture_embedding(&text))
                 .collect::<Vec<_>>())
         })
     }
@@ -133,10 +131,8 @@ impl SemanticRuntimeEmbeddingExecutor for ShortSemanticEmbeddingExecutor {
     }
 }
 
-pub(super) fn deterministic_fixture_embedding(text: &str, index: usize) -> Vec<f32> {
+pub(super) fn deterministic_fixture_embedding(text: &str) -> Vec<f32> {
     let mut hasher = Hasher::new();
-    hasher.update(index.to_string().as_bytes());
-    hasher.update(&[0]);
     hasher.update(text.as_bytes());
     let digest = hasher.finalize();
     let mut embedding = digest

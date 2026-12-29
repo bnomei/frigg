@@ -256,6 +256,13 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   precise data are still being written.
 - An edit is indexed while the embeddings of its repository are still being computed. It had to wait
   until they were done, which can take minutes. Its own embeddings follow shortly after them.
+- An index run reads and embeds only the files that changed since the last run with embeddings, also
+  when a client opens an edited repository or when runs without embeddings came in between. It read
+  all files again. In Ruff, `search_hybrid` has the embeddings of an edit about 2 seconds after
+  `workspace` opened the repository instead of 12.
+- When an indexed file can no longer be read once its embeddings are due, the run fails and names the
+  file, and the next run tries again. Its new embeddings used to stay missing without a word, until
+  the next edit of the file.
 - `frigg index` prints `ok index: lexical status=ready` for each repository before the precise
   generators start. A server can search the repository from then on. `ok index: complete` is still
   the last line.

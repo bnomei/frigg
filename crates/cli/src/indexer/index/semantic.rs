@@ -4,14 +4,12 @@
 //! into the public `index_repository` entry points used by CLI utilities and watch refresh.
 
 use std::borrow::Cow;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
 use crate::domain::{FriggError, FriggResult};
 use crate::embeddings::provider_factory::canonical_provider_model;
-use crate::languages::semantic_chunk_language_for_path;
 use crate::settings::{SemanticRuntimeConfig, SemanticRuntimeCredentials};
 use crate::storage::{SemanticChunkEmbeddingRecord, Storage, StorageSession};
 
@@ -394,7 +392,6 @@ fn index_repository_with_semantic_executor_and_dirty_paths(
         current_manifest,
         diagnostics,
         manifest_diff,
-        dirty_path_hints,
         semantic_storage,
     )?;
     on_progress(
@@ -467,7 +464,6 @@ pub(crate) fn build_semantic_refresh_plan(
     manifest_diff: &super::super::ManifestDiff,
     changed_paths: &[String],
     deleted_paths: &[String],
-    dirty_path_hints: &[PathBuf],
     storage: Option<&dyn SemanticIndexStorage>,
 ) -> FriggResult<SemanticRefreshPlan> {
     if !semantic_runtime.enabled {
@@ -515,7 +511,8 @@ pub(crate) fn build_semantic_refresh_plan(
             None if previous_snapshot_id.is_none() => {
                 advance_from_snapshot_id = None;
             }
-            Some(head_snapshot_id) if !dirty_path_hints.is_empty() => match storage {
+            // Runs without embeddings came in between.
+            Some(head_snapshot_id) => match storage {
                 Some(storage) => {
                     match semantic_delta_from_head_manifest(
                         workspace_root,
@@ -538,7 +535,7 @@ pub(crate) fn build_semantic_refresh_plan(
                     requires_full_semantic_refresh = true;
                 }
             },
-            _ => {
+            None => {
                 requires_full_semantic_refresh = true;
             }
         }
@@ -666,10 +663,7 @@ pub(super) fn build_semantic_refresh(
 ) -> FriggResult<SemanticEmbeddingBuild> {
     let mut records_manifest = Cow::Borrowed(&semantic_refresh.records_manifest);
     if semantic_refresh.mode == SemanticRefreshMode::IncrementalAdvance {
-        records_manifest = Cow::Owned(readable_semantic_records_for_incremental(
-            workspace_root,
-            &records_manifest,
-        ));
+        records_manifest = Cow::Owned(existing_records(&records_manifest));
     }
     build_semantic_embedding_records(
         repository_id,
@@ -722,24 +716,12 @@ pub(super) fn store_semantic_refresh(
     }
 }
 
-fn readable_semantic_records_for_incremental(
-    workspace_root: &Path,
-    records_manifest: &[FileDigest],
-) -> Vec<FileDigest> {
+/// Leaves out files that were deleted since they were listed. Another file that cannot be read must
+/// end the run, because the next one would not look at it again.
+fn existing_records(records_manifest: &[FileDigest]) -> Vec<FileDigest> {
     records_manifest
         .iter()
-        .filter(|entry| semantic_record_readable_for_incremental(workspace_root, entry))
+        .filter(|entry| entry.path.exists())
         .cloned()
         .collect()
-}
-
-fn semantic_record_readable_for_incremental(workspace_root: &Path, entry: &FileDigest) -> bool {
-    if semantic_chunk_language_for_path(&entry.path).is_none() {
-        return true;
-    }
-    if normalize_repository_relative_path(workspace_root, &entry.path).is_err() {
-        return true;
-    }
-
-    fs::read(&entry.path).is_ok()
 }

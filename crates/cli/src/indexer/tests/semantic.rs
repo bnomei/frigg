@@ -1,7 +1,5 @@
 //! Regression tests for semantic chunking, embedding persistence across index, and runtime executor integration.
 
-use crate::indexer::index_repository_with_runtime_config_and_dirty_paths_and_plan_callback;
-
 use super::manifest::assert_changed_run_equals_new_index;
 use super::support::*;
 
@@ -1910,184 +1908,241 @@ fn index_plan_changed_only_reuses_existing_semantic_state_when_workspace_is_unch
 }
 
 #[test]
-fn index_plan_changed_only_marks_full_rebuild_when_semantic_head_is_stale() -> FriggResult<()> {
+fn index_plan_embeds_what_changed_since_the_embedded_snapshot() -> FriggResult<()> {
     let db_path = temp_db_path("index-plan-semantic-stale-db");
     let workspace_root = temp_workspace_root("index-plan-semantic-stale-workspace");
     prepare_workspace(
         &workspace_root,
-        &[("src/main.rs", "pub fn semantic_stale_v1() {}\n")],
+        &[
+            ("src/deleted.rs", "pub fn deleted() {}\n"),
+            ("src/edited.rs", "pub fn first() {}\n"),
+            ("src/kept.rs", "pub fn kept() {}\n"),
+        ],
     )?;
-
-    let semantic_runtime = semantic_runtime_enabled_openai();
-    let credentials = SemanticRuntimeCredentials {
-        openai_api_key: Some("test-openai-key".to_owned()),
-        gemini_api_key: None,
-        openai_compat_api_key: None,
-    };
-    let executor = FixtureSemanticEmbeddingExecutor;
-    let semantic_summary = index_repository_with_semantic_executor(
-        "repo-001",
+    let embedded = index_with_fixture_embeddings(
         &workspace_root,
         &db_path,
         IndexMode::Full,
-        &semantic_runtime,
-        &credentials,
-        &executor,
+        "text-embedding-3-small",
     )?;
 
-    fs::write(
-        workspace_root.join("src/main.rs"),
-        "pub fn semantic_stale_v2() {}\n",
-    )
-    .map_err(FriggError::Io)?;
-
-    let manifest_only_summary = index_repository_with_semantic_executor(
-        "repo-001",
-        &workspace_root,
-        &db_path,
-        IndexMode::Full,
-        &SemanticRuntimeConfig::default(),
-        &SemanticRuntimeCredentials::default(),
-        &RuntimeSemanticEmbeddingExecutor::with_endpoint(
-            SemanticRuntimeCredentials::default(),
-            None,
-        ),
-    )?;
-    assert_ne!(
-        manifest_only_summary.snapshot_id,
-        semantic_summary.snapshot_id
-    );
-
-    let plan = build_index_plan_for_tests(
+    let edited = workspace_root.join("src/edited.rs");
+    fs::write(&edited, "pub fn second() {}\n").map_err(FriggError::Io)?;
+    index_repository_without_semantic(
         "repo-001",
         &workspace_root,
         &db_path,
         IndexMode::ChangedOnly,
-        &semantic_runtime,
-        &[],
+    )?;
+    fs::remove_file(workspace_root.join("src/deleted.rs")).map_err(FriggError::Io)?;
+    let latest = index_repository_without_semantic(
+        "repo-001",
+        &workspace_root,
+        &db_path,
+        IndexMode::ChangedOnly,
     )?;
 
-    assert_eq!(
-        plan.previous_snapshot_id.as_deref(),
-        Some(manifest_only_summary.snapshot_id.as_str())
-    );
-    assert!(matches!(
-        &plan.snapshot_plan,
-        super::super::ManifestSnapshotPlan::ReuseExisting { snapshot_id }
-            if snapshot_id == &manifest_only_summary.snapshot_id
-    ));
-    assert_eq!(
-        plan.semantic_refresh.mode,
-        SemanticRefreshMode::FullRebuildFromChangedOnly
-    );
-    assert_eq!(plan.semantic_refresh.records_manifest.len(), 1);
-    assert!(plan.semantic_refresh.changed_paths.is_empty());
-    assert!(plan.semantic_refresh.deleted_paths.is_empty());
+    // The watcher names the files that changed, opening a repository does not.
+    let plans = || {
+        [&[][..], &[PathBuf::from("src/edited.rs")]].map(|dirty_path_hints| {
+            build_index_plan_for_tests(
+                "repo-001",
+                &workspace_root,
+                &db_path,
+                IndexMode::ChangedOnly,
+                &semantic_runtime_enabled_openai(),
+                dirty_path_hints,
+            )
+            .expect("plan the embeddings")
+        })
+    };
+    for plan in plans() {
+        assert_eq!(plan.previous_snapshot_id, Some(latest.snapshot_id.clone()));
+        let refresh = plan.semantic_refresh;
+        assert_eq!(refresh.mode, SemanticRefreshMode::IncrementalAdvance);
+        assert_eq!(
+            refresh.advance_from_snapshot_id,
+            Some(embedded.snapshot_id.clone())
+        );
+        let files = refresh.records_manifest.iter().map(|file| &file.path);
+        assert_eq!(files.collect::<Vec<_>>(), [&edited]);
+        assert_eq!(refresh.changed_paths, ["src/edited.rs"]);
+        assert_eq!(refresh.deleted_paths, ["src/deleted.rs"]);
+    }
+
+    // Without the files of the embedded snapshot nobody knows which ones were deleted since then.
+    let conn = rusqlite::Connection::open(&db_path).expect("open index database");
+    for damage in [
+        "UPDATE snapshot SET files = '[]' WHERE snapshot_id = ?1",
+        "DELETE FROM snapshot WHERE snapshot_id = ?1",
+    ] {
+        let damaged = conn.execute(damage, [&embedded.snapshot_id]);
+        assert_eq!(damaged, Ok(1), "{damage}");
+        for plan in plans() {
+            let refresh = plan.semantic_refresh;
+            assert_eq!(
+                refresh.mode,
+                SemanticRefreshMode::FullRebuildFromChangedOnly
+            );
+            assert_eq!(refresh.records_manifest.len(), 2);
+        }
+    }
 
     cleanup_workspace(&workspace_root);
     cleanup_db(&db_path);
     Ok(())
 }
 
+fn index_with_fixture_embeddings(
+    workspace_root: &Path,
+    db_path: &Path,
+    mode: IndexMode,
+    model: &str,
+) -> FriggResult<IndexSummary> {
+    index_repository_with_semantic_executor(
+        "repo-001",
+        workspace_root,
+        db_path,
+        mode,
+        &SemanticRuntimeConfig {
+            model: Some(model.to_owned()),
+            ..semantic_runtime_enabled_openai()
+        },
+        &SemanticRuntimeCredentials {
+            openai_api_key: Some("test-openai-key".to_owned()),
+            ..SemanticRuntimeCredentials::default()
+        },
+        &FixtureSemanticEmbeddingExecutor,
+    )
+}
+
+/// All chunks of `model` with their embeddings, without what tells runs apart.
+fn stored_embeddings(db_path: &Path, model: &str) -> Vec<String> {
+    let conn = rusqlite::Connection::open(db_path).expect("open index database");
+    let mut stmt = conn
+        .prepare(
+            "SELECT json_array(path, chunk_index, chunk_id, language, start_line, end_line,
+                               content_hash_blake3, content_text, hex(embedding_blob))
+             FROM semantic_chunk LEFT JOIN semantic_chunk_embedding
+             USING (repository_id, provider, model, chunk_id)
+             WHERE model = ?1 ORDER BY path, chunk_index",
+        )
+        .expect("prepare embedding query");
+    stmt.query_map([model], |row| row.get(0))
+        .and_then(Iterator::collect)
+        .expect("read stored embeddings")
+}
+
 #[test]
-fn index_plan_changed_only_with_dirty_hint_advances_after_manifest_fast_pass() -> FriggResult<()> {
-    let db_path = temp_db_path("index-plan-semantic-followup-db");
-    let workspace_root = temp_workspace_root("index-plan-semantic-followup-workspace");
+fn embeddings_after_runs_without_them_equal_those_of_a_full_run() -> FriggResult<()> {
+    const MODEL: &str = "text-embedding-3-small";
+    const OTHER_MODEL: &str = "text-embedding-3-large";
+    let db_path = temp_db_path("semantic-after-runs-without");
+    let workspace_root = temp_workspace_root("semantic-after-runs-without");
     prepare_workspace(
         &workspace_root,
-        &[("src/main.rs", "pub fn semantic_followup_v1() {}\n")],
+        &[
+            ("docs/guide.md", "# Guide\n\nFirst.\n\n# Usage\n\nSecond.\n"),
+            ("src/kept.rs", "pub fn kept() {}\n"),
+            ("src/main.rs", "pub fn main_api() {}\n"),
+            ("src/old/a.rs", "pub fn same() {}\n"),
+            ("src/old/b.rs", "pub fn same() {}\n"),
+        ],
     )?;
-
-    let semantic_runtime = semantic_runtime_enabled_openai();
-    let credentials = SemanticRuntimeCredentials {
-        openai_api_key: Some("test-openai-key".to_owned()),
-        gemini_api_key: None,
-        openai_compat_api_key: None,
-    };
-    let executor = FixtureSemanticEmbeddingExecutor;
-    let semantic_summary = index_repository_with_semantic_executor(
-        "repo-001",
-        &workspace_root,
-        &db_path,
-        IndexMode::Full,
-        &semantic_runtime,
-        &credentials,
-        &executor,
-    )?;
-
-    fs::write(
-        workspace_root.join("src/main.rs"),
-        "pub fn semantic_followup_v2() {}\n",
-    )
-    .map_err(FriggError::Io)?;
-    let dirty_hint = PathBuf::from("src/main.rs");
-
-    let manifest_fast_summary =
-        index_repository_with_runtime_config_and_dirty_paths_and_plan_callback(
+    let write = |path: &str, text: &str| {
+        fs::write(workspace_root.join(path), text).expect("write source");
+        index_repository_without_semantic(
             "repo-001",
             &workspace_root,
             &db_path,
             IndexMode::ChangedOnly,
-            &SemanticRuntimeConfig::default(),
-            &SemanticRuntimeCredentials::default(),
-            std::slice::from_ref(&dirty_hint),
-            |_| Ok(()),
-        )?;
-    assert_ne!(
-        manifest_fast_summary.snapshot_id,
-        semantic_summary.snapshot_id
+        )
+        .expect("index without embeddings");
+    };
+    let embed = |model: &str, expected: SemanticRefreshMode, step: &str| {
+        let changed = IndexMode::ChangedOnly;
+        let run = index_with_fixture_embeddings(&workspace_root, &db_path, changed, model)
+            .expect("index with embeddings");
+        assert_eq!(run.semantic_refresh_mode, expected, "{step}");
+        let new_db_path = temp_db_path("semantic-of-the-same-files");
+        index_with_fixture_embeddings(&workspace_root, &new_db_path, IndexMode::Full, model)
+            .expect("index the same files anew");
+        let stored = stored_embeddings(&db_path, model);
+        assert!(!stored.is_empty());
+        assert_eq!(stored, stored_embeddings(&new_db_path, model), "{step}");
+        cleanup_db(&new_db_path);
+        run.snapshot_id
+    };
+    let (delta, full) = (
+        SemanticRefreshMode::IncrementalAdvance,
+        SemanticRefreshMode::FullRebuildFromChangedOnly,
     );
 
-    let plan = build_index_plan_for_tests(
-        "repo-001",
-        &workspace_root,
-        &db_path,
-        IndexMode::ChangedOnly,
-        &semantic_runtime,
-        std::slice::from_ref(&dirty_hint),
-    )?;
+    embed(MODEL, delta, "first index");
+    write("src/main.rs", "pub fn edited_api() {}\n");
+    embed(MODEL, delta, "edit");
 
-    assert_eq!(
-        plan.previous_snapshot_id.as_deref(),
-        Some(manifest_fast_summary.snapshot_id.as_str())
-    );
-    assert!(matches!(
-        &plan.snapshot_plan,
-        super::super::ManifestSnapshotPlan::ReuseExisting { snapshot_id }
-            if snapshot_id == &manifest_fast_summary.snapshot_id
-    ));
-    assert_eq!(
-        plan.semantic_refresh.mode,
-        SemanticRefreshMode::IncrementalAdvance
-    );
-    assert_eq!(
-        plan.semantic_refresh.advance_from_snapshot_id.as_deref(),
-        Some(semantic_summary.snapshot_id.as_str())
-    );
-    assert_eq!(
-        plan.semantic_refresh.changed_paths,
-        vec!["src/main.rs".to_owned()]
-    );
-    assert!(plan.semantic_refresh.deleted_paths.is_empty());
-
-    // Without the files of the older snapshot nobody knows which ones were deleted since then.
-    let conn = rusqlite::Connection::open(&db_path).expect("open index database");
-    conn.execute(
-        "UPDATE snapshot SET files = '[]' WHERE snapshot_id = ?1",
-        [&semantic_summary.snapshot_id],
+    // So many runs that only the embeddings keep their own snapshot.
+    for number in 0..DEFAULT_RETAINED_MANIFEST_SNAPSHOTS + 2 {
+        write("src/added.rs", &format!("pub fn added_{number}() {{}}\n"));
+    }
+    fs::rename(
+        workspace_root.join("src/old"),
+        workspace_root.join("src/new"),
     )
-    .expect("damage the older file list");
-    let plan = build_index_plan_for_tests(
+    .map_err(FriggError::Io)?;
+    write("docs/guide.md", "# Guide\n\nFirst.\n\n# Usage\n\nThird.\n");
+    embed(MODEL, delta, "add, rename and edit in several runs");
+
+    write("src/main.rs", "pub fn main_api() {}\n");
+    fs::remove_file(workspace_root.join("src/added.rs")).map_err(FriggError::Io)?;
+    write("src/new/a.rs", "pub fn other() {}\n");
+    embed(OTHER_MODEL, full, "a model without embeddings");
+    write("src/new/a.rs", "pub fn same() {}\n");
+    let embedded = embed(MODEL, delta, "undo and delete, with the first model again");
+
+    write("src/main.rs", "pub fn last_api() {}\n");
+    let conn = rusqlite::Connection::open(&db_path).expect("open index database");
+    let removed = conn.execute("DELETE FROM snapshot WHERE snapshot_id = ?1", [embedded]);
+    assert_eq!(removed, Ok(1));
+    embed(MODEL, full, "the embedded snapshot was removed");
+
+    cleanup_workspace(&workspace_root);
+    cleanup_db(&db_path);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_changed_file_that_cannot_be_read_is_embedded_later() -> FriggResult<()> {
+    const MODEL: &str = "text-embedding-3-small";
+    let db_path = temp_db_path("semantic-unreadable-for-a-while");
+    let workspace_root = temp_workspace_root("semantic-unreadable-for-a-while");
+    prepare_workspace(&workspace_root, &[("src/main.rs", "pub fn first() {}\n")])?;
+    let embed =
+        || index_with_fixture_embeddings(&workspace_root, &db_path, IndexMode::ChangedOnly, MODEL);
+    embed()?;
+
+    let file = workspace_root.join("src/main.rs");
+    fs::write(&file, "pub fn second() {}\n").map_err(FriggError::Io)?;
+    index_repository_without_semantic(
         "repo-001",
         &workspace_root,
         &db_path,
         IndexMode::ChangedOnly,
-        &semantic_runtime,
-        &[dirty_hint],
     )?;
-    assert_eq!(
-        plan.semantic_refresh.mode,
-        SemanticRefreshMode::FullRebuildFromChangedOnly
+    set_file_mode(&file, 0o000)?;
+    // Some users, such as root, can read it anyway.
+    if fs::read(&file).is_err() {
+        let error = embed().expect_err("the file cannot be read").to_string();
+        assert!(error.contains("src/main.rs"), "{error}");
+    }
+    set_file_mode(&file, 0o644)?;
+    embed()?;
+    let stored = stored_embeddings(&db_path, MODEL);
+    assert!(
+        matches!(&stored[..], [chunk] if chunk.contains("second")),
+        "{stored:?}"
     );
 
     cleanup_workspace(&workspace_root);

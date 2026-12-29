@@ -3,7 +3,7 @@
 //! Plans record which repository paths changed, which manifest snapshot to advance from,
 //! and whether semantic embedding work stays incremental or must run as a full refresh.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::domain::{FriggError, FriggResult};
@@ -394,7 +394,6 @@ pub(super) fn build_index_plan(
     current_manifest: Vec<FileDigest>,
     diagnostics: IndexDiagnostics,
     manifest_diff: ManifestDiff,
-    dirty_path_hints: &[PathBuf],
     storage: Option<&dyn SemanticIndexStorage>,
 ) -> FriggResult<IndexPlan> {
     let files_scanned = current_manifest.len();
@@ -425,7 +424,6 @@ pub(super) fn build_index_plan(
         &manifest_diff,
         &changed_paths,
         &deleted_paths,
-        dirty_path_hints,
         storage,
     )?;
 
@@ -517,7 +515,7 @@ pub(crate) fn build_index_plan_for_tests(
     db_path: &Path,
     mode: IndexMode,
     semantic_runtime: &SemanticRuntimeConfig,
-    dirty_path_hints: &[PathBuf],
+    dirty_path_hints: &[std::path::PathBuf],
 ) -> FriggResult<IndexPlan> {
     let db_preexisted = db_path.exists();
     let manifest_store = ManifestStore::new(db_path);
@@ -570,7 +568,6 @@ pub(crate) fn build_index_plan_for_tests(
         current_manifest,
         diagnostics,
         manifest_diff,
-        dirty_path_hints,
         semantic_storage,
     )
 }

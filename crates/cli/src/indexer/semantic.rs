@@ -676,7 +676,10 @@ pub(crate) fn build_semantic_chunk_candidates(
             };
             let repository_relative_path =
                 normalize_repository_relative_path(workspace_root, &entry.path)?;
-            let bytes = fs::read(&entry.path).map_err(FriggError::Io)?;
+            let bytes = fs::read(&entry.path).map_err(|err| {
+                let message = format!("cannot read {repository_relative_path}: {err}");
+                FriggError::Io(std::io::Error::new(err.kind(), message))
+            })?;
             let Ok(source) = String::from_utf8(bytes) else {
                 return Ok(SemanticChunkBuild {
                     candidates: Vec::new(),
