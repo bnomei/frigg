@@ -713,6 +713,20 @@ fn broken_code_and_states_are_survived() {
     check::broken_states(&Nim, &project(), 8);
 }
 
+/// Each comment could be looked at again for every name, so all of that has to count as work.
+#[test]
+fn many_names_between_many_comments_reach_the_limit() {
+    let (names, comments) = ("a,".repeat(12_000), "#[]#".repeat(6_000));
+    let head = "template t(a: untyped) =\n";
+    for code in [
+        format!("{head}  for {names}a in {comments} b: discard\n"),
+        format!("{head}  f(q {comments} => (var {names}a: int))\n"),
+    ] {
+        let run = run(&Nim, &texts(&[("a.nim", &code)]), None);
+        assert_eq!(run.summary.unfinished, 1);
+    }
+}
+
 /// Something is nested `depth` times between a start and an end.
 fn nested(before: &str, open: &str, inner: &str, close: &str, after: &str, depth: usize) -> Texts {
     let code = format!(

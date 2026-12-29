@@ -196,14 +196,16 @@ impl Lower<'_> {
     /// Where a template sees what it declares at a node. `None` says that this takes too long.
     fn reach(&self, declared: Node<'_>, body: Node<'_>, whens: &mut Whens) -> Option<Reach> {
         let mut from = declared.end_byte();
-        // Nobody else sees a name that is made for the template alone.
-        let mut scope = self.has_pragma(declared, "gensym").then_some(from..from);
-        if declared.k() == Kind::Infix
-            && let Some(sign) = child(declared, "operator")
-            && sign.text(self.text) == "=>"
-        {
-            from = sign.end_byte();
-            scope = Some(from..declared.end_byte());
+        let mut scope = None;
+        if declared.k() == Kind::Infix {
+            let sign = self.child(declared, "operator")?;
+            if sign.text(self.text) == "=>" {
+                from = sign.end_byte();
+                scope = Some(from..declared.end_byte());
+            }
+        } else if self.has_pragma(declared, "gensym") {
+            // Nobody else sees a name that is made for the template alone.
+            scope = Some(from..from);
         }
         let (mut end, mut rest) = (None, None);
         let mut branches = Vec::new();
@@ -236,8 +238,10 @@ impl Lower<'_> {
                 Kind::ElifBranch | Kind::ElseBranch if parent.parent().is_some_and(is_when) => None,
                 // Code gets to a field only through its object.
                 Kind::Fields => Some(from..from),
-                Kind::For if !is_code => Some(child(parent, "body")?.byte_range()),
-                Kind::ExceptBranch if !is_code => Some(child(parent, "consequence")?.byte_range()),
+                Kind::For if !is_code => Some(self.child(parent, "body")?.byte_range()),
+                Kind::ExceptBranch if !is_code => {
+                    Some(self.child(parent, "consequence")?.byte_range())
+                }
                 // The parameters of a type.
                 Kind::TypeDeclaration if node != declared => Some(parent.byte_range()),
                 Kind::ProcValue
@@ -261,8 +265,8 @@ impl Lower<'_> {
                 | Kind::Static
                 | Kind::Defer => Some(node.byte_range()),
                 Kind::Infix => {
-                    let sign = child(parent, "operator").map(|sign| sign.text(self.text));
-                    (sign == Some("=>")).then(|| node.byte_range())
+                    let sign = self.child(parent, "operator")?;
+                    (sign.text(self.text) == "=>").then(|| node.byte_range())
                 }
                 kind => routine_kind(kind).map(|_| parent.byte_range()),
             };
@@ -278,11 +282,12 @@ impl Lower<'_> {
             rest: rest.unwrap_or(start),
         })
     }
-}
 
-/// The child in a field. Unlike [`NodeExt::field`] it does not look at the children of children, of
-/// which each can be something that the template declares.
-fn child<'t>(node: Node<'t>, name: &str) -> Option<Node<'t>> {
-    let mut children = node.children();
-    children.find(|child| child.field_name() == Some(name))
+    /// The child in a field. Unlike [`NodeExt::field`] it does not look at the children of
+    /// children, of which each can be something that the template declares. It counts all that it
+    /// looks at, because there can be as many comments before it.
+    fn child<'t>(&self, node: Node<'t>, name: &str) -> Option<Node<'t>> {
+        let mut children = node.children().take_while(|_| self.budget.spend(1));
+        children.find(|child| child.field_name() == Some(name))
+    }
 }
