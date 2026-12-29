@@ -70,7 +70,7 @@ const LIBRARY: &[(&str, &str)] = &[
 
 impl Language for Php {
     const NAME: &'static str = "php";
-    const VERSION: u64 = 3;
+    const VERSION: u64 = 4;
 
     type Facts = Facts;
     type Project = Project;

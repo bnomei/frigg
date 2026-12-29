@@ -687,6 +687,14 @@ fn code_that_only_moves_changes_nothing_else() {
 }
 
 #[test]
+fn an_unreadable_file_could_contain_anything() {
+    // Nobody expects these to declare a name that another file has too: classes are looked for in
+    // files with their names, and names for components in providers.
+    let except = ["old/alias.php", "src/functions.php", "tests/Setup.php"];
+    check::unreadable_files(&Php, &project(), &except);
+}
+
+#[test]
 fn broken_code_and_states_are_survived() {
     check::broken_code(&Php, &project(), 150);
     // Each damaged state means reading what PHP declares again, which takes long without

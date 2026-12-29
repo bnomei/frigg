@@ -8,7 +8,7 @@ use rustc_hash::FxHashMap;
 use crate::ast::{FileItems, Intern, LocalNames};
 use crate::cargo;
 use crate::lower::read_items;
-use crate::project::{FileId, Project};
+use crate::project::{FileId, Project, Unread};
 use crate::resolve::resolve_file;
 use crate::stable::{Ids, answers, key_of_file};
 use crate::symbols::write_links;
@@ -57,7 +57,7 @@ impl Written for Answer<'_> {
 
 impl Language for Rust {
     const NAME: &'static str = "rust";
-    const VERSION: u64 = 9;
+    const VERSION: u64 = 10;
 
     type Facts = Facts;
     type Project = Known;
@@ -112,6 +112,7 @@ impl Language for Rust {
         };
         // A module whose file is not known is like one without a file.
         let mut paths = Vec::new();
+        let mut unread = Unread::default();
         for Source { path, facts } in sources {
             paths.push(path.clone());
             match facts {
@@ -119,13 +120,16 @@ impl Language for Rust {
                     manifests.insert(path, text);
                 }
                 Some(Facts::Code(items)) => code.push((path, items)),
-                None => {}
+                None => {
+                    unread.any = true;
+                    unread.manifests |= self.role(&path) == Some(Role::Manifest);
+                }
             }
         }
 
         let work = Work::for_project(budget);
         let workspace = cargo::read_workspace(&paths, |path| manifests.get(path), &work);
-        let mut project = Project::new(workspace, library, code, &work);
+        let mut project = Project::new(workspace, library, code, unread, &work);
         let left = work.left();
         // Neither of them needs the other.
         let (steps, ids) = rayon::join(|| project.read_types(left), || Ids::new(&project, symbols));

@@ -15,8 +15,8 @@
 //! ], 50);
 //! ```
 //!
-//! Then give a project to [`moves`], [`broken_code`] and [`broken_states`], and nested code to
-//! [`nesting`].
+//! Then give a project to [`moves`], [`unreadable_files`], [`broken_code`] and [`broken_states`], and
+//! nested code to [`nesting`].
 //!
 //! Give [`edits`] parts for everything that one file can learn from another. It is the test that
 //! finds what the design of this crate cannot rule out, such as an order that changes from run to
@@ -52,11 +52,18 @@ impl Random {
 
 /// Resolves the names of a project, and continues from an earlier run if there is one.
 pub fn run<L: Language>(language: &L, texts: &Texts, earlier: Option<&Run>) -> Run {
-    run_at(language, texts, earlier, 0)
+    run_at(language, texts, earlier, 0, None)
 }
 
-/// Another `time` makes all files look as if they were written again.
-fn run_at<L: Language>(language: &L, texts: &Texts, earlier: Option<&Run>, time: u64) -> Run {
+/// Another `time` makes all files look as if they were written again. A file that is `unreadable` is
+/// listed all the same.
+fn run_at<L: Language>(
+    language: &L,
+    texts: &Texts,
+    earlier: Option<&Run>,
+    time: u64,
+    unreadable: Option<&str>,
+) -> Run {
     let files = texts.iter().map(|(path, text)| File {
         path: path.clone(),
         bytes: text.len() as u64,
@@ -67,7 +74,12 @@ fn run_at<L: Language>(language: &L, texts: &Texts, earlier: Option<&Run>, time:
         language,
         4,
         &files.collect::<Vec<_>>(),
-        |path| texts.get(path).cloned(),
+        |path| {
+            texts
+                .get(path)
+                .filter(|_| unreadable != Some(path))
+                .cloned()
+        },
         earlier.map(|earlier| earlier.state.as_slice()),
         |document| document,
         |path, document| {
@@ -155,11 +167,11 @@ pub fn edits<L: Language>(language: &L, files: &[(&str, &[&[&str]])], projects: 
 /// other times lead to none at all.
 pub fn moves<L: Language>(language: &L, texts: &Texts) {
     let first = run(language, texts, None);
-    let again = run_at(language, texts, Some(&first), 1);
+    let again = run_at(language, texts, Some(&first), 1, None);
     assert!(again.summary.is_unchanged, "{:?}", again.summary);
     assert_same(
         &again,
-        &run_at(language, texts, None, 1),
+        &run_at(language, texts, None, 1, None),
         "after a new time",
     );
     for path in first.documents.keys() {
@@ -172,6 +184,119 @@ pub fn moves<L: Language>(language: &L, texts: &Texts) {
         let Summary { read, resolved, .. } = next.summary;
         assert_eq!((read, resolved), (1, 1), "after moving what is in {path}");
     }
+}
+
+/// A file that is listed but cannot be read, because it is too large for example, could contain
+/// anything. Without it, a name can only be linked to what it is linked to with it, or be open. It
+/// can only be missing if nothing has that name any more. When the file can be read later, it is as
+/// if it always could, and when it is deleted, as if it was never there.
+///
+/// Say in a comment why a language cannot keep to this for the files in `except`.
+pub fn unreadable_files<L: Language>(language: &L, texts: &Texts, except: &[&str]) {
+    let empty = run(language, &Texts::new(), None);
+    let complete = run(language, texts, Some(&empty));
+    let counts = |path: &&String| language.role(path).is_some() && !except.contains(&path.as_str());
+    let mut wrong = Vec::new();
+    for path in texts.keys().filter(counts) {
+        let without = run_at(language, texts, Some(&empty), 0, Some(path));
+        assert!(without.summary.unfinished > 0, "without {path}");
+        let found = wrong_without(texts, &complete, &without, path).into_iter();
+        wrong.extend(found.map(|name| format!("without {path}: {name}")));
+        let again = run(language, texts, Some(&without));
+        assert_same(&again, &complete, &format!("after {path} could be read"));
+        let mut others = texts.clone();
+        others.remove(path);
+        // A run in which another text changed too looks for what is still true in its own way.
+        for edited in [None, without.documents.keys().rfind(|other| *other != path)] {
+            if let Some(text) = edited.and_then(|other| others.get_mut(other)) {
+                text.insert(0, '\n');
+            }
+            let again = run(language, &others, Some(&without));
+            let fresh = run(language, &others, Some(&empty));
+            let what = format!("after {path} was deleted and {edited:?} edited");
+            assert_same(&again, &fresh, &what);
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What a run says about names that it cannot know without `unreadable`.
+fn wrong_without(texts: &Texts, complete: &Run, without: &Run, unreadable: &str) -> Vec<String> {
+    let lines = lines_of(texts);
+    let [known, less] = [complete, without].map(|run| {
+        let mut declared = BTreeMap::<_, BTreeSet<_>>::new();
+        for (path, document) in run.documents.iter().filter(|(path, _)| *path != unreadable) {
+            for occurrence in document.occurrences.iter().filter(|one| one.is_definition) {
+                let symbol = unique(path, &document.symbols[occurrence.symbol as usize]);
+                let places = declared.entry(symbol).or_default();
+                places.insert((path.as_str(), occurrence.place));
+            }
+        }
+        declared
+    });
+    let mut names = BTreeSet::new();
+    for (path, document) in &without.documents {
+        // Nobody takes a local variable for what is in another file.
+        let is_local = |symbol: u32| document.symbols[symbol as usize].starts_with("local ");
+        let defined = document.occurrences.iter();
+        let defined = defined.filter(|one| one.is_definition && !is_local(one.symbol));
+        names.extend(defined.map(|one| name_at(&lines, path, one.place)));
+    }
+    let is_affected = |path, symbol: &String| {
+        !symbol.starts_with(OPEN_PREFIX) && !known.contains_key(&unique(path, symbol))
+    };
+    let links = |document: &Document| {
+        let mut links = BTreeMap::<_, BTreeSet<_>>::new();
+        for occurrence in document.occurrences.iter().filter(|one| !one.is_definition) {
+            let symbol = document.symbols[occurrence.symbol as usize].clone();
+            links.entry(occurrence.place).or_default().insert(symbol);
+        }
+        links
+    };
+    let mut wrong = Vec::new();
+    for (path, document) in complete
+        .documents
+        .iter()
+        .filter(|(path, _)| *path != unreadable)
+    {
+        let Some(found) = without.documents.get(path) else {
+            wrong.push(format!("{path} has no document"));
+            continue;
+        };
+        let mentioned = found.occurrences.iter().map(|one| one.place);
+        let mentioned = mentioned.collect::<BTreeSet<_>>();
+        let (expected, found) = (links(document), links(found));
+        for (place, symbols) in &expected {
+            // Paths in strings are no names, so there is no way to say that they are open.
+            let name = name_at(&lines, path, *place);
+            if is_name(name) && names.contains(name) && !mentioned.contains(place) {
+                let is_affected = symbols.iter().any(|symbol| is_affected(path, symbol));
+                wrong.push(format!(
+                    "{path} {place:?} {name} is missing: {symbols:?}, affected: {is_affected}"
+                ));
+            }
+        }
+        for (place, symbols) in &found {
+            let expected = expected.get(place).into_iter().flatten();
+            let expected = expected.collect::<Vec<_>>();
+            for symbol in symbols {
+                let places = less.get(&unique(path, symbol));
+                // The name of a symbol can depend on other files.
+                let is_same = |other: &&String| {
+                    *other == symbol
+                        || places.is_some() && known.get(&unique(path, other)) == places
+                };
+                if !symbol.starts_with(OPEN_PREFIX) && !expected.iter().any(is_same) {
+                    let is_affected = expected.iter().any(|symbol| is_affected(path, symbol));
+                    let name = name_at(&lines, path, *place);
+                    wrong.push(format!(
+                        "{path} {place:?} {name} is {symbol}, not {expected:?}, affected: {is_affected}"
+                    ));
+                }
+            }
+        }
+    }
+    wrong
 }
 
 /// Broken code ends no run, and continuing after it says the same as starting again. `count` is
@@ -219,10 +344,32 @@ struct Names {
     links: BTreeSet<(String, String)>,
 }
 
+fn lines_of(texts: &Texts) -> BTreeMap<&str, Vec<&str>> {
+    let lines = texts.iter();
+    let lines = lines.map(|(path, text)| (path.as_str(), text.split('\n').collect()));
+    lines.collect()
+}
+
+fn is_name(code: &str) -> bool {
+    !code.is_empty()
+        && code
+            .chars()
+            .all(|sign| sign.is_alphanumeric() || sign == '_')
+}
+
 /// The code from a place to the end of its line.
 fn code_at<'t>(lines: &BTreeMap<&str, Vec<&'t str>>, path: &str, place: Place) -> &'t str {
     let line: &'t str = lines[path][place.start_line as usize];
     &line[place.start_column as usize..]
+}
+
+/// The code at a place, or its first line.
+fn name_at<'t>(lines: &BTreeMap<&str, Vec<&'t str>>, path: &str, place: Place) -> &'t str {
+    let code = code_at(lines, path, place);
+    match place.start_line == place.end_line {
+        true => &code[..(place.end_column - place.start_column) as usize],
+        false => code,
+    }
 }
 
 /// Numbers of local symbols mean something else in every file.
@@ -235,10 +382,7 @@ fn unique<'r>(path: &'r str, symbol: &'r str) -> (&'r str, &'r str) {
 
 impl Names {
     fn of(run: &Run, texts: &Texts) -> Self {
-        let lines = texts.iter();
-        let lines = lines
-            .map(|(path, text)| (path.as_str(), text.split('\n').collect()))
-            .collect::<BTreeMap<_, Vec<_>>>();
+        let lines = lines_of(texts);
         let is_empty = |place: Place| {
             (place.start_line, place.start_column) == (place.end_line, place.end_column)
         };
@@ -264,10 +408,7 @@ impl Names {
                 if is_empty(place) {
                     continue;
                 }
-                let mut name = code_at(&lines, path, place);
-                if place.start_line == place.end_line {
-                    name = &name[..(place.end_column - place.start_column) as usize];
-                }
+                let name = name_at(&lines, path, place);
                 if last.replace(place) != Some(place) {
                     *names.mentioned.entry(name.to_owned()).or_default() += 1;
                 }

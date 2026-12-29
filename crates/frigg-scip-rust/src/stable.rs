@@ -639,6 +639,8 @@ pub(crate) fn answers(project: &Project, ids: &Ids) -> FxHashMap<u64, u64> {
     for (path, module) in project.files.iter().zip(&project.module_of_file) {
         // A file can need more than a smaller share of the work allows.
         let mut mixer = Mixer::new(min_work(project.files.len()) as u64);
+        mix_flag(&mut mixer, project.unread.any);
+        mix_flag(&mut mixer, project.unread.manifests);
         if let Some(module) = module {
             surroundings(&mut mixer, project, ids, *module);
         }

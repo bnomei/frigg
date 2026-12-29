@@ -1136,6 +1136,7 @@ impl<'v, 'p: 'c, 'c> Machine<'v, 'p, 'c> {
         }
         match self.global_value(name) {
             Exported::Found(binding) => Some(binding),
+            Exported::Open => Some(Binding::UNKNOWN),
             _ => None,
         }
     }

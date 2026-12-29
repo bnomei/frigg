@@ -384,6 +384,15 @@ fn moved_code_leads_to_no_work_in_other_files() {
 }
 
 #[test]
+fn an_unreadable_file_could_contain_anything() {
+    // Without the manifest nobody knows the features and the edition of the package, so what depends on
+    // them counts. And a method with `&self` in an unknown trait would be found before a method of the
+    // type itself that needs `&mut self`.
+    let except = ["base/Cargo.toml", "base/src/traits.rs"];
+    check::unreadable_files(&Rust, &first_variants(), &except);
+}
+
+#[test]
 fn broken_code_ends_no_run() {
     check::broken_code(&Rust, &first_variants(), 40);
 }

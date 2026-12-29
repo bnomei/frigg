@@ -336,6 +336,9 @@ pub(super) struct Project {
     impls_by_type: FxHashMap<TypeHead, Vec<u32>>,
     /// Last names of the items and variants of the project.
     declared_names: HashSet<Box<str>>,
+    /// Whether there is a file that nobody could read. It can declare every name that nothing else
+    /// declares.
+    has_unread_file: bool,
     /// Fingerprint of the answer to each question that has one.
     answers: FxHashMap<Question, u64>,
 }
@@ -534,6 +537,7 @@ impl Project {
     pub(super) fn new(
         files: Vec<(ProjectFile, FileDeclarations)>,
         standard_library: Vec<FileDeclarations>,
+        has_unread_file: bool,
     ) -> Self {
         let mut names = Names::default();
         let mut declared_names = HashSet::new();
@@ -575,6 +579,7 @@ impl Project {
             impls_by_file,
             impls_by_type: FxHashMap::default(),
             declared_names,
+            has_unread_file,
             answers: FxHashMap::default(),
         };
         for (.., mut declarations) in parts {
@@ -618,7 +623,7 @@ impl Project {
     /// Fingerprint of the answers that a file gets to its questions.
     pub(super) fn fingerprint_for(&self, file: u32, questions: &[Question]) -> u64 {
         let mut hasher = DefaultHasher::new();
-        self.file(file).package.hash(&mut hasher);
+        (&self.file(file).package, self.has_unread_file).hash(&mut hasher);
         for question in questions {
             self.answers.get(question).hash(&mut hasher);
         }
@@ -899,10 +904,10 @@ impl<'a> ProjectView<'a> {
         is_declared(path) || around.any(|around| is_declared(&format!("{around}.{path}")))
     }
 
-    /// Whether an item or variant of the project has this name.
+    /// Whether an item or variant of the project has this name, or could have it.
     pub(super) fn declares(&self, name: &str) -> bool {
         self.ask(Topic::LastName, name);
-        self.project.declared_names.contains(name)
+        self.project.has_unread_file || self.project.declared_names.contains(name)
     }
 
     /// Handwritten impls for a type.

@@ -310,6 +310,19 @@ fn code_that_is_nested_too_deep_stays_open() {
 }
 
 #[test]
+fn an_unreadable_file_could_contain_anything() {
+    check::unreadable_files(&Toy, &project(), &[]);
+    // Of two modules with the same name the last one counts. Without it, the first one does.
+    let twins = texts(&[
+        ("app.toy", "use shapes\nstart() : Circle\n"),
+        ("shapes.toy", "type Circle\n"),
+        ("two/shapes.toy", "type Square\n"),
+        ("work.toy", "stop()\n"),
+    ]);
+    check::unreadable_files(&Toy, &twins, &[]);
+}
+
+#[test]
 fn broken_code_and_states_are_survived() {
     check::broken_code(&Toy, &project(), 200);
     check::broken_states(&Toy, &project(), 500);

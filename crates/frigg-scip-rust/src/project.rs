@@ -411,6 +411,7 @@ pub(crate) struct Project {
     /// Types with a derive macro that is not understood. They can implement more than is known.
     derives_more: FxHashSet<DefId>,
     pub lang: Lang,
+    pub unread: Unread,
     /// Whether there was too much to do. Then nothing is known for sure, and all names stay open.
     pub is_spent: bool,
 }
@@ -455,6 +456,13 @@ lang_items! {
     try_from = "TryFrom",
     unpin = "Unpin",
     vec = "Vec",
+}
+
+/// Files that nobody could read.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Unread {
+    pub any: bool,
+    pub manifests: bool,
 }
 
 struct PendingImport {
@@ -522,6 +530,7 @@ impl Project {
         workspace: Workspace,
         standard_library: FileItems,
         sources: Vec<(String, FileItems)>,
+        unread: Unread,
         work: &Work,
     ) -> Self {
         let project = Self {
@@ -549,6 +558,7 @@ impl Project {
             no_flags: Flags::default(),
             no_types: DefTypes::default(),
             lang: Lang::default(),
+            unread,
             is_spent: false,
         };
         let mut builder = Builder {
@@ -875,6 +885,8 @@ impl Project {
     fn extern_crate(&self, krate: CrateId, name: Name) -> Option<Res> {
         match self.crates[krate as usize].dependency(name)? {
             Some(found) => Some(Res::Module(self.crates[found as usize].root)),
+            // It can be a package of the repository, whose manifest would say so.
+            None if self.unread.manifests => Some(Res::Unknown),
             None => Some(Res::External),
         }
     }
@@ -924,6 +936,13 @@ impl Project {
         for (index, segment) in segments.iter().enumerate() {
             let next = if index == 0 {
                 match segment.name {
+                    // A file that nobody could read may say to which crate a loose file belongs.
+                    Name::CRATE
+                        if self.unread.any
+                            && self.crates[krate as usize].kind == TargetKind::Loose =>
+                    {
+                        Meaning::everywhere(Res::Unknown)
+                    }
                     Name::CRATE => Meaning::ty(Res::Module(self.crates[krate as usize].root)),
                     Name::SELF => Meaning::ty(Res::Module(self.enclosing_module(from))),
                     Name::SUPER => self.parent_module(from),

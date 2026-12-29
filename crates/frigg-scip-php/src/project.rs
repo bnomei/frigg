@@ -205,6 +205,8 @@ pub struct Project {
     /// The names of the files of which nobody knows what they declare, without the ending. A class
     /// often has the name of its file.
     unknown: FxHashSet<Name>,
+    /// Whether one of these files is a service provider, which can give any name to a component.
+    has_unknown_provider: bool,
 }
 
 /// The numbers of the files with what PHP itself and what Laravel declares. Those of the project
@@ -271,6 +273,7 @@ impl Project {
                 None => {
                     let name = path.rsplit('/').next().unwrap_or(&path);
                     let name = name.split('.').next().unwrap_or(name);
+                    project.has_unknown_provider |= name.to_ascii_lowercase().ends_with("provider");
                     project.unknown.insert(class_name(name));
                     None
                 }
@@ -782,7 +785,10 @@ impl Project {
                         Err(()) => Some(Answer::Unclear),
                     };
                 }
-                self.templates.setup(kind, name, path, budget)
+                match self.has_unknown_provider {
+                    true => Some(Answer::Unclear),
+                    false => self.templates.setup(kind, name, path, budget),
+                }
             }
             Question::Declared(member) => {
                 let is_declared = self.declared.contains(&member) || !self.unknown.is_empty();

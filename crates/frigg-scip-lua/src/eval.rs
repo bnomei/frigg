@@ -702,7 +702,10 @@ impl<'p> Eval<'p> {
                 Kind::Global(_, global) if self.world.field(table, name).is_none() => {
                     let setters = self.world.global_field(global, name);
                     Some(match self.set_by(setters) {
-                        SetBy::Nobody => FoundField::Outside(self.outside_field(table, name)),
+                        SetBy::Nobody if self.world.is_complete() => {
+                            FoundField::Outside(self.outside_field(table, name))
+                        }
+                        SetBy::Nobody => FoundField::Missing { is_open: true },
                         SetBy::One(file) => FoundField::In(Val::global(file, global)),
                         SetBy::Open => FoundField::Missing { is_open: true },
                     })
@@ -783,7 +786,10 @@ impl<'p> Eval<'p> {
             return FoundField::In(own);
         }
         match self.set_by(self.world.global_field(table, name)) {
-            SetBy::Nobody => FoundField::Outside(Vals::one(Val::EXTERNAL)),
+            SetBy::Nobody if self.world.is_complete() => {
+                FoundField::Outside(Vals::one(Val::EXTERNAL))
+            }
+            SetBy::Nobody => FoundField::Missing { is_open: true },
             SetBy::One(file) => FoundField::In(Val::global(file, table)),
             SetBy::Open => FoundField::Missing { is_open: true },
         }

@@ -65,7 +65,7 @@ impl Resolver for Blood {
     /// Raise this when a change to the resolver, the grammar or the state gives other results for the
     /// same sources. A new version of Frigg does the same.
     fn version(&self) -> u64 {
-        4
+        5
     }
 
     fn role_of(&self, path: &str) -> Option<Role> {
@@ -88,8 +88,8 @@ impl Resolver for Blood {
         false
     }
 
-    /// Files that cannot be read have no document. A file with syntax errors keeps everything that
-    /// the parser recovers.
+    /// Files that cannot be read have no document, and names that no other file declares stay
+    /// unsettled. A file with syntax errors keeps everything that the parser recovers.
     fn update(
         &self,
         threads: usize,
@@ -156,6 +156,8 @@ impl EarlierFile<'_> {
 #[derive(Default)]
 struct EarlierState<'e> {
     packages: Vec<Cow<'e, str>>,
+    /// How many files there were, also without a record because nobody could read them.
+    count: usize,
     files: HashMap<String, EarlierFile<'e>>,
 }
 
@@ -193,8 +195,10 @@ impl<'e> EarlierState<'e> {
             file.has_twin = alike[&file.record.signature] > 1;
             (file.record.path.to_string(), file)
         });
+        let (packages, count) = serde_json::from_str(packages).ok()?;
         Some(Self {
-            packages: serde_json::from_str(packages).ok()?,
+            packages,
+            count,
             files: files.collect(),
         })
     }
@@ -207,7 +211,7 @@ impl<'e> EarlierState<'e> {
         read: ReadText<'_>,
     ) -> bool {
         self.packages == packages
-            && self.files.len() == files.len()
+            && self.count == files.len()
             && files.par_iter().all(|file| {
                 let is_same = |earlier: &EarlierFile<'_>| {
                     earlier.is_untouched(file)
@@ -219,14 +223,15 @@ impl<'e> EarlierState<'e> {
     }
 }
 
-/// Writes the state: a line with the packages, one for the declarations of each file, one for each
-/// [`FileRecord`], and a hash. A file that has to be read again has no record, but `null`.
+/// Writes the state: a line with the packages and the number of files, one for the declarations of
+/// each file, one for each [`FileRecord`], and a hash. A file that has to be read again has no record,
+/// but `null`.
 struct StateWriter(Vec<u8>);
 
 impl StateWriter {
-    fn new(packages: &[Cow<'_, str>]) -> io::Result<Self> {
+    fn new(packages: &[Cow<'_, str>], files: usize) -> io::Result<Self> {
         let mut state = Self(Vec::new());
-        state.add(&packages)?;
+        state.add(&(packages, files))?;
         Ok(state)
     }
 
@@ -299,7 +304,7 @@ fn update(
         files: files.len(),
         ..Summary::default()
     };
-    let mut state = StateWriter::new(&packages)?;
+    let mut state = StateWriter::new(&packages, files.len())?;
     if let Some(earlier) = &earlier
         && earlier.has_same_texts(&packages, &files, read)
     {
@@ -325,9 +330,13 @@ fn update(
                     .par_iter()
                     .map(|file| read_declarations(file, earlier.files.get(&file.path), read));
                 let read = read.collect::<FriggResult<Vec<_>>>()?;
-                for (source, declarations, written) in read.into_iter().flatten() {
+                for (file, read) in files.iter().zip(read) {
+                    let Some((source, declarations, written)) = read else {
+                        summary.unfinished += 1;
+                        continue;
+                    };
                     state.add_declarations(&written);
-                    let path = source.file.path.clone();
+                    let path = file.path.clone();
                     let package = package_of(&path, &packages);
                     sources.push(source);
                     declared.push((ProjectFile { path, package }, declarations));
@@ -346,7 +355,7 @@ fn update(
         },
     );
     let (sources, declared) = declared?;
-    let project = Project::new(declared, standard_library?);
+    let project = Project::new(declared, standard_library?, summary.unfinished > 0);
 
     for (chunk, sources) in sources.chunks(FILES_AT_ONCE).enumerate() {
         let first = chunk * FILES_AT_ONCE;
@@ -972,9 +981,8 @@ fn main() {
 
     impl Indexed {
         fn new(files: &[(&'static str, &'static str)]) -> Self {
-            let mut texts = files.iter().map(|(path, text)| (*path, Some(*text)));
-            let mut texts = texts.by_ref().collect::<Vec<_>>();
-            texts.push(("missing.blood", None));
+            let texts = files.iter().map(|(path, text)| (*path, Some(*text)));
+            let texts = texts.collect::<Vec<_>>();
             let metadata = ScipMetadata {
                 tool_name: "frigg",
                 tool_version: "0",
@@ -1541,6 +1549,28 @@ type Alias0<T> = Vec<[T]>
         let shop = ("shop.blood", Some("namespace shop\nfn helper() { }\n"));
         let files = [root, shop, ("user.blood", None)];
         assert!(run(&files, Some(&first)).0 == run(&files, None).0);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_could_declare_every_other_name() {
+        let main = ("main.blood", Some("fn main() { helper() }\n"));
+        let helper = ("helper.blood", Some("fn helper() { }\n"));
+        let [alone, both] = [&[main][..], &[main, helper]].map(|files| run(files, None).0);
+        let files = [main, ("helper.blood", None)];
+        let (unread, summary) = run(&files, None);
+        assert_eq!((summary.files, summary.unfinished), (2, 1));
+        let is_open = |run: &Run| {
+            let open = Blood.open_symbol("helper");
+            let mut places = run.documents["main.blood"].windows(open.len());
+            places.any(|place| place == open.as_bytes())
+        };
+        assert_eq!([&alone, &both, &unread].map(is_open), [false, false, true]);
+
+        for earlier in [&alone, &both] {
+            assert!(run(&files, Some(earlier)).0 == unread);
+        }
+        assert!(run(&[main], Some(&unread)).0 == alone);
+        assert!(run(&[main, helper], Some(&unread)).0 == both);
     }
 
     /// Replaces the lines of a state and seals it again, as somebody could who knows how.

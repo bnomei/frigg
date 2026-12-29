@@ -748,6 +748,11 @@ fn code_that_only_moves_changes_nothing_elsewhere() {
 }
 
 #[test]
+fn an_unreadable_file_could_contain_anything() {
+    check::unreadable_files(&Lua, &project(), &[]);
+}
+
+#[test]
 fn broken_code_and_states_are_survived() {
     check::broken_code(&Lua, &project(), 100);
     check::broken_states(&Lua, &project(), 300);

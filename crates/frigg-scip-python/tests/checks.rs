@@ -218,6 +218,14 @@ fn code_that_only_moves_changes_nothing_elsewhere() {
 }
 
 #[test]
+fn an_unreadable_file_could_contain_anything() {
+    // An attribute that a class sets itself counts as its own although a base is not known, and a
+    // stub is enough without its module.
+    let except = ["lib/src/pkg/base.py", "lib/src/pkg/tools.py"];
+    check::unreadable_files(&Python, &project(), &except);
+}
+
+#[test]
 fn broken_code_and_states_are_survived() {
     check::broken_code(&Python, &project(), 60);
     check::broken_states(&Python, &project(), 100);
