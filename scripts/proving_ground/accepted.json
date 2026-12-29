@@ -5141,14 +5141,14 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "find_implementations/python:target:Hailuo03RegenerationRequest",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "66ba6a5d145b07b4"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "9dcfd2d7d4c72d66"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "find_implementations/python:target:get_mask",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "574985a910037454"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "d81dd5b2f605980d"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
@@ -5459,14 +5459,14 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "find_implementations/nim:target:requireSep",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "9807fe4936801739"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "c9507cb21f40758e"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "find_implementations/nim:target:srcPath",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "1867305ef7fe6b5d"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "5cb1cff49f4547ff"
   },
   {
     "corpus": "c-blake/cligen",
@@ -5495,8 +5495,8 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "restored:find_implementations/nim:target:srcPath",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "1867305ef7fe6b5d"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "5cb1cff49f4547ff"
   },
   {
     "corpus": "c-blake/cligen",
@@ -5615,14 +5615,14 @@
   {
     "corpus": "fatedier/frp",
     "answer": "find_implementations/go:target:V2ProxyTransportSpec",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "01dff78bcce21a7a"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "b195ab05fa6d277f"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "find_implementations/go:target:startCommonTCPListenersHandler",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "307c09c6b9bc7b2b"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "bec23721ef0968d3"
   },
   {
     "corpus": "fatedier/frp",
@@ -5639,14 +5639,14 @@
   {
     "corpus": "fatedier/frp",
     "answer": "precise:find_implementations/go:target:V2ProxyTransportSpec",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "01dff78bcce21a7a"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "b195ab05fa6d277f"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:find_implementations/go:target:startCommonTCPListenersHandler",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "307c09c6b9bc7b2b"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "bec23721ef0968d3"
   },
   {
     "corpus": "fatedier/frp",
@@ -5969,14 +5969,14 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "find_implementations/nim:symbol:requireSep",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "85be6308c674db2d"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "90e44c04277f47ce"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "find_implementations/nim:symbol:srcPath",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "23a763aec90c3d07"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "ddd4a71845948349"
   },
   {
     "corpus": "c-blake/cligen",
@@ -6041,14 +6041,14 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "incoming_calls/nim:location:requireSep",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "aaa1509ec70f4839"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "dd5c45729be9b80c"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "incoming_calls/nim:location:srcPath",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "98a3f8a45a13bf83"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "c06edd72baf6c875"
   },
   {
     "corpus": "c-blake/cligen",
@@ -6059,14 +6059,14 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "incoming_calls/nim:symbol:requireSep",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "6ba6aff5c38d6593"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "ef0147be0acc3c2e"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "incoming_calls/nim:symbol:srcPath",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "d2eca613e6802af7"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "05a24f8547dc787a"
   },
   {
     "corpus": "c-blake/cligen",
@@ -6077,14 +6077,14 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "outgoing_calls/nim:location:requireSep",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "0cb09db7aec8af5b"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "fc67b792c6b0c595"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "outgoing_calls/nim:location:srcPath",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "f722b1a2ed685d0b"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "01f3a4a7da8b2c91"
   },
   {
     "corpus": "c-blake/cligen",
@@ -6095,14 +6095,14 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "outgoing_calls/nim:symbol:requireSep",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "c732ae688ae9869e"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "0ad324f4a934cd7f"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "outgoing_calls/nim:symbol:srcPath",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "1dfd7d938be31708"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "b343bd9056db03cf"
   },
   {
     "corpus": "c-blake/cligen",
@@ -6131,8 +6131,8 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "restored:find_implementations/nim:symbol:srcPath",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "23a763aec90c3d07"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "ddd4a71845948349"
   },
   {
     "corpus": "c-blake/cligen",
@@ -6167,8 +6167,8 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "restored:outgoing_calls/nim:symbol:srcPath",
-    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code.",
-    "differences": "1dfd7d938be31708"
+    "reason": "Nim symbols are named without the * that exports them (cd88b8c), so the navigation tools find them by the name in the code. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "b343bd9056db03cf"
   },
   {
     "corpus": "c-blake/cligen",
@@ -6653,14 +6653,14 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "precise:incoming_calls/rust:symbol:strip_trailing_newline",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
-    "differences": "2bd73e1809c32986"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "d7ab26098d99c158"
   },
   {
     "corpus": "sharkdp/bat",
     "answer": "precise:outgoing_calls/rust:symbol:strip_trailing_newline",
-    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before.",
-    "differences": "2bd73e1809c32986"
+    "reason": "Frigg's own index of Rust code answers navigation precisely where it was heuristic before. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "e4b862ea07e31d8c"
   },
   {
     "corpus": "sharkdp/bat",
@@ -6731,38 +6731,38 @@
   {
     "corpus": "fatedier/frp",
     "answer": "precise:incoming_calls/typescript:location:storeProxyToForm",
-    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "e761f40b81ecb4e3"
+    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "b5bf68a5a95cbd82"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:incoming_calls/typescript:symbol:ProxyStatusGroup",
-    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "68c201acb2c06b0f"
+    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "13b7fc7e4bdeef0d"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:incoming_calls/typescript:symbol:storeProxyToForm",
-    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "68c201acb2c06b0f"
+    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "cccf268ac4ce1038"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:outgoing_calls/typescript:location:storeProxyToForm",
-    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "e761f40b81ecb4e3"
+    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "0a6f713ff60f9665"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:outgoing_calls/typescript:symbol:ProxyStatusGroup",
-    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "68c201acb2c06b0f"
+    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "f5adbbf6b83932df"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:outgoing_calls/typescript:symbol:storeProxyToForm",
-    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "68c201acb2c06b0f"
+    "reason": "No caller in the SCIP file does not prove that there is none: storeProxyToForm has callers in .vue files that scip-typescript does not read. The answer no longer claims to be complete. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "0f0c3fca6cd2589e"
   },
   {
     "corpus": "agu-z/roc-pg",
@@ -9263,8 +9263,8 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "edited:find_implementations/python:location:Hailuo03RegenerationRequest",
-    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
-    "differences": "042fdcad28eefd35"
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "6863262b47bb8472"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
@@ -9305,8 +9305,8 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "find_implementations/python:location:Hailuo03RegenerationRequest",
-    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
-    "differences": "042fdcad28eefd35"
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "6863262b47bb8472"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
@@ -9365,8 +9365,8 @@
   {
     "corpus": "Comfy-Org/ComfyUI",
     "answer": "restored:find_implementations/python:location:Hailuo03RegenerationRequest",
-    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
-    "differences": "042fdcad28eefd35"
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "6863262b47bb8472"
   },
   {
     "corpus": "Comfy-Org/ComfyUI",
@@ -9383,8 +9383,8 @@
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "edited:find_implementations/php:location:withPersonalCompany",
-    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere. Frigg follows Laravel's factories, so both uses, their callers and the called states are precise.",
-    "differences": "59496c2410fbd2f5"
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere. Frigg follows Laravel's factories, so both uses, their callers and the called states are precise. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "3a0f39b208615670"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
@@ -9425,8 +9425,8 @@
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "find_implementations/php:location:withPersonalCompany",
-    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere. Frigg follows Laravel's factories, so both uses, their callers and the called states are precise.",
-    "differences": "59496c2410fbd2f5"
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere. Frigg follows Laravel's factories, so both uses, their callers and the called states are precise. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "3a0f39b208615670"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
@@ -9491,8 +9491,8 @@
   {
     "corpus": "andrewdwallo/erpsaas",
     "answer": "restored:find_implementations/php:location:withPersonalCompany",
-    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere. Frigg follows Laravel's factories, so both uses, their callers and the called states are precise.",
-    "differences": "59496c2410fbd2f5"
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere. Frigg follows Laravel's factories, so both uses, their callers and the called states are precise. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "3a0f39b208615670"
   },
   {
     "corpus": "andrewdwallo/erpsaas",
@@ -9545,8 +9545,8 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "find_implementations/rust:location:to_ansi_color",
-    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere.",
-    "differences": "20d34f334862d4c2"
+    "reason": "Frigg finds out by itself what names refer to, so navigation is precise at variables, fields and targets too, where 0.11.0 looked for the name anywhere. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "871e6551776adba2"
   },
   {
     "corpus": "sharkdp/bat",
@@ -9737,8 +9737,8 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "edited:incoming_calls/nim:target:requireSep",
-    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
-    "differences": "e9344de6d77ba039"
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "59b0e075c66054f8"
   },
   {
     "corpus": "c-blake/cligen",
@@ -9767,8 +9767,8 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "find_implementations/nim:location:requireSep",
-    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "883f65303e254cb5"
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "2e4f64b0319c282e"
   },
   {
     "corpus": "c-blake/cligen",
@@ -9797,14 +9797,14 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "incoming_calls/nim:target:requireSep",
-    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
-    "differences": "e9344de6d77ba039"
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "59b0e075c66054f8"
   },
   {
     "corpus": "c-blake/cligen",
     "answer": "outgoing_calls/nim:target:requireSep",
-    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
-    "differences": "ef2a00a8b0dc3697"
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "c2a8056604d47aab"
   },
   {
     "corpus": "c-blake/cligen",
@@ -9821,8 +9821,8 @@
   {
     "corpus": "c-blake/cligen",
     "answer": "restored:incoming_calls/nim:target:requireSep",
-    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
-    "differences": "e9344de6d77ba039"
+    "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "59b0e075c66054f8"
   },
   {
     "corpus": "fatedier/frp",
@@ -9923,8 +9923,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "find_implementations/go:location:V2ProxyTransportSpec",
-    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
-    "differences": "5b808c141da652dc"
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "c20b055f953a8e67"
   },
   {
     "corpus": "fatedier/frp",
@@ -10127,8 +10127,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "precise:find_implementations/go:location:V2ProxyTransportSpec",
-    "reason": "The precise index is asked first for the name at the given place, so the answer is no longer about the function around it or another symbol of that name.",
-    "differences": "dbc6213fa42a2b0f"
+    "reason": "The precise index is asked first for the name at the given place, so the answer is no longer about the function around it or another symbol of that name. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "2e9f5ad7d785091c"
   },
   {
     "corpus": "fatedier/frp",
@@ -10181,8 +10181,8 @@
   {
     "corpus": "sharkdp/bat",
     "answer": "precise:find_implementations/rust:location:to_ansi_color",
-    "reason": "The precise index is asked first for the name at the given place, so the answer is no longer about the function around it or another symbol of that name.",
-    "differences": "089a36f8967afa7a"
+    "reason": "The precise index is asked first for the name at the given place, so the answer is no longer about the function around it or another symbol of that name. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "b03e75f478ea8787"
   },
   {
     "corpus": "sharkdp/bat",
@@ -10235,8 +10235,8 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "edited:find_implementations/kotlin:location:FilteringUiInfo",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "fd7c636e143a6aa3"
   },
   {
     "corpus": "android/architecture-samples",
@@ -10247,14 +10247,14 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "edited:incoming_calls/kotlin:location:FilteringUiInfo",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "468aad9c8b5d205e"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "edited:outgoing_calls/kotlin:location:FilteringUiInfo",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "e197e7bfca05470e"
   },
   {
     "corpus": "android/architecture-samples",
@@ -10265,8 +10265,8 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "find_implementations/kotlin:location:FilteringUiInfo",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "fd7c636e143a6aa3"
   },
   {
     "corpus": "android/architecture-samples",
@@ -10283,20 +10283,20 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "incoming_calls/kotlin:location:FilteringUiInfo",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "468aad9c8b5d205e"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "outgoing_calls/kotlin:location:FilteringUiInfo",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "e197e7bfca05470e"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "restored:find_implementations/kotlin:location:FilteringUiInfo",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "fd7c636e143a6aa3"
   },
   {
     "corpus": "android/architecture-samples",
@@ -10307,14 +10307,14 @@
   {
     "corpus": "android/architecture-samples",
     "answer": "restored:incoming_calls/kotlin:location:FilteringUiInfo",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "468aad9c8b5d205e"
   },
   {
     "corpus": "android/architecture-samples",
     "answer": "restored:outgoing_calls/kotlin:location:FilteringUiInfo",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "e197e7bfca05470e"
   },
   {
     "corpus": "fatedier/frp",
@@ -10331,14 +10331,14 @@
   {
     "corpus": "fatedier/frp",
     "answer": "edited:incoming_calls/typescript:location:storeProxyToForm",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "7dbe78a5268abe80"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "edited:outgoing_calls/typescript:location:storeProxyToForm",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "62894f41847efc69"
   },
   {
     "corpus": "fatedier/frp",
@@ -10355,8 +10355,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "find_implementations/typescript:location:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "9dd0468616b71296"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "27799e3aaad7ca64"
   },
   {
     "corpus": "fatedier/frp",
@@ -10385,26 +10385,26 @@
   {
     "corpus": "fatedier/frp",
     "answer": "incoming_calls/typescript:location:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "9dd0468616b71296"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "ba29081bba507a27"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "incoming_calls/typescript:location:storeProxyToForm",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "7dbe78a5268abe80"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "outgoing_calls/typescript:location:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "9dd0468616b71296"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "311a6b0bfae03ee5"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "outgoing_calls/typescript:location:storeProxyToForm",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "62894f41847efc69"
   },
   {
     "corpus": "fatedier/frp",
@@ -10439,8 +10439,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "precise:find_implementations/typescript:location:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "b8c14e753b121506"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "58b7ab766780aeb4"
   },
   {
     "corpus": "fatedier/frp",
@@ -10517,26 +10517,26 @@
   {
     "corpus": "fatedier/frp",
     "answer": "precise:incoming_calls/typescript:location:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "5187b5452c6bd5a9"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "ed6b8e189137070b"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:incoming_calls/typescript:target:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "8f642d73db60ab74"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "9c89074f6bab318c"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:outgoing_calls/typescript:location:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "ec6986ffa2fa936f"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "d4b3a4c09f2fbb6c"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "precise:outgoing_calls/typescript:target:TCPMuxProxy",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "68c201acb2c06b0f"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "be9731a1d875d0dc"
   },
   {
     "corpus": "fatedier/frp",
@@ -10553,20 +10553,20 @@
   {
     "corpus": "fatedier/frp",
     "answer": "restored:incoming_calls/typescript:location:storeProxyToForm",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "7dbe78a5268abe80"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "restored:outgoing_calls/typescript:location:storeProxyToForm",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "62894f41847efc69"
   },
   {
     "corpus": "google/gson",
     "answer": "edited:find_implementations/java:location:isHtmlSafe",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "ef3c7e8140d61552"
   },
   {
     "corpus": "google/gson",
@@ -10577,8 +10577,8 @@
   {
     "corpus": "google/gson",
     "answer": "edited:incoming_calls/java:location:isHtmlSafe",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "35cd9685856c809c"
   },
   {
     "corpus": "google/gson",
@@ -10589,8 +10589,8 @@
   {
     "corpus": "google/gson",
     "answer": "find_implementations/java:location:isHtmlSafe",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "ef3c7e8140d61552"
   },
   {
     "corpus": "google/gson",
@@ -10607,20 +10607,20 @@
   {
     "corpus": "google/gson",
     "answer": "incoming_calls/java:location:isHtmlSafe",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "35cd9685856c809c"
   },
   {
     "corpus": "google/gson",
     "answer": "outgoing_calls/java:location:isHtmlSafe",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "3ddaf95c685374c0"
   },
   {
     "corpus": "google/gson",
     "answer": "restored:find_implementations/java:location:isHtmlSafe",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "ef3c7e8140d61552"
   },
   {
     "corpus": "google/gson",
@@ -10631,7 +10631,553 @@
   {
     "corpus": "google/gson",
     "answer": "restored:incoming_calls/java:location:isHtmlSafe",
-    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess.",
-    "differences": "6dea0e8ad36c91c6"
+    "reason": "Navigation answers about the name at the place that was asked for, in the language of that file. SCIP files of another language no longer answer, so what is found by name alone counts as a guess. An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "35cd9685856c809c"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "edited:find_implementations/python:symbol:Hailuo03RegenerationRequest",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "561d0a332db6ef5b"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "find_implementations/python:symbol:Hailuo03RegenerationRequest",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "561d0a332db6ef5b"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "find_implementations/python:symbol:get_mask",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "062ed73aa58b19e5"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "find_implementations/python:symbol:set_attr",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "73adef691f06e371"
+  },
+  {
+    "corpus": "Comfy-Org/ComfyUI",
+    "answer": "restored:find_implementations/python:symbol:Hailuo03RegenerationRequest",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "561d0a332db6ef5b"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "edited:find_implementations/php:target:withPersonalCompany",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "2fb35a92f01a9968"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "find_implementations/php:symbol:DocumentHeaderSection",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "3352caf4f84224fa"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "find_implementations/php:symbol:PhoneBuilder",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "21f6c2189473b29c"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "find_implementations/php:symbol:withPersonalCompany",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "2fb35a92f01a9968"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "find_implementations/php:target:PhoneBuilder",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "21f6c2189473b29c"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "find_implementations/php:target:withPersonalCompany",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "2fb35a92f01a9968"
+  },
+  {
+    "corpus": "andrewdwallo/erpsaas",
+    "answer": "restored:find_implementations/php:target:withPersonalCompany",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "2fb35a92f01a9968"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "edited:incoming_calls/kotlin:symbol:TasksEmptyContent",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "aee678fa9cb13e38"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "find_implementations/kotlin:symbol:FilteringUiInfo",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "c1ba1a1afc71fc28"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "find_implementations/kotlin:symbol:TasksEmptyContent",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "e249a14894bbb82a"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "find_implementations/kotlin:symbol:openFilterAndSelectOption",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "9763226401c58ce6"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "find_implementations/kotlin:target:FilteringUiInfo",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "c1ba1a1afc71fc28"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "find_implementations/kotlin:target:TasksEmptyContent",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "e249a14894bbb82a"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "incoming_calls/kotlin:location:TasksEmptyContent",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "aee678fa9cb13e38"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "incoming_calls/kotlin:symbol:FilteringUiInfo",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "888a06ea50d831f5"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "incoming_calls/kotlin:symbol:TasksEmptyContent",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "aee678fa9cb13e38"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "incoming_calls/kotlin:symbol:openFilterAndSelectOption",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "ffa24875f4b09bdb"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "incoming_calls/kotlin:target:FilteringUiInfo",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "888a06ea50d831f5"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "outgoing_calls/kotlin:location:TasksEmptyContent",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "ea70832a867fffbe"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "outgoing_calls/kotlin:symbol:FilteringUiInfo",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "6fa461a8398ef88c"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "outgoing_calls/kotlin:symbol:TasksEmptyContent",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "ea70832a867fffbe"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "outgoing_calls/kotlin:symbol:openFilterAndSelectOption",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "98eb92f19faae725"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "outgoing_calls/kotlin:target:FilteringUiInfo",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "6fa461a8398ef88c"
+  },
+  {
+    "corpus": "android/architecture-samples",
+    "answer": "restored:incoming_calls/kotlin:symbol:TasksEmptyContent",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "aee678fa9cb13e38"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "edited:find_implementations/nim:symbol:fcSignNonFin",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "fd2dd96494a6ef3f"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "find_implementations/nim:symbol:fcSignNonFin",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "fd2dd96494a6ef3f"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "incoming_calls/nim:symbol:fcSignNonFin",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "6a3dfb940ccb868d"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "outgoing_calls/nim:symbol:fcSignNonFin",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "9db78c5ee44a3c4d"
+  },
+  {
+    "corpus": "c-blake/cligen",
+    "answer": "restored:find_implementations/nim:symbol:fcSignNonFin",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "fd2dd96494a6ef3f"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:find_implementations/typescript:symbol:ProxyStatusGroup",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "232dae7a12703059"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:find_implementations/typescript:symbol:storeProxyToForm",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "8b173229831b98ee"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:find_implementations/typescript:target:storeProxyToForm",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "8b173229831b98ee"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:incoming_calls/typescript:symbol:storeProxyToForm",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "285193f530dbbd49"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:outgoing_calls/typescript:symbol:storeProxyToForm",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "7ea31380ac9fc222"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:outgoing_calls/typescript:target:TCPMuxProxy",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "5301ea4a00975749"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_implementations/go:symbol:V2ProxyTransportSpec",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "cc701590c2a27b70"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_implementations/go:symbol:startCommonTCPListenersHandler",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "edcb51e2c5c865ce"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_implementations/go:symbol:visitorStoreEntries",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "fbae89389ba8d15a"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_implementations/typescript:symbol:ProxyStatusGroup",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "232dae7a12703059"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_implementations/typescript:symbol:storeProxyToForm",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "8b173229831b98ee"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_implementations/typescript:target:TCPMuxProxy",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "d8af5cd2de61806a"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_implementations/typescript:target:storeProxyToForm",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "8b173229831b98ee"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "incoming_calls/typescript:symbol:ProxyStatusGroup",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "97977a8f3ae4bad8"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "incoming_calls/typescript:symbol:storeProxyToForm",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "285193f530dbbd49"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "incoming_calls/typescript:target:TCPMuxProxy",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "45ea5f2d4b66b4a9"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "outgoing_calls/typescript:symbol:ProxyStatusGroup",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "f903b576bff45c03"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "outgoing_calls/typescript:symbol:storeProxyToForm",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "7ea31380ac9fc222"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "outgoing_calls/typescript:target:TCPMuxProxy",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "5301ea4a00975749"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_implementations/go:symbol:V2ProxyTransportSpec",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "cc701590c2a27b70"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_implementations/go:symbol:startCommonTCPListenersHandler",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "edcb51e2c5c865ce"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_implementations/go:symbol:visitorStoreEntries",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "fbae89389ba8d15a"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_implementations/typescript:symbol:ProxyStatusGroup",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "232dae7a12703059"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_implementations/typescript:symbol:storeProxyToForm",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "8b173229831b98ee"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_implementations/typescript:target:TCPMuxProxy",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "d8af5cd2de61806a"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "precise:find_implementations/typescript:target:storeProxyToForm",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "8b173229831b98ee"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:find_implementations/typescript:symbol:ProxyStatusGroup",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "232dae7a12703059"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:find_implementations/typescript:symbol:storeProxyToForm",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "8b173229831b98ee"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:find_implementations/typescript:target:storeProxyToForm",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "8b173229831b98ee"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:incoming_calls/typescript:symbol:storeProxyToForm",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "285193f530dbbd49"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:outgoing_calls/typescript:symbol:storeProxyToForm",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "7ea31380ac9fc222"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:outgoing_calls/typescript:target:TCPMuxProxy",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "5301ea4a00975749"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "edited:find_implementations/java:target:isHtmlSafe",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "dfbf290048480b27"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "find_implementations/java:symbol:isHtmlSafe",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "dfbf290048480b27"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "find_implementations/java:symbol:isIntegral",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "d49e54b110bef4bc"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "find_implementations/java:target:isHtmlSafe",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "dfbf290048480b27"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "incoming_calls/java:location:Rectangle",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "6c75ff81899bbb93"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "incoming_calls/java:symbol:isHtmlSafe",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "691419930da5ea3b"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "incoming_calls/java:symbol:isIntegral",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "c43d1983b5528464"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "incoming_calls/java:target:isHtmlSafe",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "691419930da5ea3b"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "outgoing_calls/java:location:Rectangle",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "f94700e6b0d97d13"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "outgoing_calls/java:symbol:isHtmlSafe",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "8a69bcec218e1845"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "outgoing_calls/java:symbol:isIntegral",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "691165cc87670a91"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "outgoing_calls/java:target:isHtmlSafe",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "8a69bcec218e1845"
+  },
+  {
+    "corpus": "google/gson",
+    "answer": "restored:find_implementations/java:target:isHtmlSafe",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "dfbf290048480b27"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "edited:find_implementations/rust:target:StripAnsiMode",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "ad31de91dd5c03c3"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "find_implementations/rust:symbol:StripAnsiMode",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "ad31de91dd5c03c3"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "find_implementations/rust:symbol:strip_trailing_newline",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "e8758b62d89040e8"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "find_implementations/rust:symbol:to_ansi_color",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "e52190d8a20ef62e"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "find_implementations/rust:target:StripAnsiMode",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "ad31de91dd5c03c3"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "find_implementations/rust:target:to_ansi_color",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "e52190d8a20ef62e"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:find_implementations/rust:symbol:StripAnsiMode",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "ad31de91dd5c03c3"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:find_implementations/rust:symbol:strip_trailing_newline",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "e8758b62d89040e8"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:find_implementations/rust:symbol:to_ansi_color",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "e52190d8a20ef62e"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:find_implementations/rust:target:StripAnsiMode",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "ad31de91dd5c03c3"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "precise:find_implementations/rust:target:to_ansi_color",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "e52190d8a20ef62e"
+  },
+  {
+    "corpus": "sharkdp/bat",
+    "answer": "restored:find_implementations/rust:target:StripAnsiMode",
+    "reason": "An empty list of guesses says that precise data is missing, and no longer asks to trust it",
+    "differences": "ad31de91dd5c03c3"
   }
 ]
