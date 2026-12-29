@@ -691,7 +691,15 @@ fn an_unreadable_file_could_contain_anything() {
     // Nobody expects these to declare a name that another file has too: classes are looked for in
     // files with their names, and names for components in providers.
     let except = ["old/alias.php", "src/functions.php", "tests/Setup.php"];
-    check::unreadable_files(&Php, &project(), &except);
+    let mut project = project();
+    check::unreadable_files(&Php, &project, &except);
+    // Now Laravel comes from outside.
+    project.remove("laravel/Model.php");
+    let manifest = project
+        .get_mut("composer.json")
+        .expect("it is in FUNCTIONS");
+    manifest.insert_str(1, r#""require": {"laravel/framework": "^12"}, "#);
+    check::unreadable_files(&Php, &project, &except);
 }
 
 #[test]

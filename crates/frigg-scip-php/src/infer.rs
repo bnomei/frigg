@@ -209,7 +209,7 @@ impl<'v, 'c> Infer<'v, 'c> {
                         };
                         if !self.add_magic(ty, &instance, wanted, targets, &add) {
                             targets.add(match instance.class.origin {
-                                Origin::Laravel => Others::Laravel,
+                                Origin::Laravel if self.has_laravel() => Others::Laravel,
                                 _ if self.view.has_method_for(&instance, wanted) => Others::Unknown,
                                 _ => Others::Partly,
                             });

@@ -14,7 +14,7 @@ use crate::facts::{
 use crate::inherit::{Bindings, Found, Inherited, MadeFrom};
 use crate::is_manifest;
 use crate::laravel::other_name;
-use crate::templates::{SetupKind, Templates};
+use crate::templates::{Setup, SetupKind, Templates, USERS, is_file};
 use crate::types::{Scope, Ty, class_name};
 
 stored! {
@@ -218,13 +218,15 @@ const LARAVEL: u32 = 1;
 /// The class of Laravel that all models extend.
 pub(crate) const MODEL: &str = "Illuminate\\Database\\Eloquent\\Model";
 
-/// Whether the project uses Laravel without containing it.
+/// Whether the project uses Laravel without containing it. Nobody else has names like those of
+/// Laravel, so a manifest that cannot be read counts as one that asks for it.
 fn uses_laravel(sources: &[Source<Facts>]) -> bool {
     let model = class_name(MODEL);
     let mut has_laravel = false;
     for source in sources.iter().skip(LARAVEL as usize + 1) {
         match &source.facts {
             Some(Facts::Manifest(manifest)) => has_laravel |= manifest.has_laravel,
+            None if is_manifest(&source.path) => has_laravel = true,
             Some(Facts::Code(code))
                 if code.classes.iter().any(|class| class.header.name == model) =>
             {
@@ -276,6 +278,9 @@ impl Project {
                     let name = name.split('.').next().unwrap_or(name);
                     project.has_unknown_provider |= name.to_ascii_lowercase().ends_with("provider");
                     project.unknown.insert(class_name(name));
+                    if is_file(&path, USERS) {
+                        setups.push((file, Setup::user("")));
+                    }
                     None
                 }
             };

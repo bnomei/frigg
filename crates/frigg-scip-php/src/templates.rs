@@ -48,6 +48,17 @@ stored! {
     }
 }
 
+impl Setup {
+    /// The model for who is logged in. No name says that it is not known.
+    pub(crate) fn user(class: &str) -> Self {
+        Self {
+            kind: SetupKind::User,
+            name: "".into(),
+            to: class.into(),
+        }
+    }
+}
+
 /// The file in which Laravel gives classes second names.
 pub(crate) const ALIASES: &str = "config/app.php";
 
@@ -439,11 +450,7 @@ impl SetupReader<'_> {
     pub(crate) fn user(&self, value: Node<'_>) -> Setup {
         let otherwise = values(value.field("arguments")).nth(1);
         let class = self.class(otherwise.unwrap_or(value)).unwrap_or_default();
-        Setup {
-            kind: SetupKind::User,
-            name: "".into(),
-            to: class.trim_start_matches('\\').into(),
-        }
+        Setup::user(class.trim_start_matches('\\'))
     }
 
     /// The directories in a value, with one namespace for all of them.

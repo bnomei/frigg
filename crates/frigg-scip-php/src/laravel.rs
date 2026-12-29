@@ -416,7 +416,7 @@ impl<'v> ProjectView<'v, '_> {
 
 impl<'v> Infer<'v, '_> {
     /// Whether the project uses Laravel.
-    fn has_laravel(&self) -> bool {
+    pub(crate) fn has_laravel(&self) -> bool {
         *self
             .has_laravel
             .get_or_init(|| matches!(self.view.class(class_name(MODEL)), Choice::One(_)))
