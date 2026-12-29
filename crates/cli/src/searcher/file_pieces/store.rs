@@ -1,6 +1,7 @@
 //! Keeps the pieces of the files that searches ask for.
 //!
-//! One thread collects them after the answer, so no search takes longer because of it.
+//! One thread collects them after the answer, so no search takes longer because of it. Only a question
+//! that searches the files several times notes them while it reads, because its next search gains more.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -362,39 +363,53 @@ impl FilePiecesStore {
     ) {
         let mut content = Vec::new();
         for file in files {
-            let kept = &file.pieces.known;
-            let is_wanted = {
-                let known = kept.read().unwrap_or_else(PoisonError::into_inner);
-                let known = known.as_ref();
-                known.map_or_else(|| !self.is_full(), |known| !known.is_current(listed_at))
-            };
-            if !is_wanted {
-                continue;
-            }
-            // A file that cannot be read has no pieces, and the search reports it.
-            let found = read_settled(&file.absolute_path, settled, &mut content);
-            let Ok(Some((state, seen_at, is_read))) = found else {
-                continue;
-            };
-            let path = &file.relative_path;
-            let mut sets = None;
-            if !is_read {
-                sets = Some(Sets::OfFile(Box::from(ANY_PIECE)));
-            } else if content.len() > BLOCK_BYTES && !should_scrub_leading_markdown_comment(path) {
-                let left = MAX_BYTES.saturating_sub(self.bytes.load(Ordering::Relaxed));
-                sets = Some(Sets::of_blocks(&content, pieces)).filter(|sets| sets.bytes() < left);
-            }
-            let new = FilePieces {
-                state,
-                seen_at: AtomicU64::new(seen_at.0),
-                sets: sets.unwrap_or_else(|| Sets::of_file(path, &content, pieces)),
-            };
-            self.bytes.fetch_add(new.bytes(), Ordering::Relaxed);
-            let mut kept = kept.write().unwrap_or_else(PoisonError::into_inner);
-            if let Some(old) = kept.replace(new) {
-                self.bytes.fetch_sub(old.bytes(), Ordering::Relaxed);
-            }
+            self.add_file(file, listed_at, settled, pieces, &mut content);
         }
+    }
+
+    /// Notes the pieces of a file, if they are missing and there is room for them. Returns whether
+    /// `content` has its text then.
+    pub(in crate::searcher) fn add_file(
+        &self,
+        file: &SearchCandidateFile,
+        listed_at: Moment,
+        settled: SystemTime,
+        pieces: &mut PieceSet,
+        content: &mut Vec<u8>,
+    ) -> bool {
+        let kept = &file.pieces.known;
+        let is_wanted = {
+            let known = kept.read().unwrap_or_else(PoisonError::into_inner);
+            let known = known.as_ref();
+            known.map_or_else(|| !self.is_full(), |known| !known.is_current(listed_at))
+        };
+        if !is_wanted {
+            return false;
+        }
+        // A file that cannot be read has no pieces, and the search reports it.
+        let found = read_settled(&file.absolute_path, settled, content);
+        let Ok(Some((state, seen_at, is_read))) = found else {
+            return false;
+        };
+        let path = &file.relative_path;
+        let mut sets = None;
+        if !is_read {
+            sets = Some(Sets::OfFile(Box::from(ANY_PIECE)));
+        } else if content.len() > BLOCK_BYTES && !should_scrub_leading_markdown_comment(path) {
+            let left = MAX_BYTES.saturating_sub(self.bytes.load(Ordering::Relaxed));
+            sets = Some(Sets::of_blocks(content, pieces)).filter(|sets| sets.bytes() < left);
+        }
+        let new = FilePieces {
+            state,
+            seen_at: AtomicU64::new(seen_at.0),
+            sets: sets.unwrap_or_else(|| Sets::of_file(path, content, pieces)),
+        };
+        self.bytes.fetch_add(new.bytes(), Ordering::Relaxed);
+        let mut kept = kept.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some(old) = kept.replace(new) {
+            self.bytes.fetch_sub(old.bytes(), Ordering::Relaxed);
+        }
+        is_read
     }
 
     /// Frees the pieces of the files that `replaced` has and no other list, after a new list took its

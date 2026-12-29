@@ -9,6 +9,7 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 use std::sync::{Arc, atomic::Ordering};
+use std::time::SystemTime;
 
 use memchr::{memchr, memchr_iter, memrchr};
 use rayon::prelude::*;
@@ -19,7 +20,7 @@ use super::{
     FileMatchSummary, SearchCandidateFile, SearchCandidateUniverse, SearchDiagnostic,
     SearchDiagnosticKind, SearchExecutionOutput, SearchLexicalBackend, SearchTextQuery,
     content_scrub::{scrub_search_content, should_scrub_leading_markdown_comment},
-    file_pieces::{FilePiecesStore, Known, KnownBlocks},
+    file_pieces::{FilePiecesStore, Known, KnownBlocks, PieceSet, settled_before},
     regex_support::LinePattern,
     sort_search_diagnostics_deterministically,
     types::FileMatch,
@@ -35,7 +36,7 @@ const FIRST_FILES: usize = 128;
 pub(super) enum Wanted {
     /// Every match, because the answer counts them.
     AllMatches,
-    /// The matches up to the limit.
+    /// The matches up to the limit, for a question that searches the files several times.
     FirstMatches,
 }
 
@@ -84,6 +85,8 @@ pub(super) fn search_candidates(
         .filter(|(_, _, known)| *known == Some(Known::Outdated));
     let outdated = outdated.map(|(_, candidate, _)| Arc::clone(candidate));
     let outdated = outdated.collect::<Vec<_>>();
+    let settled = (wanted == Wanted::FirstMatches && !outdated.is_empty())
+        .then(|| settled_before(SystemTime::now()));
     let mut searched = Vec::new();
     let mut count = files.len();
     if wanted == Wanted::FirstMatches {
@@ -105,25 +108,42 @@ pub(super) fn search_candidates(
         let read = files
             .into_par_iter()
             .with_min_len(FILES_PER_BUFFER)
-            .map_init(Vec::new, |buffer, (repository_id, candidate, known)| {
-                if is_cancelled() {
-                    return None;
-                }
-                let found = match known {
-                    Some(Known::MayMatchIn(blocks)) => {
-                        search_blocks(pattern, candidate, &blocks, query.limit, buffer)
+            .map_init(
+                || (Vec::new(), None),
+                |(buffer, pieces), (repository_id, candidate, known)| {
+                    if is_cancelled() {
+                        return None;
                     }
-                    _ => read_and_search(pattern, candidate, query.limit, buffer),
-                };
-                match found {
-                    Ok(found) if found.count == 0 => None,
-                    found => Some((
-                        repository_id.clone(),
-                        candidate.relative_path.clone(),
-                        found,
-                    )),
-                }
-            })
+                    let found = match known {
+                        Some(Known::MayMatchIn(blocks)) => {
+                            search_blocks(pattern, candidate, &blocks, query.limit, buffer)
+                        }
+                        Some(Known::Outdated)
+                            if settled.is_some_and(|settled| {
+                                let pieces = pieces.get_or_insert_with(PieceSet::new);
+                                let store = FilePiecesStore::of_process();
+                                store.add_file(candidate, listed_at, settled, pieces, buffer)
+                            }) =>
+                        {
+                            Ok(search_file(
+                                pattern,
+                                &candidate.relative_path,
+                                buffer,
+                                query.limit,
+                            ))
+                        }
+                        _ => read_and_search(pattern, candidate, query.limit, buffer),
+                    };
+                    match found {
+                        Ok(found) if found.count == 0 => None,
+                        found => Some((
+                            repository_id.clone(),
+                            candidate.relative_path.clone(),
+                            found,
+                        )),
+                    }
+                },
+            )
             .flatten_iter()
             .collect::<Vec<_>>();
         let found = read.iter().filter_map(|(_, _, found)| found.as_ref().ok());
