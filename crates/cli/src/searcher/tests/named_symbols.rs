@@ -1,4 +1,4 @@
-//! Questions that name a symbol of the repository.
+//! Questions that contain a name from code.
 
 use super::changed_files::index;
 use super::*;
@@ -21,6 +21,7 @@ fn answer(searcher: &TextSearcher, query: &str, limit: usize) -> FriggResult<Vec
 fn hybrid_search_puts_files_with_a_named_symbol_first() -> FriggResult<()> {
     let notes = "where does it work and what does it cover\n".repeat(300);
     let chart = "fn draw(sum: ByteMultiple) -> ByteMultiple { ByteMultiple::of(sum) }\n".repeat(9);
+    let show = "fn show(hex: HexView, tree: TreeView) {}\n".repeat(9);
     let root = temp_workspace_root("hybrid-named-symbols");
     prepare_workspace(
         &root,
@@ -28,6 +29,7 @@ fn hybrid_search_puts_files_with_a_named_symbol_first() -> FriggResult<()> {
             ("a/notes.md", &notes),
             ("b/notes.md", &notes),
             ("src/chart.rs", &chart),
+            ("src/show.rs", &show),
             ("src/old_units.rs", "pub enum ByteMultiple { Kilo }\n"),
             (
                 "src/units.rs",
@@ -62,13 +64,14 @@ fn hybrid_search_puts_files_with_a_named_symbol_first() -> FriggResult<()> {
     assert_eq!(files[..2], ["src/units.rs", "src/chart.rs"], "{files:?}");
     assert!(files.contains(&"a/notes.md".to_owned()), "{files:?}");
 
-    // Neither a name that no file defines nor one with too many matches counts.
-    for question in ["Where does HexView work?", "Where does AllUnits work?"] {
-        let files = answer(&searcher, question, 5)?;
-        assert_eq!(files[0], "a/notes.md", "{question}: {files:?}");
-    }
+    // A name that no file defines counts too.
+    let files = answer(&searcher, "Where does HexView work?", 5)?;
+    assert_eq!(files[..2], ["src/show.rs", "src/start.rs"], "{files:?}");
+    // A name with too many matches does not.
+    let files = answer(&searcher, "Where does AllUnits work?", 5)?;
+    assert_eq!(files[0], "a/notes.md", "{files:?}");
 
-    // Symbols of new and edited files count before the next index run, and removed ones do not.
+    // Definitions in new and edited files count before the next index run, and removed ones do not.
     let write = |path: &str, text: &str| fs::write(root.join(path), text).map_err(FriggError::Io);
     let first_files = || {
         let searcher = TextSearcher::new(FriggConfig::from_workspace_roots(vec![root.clone()])?);
@@ -84,7 +87,7 @@ fn hybrid_search_puts_files_with_a_named_symbol_first() -> FriggResult<()> {
     index(&root, IndexMode::ChangedOnly)?;
     assert_eq!(first_files()?, ["src/start.rs", "src/tree.rs"]);
     write("src/start.rs", "// HexView was here.\n")?;
-    assert_eq!(first_files()?, ["a/notes.md", "src/tree.rs"]);
+    assert_eq!(first_files()?, ["src/show.rs", "src/tree.rs"]);
 
     cleanup_workspace(&root);
     Ok(())

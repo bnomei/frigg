@@ -415,7 +415,7 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
         &ranking_intent,
         &query_text,
     );
-    // Files that contain a named symbol are ranked, and the others only fill empty rows.
+    // Files that contain one of the names are ranked, and the others only fill empty rows.
     let ranking_text_matches = if named_matches.is_empty() {
         &lexical_output.matches
     } else {
@@ -536,7 +536,7 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
             None,
         )
     };
-    if !named_matches.is_empty() {
+    if !named.symbol_matches.is_empty() {
         let anchors = blend_hybrid_anchors(
             [&lexical_hits, &witness_hits],
             &graph_hits,
@@ -545,7 +545,7 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
         )?;
         lead_with_named_files(
             &mut matches,
-            &named_matches,
+            &named.symbol_matches,
             &named.defining_files,
             &anchors,
             query.weights,
@@ -629,21 +629,24 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
     })
 }
 
-/// The symbols that a question names.
+/// The names from code that a question contains.
 #[derive(Default)]
 struct NamedSymbols {
     /// Every place that contains one of the names.
     output: SearchExecutionOutput,
+    /// Those of these places whose name is a symbol.
+    symbol_matches: Vec<TextMatch>,
     /// Repository and path of the files that define each symbol, in the order of the question.
     defining_files: Vec<BTreeSet<(String, String)>>,
 }
 
-/// Finds the symbols that a question names.
+/// Finds the names from code that a question contains.
 ///
 /// The other words of a sentence are common, and their matches fill the search limit in path order
-/// before the search reaches the symbol. A word counts when it is written like code, a searched
-/// file defines a symbol with exactly this name, and the search finds all of its matches. Product
-/// names such as `LocalAI` are written like code too, but fail one of the other conditions.
+/// before the search reaches the name. A word counts when it is written like code and the search
+/// finds all of its matches. It is a symbol when a searched file defines one with exactly this
+/// name. Settings, environment variables and names of other projects have no definition here. A
+/// name with too many matches, such as that of the project itself, does not tell where to look.
 fn search_named_symbols(
     searcher: &TextSearcher,
     query_text: &str,
@@ -665,10 +668,11 @@ fn search_named_symbols(
         }
         let defining_files = files_that_define(name, &found.matches, candidate_universe);
         if !defining_files.is_empty() {
-            let match_count = named.output.matches.len() + found.matches.len();
-            merge_hybrid_lexical_search_output(&mut named.output, found, match_count);
+            named.symbol_matches.extend_from_slice(&found.matches);
             named.defining_files.push(defining_files);
         }
+        let match_count = named.output.matches.len() + found.matches.len();
+        merge_hybrid_lexical_search_output(&mut named.output, found, match_count);
     }
     Ok(named)
 }
@@ -712,12 +716,12 @@ fn files_that_define(
 /// definitions that would push those files out of the answer.
 fn lead_with_named_files(
     matches: &mut Vec<HybridRankedEvidence>,
-    named_matches: &[TextMatch],
+    symbol_matches: &[TextMatch],
     defining_files: &[BTreeSet<(String, String)>],
     anchors: &[RankedAnchor<'_>],
     weights: HybridChannelWeights,
 ) {
-    let named_files = named_matches
+    let named_files = symbol_matches
         .iter()
         .map(|found| (found.repository_id.as_str(), found.path.as_str()))
         .collect::<BTreeSet<_>>();
