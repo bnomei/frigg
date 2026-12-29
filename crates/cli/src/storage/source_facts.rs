@@ -10,6 +10,7 @@
 use std::collections::HashSet;
 
 use rusqlite::{OptionalExtension, Statement, Transaction};
+use rustc_hash::FxHashMap;
 
 use super::*;
 
@@ -52,6 +53,54 @@ impl StorageSession {
         .filter_map(Result::transpose)
         .collect::<Result<_, _>>()
         .map_err(failed)
+    }
+
+    /// Several kept branches can have different versions of the same path. Select by content
+    /// without loading their parse results. A version shared by several snapshots occurs once.
+    pub(crate) fn kept_source_facts_ids(
+        &self,
+        repository_id: &str,
+        wanted: impl Fn(&str, &str) -> bool,
+    ) -> rusqlite::Result<FxHashMap<String, i64>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT path, content_key, id FROM source_facts
+             WHERE repository_id = ?1 AND id IN (
+                 SELECT kept.value FROM snapshot, {KEPT_FACTS} AS kept
+                 WHERE snapshot.repository_id = ?1
+             )"
+        ))?;
+        let mut rows = stmt.query([repository_id])?;
+        let mut ids = FxHashMap::default();
+        while let Some(row) = rows.next()? {
+            let path = row.get_ref(0)?.as_str()?;
+            if wanted(path, row.get_ref(1)?.as_str()?) {
+                ids.insert(path.to_owned(), row.get(2)?);
+            }
+        }
+        Ok(ids)
+    }
+
+    /// Ids can be reused after pruning. Return the actual path and key for the reader to check.
+    pub(crate) fn load_kept_source_facts(
+        &self,
+        repository_id: &str,
+        ids: &[i64],
+    ) -> rusqlite::Result<Vec<SourceFactsRecord>> {
+        let ids = serde_json::to_string(ids)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        self.conn
+            .prepare(
+                "SELECT path, content_key, facts FROM source_facts
+                 WHERE repository_id = ?1 AND id IN (SELECT value FROM json_each(?2))",
+            )?
+            .query_map((repository_id, ids), |row| {
+                Ok(SourceFactsRecord {
+                    path: row.get(0)?,
+                    content_key: row.get(1)?,
+                    facts: row.get(2)?,
+                })
+            })?
+            .collect()
     }
 
     /// Calls `read` with the path of each file that has facts, and with their content key.

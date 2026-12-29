@@ -453,6 +453,49 @@ fn hybrid_search_reads_changed_files_once_per_change() -> FriggResult<()> {
 }
 
 #[test]
+fn a_file_edited_after_switching_back_defines_the_name_in_its_live_text() -> FriggResult<()> {
+    let root = temp_workspace_root("changed-files-kept-symbols");
+    let paths = (0..crate::indexer::MANY_CHANGED_FILES)
+        .map(|i| format!("src/file{i}.rs"))
+        .collect::<Vec<_>>();
+    let switch = |source| {
+        let files = paths.iter().map(|path| (path.as_str(), source));
+        prepare_workspace(&root, &files.collect::<Vec<_>>())
+    };
+    switch("fn before() {}\n")?;
+    index(&root, IndexMode::Full)?;
+    switch("fn middle() {}\n")?;
+    index(&root, IndexMode::ChangedOnly)?;
+    switch("fn before() {}\n")?;
+    let searcher = TextSearcher::new(FriggConfig::from_workspace_roots(vec![root.clone()])?);
+    let changed = searcher
+        .first_repository_candidate_universe()
+        .expect("the repository is listed")
+        .changed_files;
+
+    // Between finding the changed files and reading their rows, replace one without changing
+    // either its size or its modification time.
+    let edited = root.join(&paths[0]);
+    let modified = fs::metadata(&edited)?.modified()?;
+    fs::write(&edited, "fn edited() {}\n")?;
+    fs::File::options()
+        .write(true)
+        .open(edited)?
+        .set_modified(modified)?;
+    let all = paths.iter().map(String::as_str).collect();
+    assert_eq!(
+        changed.files_that_define("edited", &all),
+        [paths[0].as_str()]
+    );
+    let before = changed.files_that_define("before", &all);
+    assert_eq!(before.len(), paths.len() - 1);
+    assert!(!before.contains(&paths[0].as_str()));
+    assert!(changed.files_that_define("middle", &all).is_empty());
+    cleanup_workspace(&root);
+    Ok(())
+}
+
+#[test]
 fn reading_one_file_gives_the_rows_that_an_index_run_stores() -> FriggResult<()> {
     use crate::searcher::retrieval_projection::{
         file_may_have_terms, read_file_rows, scip_anchors_by_path, words_in_any_case,
@@ -529,7 +572,7 @@ fn reading_one_file_gives_the_rows_that_an_index_run_stores() -> FriggResult<()>
     );
     for path in &paths {
         let of_scip = scip_anchors.get(path).map_or(&[][..], Vec::as_slice);
-        let read = read_file_rows(&root, path, of_scip);
+        let read = read_file_rows(&root, path, of_scip, None);
         let terms = stored
             .path_surface_terms
             .iter()

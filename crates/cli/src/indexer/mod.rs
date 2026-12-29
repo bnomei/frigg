@@ -86,6 +86,10 @@ const SEMANTIC_EMBEDDING_BATCH_SIZE: usize = 24;
 const SEMANTIC_CHUNK_MAX_LINES: usize = 64;
 const SEMANTIC_CHUNK_MAX_CHARS: usize = 2_400;
 
+/// At this many differences a branch switch is likely. The index keeps the previous snapshot,
+/// and both indexing and search look for work they can reuse from a kept branch.
+pub(crate) const MANY_CHANGED_FILES: usize = 100;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 /// Stable file identity used to decide whether repository content changed between snapshots.
 pub struct FileDigest {

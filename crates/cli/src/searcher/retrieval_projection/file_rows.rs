@@ -4,7 +4,9 @@ use std::path::Path;
 
 use regex::bytes::{Regex, RegexBuilder};
 
-use crate::indexer::{SymbolDefinition, extract_symbols_from_source_with_identity_path};
+use crate::indexer::{
+    StoredSourceFacts, SymbolDefinition, extract_symbols_from_source_with_identity_path,
+};
 use crate::languages::SymbolLanguage;
 use crate::storage::{PathAnchorSketchProjection, PathSurfaceTermProjection};
 use crate::workspace_file;
@@ -72,6 +74,7 @@ pub(crate) fn read_file_rows(
     workspace_root: &Path,
     path: &str,
     scip_anchors: &[PathAnchorSketchProjection],
+    kept: Option<&StoredSourceFacts>,
 ) -> FileRows {
     let absolute_path = workspace_root.join(path);
     let source = workspace_file::read_to_string(workspace_root, &absolute_path).ok();
@@ -79,6 +82,15 @@ pub(crate) fn read_file_rows(
         .as_deref()
         .zip(SymbolLanguage::from_path(&absolute_path))
         .and_then(|(source, language)| {
+            // An editor may have replaced the file since the list of changes was made. The
+            // symbols and the line anchors must come from the same bytes.
+            if let Some(kept) = kept
+                && let Some(facts) =
+                    kept.stored(&absolute_path, path, &blake3::hash(source.as_bytes()))
+                && !facts.parser_gave_up
+            {
+                return Some(facts.symbols);
+            }
             extract_symbols_from_source_with_identity_path(
                 language,
                 &absolute_path,

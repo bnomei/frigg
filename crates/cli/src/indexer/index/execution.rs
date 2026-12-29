@@ -29,8 +29,8 @@ use super::super::manifest::{
     normalize_repository_relative_path,
 };
 use super::super::{
-    FileDigest, ManifestBuildDiagnostic, ManifestDiagnosticKind, RepositoryManifest,
-    is_source_facts_key,
+    FileDigest, MANY_CHANGED_FILES, ManifestBuildDiagnostic, ManifestDiagnosticKind,
+    RepositoryManifest, is_source_facts_key,
 };
 use super::plan::{
     IndexMode, IndexPlan, IndexProgressEvent, IndexProgressPhase, IndexProgressStatus,
@@ -597,9 +597,6 @@ fn refresh_snapshot_projections(
     storage_session.release_kept_snapshots(repository_id, None, limit)
 }
 
-/// When so many files differ from the newest snapshot, someone probably switched to another branch and
-/// will come back. The snapshot is kept then, and the run looks for a kept one that is closer.
-const MANY_CHANGED_FILES: usize = 100;
 /// Each has the parse results of the files that differ from the others.
 const MAX_KEPT_SNAPSHOTS: usize = 3;
 

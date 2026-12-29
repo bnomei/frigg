@@ -12,9 +12,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use rayon::prelude::*;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::indexer::FileMetadataDigest;
+use crate::indexer::{
+    FileMetadataDigest, MANY_CHANGED_FILES, StoredSourceFacts, is_source_facts_key,
+};
 use crate::storage::{
     PathAnchorSketchProjection, PathSurfaceTermProjection, ProjectionRows,
     SubtreeCoverageProjection,
@@ -60,6 +62,8 @@ pub(crate) struct ChangedFiles {
     changes: FileChanges,
     /// Rows of each changed file, once a question needed them.
     files: BTreeMap<String, OnceLock<ChangedFile>>,
+    /// Only row ids, so a question does not keep the parse results of files it never reads.
+    kept: OnceLock<FxHashMap<String, i64>>,
     scip_anchors: OnceLock<BTreeMap<String, Vec<PathAnchorSketchProjection>>>,
     links: OnceLock<FileLinks>,
 }
@@ -151,6 +155,13 @@ impl ChangedFiles {
     }
 
     fn read_files(&self, files: Vec<(&String, &OnceLock<ChangedFile>)>) {
+        // A narrow question can need just one file even after a big switch. Reading the keys
+        // of older branches only pays when this question would parse many files at once.
+        let kept = if files.len() >= MANY_CHANGED_FILES {
+            self.kept_facts(files.iter().map(|(path, _)| path.as_str()))
+        } else {
+            None
+        };
         let mut large = Vec::new();
         let mut others = Vec::new();
         for (path, rows) in files {
@@ -181,7 +192,7 @@ impl ChangedFiles {
                     .for_each(|first| {
                         for (_, path, rows) in large.iter().skip(first).step_by(LARGE_FILES_AT_ONCE)
                         {
-                            self.read(path, rows);
+                            self.read(path, rows, kept.as_ref());
                         }
                     });
             },
@@ -189,9 +200,10 @@ impl ChangedFiles {
                 others
                     .par_iter()
                     .with_max_len(8)
-                    .for_each(|(path, rows)| _ = self.read(path, rows));
+                    .for_each(|(path, rows)| _ = self.read(path, rows, kept.as_ref()));
             },
         );
+        drop(kept);
         if is_heavy {
             trim_heap();
         }
@@ -209,7 +221,7 @@ impl ChangedFiles {
             .filter_map(|path| self.files.get_key_value(*path));
         self.read_files(files.filter(|(_, rows)| rows.get().is_none()).collect());
         let defines = |path: &&str| {
-            let rows = self.files.get(*path).map(|rows| self.read(path, rows));
+            let rows = self.rows_of(path);
             rows.is_some_and(|rows| rows.symbol_names.iter().any(|known| known == name))
         };
         paths.iter().copied().filter(defines).collect()
@@ -226,20 +238,57 @@ impl ChangedFiles {
 
     /// Reads the file on first use. Returns `None` for a file that did not change.
     pub(super) fn rows_of(&self, path: &str) -> Option<&ChangedFile> {
-        Some(self.read(path, self.files.get(path)?))
+        Some(self.read(path, self.files.get(path)?, None))
     }
 
-    fn read<'a>(&self, path: &str, rows: &'a OnceLock<ChangedFile>) -> &'a ChangedFile {
+    fn read<'a>(
+        &self,
+        path: &str,
+        rows: &'a OnceLock<ChangedFile>,
+        kept: Option<&StoredSourceFacts>,
+    ) -> &'a ChangedFile {
         rows.get_or_init(|| {
             let scip_anchors = self.scip_anchors().get(path);
             let scip_anchors = scip_anchors.map_or(&[][..], Vec::as_slice);
-            let rows = read_file_rows(&self.root, path, scip_anchors);
+            let rows = read_file_rows(&self.root, path, scip_anchors, kept);
             ChangedFile {
                 surface_terms: rows.surface_terms,
                 anchors: rows.anchors.into(),
                 symbol_names: rows.symbol_names,
             }
         })
+    }
+
+    /// Find the versions that match once per switch. Load only the requested ones, without
+    /// changing the snapshot that supplies relations or decides which files count as changed.
+    fn kept_facts<'a>(&self, paths: impl Iterator<Item = &'a str>) -> Option<StoredSourceFacts> {
+        let session = StoredSourceFacts::open(&self.root)?;
+        let kept = self.kept.get_or_init(|| {
+            let changed = self
+                .changes
+                .changed
+                .iter()
+                .map(|(path, hash)| (path.as_str(), hash));
+            let changed = changed.collect::<FxHashMap<_, _>>();
+            let wanted = |path: &str, key: &str| {
+                changed
+                    .get(path)
+                    .is_some_and(|hash| is_source_facts_key(key, hash))
+            };
+            session
+                .kept_source_facts_ids(&self.repository_id, wanted)
+                .unwrap_or_default()
+        });
+        let ids = paths
+            .filter_map(|path| kept.get(path).copied())
+            .collect::<Vec<_>>();
+        if ids.is_empty() {
+            return None;
+        }
+        let facts = session
+            .load_kept_source_facts(&self.repository_id, &ids)
+            .ok()?;
+        Some(facts.into_iter().collect())
     }
 
     fn scip_anchors(&self) -> &BTreeMap<String, Vec<PathAnchorSketchProjection>> {
@@ -417,7 +466,7 @@ mod tests {
                     start.wait();
                     if question < 2 {
                         let path = format!("{question}.rs");
-                        changed.read(&path, &changed.files[&path]);
+                        changed.rows_of(&path);
                     } else {
                         changed.read_files(changed.files.iter().collect());
                     }
