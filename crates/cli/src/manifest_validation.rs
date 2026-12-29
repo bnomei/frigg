@@ -25,7 +25,7 @@ use crate::indexer::{
 use crate::languages::semantic_chunk_language_for_path;
 use crate::searcher::Moment;
 use crate::settings::SemanticRuntimeConfig;
-use crate::storage::{ManifestEntry, RepositoryManifestSnapshot, Storage};
+use crate::storage::{ManifestEntry, RepositoryManifestSnapshot, Storage, with_open_connections};
 use crate::workspace_file;
 
 #[cfg(test)]
@@ -134,7 +134,7 @@ pub(crate) async fn sharing_file_checks<F: Future>(request: F) -> F::Output {
 pub(crate) fn with_file_checks_of_request<T>(task: impl FnOnce() -> T) -> impl FnOnce() -> T {
     let checks = REQUEST_CHECKS.try_with(Arc::clone);
     move || match checks {
-        Ok(checks) => REQUEST_CHECKS.sync_scope(checks, task),
+        Ok(checks) => REQUEST_CHECKS.sync_scope(checks, || with_open_connections(task)),
         Err(_) => task(),
     }
 }

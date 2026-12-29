@@ -66,7 +66,7 @@ impl Storage {
     }
 
     /// Opens a writable connection after verifying the current storage schema.
-    pub(crate) fn open_current_schema_connection(&self) -> FriggResult<Connection> {
+    pub(crate) fn open_current_schema_connection(&self) -> FriggResult<RequestConnection> {
         let conn = open_existing_connection(&self.db_path)?;
         self.require_current_schema_on_connection(&conn)?;
         Ok(conn)

@@ -10,6 +10,7 @@ pub(super) use super::super::{
     RetrievalProjectionHeadRecord, SemanticChunkEmbeddingRecord, Storage,
     SubtreeCoverageProjection, TestSubjectProjection, open_connection, reset_semantic_read_trace,
     snapshot_semantic_read_trace, sqlite_busy_timeout_ms_from_raw, table_exists,
+    with_open_connections,
 };
 pub(super) use crate::domain::{FriggError, FriggResult, PathClass, SourceClass};
 pub(super) use rusqlite::Connection;

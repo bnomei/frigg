@@ -25,6 +25,7 @@ pub(crate) use db_runtime::{
     DEFAULT_SQLITE_BUSY_TIMEOUT_MS, reset_semantic_read_trace, snapshot_semantic_read_trace,
     sqlite_busy_timeout_ms_from_raw,
 };
+pub(crate) use db_runtime::{RequestConnection, with_open_connections};
 use db_runtime::{
     count_snapshots_for_repository_and_kind, database_has_user_tables, i64_to_u64,
     load_latest_manifest_snapshot_id_for_repository,
@@ -71,7 +72,7 @@ pub struct StorageRepositoryInspection {
 #[derive(Debug)]
 pub(crate) struct StorageSession {
     db_path: PathBuf,
-    conn: Connection,
+    conn: RequestConnection,
 }
 
 /// Largest embedding width that semantic storage accepts, and the width of query vectors.

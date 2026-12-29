@@ -15,6 +15,7 @@ use super::{
     load_ready_semantic_head_for_repository_snapshot_model_on_connection,
     load_semantic_head_for_repository_model_on_connection,
 };
+use crate::storage::RequestConnection;
 use crate::storage::exact_vector_scan::nearest_chunks;
 use crate::storage::vector_store::decode_f32_vector;
 use crate::storage::{
@@ -27,7 +28,7 @@ const SEMANTIC_CHUNK_ID_LOOKUP_BATCH_SIZE: usize = 500;
 
 /// Reusable SQLite read context for semantic head, vector, and payload queries.
 pub(crate) struct SemanticReadContext {
-    conn: Connection,
+    conn: RequestConnection,
 }
 
 fn require_trimmed_input<'a>(value: &'a str, field: &str) -> FriggResult<&'a str> {

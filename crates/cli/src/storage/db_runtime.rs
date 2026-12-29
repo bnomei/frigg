@@ -2,9 +2,9 @@
 //!
 //! Opens connections with a shared busy-timeout policy; rejects stale schema versions so callers rebuild regenerable index state instead of migrating in place.
 
-#[cfg(test)]
 use std::cell::RefCell;
-use std::path::Path;
+use std::ops::{Deref, DerefMut};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::domain::{FriggError, FriggResult};
@@ -172,15 +172,97 @@ pub(super) fn open_connection(path: &Path) -> FriggResult<Connection> {
     )
 }
 
-pub(super) fn open_existing_connection(path: &Path) -> FriggResult<Connection> {
-    validate_existing_db_file(path)?;
+/// A connection that the request on this thread uses again after it is dropped. To open one, SQLite
+/// reads the whole schema, and closing the last one removes the files of the write-ahead log. A
+/// question reads the database in about six places.
+#[derive(Debug)]
+pub(crate) struct RequestConnection(Option<OpenDatabase>);
 
-    open_connection_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+#[derive(Debug)]
+struct OpenDatabase {
+    conn: Connection,
+    path: PathBuf,
+    /// An open connection keeps reading a file that was replaced since.
+    file: Option<(u64, u64)>,
+}
+
+thread_local! {
+    /// Connections that the request on this thread does not use right now. `None` when the thread
+    /// answers no request, and then a connection closes as soon as it is dropped.
+    static IDLE_CONNECTIONS: RefCell<Option<Vec<OpenDatabase>>> = const { RefCell::new(None) };
+}
+
+/// Runs a request that keeps its connections open until it ends.
+pub(crate) fn with_open_connections<T>(request: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Vec<OpenDatabase>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            IDLE_CONNECTIONS.replace(self.0.take());
+        }
+    }
+    let _restore = Restore(IDLE_CONNECTIONS.replace(Some(Vec::new())));
+    request()
+}
+
+impl Deref for RequestConnection {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        &self.0.as_ref().expect("only drop takes it").conn
+    }
+}
+
+impl DerefMut for RequestConnection {
+    fn deref_mut(&mut self) -> &mut Connection {
+        &mut self.0.as_mut().expect("only drop takes it").conn
+    }
+}
+
+impl Drop for RequestConnection {
+    fn drop(&mut self) {
+        let database = self.0.take().filter(|open| open.conn.is_autocommit());
+        IDLE_CONNECTIONS.with_borrow_mut(|idle| {
+            if let (Some(idle), Some(database)) = (idle, database) {
+                idle.push(database);
+            }
+        });
+    }
+}
+
+pub(super) fn open_existing_connection(path: &Path) -> FriggResult<RequestConnection> {
+    let file = file_id(&existing_db_file(path)?);
+    let idle = IDLE_CONNECTIONS.with_borrow_mut(|idle| {
+        let idle = idle.as_mut()?;
+        let is_same = |open: &OpenDatabase| open.path == path && open.file == file;
+        Some(idle.swap_remove(idle.iter().position(is_same)?))
+    });
+    let database = match idle {
+        Some(database) => database,
+        None => OpenDatabase {
+            conn: open_connection_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?,
+            path: path.to_owned(),
+            file,
+        },
+    };
+    Ok(RequestConnection(Some(database)))
+}
+
+/// Device and inode.
+#[cfg(unix)]
+fn file_id(metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    Some((metadata.dev(), metadata.ino()))
+}
+
+/// Windows does not replace a file that is open.
+#[cfg(not(unix))]
+fn file_id(_metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
+    None
 }
 
 /// Opens an existing SQLite database without write capability or mutation-oriented pragmas.
 pub(super) fn open_existing_read_only_connection(path: &Path) -> FriggResult<Connection> {
-    validate_existing_db_file(path)?;
+    existing_db_file(path)?;
     let conn =
         Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|err| {
             FriggError::Internal(format!(
@@ -196,24 +278,21 @@ pub(super) fn open_existing_read_only_connection(path: &Path) -> FriggResult<Con
     Ok(conn)
 }
 
-fn validate_existing_db_file(path: &Path) -> FriggResult<()> {
+fn existing_db_file(path: &Path) -> FriggResult<std::fs::Metadata> {
     match path.metadata() {
-        Ok(metadata) if metadata.is_file() => {}
-        Ok(_) => {
-            return Err(FriggError::InvalidInput(format!(
-                "storage db path '{}' exists but is not a file; move or delete it, then run `frigg init` or `frigg index`",
-                path.display()
-            )));
-        }
+        Ok(metadata) if metadata.is_file() => Ok(metadata),
+        Ok(_) => Err(FriggError::InvalidInput(format!(
+            "storage db path '{}' exists but is not a file; move or delete it, then run `frigg init` or `frigg index`",
+            path.display()
+        ))),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Err(FriggError::NotFound(format!(
+            Err(FriggError::NotFound(format!(
                 "storage db file is missing at '{}'; run `frigg init` or `frigg index` to create it",
                 path.display()
-            )));
+            )))
         }
-        Err(err) => return Err(FriggError::Io(err)),
+        Err(err) => Err(FriggError::Io(err)),
     }
-    Ok(())
 }
 
 fn open_connection_with_flags(path: &Path, flags: OpenFlags) -> FriggResult<Connection> {

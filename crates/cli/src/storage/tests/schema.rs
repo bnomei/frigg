@@ -42,6 +42,138 @@ fn storage_connections_install_busy_timeout() -> FriggResult<()> {
     Ok(())
 }
 
+fn count_repositories(storage: &Storage) -> FriggResult<i64> {
+    count_rows(&*storage.open_current_schema_connection()?, "repository")
+}
+
+fn opened_connections() -> usize {
+    snapshot_semantic_read_trace().open_connection_calls
+}
+
+#[test]
+fn a_request_uses_one_connection_and_sees_every_change() -> FriggResult<()> {
+    let root = temp_db_path("request-connection").with_extension("");
+    let (folder, new_folder) = (root.join("index"), root.join("new-index"));
+    for folder in [&folder, &new_folder] {
+        fs::create_dir_all(folder).map_err(FriggError::Io)?;
+    }
+    let db_path = folder.join("storage.sqlite3");
+    let wal_path = folder.join("storage.sqlite3-wal");
+    let storage = Storage::new(&db_path);
+    let new_storage = Storage::new(new_folder.join("storage.sqlite3"));
+    storage.initialize()?;
+    new_storage.initialize()?;
+    for name in ["one", "two", "three"] {
+        new_storage.upsert_repository(name, Path::new("/tmp/new"), name)?;
+    }
+    let other_program = open_test_connection(&db_path)?;
+    let insert = "INSERT INTO repository (repository_id, root_path, display_name, created_at)
+        VALUES ('mine', '/tmp/mine', 'mine', '')";
+
+    reset_semantic_read_trace();
+    with_open_connections(|| -> FriggResult<()> {
+        assert_eq!(count_repositories(&storage)?, 0);
+        other_program.execute(insert, []).expect("insert");
+        assert_eq!(count_repositories(&storage)?, 1);
+        assert_eq!(opened_connections(), 1);
+
+        // A connection that still reads would keep the log from being emptied.
+        let busy: i64 = other_program
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+            .expect("checkpoint");
+        assert_eq!(busy, 0);
+        let wal = fs::metadata(&wal_path).map_err(FriggError::Io)?;
+        assert_eq!(wal.len(), 0);
+
+        let unfinished = storage.open_current_schema_connection()?;
+        unfinished
+            .execute_batch("BEGIN; DELETE FROM repository;")
+            .expect("delete");
+        drop(unfinished);
+        assert_eq!(count_repositories(&storage)?, 1);
+        assert_eq!(opened_connections(), 2);
+
+        fs::rename(&folder, root.join("old-index")).map_err(FriggError::Io)?;
+        assert!(count_repositories(&storage).is_err());
+        fs::rename(&new_folder, &folder).map_err(FriggError::Io)?;
+        assert_eq!(count_repositories(&storage)?, 3);
+        Ok(())
+    })?;
+
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn a_connection_of_a_request_ends_with_it_and_stays_on_its_thread() -> FriggResult<()> {
+    let db_path = temp_db_path("request-connection-end");
+    let storage = Storage::new(&db_path);
+    storage.initialize()?;
+    let read_twice = || {
+        count_repositories(&storage).expect("first read");
+        count_repositories(&storage).expect("second read");
+    };
+
+    reset_semantic_read_trace();
+    read_twice();
+    assert_eq!(opened_connections(), 2, "no request keeps them");
+    with_open_connections(|| {
+        read_twice();
+        assert_eq!(opened_connections(), 3);
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                read_twice();
+                assert_eq!(opened_connections(), 2, "a thread shares nothing");
+            });
+        });
+        // The log exists for as long as a connection is open.
+        assert!(db_path.with_extension("sqlite3-wal").exists());
+    });
+    assert!(!db_path.with_extension("sqlite3-wal").exists());
+
+    let request = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_open_connections(|| {
+            read_twice();
+            assert!(db_path.with_extension("sqlite3-wal").exists());
+            std::panic::resume_unwind(Box::new("a request that fails"));
+        })
+    }));
+    assert!(request.is_err());
+    assert!(!db_path.with_extension("sqlite3-wal").exists());
+    reset_semantic_read_trace();
+    read_twice();
+    assert_eq!(opened_connections(), 2);
+
+    cleanup_db(&db_path);
+    Ok(())
+}
+
+#[test]
+fn an_outdated_schema_is_replaced_beside_the_connection_of_a_request() -> FriggResult<()> {
+    let db_path = temp_db_path("request-connection-upgrade");
+    let storage = Storage::new(&db_path);
+    storage.initialize()?;
+    storage.upsert_repository("old", Path::new("/tmp/old"), "old")?;
+
+    with_open_connections(|| -> FriggResult<()> {
+        assert_eq!(count_repositories(&storage)?, 1);
+        std::thread::scope(|threads| {
+            let upgrade = threads.spawn(|| -> FriggResult<()> {
+                open_test_connection(&db_path)?
+                    .execute("UPDATE schema_version SET version = version - 1", [])
+                    .expect("downgrade");
+                storage.initialize()
+            });
+            upgrade.join().expect("upgrade thread")
+        })?;
+        assert_eq!(count_repositories(&storage)?, 0);
+        Ok(())
+    })?;
+
+    cleanup_db(&db_path);
+    Ok(())
+}
+
 #[test]
 fn storage_connections_use_wal_normal_synchronous() -> FriggResult<()> {
     let db_path = temp_db_path("connection-synchronous-normal");

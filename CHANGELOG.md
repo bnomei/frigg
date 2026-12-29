@@ -197,6 +197,8 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
 - The first `search_hybrid` after an edit takes about half the time: 0.08 instead of 0.19 seconds in
   Symfony. Without a watcher, as over stdio by default, every search gains, because each one looks for
   changed files.
+- `search_hybrid` takes 8 to 22% less time on a warm server. A question opens the database once instead
+  of about six times, and reads the files of its answer on all threads.
 - `search_hybrid` keeps using embeddings after an edit. It ran without them until the changes were
   indexed. A passage of a changed file counts while the file still contains it, at its new line.
 - `search_hybrid` no longer leaves rows empty when it found more files. Ranking looks at four matches
