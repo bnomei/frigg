@@ -1,6 +1,7 @@
 //! What names are linked to. The code says it itself: `// run = Base#run().` behind a line means that
 //! the first `run` in it refers to that symbol, wherever its file is. Several symbols have a `&`
-//! between them, `?` is a name that stays open, and `-` one from outside of the project.
+//! between them, `?` is a name that stays open, `-` is one from outside of the project, and `nothing`
+//! says that there is no link at all.
 
 use std::collections::BTreeSet;
 
@@ -56,7 +57,8 @@ fn links(files: &[(&str, &str)]) {
                 });
                 assert!(column.is_some(), "no {name} in {code}");
                 let column = column.unwrap_or_default();
-                let expected = expected.split(" & ").map(str::to_owned).collect();
+                let expected = expected.split(" & ").filter(|one| *one != "nothing");
+                let expected = expected.map(str::to_owned).collect();
                 let said = said(&run, path, number, column);
                 assert_eq!(said, expected, "{name} in {path}: {code}");
                 checked += 1;
@@ -132,7 +134,7 @@ import { from } from 'installed'; // from = -
 list[0].next.id; // next = Item#next., id = Item#id.
 all.Base.of().item; // Base = Base#, of = Base#of()., item = Base#item.
 new Start().item; // item = Base#item.
-nothing.id; nothing.unheard; // nothing = ?, id = ?, unheard = -
+nothing.id; nothing.unheard; // nothing = ?, id = ?, unheard = ?
 from.id; // from = -, id = -
 ",
         ),
@@ -763,6 +765,72 @@ async function load() {
 }
 declare function put(value: { [key: string]: any } | (() => string) | string[]): void;
 put({ name: 1 }); // name = local 4
+",
+    )]);
+}
+
+/// Names from outside are certain, so nothing may be called that if the project could declare it.
+#[test]
+fn what_leads_into_the_project_is_not_from_outside() {
+    links(&[
+        (
+            "types.ts",
+            "\
+import 'installed';
+declare module 'installed' { interface Request { user: { name: string } } }
+declare global { var cache: 1 | undefined }
+",
+        ),
+        ("old.js", "exports.format = () => ({ currency: 1 });\n"),
+        (
+            "a.ts",
+            "\
+import type { Request } from 'installed';
+import * as old from './old';
+import { settings } from '@/old';
+globalThis.cache; // cache = ?
+window['cache']; // cache = ?
+globalThis.unheard; // unheard = -
+function handle(request: Request<{ title: string }>, plain: Request) {
+  request.user.name; // name = installed/Request#user.name.
+  request.body.title; // title = ?
+  plain.body.title; // title = -
+}
+old.format().currency; // format = ?, currency = ?
+settings.theme; // settings = ?, theme = ?
+const { color } = settings; // color = color. & ?
+import('./old').then(old => old.format()); // format = ?
+require('./old').format; // format = ?
+jest.requireActual('@/old').format; // format = ?
+require('installed').format; // format = -
+",
+        ),
+        (
+            "tsconfig.json",
+            r#"{ "compilerOptions": { "baseUrl": ".", "paths": { "@/*": ["./*"] } } }"#,
+        ),
+        ("lib/tools.ts", "export const tools = 1;\n"),
+        (
+            "b.ts",
+            "\
+import * as old from 'lib/old';
+import * as other from 'other/old';
+old.format; // old = ?, format = ?
+other.format; // other = -, format = -
+",
+        ),
+    ]);
+    // A test that only a package has does not say that a type is another one.
+    links(&[(
+        "a.ts",
+        "\
+import type { Tool } from 'installed';
+interface Own { own: string }
+function use(tool: Tool & Own, other: (Tool & Own) | null) {
+  const answer = tool.isReady(1);
+  if (answer) tool.own; // own = Own#own.
+  if (other?.isReady(1)) other.own; // own = Own#own.
+}
 ",
     )]);
 }

@@ -331,6 +331,8 @@ pub(crate) enum Found {
 pub(crate) struct Resolver<'p> {
     /// Numbers of all TypeScript files by their path.
     files: FxHashMap<&'p str, u32>,
+    /// The directories that these are in.
+    directories: FxHashSet<&'p str>,
     packages: Vec<Package>,
     by_name: FxHashMap<String, Vec<u32>>,
     by_directory: FxHashMap<String, u32>,
@@ -402,6 +404,7 @@ impl<'p> Resolver<'p> {
         let files = paths.iter().enumerate();
         let mut resolver = Self {
             files: files.map(|(number, path)| (*path, number as u32)).collect(),
+            directories: paths.iter().map(|path| directory_of(path)).collect(),
             packages: Vec::new(),
             by_name: FxHashMap::default(),
             by_directory: FxHashMap::default(),
@@ -807,6 +810,7 @@ impl<'p> Resolver<'p> {
             return Found::Unknown;
         }
         let config = config.map(|config| &self.configs[config as usize]);
+        let mut could_be_own = config.is_some_and(|config| config.is_incomplete);
         if specifier == "."
             || specifier == ".."
             || specifier.starts_with("./")
@@ -855,17 +859,20 @@ impl<'p> Resolver<'p> {
             }
             if let Some(base) = &config.base
                 && let Some(path) = join(base, specifier)
-                && let Some(file) = self.file_or_directory(&path)
             {
-                return Found::File(file);
+                if let Some(file) = self.file_or_directory(&path) {
+                    return Found::File(file);
+                }
+                // It can be in JavaScript and stand beside other files of the project.
+                could_be_own |=
+                    specifier.contains('/') && self.directories.contains(directory_of(&path));
             }
         }
         if specifier.starts_with('#') {
             return self.resolve_import_map(from, config, specifier);
         }
-        let is_incomplete = config.is_some_and(|config| config.is_incomplete);
         match self.resolve_package(from, config, specifier) {
-            Found::Outside if is_incomplete || !can_be_installed(specifier) => Found::Unknown,
+            Found::Outside if could_be_own || !can_be_installed(specifier) => Found::Unknown,
             found => found,
         }
     }

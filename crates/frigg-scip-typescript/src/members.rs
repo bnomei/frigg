@@ -1270,12 +1270,30 @@ impl Checker<'_, '_> {
         self.property_type_on(ty, name, receiver)
     }
 
+    /// The type of a member that only a package knows. What the project puts into the type can be in
+    /// it, as in `Request<Body>`.
+    pub(crate) fn type_in_outside(&mut self, ty: Ty) -> Ty {
+        match self.types.data(ty).clone() {
+            Data::Value(_) | Data::Module(_) => Ty::OUTSIDE,
+            // Members that the project adds say nothing about the others.
+            Data::Named(sym, arguments) if self.is_outside(sym) => self.outside_with(&arguments),
+            Data::Choice(parts) => {
+                let mut parts = parts.iter();
+                match parts.all(|part| self.type_in_outside(*part) == Ty::OUTSIDE) {
+                    true => Ty::OUTSIDE,
+                    false => Ty::UNKNOWN,
+                }
+            }
+            _ => self.outside_with(&[ty]),
+        }
+    }
+
     /// The same if `this` is something else in the member.
     pub(crate) fn property_type_on(&mut self, ty: Ty, name: Name, receiver: Ty) -> Ty {
         let ty = self.expand(ty);
         match self.property_on(ty, name, receiver) {
             Lookup::Found(member) => self.type_of_member(&member),
-            Lookup::Outside => Ty::OUTSIDE,
+            Lookup::Outside => self.type_in_outside(ty),
             Lookup::No | Lookup::Unknown => Ty::UNKNOWN,
         }
     }

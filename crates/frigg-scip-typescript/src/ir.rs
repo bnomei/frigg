@@ -391,6 +391,8 @@ stored! {
             type_arguments: Box<[u32]>,
             context: u32,
             is_chain: bool,
+            /// It loads a file of the project, such as `require("./a")`.
+            is_loading: bool,
         },
         New { callee: u32, arguments: Box<[u32]>, type_arguments: Box<[u32]>, context: u32 },
         /// An element with its attributes, which are an object. It works like a call.

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use frigg_scip::Name;
 
 use crate::calls::{COMMON, Signature};
-use crate::checker::{At, Checker, Meant, Sym};
+use crate::checker::{At, Checker, Doubt, Meant, Sym};
 use crate::ir::{Context, DeclKind, Expr, Keyword, Meaning, NONE, Type, WORDS, flags, some};
 use crate::members::{Index, Lookup, Member};
 use crate::memo::{Memo, Slot};
@@ -79,7 +79,11 @@ impl Checker<'_, '_> {
                 )
         });
         let Some(own) = own else {
-            return Rc::default();
+            // Additions such as `interface Request {}` can leave out the parameters of a package.
+            return match self.is_outside(sym) {
+                true => given.into(),
+                false => Rc::default(),
+            };
         };
         let parameters = &self.decl(own).type_parameters;
         let mut all = given.to_vec();
@@ -278,7 +282,7 @@ impl Checker<'_, '_> {
         let Some(mut best) = left.next() else {
             return whole;
         };
-        let was_cut = self.is_cut.get();
+        let doubt = self.doubt.get();
         for other in left.filter(|other| *other != best).collect::<Vec<_>>() {
             if self.has_only_some(best, other, call, keeps_literals) {
                 best = other;
@@ -296,7 +300,7 @@ impl Checker<'_, '_> {
                 (Some(false), Some(_)) => {}
                 _ => {
                     // All of them together are right without it.
-                    self.is_cut.set(was_cut);
+                    self.doubt.set(doubt);
                     return whole;
                 }
             }
@@ -1014,7 +1018,10 @@ impl Checker<'_, '_> {
     /// The type at a place, if it was looked at before.
     pub(crate) fn known_type_at(&self, at: At) -> Option<Ty> {
         match self.inferred.nodes.get(&at) {
-            Some(Slot::Known(ty, false)) => Some(*ty),
+            Some(Slot::Known(ty, doubt)) if *doubt != Doubt::Cut => {
+                self.add_doubt(*doubt);
+                Some(*ty)
+            }
             _ => None,
         }
     }
@@ -2609,7 +2616,7 @@ impl Checker<'_, '_> {
                 let ty = self.type_of_member(&member);
                 self.or_nothing(ty, member.is_optional)
             }
-            Lookup::Outside => Ty::OUTSIDE,
+            Lookup::Outside => self.type_in_outside(ty),
             Lookup::No | Lookup::Unknown => Ty::UNKNOWN,
         }
     }

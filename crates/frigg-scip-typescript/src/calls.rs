@@ -7,7 +7,7 @@ use rustc_hash::FxHashSet;
 
 use frigg_scip::Name;
 
-use crate::checker::{At, Checker, Sym};
+use crate::checker::{At, Checker, Doubt, Sym};
 use crate::ir::{Context, DeclKind, Expr, Keyword, Meaning, NONE, Type, WORDS, flags, some};
 use crate::members::{Lookup, Member};
 use crate::memo::Memo;
@@ -1188,12 +1188,12 @@ impl<'v> Checker<'v, '_> {
             if !inference.is_pattern && !self.types.is_open(*target) {
                 continue;
             }
-            let was_cut = self.is_cut.get();
+            let doubt = self.doubt.get();
             let bit = match self.taken_by(sym).get(number) {
                 Some(Some(true)) => IS_TAKEN,
                 Some(Some(false)) => {
                     // That is certain, also if something else was left out.
-                    self.is_cut.set(was_cut);
+                    self.doubt.set(doubt);
                     0
                 }
                 Some(None) => {
@@ -1249,7 +1249,7 @@ impl<'v> Checker<'v, '_> {
             let names = self.some_names(target);
             self.unify_members(&mut inference, target, &names, source, 0);
         }
-        let is_cut = self.is_cut.get();
+        let is_cut = self.is_cut();
         let found = inference.found().map(|found| match found.given {
             [] if is_cut => None,
             [] => Some(!found.taken.is_empty()),
@@ -2709,6 +2709,14 @@ impl<'v> Checker<'v, '_> {
             return Ty::VOID;
         }
         let callee = self.callee_type(&parts);
+        if let Expr::Call {
+            is_loading: true, ..
+        } = self.expr_node(call)
+            && (callee == Ty::UNKNOWN || self.is_plain(callee))
+        {
+            self.add_doubt(Doubt::Unread);
+            return Ty::UNKNOWN;
+        }
         let (callees, is_choice) = match self.types.data(callee).clone() {
             Data::Union(parts) => (parts.to_vec(), false),
             Data::Choice(parts) => (parts.to_vec(), true),

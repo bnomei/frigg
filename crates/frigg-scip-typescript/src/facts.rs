@@ -343,8 +343,10 @@ impl<'u> Pruner<'u> {
                 type_arguments,
                 context,
                 is_chain,
+                is_loading,
             } => Expr::Call {
                 is_chain: *is_chain,
+                is_loading: *is_loading,
                 callee: self.exprs.want(*callee),
                 arguments: self.all_exprs(arguments),
                 type_arguments: self.all_types(type_arguments),

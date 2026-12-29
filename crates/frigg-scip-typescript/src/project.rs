@@ -1086,6 +1086,9 @@ impl Builder<'_> {
         }
         let added = self.members_of(waiting);
         self.project.added_outside.extend(added);
+        // `globalThis.a` and `window.a` can mean `declare global { var a }`.
+        let globals = self.project.globals.keys().copied();
+        self.project.added_outside.extend(globals);
         let added = self.members_of(unplaced);
         self.project.unsure.extend(added);
     }

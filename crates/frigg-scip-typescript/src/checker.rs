@@ -39,6 +39,18 @@ impl At {
     }
 }
 
+/// What stands between a result and the certainty that the code means it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Doubt {
+    #[default]
+    None,
+    /// It comes from something that nobody knows, such as a module in JavaScript. That can have
+    /// names that nothing else declares.
+    Unread,
+    /// Something was left out because of a limit, or code that nobody can read could say more.
+    Cut,
+}
+
 /// All declarations that together are one thing, by its number in the [`Checker`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Sym(pub u32);
@@ -99,13 +111,13 @@ pub(crate) struct Checker<'v, 'p> {
     bindings: Memo<(Home, u32, u32, Name, u8), Meant>,
     entities: Memo<At, Meant>,
     namespace_tables: FxHashMap<Sym, Rc<Table>>,
-    known_globals: FxHashMap<Name, Option<Sym>>,
-    known_jsx: Option<Meant>,
+    known_globals: FxHashMap<Name, (Option<Sym>, Doubt)>,
+    known_jsx: Option<(Meant, Doubt)>,
     /// The type parameters around the members of a declaration.
     around: FxHashMap<At, Rc<[At]>>,
 
-    /// Whether something was left out because of a limit since this was cleared.
-    pub(crate) is_cut: Cell<bool>,
+    /// What was met since this was cleared.
+    pub(crate) doubt: Cell<Doubt>,
     pub(crate) circles: Circles,
     pub(crate) types: Types<'v>,
     pub(crate) inferred: InferCache,
@@ -180,7 +192,7 @@ impl<'v, 'p> Checker<'v, 'p> {
             known_globals: FxHashMap::default(),
             known_jsx: None,
             around: FxHashMap::default(),
-            is_cut: Cell::new(false),
+            doubt: Cell::default(),
             circles: Circles::default(),
             types: Types::new(view.budget()),
             inferred: InferCache::default(),
@@ -200,7 +212,15 @@ impl<'v, 'p> Checker<'v, 'p> {
 
     /// Something is left out, so nothing is certain that comes from it.
     pub(crate) fn cut(&self) {
-        self.is_cut.set(true);
+        self.doubt.set(Doubt::Cut);
+    }
+
+    pub(crate) fn is_cut(&self) -> bool {
+        self.doubt.get() == Doubt::Cut
+    }
+
+    pub(crate) fn add_doubt(&self, doubt: Doubt) {
+        self.doubt.set(self.doubt.get().max(doubt));
     }
 
     pub(crate) fn spend(&self, steps: usize) -> bool {
@@ -403,7 +423,10 @@ impl<'v, 'p> Checker<'v, 'p> {
             Some(Answer::Entity(Entity::Module(space))) => Meant::Module(space),
             Some(Answer::Entity(Entity::Outside)) => Meant::Outside,
             Some(Answer::Entity(Entity::Lost)) => self.lost(),
-            _ => Meant::Unknown,
+            _ => {
+                self.add_doubt(Doubt::Unread);
+                Meant::Unknown
+            }
         }
     }
 
@@ -686,21 +709,26 @@ impl<'v, 'p> Checker<'v, 'p> {
 
     /// The namespace with the types of JSX elements in the file.
     pub(crate) fn jsx_namespace(&mut self) -> Meant {
-        if let Some(known) = self.known_jsx {
+        if let Some((known, doubt)) = self.known_jsx {
+            self.add_doubt(doubt);
             return known;
         }
+        let before = self.doubt.take();
         let module = self.own_module_key(0);
         let answer = module.and_then(|module| self.view.ask(Question::Jsx(module)));
         let found = self.meant(answer);
-        self.known_jsx = Some(found);
+        self.known_jsx = Some((found, self.doubt.get()));
+        self.add_doubt(before);
         found
     }
 
     /// Something that every file sees, by its name.
     pub(crate) fn global(&mut self, name: Name) -> Option<Sym> {
-        if let Some(known) = self.known_globals.get(&name) {
+        if let Some((known, doubt)) = self.known_globals.get(&name) {
+            self.add_doubt(*doubt);
             return *known;
         }
+        let before = self.doubt.take();
         let answer = self.view.ask(Question::Global {
             config: self.answer.config,
             name,
@@ -710,7 +738,8 @@ impl<'v, 'p> Checker<'v, 'p> {
             Meant::Symbol(sym) => Some(sym),
             _ => None,
         };
-        self.known_globals.insert(name, found);
+        self.known_globals.insert(name, (found, self.doubt.get()));
+        self.add_doubt(before);
         found
     }
 

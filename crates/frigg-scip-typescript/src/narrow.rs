@@ -471,6 +471,9 @@ impl Checker<'_, '_> {
         }
         let Some(signature) = self.called_signature(call) else {
             let function = self.type_of(callee);
+            if function == Ty::UNKNOWN && self.is_member_from_outside(callee) {
+                return ty;
+            }
             // Assertions are only possible with a written type.
             let tested = argument.filter(|_| !is_object);
             if !self.could_test(function, tested) || is_statement && !self.has_written_type(callee)
@@ -525,6 +528,18 @@ impl Checker<'_, '_> {
                 })
             }
         }
+    }
+
+    /// Whether an expression is a member that a package declares. Such functions test for types of
+    /// packages.
+    fn is_member_from_outside(&mut self, at: At) -> bool {
+        let Expr::Member { object, name, .. } = self.expr_node(at) else {
+            return false;
+        };
+        let (object, name) = (at.to(*object), *name);
+        let ty = self.type_of(object);
+        let ty = self.non_null(ty);
+        matches!(self.property(ty, name), Lookup::Outside)
     }
 
     /// Whether the variable or parameter that a name begins with has a type in the code.

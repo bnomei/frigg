@@ -7,7 +7,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use crate::TypeScript;
-use crate::checker::{At, Checker, Meant, Sym};
+use crate::checker::{At, Checker, Doubt, Meant, Sym};
 use crate::facts::prune;
 use crate::ir::{
     Binding, DeclKind, Expr, FileIr, Meaning, Mention, NONE, Type, WORDS, flags, some,
@@ -105,7 +105,7 @@ impl Resolver<'_, '_, '_, '_> {
         for mention in &file.mentions {
             let span = mention.span.range();
             let at = |this: &Self, index| at_of(this, mention.module, mention.unit, index);
-            self.checker.is_cut.set(false);
+            self.checker.doubt.set(Doubt::None);
             match mention.what {
                 Mention::Declaration(decl) => self.declaration(span, at(self, decl)),
                 Mention::ObjectKey(decl) => self.object_key(span, at(self, decl)),
@@ -132,7 +132,7 @@ impl Resolver<'_, '_, '_, '_> {
                 continue;
             }
             let at = |this: &Self, index| at_of(this, mention.module, mention.unit, index);
-            self.checker.is_cut.set(false);
+            self.checker.doubt.set(Doubt::None);
             match mention.what {
                 Mention::Declaration(_) | Mention::ObjectKey(_) => {}
                 Mention::Block(_) => {}
@@ -248,7 +248,7 @@ impl Resolver<'_, '_, '_, '_> {
             _ => return None,
         };
         let at = self.checker.decl_with(sym, meaning)?;
-        let is_certain = !self.checker.is_library(at) && !self.checker.is_cut.get();
+        let is_certain = !self.checker.is_library(at) && !self.checker.is_cut();
         self.checker.key(at).filter(|_| is_certain)
     }
 
@@ -380,7 +380,7 @@ impl Resolver<'_, '_, '_, '_> {
         let name = self.checker.decl(at).name;
         let context = self.checker.non_null(context);
         let found = self.checker.property(context, name);
-        if self.checker.is_cut.get() {
+        if self.checker.is_cut() {
             return Some(Members::Unknown);
         }
         // An object is not meant as a function or a list, which have a `name` or `values` too.
@@ -425,7 +425,7 @@ impl Resolver<'_, '_, '_, '_> {
     /// A name about which nothing is known. If the project declares nothing with it, it means
     /// something from outside.
     fn unknown(&mut self, span: Range<usize>, name: Name) {
-        match self.checker.is_cut.get() || self.checker.is_declared(name) {
+        match self.checker.doubt.get() != Doubt::None || self.checker.is_declared(name) {
             true => self.out.open(span),
             false => self.out.outside(span),
         }
@@ -437,7 +437,7 @@ impl Resolver<'_, '_, '_, '_> {
 
     /// Something from outside, if everything was looked at that could say something else.
     fn outside(&mut self, span: Range<usize>) {
-        match self.checker.is_cut.get() {
+        match self.checker.is_cut() {
             true => self.out.open(span),
             false => self.out.outside(span),
         }
@@ -457,7 +457,7 @@ impl Resolver<'_, '_, '_, '_> {
             // A block that nobody can read may add to it, and then the name leads there.
             true if self.is_unsure(&span) => self.out.open(span),
             true => self.outside(span),
-            false if self.checker.is_cut.get() => self.out.open(span),
+            false if self.checker.is_cut() => self.out.open(span),
             false => self.out.refer(span, space.key),
         }
     }
@@ -526,7 +526,7 @@ impl Resolver<'_, '_, '_, '_> {
         if targets.is_empty() && !is_unknown {
             return self.outside(span);
         }
-        if targets.is_empty() || targets.len() > MAX_TARGETS || self.checker.is_cut.get() {
+        if targets.is_empty() || targets.len() > MAX_TARGETS || self.checker.is_cut() {
             return self.out.open(span);
         }
         for target in targets {

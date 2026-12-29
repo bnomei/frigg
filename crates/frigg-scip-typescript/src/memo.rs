@@ -5,14 +5,14 @@
 //! only good as long as the other thing is being looked at: asked again later, the same question can
 //! have a better answer.
 //!
-//! Results also remember whether something was left out because of a limit. Whoever uses such a
-//! result, now or later, cannot be certain of what it says.
+//! Results also remember their [`Doubt`], such as whether something was left out because of a
+//! limit. Whoever uses such a result, now or later, cannot be certain of what it says.
 
 use std::hash::Hash;
 
 use rustc_hash::FxHashMap;
 
-use crate::checker::Checker;
+use crate::checker::{Checker, Doubt};
 
 #[derive(Debug)]
 pub(crate) enum Slot<T> {
@@ -20,14 +20,13 @@ pub(crate) enum Slot<T> {
     Open(u32),
     /// The result came from a circle around it.
     Tried(Tried<T>),
-    /// The flag says that something was left out.
-    Known(T, bool),
+    Known(T, Doubt),
 }
 
 #[derive(Debug)]
 pub(crate) struct Tried<T> {
     found: T,
-    is_cut: bool,
+    doubt: Doubt,
     /// How often it was looked at in different circles.
     count: u8,
     needed: Needed,
@@ -109,9 +108,9 @@ impl<'v, 'p> Checker<'v, 'p> {
         let own = self.circles.open.len() as u32;
         let mut count = 0;
         match memo(self).get(&key) {
-            Some(Slot::Known(known, is_cut)) => {
-                let (known, is_cut) = (known.clone(), *is_cut);
-                self.is_cut.set(self.is_cut.get() || is_cut);
+            Some(Slot::Known(known, doubt)) => {
+                let (known, doubt) = (known.clone(), *doubt);
+                self.add_doubt(doubt);
                 return known;
             }
             Some(Slot::Open(number)) => {
@@ -125,10 +124,10 @@ impl<'v, 'p> Checker<'v, 'p> {
             Some(Slot::Tried(tried)) => {
                 count = tried.count;
                 let (needed, serial) = (tried.needed, tried.serial);
-                let (found, is_cut) = (tried.found.clone(), tried.is_cut);
+                let (found, doubt) = (tried.found.clone(), tried.doubt);
                 if self.circles.open.get(needed.last as usize) == Some(&serial) {
                     self.circles.needed = self.circles.needed.and(needed);
-                    self.is_cut.set(self.is_cut.get() || is_cut);
+                    self.add_doubt(doubt);
                     return found;
                 }
             }
@@ -142,7 +141,7 @@ impl<'v, 'p> Checker<'v, 'p> {
         self.circles.count += 1;
         self.circles.open.push(self.circles.count);
         let before = std::mem::replace(&mut self.circles.needed, Needed::NOTHING);
-        let was_cut = self.is_cut.replace(false);
+        let before_doubt = self.doubt.take();
         let found = find(self);
         self.circles.open.truncate(own as usize);
         let mut needed = self.circles.needed.before(own);
@@ -150,13 +149,13 @@ impl<'v, 'p> Checker<'v, 'p> {
             self.cut();
             needed = Needed::NOTHING;
         }
-        let is_cut = self.is_cut.get();
-        self.is_cut.set(was_cut || is_cut);
+        let doubt = self.doubt.get();
+        self.add_doubt(before_doubt);
         let slot = match needed.is_nothing() {
-            true => Slot::Known(found.clone(), is_cut),
+            true => Slot::Known(found.clone(), doubt),
             false => Slot::Tried(Tried {
                 found: found.clone(),
-                is_cut,
+                doubt,
                 count: count + 1,
                 needed,
                 serial: self.circles.open[needed.last as usize],

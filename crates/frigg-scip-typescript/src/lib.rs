@@ -57,7 +57,7 @@ impl Language for TypeScript {
         LIBRARY
     }
 
-    /// scip-typescript finds the declaration in the repository for 28 of 91,057 of these names in
+    /// scip-typescript finds the declaration in the repository for 26 of 90,836 of these names in
     /// nest, core, hono, excalidraw, zod, typeorm and query, counting only names that something
     /// there has too. Names of values that can hold anything stay open, such as what `json()` gives.
     fn is_sure_of_outside(&self, _written: &str) -> bool {

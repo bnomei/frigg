@@ -3843,8 +3843,31 @@ impl<'a> Lowerer<'a> {
             type_arguments,
             context,
             is_chain: self.has_chain(node),
+            is_loading: list.is_some_and(|list| self.is_loading(function, list)),
         };
         number
+    }
+
+    /// `require("./a")`, and what test tools have for the same.
+    fn is_loading(&self, function: Node<'_>, list: Node<'_>) -> bool {
+        let name = match self.k(function) {
+            Kind::Member => function.child_by_field_name("property"),
+            _ => Some(function),
+        };
+        let is_loader = |name: Node<'_>| {
+            matches!(self.k(name), Kind::Identifier | Kind::PropertyIdentifier)
+                && matches!(
+                    self.text(name),
+                    "require" | "requireActual" | "importActual"
+                )
+        };
+        let starts = ["./", "../", "@/", "~/", "#"];
+        name.is_some_and(is_loader)
+            && self
+                .parts(list)
+                .next()
+                .and_then(|first| self.string(first))
+                .is_some_and(|(path, _)| starts.iter().any(|start| path.starts_with(start)))
     }
 
     fn binary(&mut self, node: Node<'_>, context: u32) -> u32 {
