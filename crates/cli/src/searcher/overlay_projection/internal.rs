@@ -43,8 +43,8 @@ pub(in crate::searcher) struct PathOverlayBoost {
     /// The part of `bonus_millis` that comes from SCIP relations.
     scip_bonus_millis: u32,
     provenance_ids: BTreeSet<String>,
-    /// Relations that lift the file. There are many more than an answer shows, so their ids are
-    /// spelled out only for a file that reaches it.
+    /// Relations that lift the file, as far as its ids name them. The ids are spelled out only for a
+    /// file that reaches the answer.
     relations: Vec<LiftingRelation>,
 }
 
@@ -119,11 +119,6 @@ impl PathOverlayBoost {
             }
         }
         ids
-    }
-
-    fn add_relation(&mut self, bonus_millis: u32, relation: LiftingRelation) {
-        self.bonus_millis = self.bonus_millis.saturating_add(bonus_millis);
-        self.relations.push(relation);
     }
 
     pub(in crate::searcher) fn bonus_score(&self) -> f32 {
@@ -747,7 +742,34 @@ struct RelatedFile<'r> {
     boost: PathOverlayBoost,
     /// SCIP links a central file to many others. Added up, those boosts would lift it for almost any
     /// question, so a file counts only its strongest one.
-    strongest_scip: Option<(u32, LiftingRelation)>,
+    strongest_scip: Option<(u32, LiftingRelation, u32)>,
+    /// A bit for each kind and direction among the relations of `boost`.
+    kinds: u64,
+    /// How many of them have an exact term, and how many others share one.
+    named: [usize; 2],
+}
+
+impl RelatedFile<'_> {
+    /// `kind` is the number of the kind of the relation.
+    fn add_relation(&mut self, bonus_millis: u32, relation: LiftingRelation, kind: u32) {
+        let boost = &mut self.boost;
+        boost.bonus_millis = boost.bonus_millis.saturating_add(bonus_millis);
+        let kind = 1_u64.checked_shl(2 * kind + u32::from(relation.lifts_source));
+        let is_new_kind = kind.is_none_or(|kind| self.kinds & kind == 0);
+        self.kinds |= kind.unwrap_or(0);
+        let named = match relation {
+            _ if relation.exact_term_match => Some(&mut self.named[0]),
+            _ if relation.shares_terms => Some(&mut self.named[1]),
+            _ => None,
+        };
+        let is_named = named.is_some_and(|count| {
+            *count += 1;
+            *count <= NAMED_RELATIONS
+        });
+        if is_new_kind || is_named {
+            boost.relations.push(relation);
+        }
+    }
 }
 
 pub(in crate::searcher) fn accumulate_relation_overlay_boosts<'r>(
@@ -763,21 +785,29 @@ pub(in crate::searcher) fn accumulate_relation_overlay_boosts<'r>(
     let mut files = Vec::<RelatedFile<'r>>::new();
     let mut positions = FxHashMap::<&'r str, usize>::default();
     let mut family_bonuses = FxHashMap::default();
+    let mut kinds = Vec::<&'r str>::new();
     for (block, place) in relations.iter().zip(0..) {
         // A block has many more relations than paths, kinds and terms.
-        let mut kind_bonuses = vec![None; block.name_count()];
+        let mut own_kinds = vec![None; block.name_count()];
         let mut overlapping_terms = vec![None; block.name_count()];
         let mut own_positions = vec![None; block.path_count()];
         for (relation, index) in block.iter().zip(0..) {
-            let relation_bonus = kind_bonuses[relation.kind as usize]
-                .get_or_insert_with(|| relation_kind_bonus(block.name(relation.kind), intent))
-                .unwrap_or_else(|| {
-                    let families = [relation.src_family_bits, relation.dst_family_bits];
-                    *family_bonuses.entry(families).or_insert_with(|| {
-                        let [left, right] = families.map(generic_surface_families_from_bits);
-                        companion_surface_family_bonus(&left, &right, intent)
-                    })
+            let (kind, kind_bonus) = *own_kinds[relation.kind as usize].get_or_insert_with(|| {
+                let kind = block.name(relation.kind);
+                let number = kinds.iter().position(|known| *known == kind);
+                let number = number.unwrap_or_else(|| {
+                    kinds.push(kind);
+                    kinds.len() - 1
                 });
+                (number as u32, relation_kind_bonus(kind, intent))
+            });
+            let relation_bonus = kind_bonus.unwrap_or_else(|| {
+                let families = [relation.src_family_bits, relation.dst_family_bits];
+                *family_bonuses.entry(families).or_insert_with(|| {
+                    let [left, right] = families.map(generic_surface_families_from_bits);
+                    companion_surface_family_bonus(&left, &right, intent)
+                })
+            });
             if relation_bonus == 0 {
                 continue;
             }
@@ -801,6 +831,8 @@ pub(in crate::searcher) fn accumulate_relation_overlay_boosts<'r>(
                             own_match: surface_terms.get(path).map(SurfaceTermMatch::from),
                             boost: PathOverlayBoost::default(),
                             strongest_scip: None,
+                            kinds: 0,
+                            named: [0; 2],
                         });
                         files.len() - 1
                     })
@@ -829,12 +861,12 @@ pub(in crate::searcher) fn accumulate_relation_overlay_boosts<'r>(
                 };
                 let file = &mut files[target];
                 if !is_scip {
-                    file.boost.add_relation(bonus_millis, lifting);
+                    file.add_relation(bonus_millis, lifting, kind);
                 } else if file
                     .strongest_scip
-                    .is_none_or(|(strongest, _)| bonus_millis > strongest)
+                    .is_none_or(|(strongest, ..)| bonus_millis > strongest)
                 {
-                    file.strongest_scip = Some((bonus_millis, lifting));
+                    file.strongest_scip = Some((bonus_millis, lifting, kind));
                 }
             };
             if src_match.total >= dst_match.total && src_match.total > 0 {
@@ -849,8 +881,8 @@ pub(in crate::searcher) fn accumulate_relation_overlay_boosts<'r>(
     files
         .into_iter()
         .filter_map(|mut file| {
-            if let Some((bonus_millis, lifting)) = file.strongest_scip {
-                file.boost.add_relation(bonus_millis, lifting);
+            if let Some((bonus_millis, lifting, kind)) = file.strongest_scip {
+                file.add_relation(bonus_millis, lifting, kind);
                 file.boost.scip_bonus_millis = bonus_millis;
             }
             (file.boost.bonus_millis > 0).then_some((file.path, file.boost))
