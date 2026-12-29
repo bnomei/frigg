@@ -6,6 +6,7 @@ file, so most corpora are split into parts that every version accepts for both. 
 original, to cover an artifact that only navigation reads.
 """
 
+import collections
 import json
 import os
 import pathlib
@@ -120,6 +121,35 @@ def split(data: bytes, base: str, limit: int) -> list[bytes]:
             current = metadata
         current += document
     return [*parts, current]
+
+
+def names(files: list[pathlib.Path]) -> dict[str, dict[int, list[tuple[int, int]]]]:
+    """Return per file and line, counted from 0, the columns where each name starts and ends.
+
+    A range over several lines is no name: rust-analyzer writes one over each whole file.
+    """
+    found = {}
+    for file in files:
+        for number, document, _ in _fields(file.read_bytes()):
+            if number != 2:
+                continue
+            fields = [(key, value) for key, value, _ in _fields(document)]
+            path = next(value.decode() for key, value in fields if key == 1)
+            lines = found.setdefault(path, collections.defaultdict(list))
+            for occurrence in (value for key, value in fields if key == 2):
+                packed = next(value for key, value, _ in _fields(occurrence) if key == 1)
+                line, start, *end = _integers(packed)
+                if len(end) == 1 or end[0] == line:
+                    lines[line].append((start, end[-1]))
+    return found
+
+
+def _integers(packed: bytes) -> list[int]:
+    out, at = [], 0
+    while at < len(packed):
+        value, at = _read_varint(packed, at)
+        out.append(value)
+    return out
 
 
 def _rebase(document: bytes, base: str) -> bytes:

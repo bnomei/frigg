@@ -169,10 +169,13 @@ them.
 - An answer about a bare `symbol` is not called precise and complete if a language without precise data
   has a symbol with this name too. This asks only names that two languages of the repository define. It
   goes by the symbols that Frigg knows, and a name in a `declare function` of a `.d.ts` file is none.
+- An answer at a word that no name in the SCIP files covers is not called precise. These are keywords,
+  words in strings and some names from outside the repository. A range over several lines is no name.
 
 Recorded answers only show that a tool still says what it said before. Up to `baeac57`,
 `find_declarations` named another line at 51 of 200 places in luacheck, but every comparison passed.
-`go_to_definition` is the reference here, so a place where every tool is wrong in the same way passes.
+`go_to_definition` is the reference here, so a place where every tool is wrong in the same way passes,
+unless it breaks one of the other rules.
 The gate runs this on the quick tier, which takes about six minutes and has no Blood. `--show` sets
 how many examples it prints per rule.
 

@@ -11,6 +11,7 @@ import re
 import client
 import golden
 import plan
+import scip
 
 # Files of one family use each other's names, so a precise answer may lead from one to the other.
 FAMILY = {"blade": "php"}
@@ -22,6 +23,7 @@ RULES = {
     "language": "an answer called precise or complete names a file of another language",
     "name": "an answer is called precise and complete, but a language without precise data has a "
     "symbol with this name too",
+    "uncovered": "an answer is called precise at a word that no name in the SCIP files covers",
 }
 
 
@@ -65,8 +67,9 @@ def shown(lines) -> str:
 class Asker:
     """Asks one server and keeps where each chosen symbol is defined."""
 
-    def __init__(self, server, sources: dict[str, dict[str, str]]):
+    def __init__(self, server, sources: dict[str, dict[str, str]], names: dict):
         self.server = server
+        self.names = names
         self.files = {path: text for files in sources.values() for path, text in files.items()}
         self.defined = {}
 
@@ -102,6 +105,15 @@ class Asker:
             )
             for other in rows
         )
+
+    def is_uncovered(self, path: str, line: int, column: int) -> bool:
+        """Whether the SCIP files have this file, but no name at this place."""
+        # Indexes count columns in different units, which are equal only on an ASCII line.
+        text = self.files[path].split("\n")[line - 1]
+        if path not in self.names or not text.isascii():
+            return False
+        names = self.names[path].get(line - 1, [])
+        return not any(start < column <= end for start, end in names)
 
     def faults_at(self, path: str, answers: dict[str, dict]) -> dict[str, list[str]]:
         """Return per broken rule what the tools say at one place in `path`."""
@@ -163,7 +175,7 @@ def run(binary, root: pathlib.Path, home, artifacts, count: int) -> dict:
         golden.full_index(binary, root, env, artifacts=artifacts)
         sources = plan._load(root)
         with client.StdioServer(binary, root, env) as server:
-            asker = Asker(server, sources)
+            asker = Asker(server, sources, scip.names(artifacts))
             definitions = {
                 language: plan._definitions(language, files) for language, files in sources.items()
             }
@@ -173,6 +185,7 @@ def run(binary, root: pathlib.Path, home, artifacts, count: int) -> dict:
                 result = found[language] = {
                     "places": 0,
                     "precise": 0,
+                    "uncovered": 0,
                     "names": 0,
                     "faults": collections.defaultdict(list),
                 }
@@ -183,8 +196,17 @@ def run(binary, root: pathlib.Path, home, artifacts, count: int) -> dict:
                     result["precise"] += is_precise(definition) and any(
                         family(path) == family(other) for other, _ in lines_named(definition)
                     )
-                    for rule, said in asker.faults_at(path, answers).items():
-                        result["faults"][rule].append((f"{path}:{line}:{column} {name}", said))
+                    faults = asker.faults_at(path, answers)
+                    if asker.is_uncovered(path, line, column):
+                        result["uncovered"] += 1
+                        faults["uncovered"] = [
+                            f"{tool}: {shown(lines_named(answer))}"
+                            for tool, answer in answers.items()
+                            if is_precise(answer)
+                        ]
+                    for rule, said in faults.items():
+                        if said:
+                            result["faults"][rule].append((f"{path}:{line}:{column} {name}", said))
                 if result["precise"]:
                     continue
                 # No place has a precise answer, so nothing precise is known about this language.

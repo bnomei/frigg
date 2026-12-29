@@ -386,6 +386,8 @@ def ask_places(args) -> int:
             for language, found in places.run(binary, root, HOME, files, args.count).items():
                 failed |= bool(found["faults"])
                 asked = f"{found['places']} places, {found['precise']} precise"
+                if found["uncovered"]:
+                    asked += f", {found['uncovered']} not in the SCIP files"
                 if found["names"]:
                     asked += f", {found['names']} names"
                 print(
