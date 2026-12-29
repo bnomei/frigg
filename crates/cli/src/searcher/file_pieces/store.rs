@@ -432,6 +432,21 @@ impl FilePiecesStore {
         }
     }
 
+    /// Frees the pieces of the files that `replaced` has and no other list, after a new list took its
+    /// place. After a rename of many folders, they would take the room of the files that exist.
+    pub(in crate::searcher) fn forget_unlisted(&self, replaced: &SearchCandidateFiles) {
+        for file in replaced.iter() {
+            // One reference belongs to the store and one to `replaced`.
+            if Arc::strong_count(&file.pieces) > 2 {
+                continue;
+            }
+            let known = &file.pieces.known;
+            if let Some(old) = known.write().unwrap_or_else(PoisonError::into_inner).take() {
+                self.bytes.fetch_sub(old.bytes(), Ordering::Relaxed);
+            }
+        }
+    }
+
     /// Files that no search lists are deleted, or their repository is closed or idle.
     fn drop_unused(&self, now: Moment) {
         let mut files = self.files.write().unwrap_or_else(PoisonError::into_inner);
@@ -666,6 +681,34 @@ mod tests {
         assert_eq!(seconds(100, 100), Some(60));
         assert_eq!(seconds(60_000, 60_000), Some(1_225), "on battery");
         assert_eq!(seconds(3_000, 0), None, "written only when a program asks");
+    }
+
+    #[test]
+    fn files_that_left_the_list_make_room() {
+        let directory = std::env::temp_dir().join(format!("frigg-gone-{}", std::process::id()));
+        fs::create_dir_all(&directory).expect("directory");
+        let files = ["kept.txt", "gone.txt"].map(|name| (name.to_owned(), directory.join(name)));
+        for (_, path) in &files {
+            fs::write(path, "spawn one").expect("file");
+        }
+        let is_local = is_on_local_disk(&File::open(&files[0].1).expect("open"));
+        let (store, _listed) = FilePiecesStore::new();
+        let before = store.list(files.to_vec());
+        let settled = SystemTime::now() + Duration::from_secs(2);
+        store.add_files(&before, Moment::now(), settled, &mut PieceSet::new());
+        fs::remove_dir_all(&directory).expect("clean up");
+        if !is_local {
+            return;
+        }
+
+        let bytes = || store.bytes.load(Ordering::Relaxed);
+        let bytes_of_both = bytes();
+        let after = store.list(files[..1].to_vec());
+        store.forget_unlisted(&before);
+        assert_eq!(bytes(), bytes_of_both / 2);
+        let needed = Needed::by_text("join").expect("pieces");
+        let known = store.look_up(&after[0], &needed, Moment(0));
+        assert_eq!(known, Known::CannotMatch, "it stays in the list");
     }
 
     #[cfg(target_os = "linux")]

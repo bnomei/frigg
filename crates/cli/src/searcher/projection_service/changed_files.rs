@@ -21,6 +21,7 @@ use crate::storage::{
 };
 
 use super::super::candidates::ListedFiles;
+use super::super::file_pieces::FilePiecesStore;
 use super::super::lexical_channel::HybridPathWitnessQueryContext;
 use super::super::overlay_projection::{
     StoredTestSubjectProjection, build_entrypoint_surface_projection_records_from_paths,
@@ -272,7 +273,13 @@ impl ProjectionStoreService {
             {
                 listed
             }
-            _ => ListedFiles::new(root, files),
+            last => {
+                let listed = ListedFiles::new(root, files);
+                if let Some((_, last)) = last {
+                    FilePiecesStore::of_process().forget_unlisted(&last.files);
+                }
+                listed
+            }
         };
         let files = Arc::clone(&listed.files);
         lists.insert(repository_id.to_owned(), (made_from, listed));
