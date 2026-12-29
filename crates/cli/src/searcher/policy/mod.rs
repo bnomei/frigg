@@ -28,10 +28,11 @@ use super::path_witness_projection::StoredPathWitnessProjection;
 use facts::PathQualityFacts;
 pub(super) use facts::{
     CandidateCoverage, PathWitnessFacts, PolicyQueryContext, QueryPathFacts, SelectionCandidate,
-    SelectionCoverageSnapshot, SelectionFacts, SelectionPathFacts, SelectionState, SharedPathFacts,
+    SelectionFacts, SelectionPathFacts, SelectionState, SharedPathFacts,
 };
 pub(super) use frontier::plan_path_witness_frontier;
 pub(crate) use post_selection::PostSelectionTrace;
+pub(super) use rules::selection::SelectionRules;
 
 /// Path-quality multiplier for a single path under the given retrieval intent.
 pub(super) fn hybrid_path_quality_multiplier_with_intent(
@@ -47,9 +48,10 @@ pub(super) fn hybrid_path_witness_recall_score_from_context(ctx: &PathWitnessFac
     rules::path_witness::score(ctx)
 }
 
-/// Selection policy score for one ranked candidate given facts and coverage state.
-pub(super) fn hybrid_selection_score_from_context(ctx: &SelectionFacts) -> f32 {
-    rules::selection::score(ctx)
+/// Selection policy score with every rule, the reference for [`SelectionRules::score`].
+#[cfg(test)]
+pub(super) fn selection_score_with_every_rule(ctx: &SelectionFacts) -> f32 {
+    rules::selection::evaluate(ctx, false).score
 }
 
 /// Run post-selection guardrails on the final match list up to `limit`.

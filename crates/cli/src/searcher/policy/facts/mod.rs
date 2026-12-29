@@ -13,6 +13,5 @@ pub(crate) use selection::{
     QueryPathFacts, SelectionCandidate, SelectionFacts, SelectionPathFacts, SelectionState,
 };
 pub(crate) use shared::{
-    CandidateCoverage, PolicyQueryContext, SelectionCoverageSnapshot, SharedIntentFacts,
-    SharedPathFacts,
+    CandidateCoverage, PolicyQueryContext, SharedIntentFacts, SharedPathFacts,
 };

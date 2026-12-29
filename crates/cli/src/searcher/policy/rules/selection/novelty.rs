@@ -3,9 +3,8 @@
 //! Applies source-class novelty bonuses and repeat penalties, including Laravel UI surface
 //! diversification guards.
 
-use super::super::super::dsl::{Predicate, ScoreRule, ScoreRuleSet, apply_score_rule_sets};
+use super::super::super::dsl::{Predicate, ScoreRule, ScoreRuleSet};
 use super::super::super::facts::SelectionFacts;
-use super::super::super::kernel::PolicyProgram;
 use super::super::super::predicates::selection as pred;
 use super::super::super::trace::{PolicyEffect, PolicyStage};
 use super::support::{selection_class_novelty_bonus, selection_class_repeat_penalty};
@@ -75,7 +74,3 @@ const RULES: &[ScoreRule<SelectionFacts>] = &[
 ];
 
 pub(crate) const RULE_SET: ScoreRuleSet<SelectionFacts> = ScoreRuleSet::new(RULES);
-
-pub(crate) fn apply(program: &mut PolicyProgram, ctx: &SelectionFacts) {
-    apply_score_rule_sets(program, ctx, &[RULE_SET]);
-}

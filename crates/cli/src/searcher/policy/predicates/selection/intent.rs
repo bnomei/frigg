@@ -129,10 +129,12 @@ fn wants_language_locality_bias(ctx: &SelectionFacts) -> bool {
     ctx.wants_language_locality_bias
 }
 
+// The question alone decides these leaves. `wants_class` also depends on the class of the
+// candidate and `lexical_only_mode` on the caller, so they are declared below the list.
 macro_rules! leaf {
     ($name:ident, $id:literal, $pred:ident) => {
         pub(crate) const fn $name() -> PredicateLeaf<SelectionFacts> {
-            PredicateLeaf::new($id, $pred)
+            PredicateLeaf::of_question($id, $pred)
         }
     };
 }
@@ -147,7 +149,6 @@ leaf!(
     "intent.runtime_witnesses",
     wants_runtime_witnesses
 );
-leaf!(wants_class_leaf, "intent.class", wants_class);
 leaf!(
     wants_runtime_config_artifacts_leaf,
     "intent.runtime_config_artifacts",
@@ -160,11 +161,6 @@ leaf!(
 );
 leaf!(wants_examples_leaf, "intent.examples", wants_examples);
 leaf!(wants_benchmarks_leaf, "intent.benchmarks", wants_benchmarks);
-leaf!(
-    lexical_only_mode_leaf,
-    "execution.lexical_only_mode",
-    lexical_only_mode
-);
 leaf!(
     wants_example_or_bench_witnesses_leaf,
     "intent.example_or_bench_witnesses",
@@ -280,3 +276,11 @@ leaf!(
     "intent.mixed_query_example_or_bench",
     wants_mixed_query_example_or_bench
 );
+
+pub(crate) const fn wants_class_leaf() -> PredicateLeaf<SelectionFacts> {
+    PredicateLeaf::new("intent.class", wants_class)
+}
+
+pub(crate) const fn lexical_only_mode_leaf() -> PredicateLeaf<SelectionFacts> {
+    PredicateLeaf::new("execution.lexical_only_mode", lexical_only_mode)
+}

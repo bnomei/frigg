@@ -1,6 +1,6 @@
 //! Post-selection context and optional repair trace for guardrail transforms.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
 use super::super::super::HybridChannelHit;
@@ -8,7 +8,10 @@ use super::super::super::HybridRankedEvidence;
 use super::super::super::intent::HybridRankingIntent;
 use super::super::super::query_terms::hybrid_query_exact_terms;
 use super::super::trace::PolicyStage;
-use super::super::{PolicyQueryContext, QueryPathFacts, SelectionCandidate, SelectionPathFacts};
+use super::super::{
+    PolicyQueryContext, QueryPathFacts, SelectionCandidate, SelectionFacts, SelectionPathFacts,
+    SelectionRules,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PostSelectionRuleMeta {
@@ -26,6 +29,7 @@ pub(crate) struct PostSelectionContext<'a> {
     pub(super) candidate_pool: &'a [HybridRankedEvidence],
     pub(super) witness_hits: &'a [HybridChannelHit],
     path_facts: Rc<QueryPathFacts>,
+    selection_rules: OnceCell<SelectionRules>,
     trace: RefCell<Option<PostSelectionTrace>>,
 }
 
@@ -131,6 +135,7 @@ impl<'a> PostSelectionContext<'a> {
             candidate_pool,
             witness_hits,
             path_facts,
+            selection_rules: OnceCell::new(),
             trace: RefCell::new(capture_trace.then(PostSelectionTrace::default)),
         }
     }
@@ -138,6 +143,12 @@ impl<'a> PostSelectionContext<'a> {
     pub(super) fn path_facts(&self, path: &str) -> Rc<SelectionPathFacts> {
         self.path_facts
             .get(path, self.intent, &self.selection_query_context)
+    }
+
+    /// The selection rules of this question, picked with the facts of the first candidate that asks.
+    pub(super) fn selection_rules(&self, facts: &SelectionFacts) -> &SelectionRules {
+        self.selection_rules
+            .get_or_init(|| SelectionRules::for_question(facts))
     }
 
     pub(super) fn is_cli_test_support(&self, path: &str) -> bool {

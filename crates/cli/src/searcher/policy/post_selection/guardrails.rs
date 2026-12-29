@@ -8,7 +8,6 @@ use super::super::super::HybridRankedEvidence;
 use super::super::CandidateCoverage;
 use super::super::SelectionFacts;
 use super::super::SelectionState;
-use super::super::hybrid_selection_score_from_context;
 use super::PostSelectionContext;
 use super::PostSelectionRepairAction;
 use super::PostSelectionRuleMeta;
@@ -16,10 +15,11 @@ use super::is_test_support_guardrail_replacement;
 use super::test_support_guardrail_replacement_priority;
 
 /// A match that a guardrail may promote, with the facts it is compared by. Picking the best of
-/// thousands compares most of them more than once, so the facts are built once per candidate.
+/// thousands compares most of them more than once, so facts and score are built once per candidate.
 pub(super) struct GuardrailCandidate<'e> {
     pub(super) entry: Cow<'e, HybridRankedEvidence>,
     pub(super) facts: SelectionFacts,
+    pub(super) score: f32,
 }
 
 impl<'e> GuardrailCandidate<'e> {
@@ -58,11 +58,12 @@ impl<'e> GuardrailCandidate<'e> {
                 .snapshot,
             ctx.lexical_only_mode,
         );
-        Self { entry, facts }
-    }
-
-    pub(super) fn score(&self) -> f32 {
-        hybrid_selection_score_from_context(&self.facts)
+        let score = ctx.selection_rules(&facts).score(&facts);
+        Self {
+            entry,
+            facts,
+            score,
+        }
     }
 
     pub(super) fn into_match(self) -> HybridRankedEvidence {
@@ -203,7 +204,7 @@ pub(super) fn selection_guardrail_score_for_path(
     matches
         .iter()
         .find(|entry| entry.document.path == path)
-        .map(|entry| GuardrailCandidate::from_match(entry, state, ctx).score())
+        .map(|entry| GuardrailCandidate::from_match(entry, state, ctx).score)
         .unwrap_or(f32::NEG_INFINITY)
 }
 
@@ -214,7 +215,7 @@ pub(super) fn selection_guardrail_cmp(
     let left_facts = &left.facts;
     let right_facts = &right.facts;
 
-    let score_cmp = left.score().total_cmp(&right.score());
+    let score_cmp = left.score.total_cmp(&right.score);
     let language_locality_cmp = if left_facts.wants_language_locality_bias
         && left_facts.candidate_language_known
         && right_facts.candidate_language_known

@@ -71,7 +71,7 @@ pub(in crate::searcher::policy::post_selection) fn apply_cli_specific_test_visib
                 .specific_witness_path_overlap
                 .cmp(&selected.facts.specific_witness_path_overlap)
                 .then_with(|| selection_guardrail_cmp(candidate, &selected))
-                .then_with(|| candidate.score().total_cmp(&selected.score()))
+                .then_with(|| candidate.score.total_cmp(&selected.score))
                 .is_gt()
         }
         (Some(_), None) => true,
@@ -143,8 +143,8 @@ pub(in crate::searcher::policy::post_selection) fn apply_cli_entrypoint_visibili
                 ctx,
             );
             candidate
-                .score()
-                .total_cmp(&selected.score())
+                .score
+                .total_cmp(&selected.score)
                 .then_with(|| selection_guardrail_cmp(candidate, &selected))
                 .is_gt()
         }

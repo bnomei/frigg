@@ -13,9 +13,8 @@ use super::path_witness_projection::{
     generic_surface_families_for_projection,
 };
 use super::policy::{
-    CandidateCoverage, PolicyQueryContext, QueryPathFacts, SelectionCandidate,
-    SelectionCoverageSnapshot, SelectionFacts, SelectionState, SharedPathFacts,
-    hybrid_selection_score_from_context,
+    CandidateCoverage, PolicyQueryContext, QueryPathFacts, SelectionCandidate, SelectionFacts,
+    SelectionRules, SelectionState, SharedPathFacts,
 };
 use super::surfaces::HybridSourceClass;
 
@@ -93,11 +92,16 @@ pub(super) fn diversify_hybrid_ranked_evidence(
     let mut heap = BinaryHeap::with_capacity(candidates.len());
     let mut candidate_revisions = vec![0usize; candidates.len()];
     let mut coverages = vec![CandidateCoverage::default(); candidates.len()];
+    let mut facts = candidates
+        .iter()
+        .flatten()
+        .map(|candidate| SelectionFacts::from_candidate(candidate, &intent, &query_context, &state))
+        .collect::<Vec<_>>();
+    let rules = SelectionRules::for_question(&facts[0]);
 
-    for (index, candidate) in candidates.iter().flatten().enumerate() {
-        let coverage = coverages[index].snapshot;
+    for (index, facts) in facts.iter().enumerate() {
         heap.push(DiversificationHeapEntry {
-            score: hybrid_selection_score(candidate, &intent, &query_context, coverage),
+            score: rules.score(facts),
             evidence_rank: evidence_ranks[index],
             candidate_revision: 0,
             index,
@@ -124,10 +128,10 @@ pub(super) fn diversify_hybrid_ranked_evidence(
             &candidates,
             &mut candidate_revisions,
             &mut coverages,
+            &mut facts,
             &evidence_ranks,
             &chosen,
-            &intent,
-            &query_context,
+            &rules,
             &state,
         );
         selected.push(chosen.evidence.clone());
@@ -142,10 +146,10 @@ fn refresh_diversification_heap(
     candidates: &[Option<SelectionCandidate<'_>>],
     candidate_revisions: &mut [usize],
     coverages: &mut [CandidateCoverage],
+    facts: &mut [SelectionFacts],
     evidence_ranks: &[usize],
     chosen: &SelectionCandidate<'_>,
-    intent: &HybridRankingIntent,
-    query_context: &PolicyQueryContext,
+    rules: &SelectionRules,
     state: &SelectionState,
 ) {
     for (index, candidate) in candidates.iter().enumerate() {
@@ -162,9 +166,10 @@ fn refresh_diversification_heap(
         if coverage == known.snapshot {
             continue;
         }
+        facts[index].set_coverage(candidate, coverage);
         candidate_revisions[index] = candidate_revisions[index].saturating_add(1);
         heap.push(DiversificationHeapEntry {
-            score: hybrid_selection_score(candidate, intent, query_context, coverage),
+            score: rules.score(&facts[index]),
             evidence_rank: evidence_ranks[index],
             candidate_revision: candidate_revisions[index],
             index,
@@ -228,17 +233,6 @@ fn evidence_ranks_for_candidates(candidates: &[Option<SelectionCandidate<'_>>]) 
         ranks[index] = rank;
     }
     ranks
-}
-
-fn hybrid_selection_score(
-    candidate: &SelectionCandidate<'_>,
-    intent: &HybridRankingIntent,
-    query_context: &PolicyQueryContext,
-    coverage: SelectionCoverageSnapshot,
-) -> f32 {
-    let ctx = SelectionFacts::with_coverage(candidate, intent, query_context, coverage, false);
-
-    hybrid_selection_score_from_context(&ctx)
 }
 
 fn is_coverage_backed(
@@ -376,6 +370,7 @@ pub(super) fn build_coverage_grouped_pool(
 mod tests {
     use super::*;
     use crate::domain::{EvidenceAnchor, EvidenceAnchorKind, EvidenceDocumentRef};
+    use crate::searcher::policy::selection_score_with_every_rule;
 
     fn ranked(path: &str, blended_score: f32, witness_score: f32) -> HybridRankedEvidence {
         ranked_in_repo("repo-001", path, blended_score, witness_score)
@@ -418,14 +413,8 @@ mod tests {
         query_context: &PolicyQueryContext,
         state: &SelectionState,
     ) -> f32 {
-        hybrid_selection_score(
-            candidate,
-            intent,
-            query_context,
-            state
-                .coverage_of(candidate, CandidateCoverage::default())
-                .snapshot,
-        )
+        let facts = SelectionFacts::from_candidate(candidate, intent, query_context, state);
+        selection_score_with_every_rule(&facts)
     }
 
     fn diversify_hybrid_ranked_evidence_full_rescan(

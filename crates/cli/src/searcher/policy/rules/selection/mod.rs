@@ -18,39 +18,56 @@ pub(crate) mod support;
 pub(crate) mod tail;
 pub(crate) mod test_witness;
 
+#[cfg(test)]
+use super::super::dsl::apply_score_rule_sets;
+use super::super::dsl::{QuestionRules, ScoreRuleSet};
 use super::super::facts::SelectionFacts;
 use super::super::kernel::PolicyProgram;
+#[cfg(test)]
 use super::super::trace::PolicyEvaluation;
 
-type SelectionStageApply = fn(&mut PolicyProgram, &SelectionFacts);
-
-const PIPELINE: &[SelectionStageApply] = &[
-    base::apply,
-    contracts::apply,
-    novelty::apply,
-    runtime_witness::apply,
-    runtime_config::apply,
-    companion_tests::apply,
-    laravel_ui::apply,
-    test_witness::apply,
-    navigation::apply,
-    ci_scripts_ops::apply,
-    entrypoint::apply,
-    diversification::apply,
-    tail::apply,
+/// Every rule in the order it applies. Effects add and multiply, so the order decides the score.
+const RULE_SETS: &[ScoreRuleSet<SelectionFacts>] = &[
+    base::RULE_SET,
+    contracts::RULE_SET,
+    novelty::RULE_SET,
+    runtime_witness::baseline::RULE_SET,
+    runtime_witness::language_navigation::RULE_SET,
+    runtime_witness::locality::RULE_SET,
+    runtime_witness::support::RULE_SET,
+    runtime_config::RULE_SET,
+    companion_tests::RULE_SET,
+    laravel_ui::RULE_SET,
+    test_witness::RULE_SET,
+    navigation::RULE_SET,
+    ci_scripts_ops::RULE_SET,
+    entrypoint::RULE_SET,
+    diversification::RULE_SET,
+    tail::RULE_SET,
 ];
 
-/// Evaluate the full selection pipeline; optionally record a per-rule trace.
-pub(crate) fn evaluate(ctx: &SelectionFacts, trace: bool) -> PolicyEvaluation {
-    let mut program = PolicyProgram::with_optional_trace(ctx.base_score, trace);
-    for apply in PIPELINE {
-        apply(&mut program, ctx);
+/// The selection rules of one question. Most rules serve intents that a question does not have.
+pub(crate) struct SelectionRules(QuestionRules<SelectionFacts>);
+
+impl SelectionRules {
+    /// `ctx` holds the facts of any candidate of the question.
+    pub(crate) fn for_question(ctx: &SelectionFacts) -> Self {
+        Self(QuestionRules::new(ctx, RULE_SETS))
     }
-    program.finish()
+
+    pub(crate) fn score(&self, ctx: &SelectionFacts) -> f32 {
+        let mut program = PolicyProgram::new(ctx.base_score);
+        self.0.apply(&mut program, ctx);
+        program.finish().score
+    }
 }
 
-pub(crate) fn score(ctx: &SelectionFacts) -> f32 {
-    evaluate(ctx, false).score
+/// Evaluate every selection rule; optionally record a per-rule trace.
+#[cfg(test)]
+pub(crate) fn evaluate(ctx: &SelectionFacts, trace: bool) -> PolicyEvaluation {
+    let mut program = PolicyProgram::with_optional_trace(ctx.base_score, trace);
+    apply_score_rule_sets(&mut program, ctx, RULE_SETS);
+    program.finish()
 }
 
 #[cfg(test)]

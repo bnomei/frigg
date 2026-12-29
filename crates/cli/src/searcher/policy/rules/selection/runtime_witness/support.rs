@@ -295,4 +295,4 @@ const RULES: &[ScoreRule<SelectionFacts>] = &[
     ),
 ];
 
-pub(super) const RULE_SET: ScoreRuleSet<SelectionFacts> = ScoreRuleSet::new(RULES);
+pub(crate) const RULE_SET: ScoreRuleSet<SelectionFacts> = ScoreRuleSet::new(RULES);

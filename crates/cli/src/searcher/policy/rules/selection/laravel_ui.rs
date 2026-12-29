@@ -3,9 +3,8 @@
 //! Diversifies blade, Livewire, layout, and view-component witnesses so Laravel UI recall does
 //! not collapse to one path.
 
-use super::super::super::dsl::{Predicate, ScoreRule, ScoreRuleSet, apply_score_rule_sets};
+use super::super::super::dsl::{Predicate, ScoreRule, ScoreRuleSet};
 use super::super::super::facts::SelectionFacts;
-use super::super::super::kernel::PolicyProgram;
 use super::super::super::predicates::selection as pred;
 use super::super::super::trace::{PolicyEffect, PolicyStage};
 fn specific_overlap_bonus(ctx: &SelectionFacts) -> Option<PolicyEffect> {
@@ -814,8 +813,4 @@ const RULES: &[ScoreRule<SelectionFacts>] = &[
     ),
 ];
 
-const RULE_SET: ScoreRuleSet<SelectionFacts> = ScoreRuleSet::new(RULES);
-
-pub(crate) fn apply(program: &mut PolicyProgram, ctx: &SelectionFacts) {
-    apply_score_rule_sets(program, ctx, &[RULE_SET]);
-}
+pub(crate) const RULE_SET: ScoreRuleSet<SelectionFacts> = ScoreRuleSet::new(RULES);

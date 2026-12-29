@@ -94,7 +94,7 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_surfa
             );
             (surface_has_rescue_signal(candidate) && !surface_has_rescue_signal(&selected))
                 || surface_cmp(candidate, &selected).is_gt()
-                || candidate.score().total_cmp(&selected.score()).is_gt()
+                || candidate.score.total_cmp(&selected.score).is_gt()
         }
         (Some(_), None) => true,
         _ => false,
@@ -184,7 +184,7 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_witness_rescue_
     let wants_specific_runtime_family =
         ctx.intent.wants_jobs_listeners_witnesses || ctx.intent.wants_commands_middleware_witnesses;
     let satisfies_requested_runtime_family = |candidate: &GuardrailCandidate<'_>| {
-        let GuardrailCandidate { entry, facts } = candidate;
+        let GuardrailCandidate { entry, facts, .. } = candidate;
         let witness_backed = facts.has_path_witness_source
             || facts.specific_witness_path_overlap > 0
             || facts.runtime_subtree_affinity > 0;
@@ -201,7 +201,7 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_witness_rescue_
             && !facts.is_frontend_runtime_noise
     };
     let is_rescue_candidate = |candidate: &GuardrailCandidate<'_>| {
-        let GuardrailCandidate { entry, facts } = candidate;
+        let GuardrailCandidate { entry, facts, .. } = candidate;
         let candidate_surface = matches!(
             facts.class,
             HybridSourceClass::Runtime | HybridSourceClass::Support | HybridSourceClass::Tests
@@ -334,7 +334,7 @@ pub(in crate::searcher::policy::post_selection) fn apply_mixed_support_visibilit
 
         let should_promote = match (candidate.as_ref(), selected_best.as_ref()) {
             (Some(candidate), Some(selected_path)) => candidate
-                .score()
+                .score
                 .total_cmp(&selection_guardrail_score_for_path(
                     selected_path,
                     &matches,
@@ -644,7 +644,7 @@ pub(in crate::searcher::policy::post_selection) fn apply_runtime_companion_test_
                 ctx,
             );
             selection_guardrail_cmp(candidate, &selected)
-                .then_with(|| candidate.score().total_cmp(&selected.score()))
+                .then_with(|| candidate.score.total_cmp(&selected.score))
                 .is_gt()
         }
         (Some(_), None) => true,

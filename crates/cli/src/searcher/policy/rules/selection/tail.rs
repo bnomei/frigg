@@ -3,9 +3,8 @@
 //! Late-stage repairs for sparse or mis-ranked candidates after primary witness and
 //! diversification multipliers.
 
-use super::super::super::dsl::{Predicate, ScoreRule, ScoreRuleSet, apply_score_rule_sets};
+use super::super::super::dsl::{Predicate, ScoreRule, ScoreRuleSet};
 use super::super::super::facts::SelectionFacts;
-use super::super::super::kernel::PolicyProgram;
 use super::super::super::predicates::selection as pred;
 use super::super::super::trace::{PolicyEffect, PolicyStage};
 
@@ -66,7 +65,3 @@ const RULES: &[ScoreRule<SelectionFacts>] = &[
 ];
 
 pub(crate) const RULE_SET: ScoreRuleSet<SelectionFacts> = ScoreRuleSet::new(RULES);
-
-pub(crate) fn apply(program: &mut PolicyProgram, ctx: &SelectionFacts) {
-    apply_score_rule_sets(program, ctx, &[RULE_SET]);
-}

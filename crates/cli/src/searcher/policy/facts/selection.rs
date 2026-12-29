@@ -404,7 +404,6 @@ pub(crate) struct SelectionFacts {
 }
 
 impl SelectionFacts {
-    #[cfg(test)]
     pub(crate) fn from_candidate(
         candidate: &SelectionCandidate<'_>,
         intent: &HybridRankingIntent,
@@ -434,7 +433,7 @@ impl SelectionFacts {
         let class = candidate.static_features.class;
         let laravel_surface = shared_path.laravel_surface;
 
-        Self {
+        let mut facts = Self {
             base_score: candidate.evidence.blended_score * candidate.path_facts.quality_multiplier,
             class,
             path_depth: candidate.static_features.path_depth,
@@ -445,15 +444,15 @@ impl SelectionFacts {
                 .static_features
                 .path_match
                 .specific_witness_path_overlap,
-            runtime_family_prefix_overlap: coverage.runtime_family_prefix_overlap,
-            seen_count: coverage.seen_count,
-            runtime_seen: coverage.runtime_seen,
-            seen_ci_workflows: coverage.seen_ci_workflows,
-            seen_example_support: coverage.seen_example_support,
-            seen_bench_support: coverage.seen_bench_support,
-            seen_plain_test_support: coverage.seen_plain_test_support,
-            seen_repo_root_runtime_configs: coverage.seen_repo_root_runtime_configs,
-            seen_typescript_runtime_module_indexes: coverage.seen_typescript_runtime_module_indexes,
+            runtime_family_prefix_overlap: 0,
+            seen_count: 0,
+            runtime_seen: 0,
+            seen_ci_workflows: 0,
+            seen_example_support: 0,
+            seen_bench_support: 0,
+            seen_plain_test_support: 0,
+            seen_repo_root_runtime_configs: 0,
+            seen_typescript_runtime_module_indexes: 0,
             canonical_match_multiplier: candidate.path_facts.canonical_match_multiplier,
             runtime_witness_path_overlap_multiplier: candidate
                 .static_features
@@ -559,11 +558,45 @@ impl SelectionFacts {
             is_laravel_route: shared_path.is_laravel_route,
             is_laravel_bootstrap_entrypoint: shared_path.is_laravel_bootstrap_entrypoint,
             laravel_surface,
-            laravel_surface_seen: coverage.laravel_surface_seen,
-            runtime_subtree_affinity: coverage
-                .runtime_subtree_affinity
-                .max(candidate.static_features.path_witness_subtree_affinity),
-        }
+            laravel_surface_seen: 0,
+            runtime_subtree_affinity: 0,
+        };
+        facts.set_coverage(candidate, coverage);
+        facts
+    }
+
+    /// Brings the facts of `candidate` up to date after a pick. Only its coverage can change.
+    pub(crate) fn set_coverage(
+        &mut self,
+        candidate: &SelectionCandidate<'_>,
+        coverage: SelectionCoverageSnapshot,
+    ) {
+        // Without `..`, a new coverage field does not compile until it is handled here.
+        let SelectionCoverageSnapshot {
+            seen_count,
+            runtime_seen,
+            seen_ci_workflows,
+            seen_example_support,
+            seen_bench_support,
+            seen_plain_test_support,
+            seen_repo_root_runtime_configs,
+            seen_typescript_runtime_module_indexes,
+            laravel_surface_seen,
+            runtime_family_prefix_overlap,
+            runtime_subtree_affinity,
+        } = coverage;
+        self.seen_count = seen_count;
+        self.runtime_seen = runtime_seen;
+        self.seen_ci_workflows = seen_ci_workflows;
+        self.seen_example_support = seen_example_support;
+        self.seen_bench_support = seen_bench_support;
+        self.seen_plain_test_support = seen_plain_test_support;
+        self.seen_repo_root_runtime_configs = seen_repo_root_runtime_configs;
+        self.seen_typescript_runtime_module_indexes = seen_typescript_runtime_module_indexes;
+        self.laravel_surface_seen = laravel_surface_seen;
+        self.runtime_family_prefix_overlap = runtime_family_prefix_overlap;
+        self.runtime_subtree_affinity =
+            runtime_subtree_affinity.max(candidate.static_features.path_witness_subtree_affinity);
     }
 }
 

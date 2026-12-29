@@ -3,9 +3,8 @@
 //! Boosts entrypoint runtime, build-flow, and Laravel bootstrap paths during witness-heavy
 //! retrieval.
 
-use super::super::super::dsl::{Predicate, ScoreRule, ScoreRuleSet, apply_score_rule_sets};
+use super::super::super::dsl::{Predicate, ScoreRule, ScoreRuleSet};
 use super::super::super::facts::SelectionFacts;
-use super::super::super::kernel::PolicyProgram;
 use super::super::super::predicates::selection as pred;
 use super::super::super::trace::{PolicyEffect, PolicyStage};
 use crate::searcher::surfaces::HybridSourceClass;
@@ -839,7 +838,3 @@ const RULES: &[ScoreRule<SelectionFacts>] = &[
 ];
 
 pub(crate) const RULE_SET: ScoreRuleSet<SelectionFacts> = ScoreRuleSet::new(RULES);
-
-pub(crate) fn apply(program: &mut PolicyProgram, ctx: &SelectionFacts) {
-    apply_score_rule_sets(program, ctx, &[RULE_SET]);
-}

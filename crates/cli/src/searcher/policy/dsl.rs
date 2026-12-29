@@ -11,11 +11,25 @@ pub(crate) type RuleFn<Ctx> = fn(&Ctx) -> Option<PolicyEffect>;
 pub(crate) struct PredicateLeaf<Ctx: 'static> {
     pub id: &'static str,
     pub eval: PredicateFn<Ctx>,
+    /// Whether the question alone decides the leaf, so that it answers the same for every candidate.
+    pub of_question: bool,
 }
 
 impl<Ctx: 'static> PredicateLeaf<Ctx> {
     pub(crate) const fn new(id: &'static str, eval: PredicateFn<Ctx>) -> Self {
-        Self { id, eval }
+        Self {
+            id,
+            eval,
+            of_question: false,
+        }
+    }
+
+    pub(crate) const fn of_question(id: &'static str, eval: PredicateFn<Ctx>) -> Self {
+        Self {
+            id,
+            eval,
+            of_question: true,
+        }
     }
 }
 
@@ -102,6 +116,54 @@ pub(crate) fn predicate_matches<Ctx: 'static>(ctx: &Ctx, predicate: &Predicate<C
         && !predicate.none.iter().any(|leaf| (leaf.eval)(ctx))
 }
 
+/// The rules that at least one candidate of a question can meet, in declared order.
+pub(crate) struct QuestionRules<Ctx: 'static> {
+    rules: Vec<&'static ScoreRule<Ctx>>,
+}
+
+impl<Ctx: 'static> QuestionRules<Ctx> {
+    /// `ctx` holds the facts of any candidate of the question, because this reads only the leaves
+    /// that the question decides.
+    pub(crate) fn new(ctx: &Ctx, rule_sets: &[ScoreRuleSet<Ctx>]) -> Self {
+        let holds = |leaf: &PredicateLeaf<Ctx>| leaf.of_question && (leaf.eval)(ctx);
+        let fails = |leaf: &PredicateLeaf<Ctx>| leaf.of_question && !(leaf.eval)(ctx);
+        let rules = rule_sets
+            .iter()
+            .flat_map(|rule_set| rule_set.rules)
+            .filter(|rule| {
+                let when = &rule.when;
+                !when.all.iter().any(fails)
+                    && (when.any.is_empty() || !when.any.iter().all(fails))
+                    && !when.none.iter().any(holds)
+            })
+            .collect();
+        Self { rules }
+    }
+
+    pub(crate) fn apply(&self, program: &mut PolicyProgram, ctx: &Ctx) {
+        for rule in &self.rules {
+            apply_score_rule(program, ctx, rule);
+        }
+    }
+}
+
+fn apply_score_rule<Ctx: 'static>(
+    program: &mut PolicyProgram,
+    ctx: &Ctx,
+    rule: &ScoreRule<Ctx>,
+) -> bool {
+    if !predicate_matches(ctx, &rule.when) {
+        return false;
+    }
+    let Some(effect) = (rule.eval)(ctx) else {
+        return false;
+    };
+    program.apply_effect(rule.id, rule.stage, effect, || {
+        matched_predicate_ids(ctx, &rule.when)
+    });
+    true
+}
+
 /// Apply score rules in order; returns whether any rule matched and applied an effect.
 pub(crate) fn apply_score_rules<Ctx: 'static>(
     program: &mut PolicyProgram,
@@ -110,15 +172,7 @@ pub(crate) fn apply_score_rules<Ctx: 'static>(
 ) -> bool {
     let mut applied = false;
     for rule in rules {
-        if !predicate_matches(ctx, &rule.when) {
-            continue;
-        }
-        if let Some(effect) = (rule.eval)(ctx) {
-            applied = true;
-            program.apply_effect(rule.id, rule.stage, effect, || {
-                matched_predicate_ids(ctx, &rule.when)
-            });
-        }
+        applied |= apply_score_rule(program, ctx, rule);
     }
     applied
 }

@@ -24,7 +24,7 @@ fn query_has_specific_blade_anchors(ctx: &SelectionFacts) -> bool {
 macro_rules! leaf {
     ($name:ident, $id:literal, $pred:ident) => {
         pub(crate) const fn $name() -> PredicateLeaf<SelectionFacts> {
-            PredicateLeaf::new($id, $pred)
+            PredicateLeaf::of_question($id, $pred)
         }
     };
 }
