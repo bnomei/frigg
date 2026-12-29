@@ -2,20 +2,21 @@
 //!
 //! Most searches look for a word that few files have. For every searched file a bit set of its
 //! three-byte pieces is kept, ignoring case. A search reads a file only if all pieces of the text may
-//! be in it, or if the file has changed.
+//! be in it, or if the file has changed. A large file has such a set for each block of lines, and only
+//! the blocks that may match are read.
 
 use memchr::memmem;
 use regex_syntax::hir::{Class, Hir, HirKind};
 
 mod store;
 
-pub(super) use store::{FilePiecesStore, KeptPieces, Known};
+pub(super) use store::{FilePiecesStore, KeptPieces, Known, KnownBlocks};
 
 /// Bits of the largest set.
 const MAX_BITS: usize = 1 << 16;
 /// A set is halved while less than one bit in this many is set, so that few pieces are in it by
 /// accident.
-const BITS_PER_PIECE: usize = 4;
+const BITS_PER_PIECE: usize = 2;
 
 /// What a text needs that matches a pattern.
 #[derive(Debug, Clone)]

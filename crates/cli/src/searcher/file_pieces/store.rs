@@ -5,19 +5,27 @@
 use std::collections::HashMap;
 use std::fs::{File, Metadata};
 use std::hash::{BuildHasher, RandomState};
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::super::scan_engine::searched_text;
+use memchr::{memchr, memchr_iter};
+
+use super::super::content_scrub::should_scrub_leading_markdown_comment;
+use super::super::scan_engine::{decode, searched_text, without_byte_order_mark};
 use super::super::{Moment, SearchCandidateFile, SearchCandidateFiles};
 use super::{MAX_BITS, Needed, PieceSet};
 
 /// Heap budget for the sets of all files.
 const MAX_BYTES: usize = 64 * 1024 * 1024;
+/// A larger file has one set per block of this size. A block ends where a line ends.
+const BLOCK_BYTES: usize = 64 * 1024;
+/// Blocks next to each other are read at once up to this size.
+const READ_BYTES: u64 = 1024 * 1024;
 /// Edits through a memory map give a file only one new time until the system writes them to disk. Linux
 /// does that after about half a minute. macOS leaves the time as it is until the program syncs or
 /// closes the map, and searches do not see such edits before.
@@ -67,7 +75,90 @@ struct FilePieces {
     state: FileState,
     /// The file was found in this state after this [`Moment`].
     seen_at: AtomicU64,
+    sets: Sets,
+}
+
+#[derive(Debug)]
+enum Sets {
+    OfFile(Box<[u64]>),
+    OfBlocks(Box<[Block]>),
+}
+
+/// The pieces of a block. The next one starts where it ends.
+#[derive(Debug)]
+struct Block {
+    start: u64,
+    first_line: u32,
     bits: Box<[u64]>,
+}
+
+/// Whole lines of a large file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::searcher) struct Lines {
+    bytes: Range<u64>,
+    /// Number of the first line.
+    pub(in crate::searcher) first: usize,
+}
+
+/// The blocks of a large file that may match.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::searcher) struct KnownBlocks {
+    state: FileState,
+    pub(in crate::searcher) lines: Vec<Lines>,
+}
+
+impl KnownBlocks {
+    /// Reads `lines` of the file at `path`. Returns `None` if they cannot be read or if the file has
+    /// changed.
+    pub(in crate::searcher) fn read(
+        &self,
+        path: &Path,
+        lines: &Lines,
+        content: &mut Vec<u8>,
+    ) -> Option<()> {
+        let mut file = File::open(path).ok()?;
+        file.seek(SeekFrom::Start(lines.bytes.start)).ok()?;
+        content.resize((lines.bytes.end - lines.bytes.start) as usize, 0);
+        file.read_exact(content).ok()?;
+        // An edit in the meantime has left the file in another state.
+        let state = FileState::of(&file.metadata().ok()?);
+        (state == Some(self.state)).then_some(())
+    }
+}
+
+impl Sets {
+    fn of_file(path: &str, content: &[u8], pieces: &mut PieceSet) -> Self {
+        Self::OfFile(pieces.of(searched_text(path, content).as_bytes()))
+    }
+
+    fn of_blocks(content: &[u8], pieces: &mut PieceSet) -> Self {
+        let mut rest = without_byte_order_mark(content);
+        let mut first_line = 1;
+        let mut blocks = Vec::new();
+        while !rest.is_empty() {
+            let least = rest.len().min(BLOCK_BYTES);
+            let end = memchr(b'\n', &rest[least..]).map_or(rest.len(), |end| least + end + 1);
+            let block = &rest[..end];
+            blocks.push(Block {
+                start: (content.len() - rest.len()) as u64,
+                first_line,
+                bits: pieces.of(decode(block).as_bytes()),
+            });
+            first_line += memchr_iter(b'\n', block).count() as u32;
+            rest = &rest[end..];
+        }
+        Self::OfBlocks(blocks.into())
+    }
+
+    fn bytes(&self) -> usize {
+        match self {
+            Self::OfFile(bits) => size_of_val(&**bits),
+            Self::OfBlocks(blocks) => {
+                let bits = blocks.iter().map(|block| size_of_val(&*block.bits));
+                size_of_val(&**blocks) + bits.sum::<usize>()
+            }
+        }
+    }
 }
 
 impl FilePieces {
@@ -78,7 +169,42 @@ impl FilePieces {
     /// A map has at worst about as many free places as entries.
     fn bytes(&self) -> usize {
         let place = 2 * size_of::<(u64, Arc<KeptPieces>)>() + size_of::<KeptPieces>();
-        place + size_of_val(&*self.bits)
+        place + self.sets.bytes()
+    }
+
+    fn look_up(&self, needed: &Needed) -> Known {
+        let blocks = match &self.sets {
+            Sets::OfFile(bits) if needed.may_be_in(bits) => return Known::MayMatch,
+            Sets::OfFile(_) => return Known::CannotMatch,
+            Sets::OfBlocks(blocks) => blocks,
+        };
+        let mut lines = Vec::<Lines>::new();
+        for (index, block) in blocks.iter().enumerate() {
+            if !needed.may_be_in(&block.bits) {
+                continue;
+            }
+            let end = blocks
+                .get(index + 1)
+                .map_or(self.state.size, |next| next.start);
+            match lines.last_mut() {
+                Some(last)
+                    if last.bytes.end == block.start && end - last.bytes.start <= READ_BYTES =>
+                {
+                    last.bytes.end = end;
+                }
+                _ => lines.push(Lines {
+                    bytes: block.start..end,
+                    first: block.first_line as usize,
+                }),
+            }
+        }
+        if lines.is_empty() {
+            return Known::CannotMatch;
+        }
+        Known::MayMatchIn(KnownBlocks {
+            state: self.state,
+            lines,
+        })
     }
 }
 
@@ -122,10 +248,12 @@ pub(in crate::searcher) struct FilePiecesStore {
 }
 
 /// What the store says about a file that a search has listed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::searcher) enum Known {
     CannotMatch,
     MayMatch,
+    /// Only these blocks may match.
+    MayMatchIn(KnownBlocks),
     /// The file is new or has changed, so its pieces should be collected.
     Outdated,
     /// The file does not fit any more or has just changed. Every search reads it.
@@ -198,13 +326,7 @@ impl FilePiecesStore {
     ) -> Known {
         let pieces = &file.pieces;
         match &*pieces.known.read().unwrap_or_else(PoisonError::into_inner) {
-            Some(known) if known.is_current(listed_at) => {
-                if needed.may_be_in(&known.bits) {
-                    Known::MayMatch
-                } else {
-                    Known::CannotMatch
-                }
-            }
+            Some(known) if known.is_current(listed_at) => known.look_up(needed),
             // Without the time of the last change, edits could stay hidden.
             None if self.is_full() || cfg!(not(unix)) => Known::LeftOut,
             _ if pieces.unsettled_at.load(Ordering::Relaxed) >= listed_at.0 => Known::LeftOut,
@@ -258,15 +380,18 @@ impl FilePiecesStore {
             let Ok(Some((state, seen_at, is_read))) = settled else {
                 continue;
             };
-            let bits = if is_read {
-                pieces.of(searched_text(&file.relative_path, &content).as_bytes())
-            } else {
-                Box::from(ANY_PIECE)
-            };
+            let path = &file.relative_path;
+            let mut sets = None;
+            if !is_read {
+                sets = Some(Sets::OfFile(Box::from(ANY_PIECE)));
+            } else if content.len() > BLOCK_BYTES && !should_scrub_leading_markdown_comment(path) {
+                let left = MAX_BYTES.saturating_sub(self.bytes.load(Ordering::Relaxed));
+                sets = Some(Sets::of_blocks(&content, pieces)).filter(|sets| sets.bytes() < left);
+            }
             let new = FilePieces {
                 state,
                 seen_at: AtomicU64::new(seen_at.0),
-                bits,
+                sets: sets.unwrap_or_else(|| Sets::of_file(path, &content, pieces)),
             };
             self.bytes.fetch_add(new.bytes(), Ordering::Relaxed);
             let mut kept = kept.write().unwrap_or_else(PoisonError::into_inner);
@@ -363,7 +488,80 @@ fn is_on_local_disk(_file: &File) -> bool {
 mod tests {
     use std::fs;
 
+    use super::super::super::regex_support::LinePattern;
+    use super::super::super::scan_engine::{search_blocks, search_file};
+    use super::super::super::types::FileMatchSummary;
     use super::*;
+
+    #[test]
+    fn blocks_of_a_large_file_answer_like_the_whole_file() {
+        let path = std::env::temp_dir().join(format!("frigg-blocks-{}.txt", std::process::id()));
+        let mut content = b"\xef\xbb\xbfFirstName\r\n".to_vec();
+        for line in 0..9_000 {
+            content.extend(format!("line {line} of the text\r\n").bytes());
+            match line {
+                2_900..3_100 => content.extend(b"\xe2\x84 set OtherName \xff othername\r\n"),
+                // Longer than two blocks.
+                5_000 => content.extend("LongName and more ".repeat(9_000).bytes()),
+                8_999 => content.extend(b"\n\nLastName\r"),
+                _ => {}
+            }
+        }
+        let file = SearchCandidateFile {
+            relative_path: "a.txt".to_owned(),
+            absolute_path: path.clone(),
+            pieces: Arc::default(),
+        };
+        let look_up = |pattern: &LinePattern| {
+            let content = fs::read(&path).expect("content");
+            let pieces = FilePieces {
+                state: FileState::of(&fs::metadata(&path).expect("metadata")).expect("state"),
+                seen_at: AtomicU64::new(0),
+                sets: Sets::of_blocks(&content, &mut PieceSet::new()),
+            };
+            match pieces.look_up(pattern.needed().expect("pieces")) {
+                Known::MayMatchIn(blocks) => Some(blocks),
+                _ => None,
+            }
+        };
+        let rows = |found: FileMatchSummary| {
+            let rows = found.retained.into_iter();
+            let rows = rows.map(|row| (row.line, row.column, row.excerpt.to_string()));
+            (found.count, rows.collect::<Vec<_>>())
+        };
+        let assert_same = |pattern: &LinePattern, known: &KnownBlocks| {
+            let content = fs::read(&path).expect("content");
+            for limit in [1, 150, 20_000] {
+                let whole = search_file(pattern, "a.txt", &content, limit);
+                let blocks = search_blocks(pattern, &file, known, limit, &mut Vec::new());
+                assert!(whole.count > 0, "{pattern:?}");
+                assert!(rows(blocks.expect("rows")) == rows(whole), "{pattern:?}");
+            }
+        };
+
+        fs::write(&path, &content).expect("file");
+        for (pattern, read_at_once) in [
+            (LinePattern::regex("^FirstName$"), 1),
+            (LinePattern::regex("(?i)othername"), 1),
+            (LinePattern::regex(r"\bLongName\b"), 1),
+            (LinePattern::regex("(First|Last)Name"), 2),
+            (LinePattern::regex("of the text$"), 1),
+            (Ok(LinePattern::literal("LastName")), 1),
+        ] {
+            let pattern = pattern.expect("valid regex");
+            let known = look_up(&pattern).expect("a block may match");
+            assert_eq!(known.lines.len(), read_at_once, "{pattern:?}");
+            assert_same(&pattern, &known);
+        }
+
+        // The file changes between the look and the search.
+        let pattern = LinePattern::literal("LastName");
+        let known = look_up(&pattern).expect("a block may match");
+        content.splice(0..100, *b"OtherName\n");
+        fs::write(&path, &content).expect("file");
+        assert_same(&pattern, &known);
+        fs::remove_file(&path).expect("clean up");
+    }
 
     #[test]
     fn a_changed_file_is_read_again() {

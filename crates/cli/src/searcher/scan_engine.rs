@@ -16,10 +16,10 @@ use rayon::prelude::*;
 use crate::domain::{FriggError, FriggResult};
 
 use super::{
-    FileMatchSummary, SearchCandidateUniverse, SearchDiagnostic, SearchDiagnosticKind,
-    SearchExecutionOutput, SearchLexicalBackend, SearchTextQuery,
+    FileMatchSummary, SearchCandidateFile, SearchCandidateUniverse, SearchDiagnostic,
+    SearchDiagnosticKind, SearchExecutionOutput, SearchLexicalBackend, SearchTextQuery,
     content_scrub::{scrub_search_content, should_scrub_leading_markdown_comment},
-    file_pieces::{FilePiecesStore, Known},
+    file_pieces::{FilePiecesStore, Known, KnownBlocks},
     regex_support::LinePattern,
     sort_search_diagnostics_deterministically,
     types::FileMatch,
@@ -96,23 +96,32 @@ pub(super) fn search_candidates(
     while !files.is_empty() {
         if found_count >= query.limit && wanted == Wanted::FirstMatches {
             // Matches of later files are not needed, but a file that cannot be read is reported.
-            files.retain(|(_, _, known)| *known != Some(Known::MayMatch));
+            files.retain(|(_, _, known)| {
+                !matches!(known, Some(Known::MayMatch | Known::MayMatchIn(_)))
+            });
             count = files.len();
         }
         let rest = files.split_off(count.min(files.len()));
         let read = files
             .into_par_iter()
             .with_min_len(FILES_PER_BUFFER)
-            .map_init(Vec::new, |buffer, (repository_id, candidate, _)| {
+            .map_init(Vec::new, |buffer, (repository_id, candidate, known)| {
                 if is_cancelled() {
                     return None;
                 }
-                let path = &candidate.relative_path;
-                let found = read_file(&candidate.absolute_path, buffer)
-                    .map(|()| search_file(pattern, path, buffer, query.limit));
+                let found = match known {
+                    Some(Known::MayMatchIn(blocks)) => {
+                        search_blocks(pattern, candidate, &blocks, query.limit, buffer)
+                    }
+                    _ => read_and_search(pattern, candidate, query.limit, buffer),
+                };
                 match found {
                     Ok(found) if found.count == 0 => None,
-                    found => Some((repository_id.clone(), path.clone(), found)),
+                    found => Some((
+                        repository_id.clone(),
+                        candidate.relative_path.clone(),
+                        found,
+                    )),
                 }
             })
             .flatten_iter()
@@ -165,6 +174,46 @@ pub(super) fn search_candidates(
     })
 }
 
+/// Searches the blocks of a large file that may match, on all threads.
+pub(super) fn search_blocks(
+    pattern: &LinePattern,
+    candidate: &SearchCandidateFile,
+    known: &KnownBlocks,
+    limit: usize,
+    buffer: &mut Vec<u8>,
+) -> io::Result<FileMatchSummary> {
+    let found = known.lines.par_iter().map_init(Vec::new, |buffer, lines| {
+        known.read(&candidate.absolute_path, lines, buffer)?;
+        Some(search_content(pattern, buffer, lines.first, limit))
+    });
+    let Some(found) = found.collect::<Option<Vec<_>>>() else {
+        return read_and_search(pattern, candidate, limit, buffer);
+    };
+    let mut all = FileMatchSummary::default();
+    for found in found {
+        all.count += found.count;
+        let missing = limit - all.retained.len();
+        all.retained
+            .extend(found.retained.into_iter().take(missing));
+    }
+    Ok(all)
+}
+
+fn read_and_search(
+    pattern: &LinePattern,
+    candidate: &SearchCandidateFile,
+    limit: usize,
+    buffer: &mut Vec<u8>,
+) -> io::Result<FileMatchSummary> {
+    read_file(&candidate.absolute_path, buffer)?;
+    Ok(search_file(
+        pattern,
+        &candidate.relative_path,
+        buffer,
+        limit,
+    ))
+}
+
 fn read_file(path: &Path, buffer: &mut Vec<u8>) -> io::Result<()> {
     buffer.clear();
     // `take` hides the file from the standard library, which would ask for its size first.
@@ -174,13 +223,9 @@ fn read_file(path: &Path, buffer: &mut Vec<u8>) -> io::Result<()> {
 
 /// The text of a file as a search sees it.
 pub(super) fn searched_text<'a>(path: &str, content: &'a [u8]) -> Cow<'a, str> {
-    let content = without_byte_order_mark(content);
-    // Text that is not UTF-8 is searched and shown with replacement characters. Checking first is
-    // faster than leaving it all to `from_utf8_lossy`.
-    match std::str::from_utf8(content) {
-        Ok(text) => scrub_search_content(path, text),
-        Err(_) => {
-            let text = String::from_utf8_lossy(content).into_owned();
+    match decode(without_byte_order_mark(content)) {
+        Cow::Borrowed(text) => scrub_search_content(path, text),
+        Cow::Owned(text) => {
             let scrubbed = match scrub_search_content(path, &text) {
                 Cow::Owned(scrubbed) => Some(scrubbed),
                 Cow::Borrowed(_) => None,
@@ -190,38 +235,73 @@ pub(super) fn searched_text<'a>(path: &str, content: &'a [u8]) -> Cow<'a, str> {
     }
 }
 
-fn without_byte_order_mark(content: &[u8]) -> &[u8] {
+/// Text that is not UTF-8 is searched and shown with replacement characters. Whole lines are decoded
+/// like the file that they are from.
+pub(super) fn decode(content: &[u8]) -> Cow<'_, str> {
+    // Checking first is faster than leaving it all to `from_utf8_lossy`.
+    std::str::from_utf8(content).map_or_else(|_| String::from_utf8_lossy(content), Cow::Borrowed)
+}
+
+pub(super) fn without_byte_order_mark(content: &[u8]) -> &[u8] {
     content.strip_prefix(b"\xef\xbb\xbf").unwrap_or(content)
 }
 
 /// Counts all matches of a file and keeps the first `limit`.
-fn search_file(
+pub(super) fn search_file(
     pattern: &LinePattern,
     path: &str,
     content: &[u8],
     limit: usize,
 ) -> FileMatchSummary {
-    let mut found = FileMatchSummary::default();
     let content = without_byte_order_mark(content);
-    if content.is_empty() {
-        return found;
-    }
-    // Most files have no match. Scrubbing adds spaces to Markdown files, so those are decoded first.
-    if !pattern.has_required() || should_scrub_leading_markdown_comment(path) {
+    // Scrubbing adds spaces to Markdown files, so those are decoded first.
+    if !content.is_empty() && should_scrub_leading_markdown_comment(path) {
+        let mut found = FileMatchSummary::default();
         let text = pattern.prepare(searched_text(path, content));
         search_lines(pattern, without_last_line_end(&text), 1, limit, &mut found);
         return found;
     }
+    search_content(pattern, content, 1, limit)
+}
+
+/// Searches a file or some of its lines. `line` is the number of the first.
+fn search_content(
+    pattern: &LinePattern,
+    content: &[u8],
+    mut line: usize,
+    limit: usize,
+) -> FileMatchSummary {
+    let mut found = FileMatchSummary::default();
+    if content.is_empty() {
+        return found;
+    }
+    if !pattern.has_required() {
+        let text = pattern.prepare(decode(content));
+        search_lines(
+            pattern,
+            without_last_line_end(&text),
+            line,
+            limit,
+            &mut found,
+        );
+        return found;
+    }
+    // Most files have no match.
     let Some(mut next) = pattern.find_required(content) else {
         return found;
     };
     if let Ok(text) = std::str::from_utf8(content) {
         let text = pattern.prepare(Cow::Borrowed(text));
-        search_lines(pattern, without_last_line_end(&text), 1, limit, &mut found);
+        search_lines(
+            pattern,
+            without_last_line_end(&text),
+            line,
+            limit,
+            &mut found,
+        );
         return found;
     }
     // Images and archives are slow to decode, so only the lines that can match are.
-    let mut line = 1;
     let mut line_start = 0;
     loop {
         let start = memrchr(b'\n', &content[..next]).map_or(0, |end| end + 1);
