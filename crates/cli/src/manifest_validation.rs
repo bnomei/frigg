@@ -732,7 +732,13 @@ pub(crate) fn changes_since_snapshot(
     storage: &Storage,
     snapshot_id: &str,
     root: &Path,
+    cache: &SharedValidatedManifestCandidateCache,
 ) -> FriggResult<Option<ChangesSinceSnapshot>> {
+    if let Some(checked) = last_check_of(cache, root, snapshot_id) {
+        let hashes = checked.contents.iter().map(|(hash, _)| hash.as_str());
+        let stored = checked.digests.iter().zip(hashes);
+        return Ok(changes_since(&*live_files(root)?, stored));
+    }
     let known = in_request(root, |checks| {
         let mut latest = checks.latest.values();
         let known = latest.find(|latest| latest.snapshot_id == snapshot_id);
@@ -750,31 +756,46 @@ pub(crate) fn changes_since_snapshot(
             loaded
         }
     };
-    let indexed = entries.iter().filter_map(|entry| {
-        let path = normalize_manifest_path_for_root(root, Path::new(&entry.path))?;
-        Some((path, entry))
+    let stored = entries.iter().filter_map(|entry| {
+        let digest = FileMetadataDigest {
+            path: normalize_manifest_path_for_root(root, Path::new(&entry.path))?,
+            size_bytes: entry.size_bytes,
+            mtime_ns: entry.mtime_ns,
+        };
+        Some((digest, entry.sha256.as_str()))
     });
-    let mut indexed = indexed.collect::<Vec<_>>();
-    indexed.sort_by(|left, right| left.0.cmp(&right.0));
-    let live = live_files(root)?;
-    if indexed.is_empty() || !live.diagnostics.is_empty() {
-        return Ok(None);
+    let mut stored = stored.collect::<Vec<_>>();
+    stored.sort_by(|left, right| file_metadata_digest_order(&left.0, &right.0));
+    let stored = stored.iter().map(|(digest, hash)| (digest, *hash));
+    Ok(changes_since(&*live_files(root)?, stored))
+}
+
+/// `stored` has the files of a snapshot in the order of their paths, each with its content hash.
+fn changes_since<'a>(
+    live: &LiveFiles,
+    stored: impl ExactSizeIterator<Item = (&'a FileMetadataDigest, &'a str)>,
+) -> Option<ChangesSinceSnapshot> {
+    let stored_count = stored.len();
+    if stored_count == 0 || !live.diagnostics.is_empty() {
+        return None;
     }
-    // Both lists are in the order of their paths.
-    let mut rest = indexed.iter().peekable();
-    let entry_of = |file: &FileMetadataDigest| {
-        while rest.next_if(|(path, _)| *path < file.path).is_some() {}
-        let (_, entry) = rest.next_if(|(path, _)| *path == file.path)?;
-        Some(*entry)
+    let mut stored = stored.peekable();
+    let stored_file_of = |file: &FileMetadataDigest| {
+        while stored
+            .next_if(|(digest, _)| digest.path < file.path)
+            .is_some()
+        {}
+        stored.next_if(|(digest, _)| digest.path == file.path)
     };
-    let indexed_entries = live.entries.iter().map(entry_of).collect::<Vec<_>>();
+    let stored = live.entries.iter().map(stored_file_of);
+    let stored = stored.collect::<Vec<_>>();
     let changed = live
         .entries
         .par_iter()
-        .zip(&indexed_entries)
-        .filter_map(|(file, entry)| {
-            if entry.is_some_and(|entry| {
-                (entry.size_bytes, entry.mtime_ns) == (file.size_bytes, file.mtime_ns)
+        .zip(&stored)
+        .filter_map(|(file, stored)| {
+            if stored.is_some_and(|(digest, _)| {
+                (digest.size_bytes, digest.mtime_ns) == (file.size_bytes, file.mtime_ns)
             }) {
                 return None;
             }
@@ -782,16 +803,14 @@ pub(crate) fn changes_since_snapshot(
             let hash = stream_file_blake3_digest(&file.path)
                 .map(|(_, hash)| hash)
                 .unwrap_or_default();
-            (entry.map(|entry| &entry.sha256) != Some(&hash)).then(|| (file.path.clone(), hash))
+            (stored.map(|(_, hash)| hash) != Some(&hash)).then(|| (file.path.clone(), hash))
         })
         .collect();
-    let other_files =
-        live.entries.len() != indexed.len() || indexed_entries.iter().any(Option::is_none);
-    Ok(Some(ChangesSinceSnapshot {
-        other_files,
+    Some(ChangesSinceSnapshot {
+        other_files: live.entries.len() != stored_count || stored.iter().any(Option::is_none),
         files: live.entries.iter().map(|file| file.path.clone()).collect(),
         changed,
-    }))
+    })
 }
 
 /// Manifest snapshot freshness relative to the live workspace root.
@@ -884,20 +903,15 @@ pub(crate) fn validate_manifest_snapshot_for_root(
     validate_manifest_digests_for_root(root, &digests)
 }
 
-/// The latest snapshot as `cache` has it, if it still counts as checked.
-fn trusted_manifest(
-    storage: &Storage,
-    repository_id: &str,
-    root: &Path,
+/// What `cache` knows about a snapshot, even when files have changed since it was checked.
+fn last_check_of(
     cache: &SharedValidatedManifestCandidateCache,
-) -> FriggResult<Option<Arc<CheckedManifest>>> {
-    let Some(snapshot_id) = storage.load_latest_manifest_snapshot_id(repository_id)? else {
-        return Ok(None);
-    };
-    Ok(cache
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .trusted(root, &snapshot_id))
+    root: &Path,
+    snapshot_id: &str,
+) -> Option<Arc<CheckedManifest>> {
+    let cache = cache.read().unwrap_or_else(PoisonError::into_inner);
+    let last = cache.last_checked(root);
+    last.filter(|last| last.snapshot_id == snapshot_id)
 }
 
 /// Compute manifest and semantic freshness for one repository. Looks at the live files, unless a
@@ -913,31 +927,54 @@ pub(crate) fn repository_freshness_status<F>(
 where
     F: Fn(&Path) -> bool,
 {
-    let trusted = trusted_manifest(storage, repository_id, root, cache)?;
-    let loaded = match &trusted {
+    let latest_id = storage.load_latest_manifest_snapshot_id(repository_id)?;
+    let checked = latest_id
+        .as_deref()
+        .and_then(|latest_id| last_check_of(cache, root, latest_id));
+    let loaded = match &checked {
         Some(_) => None,
         None => latest_manifest(storage, repository_id, root)?,
     };
     let can_be_embedded =
         |path: &Path| !should_ignore_path(path) && semantic_chunk_language_for_path(path).is_some();
-    let (snapshot_id, file_count, matches) = if let Some(checked) = &trusted {
-        (checked.snapshot_id.clone(), checked.digests.len(), true)
-    } else if let Some(snapshot) = &loaded {
+    let matches_live_files = |compare: &dyn Fn() -> bool| {
         let known = in_request(root, |checks| {
             checks.matches_latest.get(repository_id).copied()
         });
-        let matches = known.flatten().unwrap_or_else(|| {
-            let matches = validate_manifest_snapshot_for_root(root, snapshot).is_some();
+        known.flatten().unwrap_or_else(|| {
+            let matches = compare();
             in_request(root, |checks| {
                 let matches_latest = &mut checks.matches_latest;
                 matches_latest.insert(repository_id.to_owned(), matches)
             });
             matches
-        });
+        })
+    };
+    let (snapshot_id, file_count, matches) = if let Some(checked) = &checked {
+        let trusted = {
+            let cache = cache.read().unwrap_or_else(PoisonError::into_inner);
+            cache.trusted(root, &checked.snapshot_id).is_some()
+        };
+        let compare = || {
+            live_files(root).is_ok_and(|live| {
+                checked.digests == live.entries
+                    && !manifest_diagnostics_invalidate_snapshot(
+                        root,
+                        &checked.digests,
+                        &live.diagnostics,
+                    )
+            })
+        };
+        (
+            checked.snapshot_id.clone(),
+            checked.digests.len(),
+            trusted || matches_live_files(&compare),
+        )
+    } else if let Some(snapshot) = &loaded {
         (
             snapshot.snapshot_id.clone(),
             snapshot.entries.len(),
-            matches,
+            matches_live_files(&|| validate_manifest_snapshot_for_root(root, snapshot).is_some()),
         )
     } else {
         return Ok(RepositoryFreshnessStatus {
@@ -995,7 +1032,7 @@ where
         model,
     };
 
-    let has_semantic_eligible_entries = match (&trusted, &loaded) {
+    let has_semantic_eligible_entries = match (&checked, &loaded) {
         (Some(checked), _) => (checked.digests.iter()).any(|file| can_be_embedded(&file.path)),
         (None, Some(snapshot)) => {
             (snapshot.entries.iter()).any(|entry| can_be_embedded(Path::new(&entry.path)))

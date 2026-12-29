@@ -105,6 +105,30 @@ fn hybrid_search_answers_like_the_finished_index_before_changes_are_indexed() ->
                 .map_err(FriggError::Io)
         }),
         (
+            "edited, next to an edit that keeps size and date and that no index run sees",
+            |root| {
+                let notes = root.join("docs/handlers.md");
+                let written_at = fs::metadata(&notes).and_then(|notes| notes.modified());
+                fs::write(&notes, "# Handlers\nHow an order listener is asked.\n")
+                    .and_then(|()| fs::File::options().write(true).open(&notes))
+                    .and_then(|notes| notes.set_modified(written_at?))
+                    .map_err(FriggError::Io)?;
+                let edited = LISTENER.replace("handlers()", "listOfHandlers()");
+                fs::write(root.join("src/Listeners/OrderListener.php"), edited)
+                    .map_err(FriggError::Io)
+            },
+        ),
+        (
+            "edited, indexed, and edited back to what the searcher saw last",
+            |root| {
+                let listener = root.join("src/Listeners/OrderListener.php");
+                let edited = format!("{LISTENER}\nclass OrderHandler {{}}\n");
+                fs::write(&listener, edited).map_err(FriggError::Io)?;
+                index(root, IndexMode::ChangedOnly)?;
+                fs::write(&listener, LISTENER).map_err(FriggError::Io)
+            },
+        ),
+        (
             "edited, and an index run stopped before it stored rows",
             |root| {
                 let edited = format!(
@@ -122,8 +146,11 @@ fn hybrid_search_answers_like_the_finished_index_before_changes_are_indexed() ->
         prepare_workspace(&root, FILES)?;
         index(&root, IndexMode::Full)?;
         let config = FriggConfig::from_workspace_roots(vec![root.clone()])?;
+        // It still knows the files from before the change.
+        let searcher = TextSearcher::new(config.clone());
+        answers(&searcher)?;
         change(&root)?;
-        let before_indexing = answers(&TextSearcher::new(config.clone()))?;
+        let before_indexing = answers(&searcher)?;
         index(&root, IndexMode::ChangedOnly)?;
         let indexed = answers(&TextSearcher::new(config))?;
         assert_eq!(before_indexing, indexed, "{name}");

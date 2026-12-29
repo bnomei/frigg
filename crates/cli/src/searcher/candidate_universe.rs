@@ -294,7 +294,12 @@ impl TextSearcher {
                     .projection_store_service
                     .has_changed_files(repository_id) =>
             {
-                changes_since_snapshot(&storage, id, root)?
+                changes_since_snapshot(
+                    &storage,
+                    id,
+                    root,
+                    &self.validated_manifest_candidate_cache,
+                )?
             }
             _ => None,
         };
@@ -314,7 +319,12 @@ impl TextSearcher {
         if indexed_id.as_ref() == validated.as_ref().map(|latest| &latest.snapshot_id) {
             (indexed_id, since_index) = (None, None);
         } else if let (Some(id), None) = (&indexed_id, &since_index) {
-            since_index = changes_since_snapshot(&storage, id, root)?;
+            since_index = changes_since_snapshot(
+                &storage,
+                id,
+                root,
+                &self.validated_manifest_candidate_cache,
+            )?;
         }
         let (snapshot_id, files, changes) = if let (Some(snapshot_id), Some(since_index)) =
             (indexed_id, since_index)
