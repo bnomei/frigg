@@ -6,6 +6,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use frigg_scip::{Budget, Key, Name, Source};
@@ -17,6 +18,11 @@ use crate::project::{Above, Answer, Found, Project, Question, deeper, has_time};
 use crate::types::{Args, Ty};
 use crate::view::{Cache, View, World};
 
+/// So many files keep what was found out about them, and so many answers are kept. Most of it is
+/// needed again right away or never, and all of it would take more memory than the project.
+const MAX_CACHES: usize = 500;
+const MAX_MEANT: usize = 50_000;
+
 /// More supertypes than this are not looked at. Real classes have up to a hundred.
 pub(crate) const MAX_ABOVE: usize = 200;
 
@@ -24,6 +30,7 @@ pub(crate) struct Build<'p> {
     project: &'p Project,
     pub budget: &'p Budget,
     files: Vec<File<'p>>,
+    caches: RefCell<FxHashMap<u32, Rc<Cache>>>,
     /// What is being found out right now.
     working: RefCell<FxHashSet<Key>>,
     /// How often an answer was not complete because of that.
@@ -35,7 +42,6 @@ pub(crate) struct Build<'p> {
 struct File<'p> {
     path: Name,
     facts: Option<&'p Facts>,
-    cache: Cache,
 }
 
 /// What to do next to find everything above a class.
@@ -69,12 +75,12 @@ impl<'p> Build<'p> {
         let files = sources.iter().map(|source| File {
             path: Name::of(&source.path),
             facts: source.facts.as_ref(),
-            cache: Cache::default(),
         });
         Self {
             project,
             budget,
             files: files.collect(),
+            caches: RefCell::default(),
             working: RefCell::default(),
             misses: Cell::new(0),
             meant: RefCell::default(),
@@ -134,9 +140,17 @@ impl<'p> Build<'p> {
         found
     }
 
-    fn view(&self, file: u32) -> Option<View<'_, 'p>> {
-        let file = self.files.get(file as usize)?;
-        View::new(World::Partial(self), file.path, file.facts?, &file.cache)
+    /// Does something with the view of a file.
+    fn look<T>(&self, number: u32, find: impl FnOnce(&View<'_, 'p>) -> T) -> Option<T> {
+        let file = self.files.get(number as usize)?;
+        let mut caches = self.caches.borrow_mut();
+        if caches.len() > MAX_CACHES {
+            caches.clear();
+        }
+        let cache = caches.entry(number).or_default().clone();
+        drop(caches);
+        let view = View::new(World::Partial(self), file.path, file.facts?, &cache)?;
+        Some(find(&view))
     }
 
     fn header(&self, key: Key) {
@@ -145,8 +159,9 @@ impl<'p> Build<'p> {
         };
         if class.types.get().is_none() {
             let types = self.work(key, || {
-                let view = self.view(class.file)?;
-                Some(view.resolve_header(class.index, &mut |_, _| ()))
+                self.look(class.file, |view| {
+                    view.resolve_header(class.index, &mut |_, _| ())
+                })
             });
             if let Some(types) = types {
                 // Nobody else can have set it.
@@ -190,7 +205,7 @@ impl<'p> Build<'p> {
             let mut supers = Vec::new();
             let mut same = vec![class];
             for actual in self.project.actuals.get(&class).into_iter().flatten() {
-                if self.project.classes.contains_key(actual) {
+                if self.project.classes.has(actual) {
                     if seen.insert(*actual) {
                         same.push(*actual);
                     }
@@ -285,8 +300,9 @@ impl<'p> Build<'p> {
         };
         if member.types.get().is_none() {
             let types = self.work(key, || {
-                let view = self.view(member.file)?;
-                Some(view.resolve_signature(member.index, &mut |_, _| ()))
+                self.look(member.file, |view| {
+                    view.resolve_signature(member.index, &mut |_, _| ())
+                })
             });
             if let Some(types) = types {
                 let _ = member.types.set(types);
@@ -380,27 +396,27 @@ impl<'p> Build<'p> {
         if is_written || !is_value || member.inferred.get().is_some() {
             return;
         }
-        let ty = self.work(key, || {
-            let view = self.view(member.file)?;
+        let find = |view: &View<'_, 'p>| {
             // What a local class declares can depend on variables, which are not known here.
             let mut owner = view.facts.members[member.index.at()].owner;
             while let Owner::Class(class) = owner {
                 owner = view.facts.classes[class.at()].owner;
             }
             match owner {
-                Owner::File if !is_broken => Some(code::infer(&view, member.index)),
-                _ => Some(Ty::Unknown),
+                Owner::File if !is_broken => code::infer(view, member.index),
+                _ => Ty::Unknown,
             }
-        });
+        };
+        let ty = self.work(key, || self.look(member.file, find));
         let ty = ty.map(|ty| match member.info.flags.has(Flags::PRIVATE) {
             true => ty,
             false => self.without_anonymous(ty),
         });
         // If it needs itself, whoever started with it sets it.
         if let Some(ty) = ty {
-            let _ = member.inferred.set(ty);
+            let _ = member.inferred.set(Box::new(ty));
         } else if !self.working.borrow().contains(&key) {
-            let _ = member.inferred.set(Ty::Unknown);
+            let _ = member.inferred.set(Box::default());
         }
     }
 
@@ -438,7 +454,7 @@ impl<'p> Build<'p> {
             Question::Type(member) => self.infer(*member),
             Question::Bound(parameter) => {
                 let (declarer, _) = self.project.parameters.get(parameter)?;
-                match self.project.classes.contains_key(declarer) {
+                match self.project.classes.has(declarer) {
                     true => self.header(*declarer),
                     false => self.signature(*declarer),
                 }
@@ -450,8 +466,11 @@ impl<'p> Build<'p> {
                 }
                 let answer = self.project.answer(question, self.budget);
                 if has_time(self.budget, 64) {
-                    let known = (question.clone(), answer.clone());
-                    self.meant.borrow_mut().extend([known]);
+                    let mut meant = self.meant.borrow_mut();
+                    if meant.len() > MAX_MEANT {
+                        meant.clear();
+                    }
+                    meant.insert(question.clone(), answer.clone());
                 }
                 return answer;
             }

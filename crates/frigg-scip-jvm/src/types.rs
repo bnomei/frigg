@@ -1,14 +1,58 @@
 //! Types whose names have been resolved.
 
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use frigg_scip::{Key, Name, Out, Written, written};
+use frigg_scip::{Key, Mixer, Name, Out, Written, stored, written};
 
 use crate::ast::Primitive;
 use crate::project::Named;
 
 /// The names of a package or class, one after the other.
 pub(crate) type Path = Arc<[Name]>;
+
+stored! {
+    /// Stands for the names of a path. Questions are kept by the million, and this is small.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct PathId { number: u64 }
+}
+
+/// Unlike other hashers, a [`Mixer`] gives the same in every version.
+struct Numbers(Mixer);
+
+impl Hasher for Numbers {
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.bytes(bytes);
+    }
+
+    fn write_u64(&mut self, number: u64) {
+        self.0.number(number);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0.finish()
+    }
+}
+
+impl PathId {
+    pub(crate) fn of(path: &[Name]) -> Self {
+        let mut numbers = Numbers(Mixer::new(0));
+        path.iter().for_each(|name| name.hash(&mut numbers));
+        Self {
+            number: numbers.finish(),
+        }
+    }
+
+    /// A name behind a path.
+    pub(crate) fn at(path: &[Name], name: Name) -> Self {
+        let mut numbers = Numbers(Mixer::new(0));
+        let names = path.iter().chain([&name]);
+        names.for_each(|name| name.hash(&mut numbers));
+        Self {
+            number: numbers.finish(),
+        }
+    }
+}
 
 /// Types with more parts than this are not followed. `A<A<..>, A<..>>` can grow without end.
 const MAX_SIZE: u32 = 120;

@@ -13,10 +13,10 @@ use crate::ast::{
 };
 use crate::build::{Build, MAX_ABOVE};
 use crate::project::{
-    Above, Answer, CONSTRUCTOR, ClassInfo, ClassTypes, FileKeys, Found, Known, MemberInfo, Named,
-    Question, Signature, deeper,
+    AboutMember, Above, Answer, Blank, CONSTRUCTOR, ClassInfo, ClassTypes, FileKeys, Found, Known,
+    MemberInfo, Named, Own, Places, Question, Signature, deeper,
 };
-use crate::types::{Args, Likely, Null, Path, Ty};
+use crate::types::{Args, Likely, Null, Path, PathId, Ty};
 
 /// Who answers questions.
 #[derive(Clone, Copy)]
@@ -84,6 +84,13 @@ pub(crate) enum Meaning {
     /// known.
     Outside(Path),
     Open,
+}
+
+/// Where something at the top of a package can be.
+enum Spot {
+    At(PathId),
+    /// A file that cannot be read could have it, and does not say its package.
+    Anywhere,
 }
 
 /// A place in a file, which decides what names mean.
@@ -271,10 +278,12 @@ pub(crate) struct View<'a, 'p> {
     pub world: World<'a, 'p>,
     pub facts: &'a Facts,
     pub keys: &'p FileKeys,
+    own: Own<'p>,
     /// The path of the file.
     pub file: Name,
     pub known: &'p Known,
     pub cache: &'a Cache,
+    blanks: &'p [Blank],
     /// The declaration whose code is followed now. It decides which private members are there.
     pub here: Cell<Owner>,
 }
@@ -287,10 +296,14 @@ impl<'a, 'p> View<'a, 'p> {
         facts: &'a Facts,
         cache: &'a Cache,
     ) -> Option<Self> {
-        let Some(Answer::File(keys)) = world.ask(Question::File(file)) else {
+        let Some(Answer::File(own)) = world.ask(Question::File(file)) else {
             return None;
         };
+        let keys = own.keys;
         let Some(Answer::Known(known)) = world.ask(Question::Known) else {
+            return None;
+        };
+        let Some(Answer::Blanks(blanks)) = world.ask(Question::Blanks) else {
             return None;
         };
         let is_same =
@@ -299,9 +312,11 @@ impl<'a, 'p> View<'a, 'p> {
             world,
             facts,
             keys,
+            own,
             file,
             known,
             cache,
+            blanks,
             here: Cell::new(Owner::File),
         })
     }
@@ -368,7 +383,12 @@ impl<'a, 'p> View<'a, 'p> {
         }
     }
 
-    pub(crate) fn member(&self, member: Key) -> Option<(&'p MemberInfo, Option<&'p Signature>)> {
+    pub(crate) fn member(&self, member: Key) -> Option<AboutMember<'p>> {
+        if let World::Complete(_) = self.world
+            && let Some(own) = self.own.member(member, self.file)
+        {
+            return self.spend(4).then_some(own);
+        }
         match self.ask(Question::Member(member))? {
             Answer::Member { info, types } => Some((info, types)),
             _ => None,
@@ -377,6 +397,11 @@ impl<'a, 'p> View<'a, 'p> {
 
     /// The type of a member, in terms of its type parameters and those of its class.
     pub(crate) fn type_of(&self, member: Key) -> Ty {
+        if let Some((_, Some(types))) = self.member(member)
+            && let Some(ty) = &types.ty
+        {
+            return ty.clone();
+        }
         match self.ask(Question::Type(member)) {
             Some(Answer::Type(ty)) => ty.clone(),
             _ => Ty::Unknown,
@@ -401,7 +426,7 @@ impl<'a, 'p> View<'a, 'p> {
     }
 
     pub(crate) fn has_package(&self, path: &[Name]) -> bool {
-        self.ask(Question::Package(path.into())).is_some()
+        self.ask(Question::Package(PathId::of(path))).is_some()
     }
 
     /// Whether anything in the project has this name.
@@ -409,9 +434,40 @@ impl<'a, 'p> View<'a, 'p> {
         self.ask(Question::Declared(name)).is_some()
     }
 
-    /// Whether a package or a class can have something with this name.
-    fn is_placed(&self, name: Name) -> bool {
-        self.ask(Question::Placed(name)).is_some()
+    /// Where packages and classes can have something with this name.
+    fn places(&self, name: Name) -> Option<Places> {
+        match self.ask(Question::Places(name))? {
+            Answer::Places(places) => Some(places),
+            _ => None,
+        }
+    }
+
+    /// The same for the top of one package.
+    fn place_in(&self, package: &[Name], name: Name) -> Option<Spot> {
+        let places = self.places(name)?;
+        if places.is_anywhere {
+            return Some(Spot::Anywhere);
+        }
+        let id = PathId::of(package);
+        let is_there = match &places.packages {
+            Some(packages) => packages.contains(&id),
+            None => true,
+        };
+        let at = PathId::at(package, name);
+        (is_there || places.is_in_gap).then_some(Spot::At(at))
+    }
+
+    /// Whether something could be at the top of a package that nobody knows. `has_functions` says
+    /// that this is about functions.
+    fn is_blank(&self, package: &[Name], has_functions: bool) -> bool {
+        let is_there = |package, is_kotlin| {
+            let blank = Blank { package, is_kotlin };
+            self.blanks.binary_search(&blank).is_ok()
+        };
+        !self.blanks.is_empty() && {
+            let package = PathId::of(package);
+            is_there(package, true) || !has_functions && is_there(package, false)
+        }
     }
 
     /// Whether a file that cannot be read could declare something with this name.
@@ -421,10 +477,11 @@ impl<'a, 'p> View<'a, 'p> {
 
     /// The class that is directly in another one.
     pub(crate) fn nested(&self, class: Key, name: Name) -> Option<Meaning> {
-        if !self.is_placed(name) {
-            return None;
-        }
+        let places = self.places(name)?;
         let nested = |class| {
+            if places.classes.iter().any(|all| !all.contains(&class)) {
+                return None;
+            }
             Some(match self.ask(Question::Nested { class, name })? {
                 Answer::Key(key) => Meaning::Class(key),
                 _ => Meaning::Open,
@@ -466,25 +523,40 @@ impl<'a, 'p> View<'a, 'p> {
         {
             return Some(Meaning::Class(self.keys.types[own.at()]));
         }
-        if !self.is_placed(name) {
-            return None;
-        }
-        let question = Question::Class {
-            from: self.keys.set,
-            package: package.clone(),
-            name,
+        // Nobody declares a class twice, so what is known counts.
+        let open = || self.is_blank(package, false).then_some(Meaning::Open);
+        let at = match self.place_in(package, name) {
+            None => return open(),
+            Some(Spot::At(at)) => at,
+            Some(Spot::Anywhere) => return Some(Meaning::Open),
         };
-        Some(match self.ask(question)? {
+        let from = self.keys.set;
+        let question = Question::Class { from, at };
+        let Some(answer) = self.ask(question) else {
+            return open();
+        };
+        Some(match answer {
             Answer::Key(key) => {
                 let info = self.info(key)?;
                 if self.is_kotlin() && info.kind == ClassKind::File {
-                    return None;
+                    return open();
                 }
-                Meaning::Class(key)
+                let is_lonely = || self.expected(key, info.flags).is_none();
+                match info.flags.has(Flags::ACTUAL) && self.is_blank(package, true) && is_lonely() {
+                    // The `expect` class is what code means.
+                    true => Meaning::Open,
+                    false => Meaning::Class(key),
+                }
             }
             Answer::Alias(key) => match self.is_kotlin() {
-                true => Meaning::Alias(key),
-                false => return None,
+                true => {
+                    let (info, _) = self.member(key)?;
+                    match info.flags.has(Flags::ACTUAL) && self.is_blank(package, true) {
+                        true => Meaning::Open,
+                        false => Meaning::Alias(key),
+                    }
+                }
+                false => return open(),
             },
             _ => Meaning::Open,
         })
@@ -496,14 +568,12 @@ impl<'a, 'p> View<'a, 'p> {
         if !self.is_kotlin() {
             return (Vec::new(), false);
         }
-        let question = Question::Functions {
-            from: self.keys.set,
-            package: package.clone(),
-            name,
-        };
-        let answer = match self.is_placed(name) {
-            true => self.ask(question),
-            false => None,
+        let from = self.keys.set;
+        let answer = match self.place_in(package, name) {
+            _ if self.is_blank(package, true) => Some(Answer::Open),
+            Some(Spot::At(at)) => self.ask(Question::Functions { from, at }),
+            Some(Spot::Anywhere) => Some(Answer::Open),
+            None => None,
         };
         let (mut keys, is_open) = match answer {
             Some(Answer::Keys(keys)) => (keys.to_vec(), false),
@@ -788,8 +858,7 @@ impl<'a, 'p> View<'a, 'p> {
     }
 
     pub(crate) fn import_path(&self, index: usize) -> Vec<Name> {
-        let path = self.facts.imports[index].path.iter();
-        path.map(|part| part.name).collect()
+        self.facts.imports[index].path.to_vec()
     }
 
     /// The imports that add this name to the file.
@@ -801,9 +870,9 @@ impl<'a, 'p> View<'a, 'p> {
                 let last = import.alias.as_ref().or(import.path.last());
                 if let (Some(last), false) = (last, import.is_star)
                     && self.spend(import.path.len())
-                    && seen.insert((self.import_path(index), last.name, import.is_static))
+                    && seen.insert((self.import_path(index), *last, import.is_static))
                 {
-                    imports.entry(last.name).or_default().push(index as u32);
+                    imports.entry(*last).or_default().push(index as u32);
                 }
             }
             imports
@@ -865,6 +934,16 @@ impl<'a, 'p> View<'a, 'p> {
 
     /// What a single name means as a type.
     pub(crate) fn find_type(&self, place: Place, name: Name) -> Meaning {
+        // The members of a class have the same names around them, but for their own parameters.
+        let mut place = place;
+        while let Owner::Member(index) = place.owner
+            && place == Place::of(place.owner)
+        {
+            if let Some(own) = self.member_parameter(index, name) {
+                return own;
+            }
+            place = Place::of(self.facts.members[index.at()].owner);
+        }
         let key = (place, name);
         if let Some(found) = self.cache.types.borrow().get(&key) {
             return found.clone();
@@ -933,7 +1012,7 @@ impl<'a, 'p> View<'a, 'p> {
             let mut own = info.parameters.iter();
             own.find(|own| own.name == name).map(|own| own.key)
         };
-        self.parameter_in(&self.facts.members[index.at()].parameters, key, name)
+        self.parameter_in(&self.facts.members[index.at()].more().parameters, key, name)
     }
 
     fn find_type_around(
@@ -1343,6 +1422,9 @@ impl<'a, 'p> View<'a, 'p> {
             Meaning::Class(class) => {
                 let nested = self.nested_behind(*class, name);
                 nested.unwrap_or_else(|| {
+                    if !self.is_kotlin() && self.above(*class).is_unknown && self.declares(name) {
+                        return Meaning::Open;
+                    }
                     let companion = self.foreign_companion(*class);
                     let companion = companion.filter(|path| path.last() == Some(&name));
                     let other = || joined(&[Name::of("?")], name);
@@ -1435,7 +1517,7 @@ impl<'a, 'p> View<'a, 'p> {
                 if let Owner::Member(member) = class.owner {
                     let member = &self.facts.members[member.at()];
                     if let (Some(constant), Owner::Class(owner)) =
-                        (member.constant_class, member.owner)
+                        (member.more().constant_class, member.owner)
                         && constant == index
                     {
                         let owner = self.keys.types[owner.at()];
@@ -1447,7 +1529,10 @@ impl<'a, 'p> View<'a, 'p> {
         }
         // `java.lang.Enum` does not extend itself.
         supers.retain(|ty| !matches!(ty, Ty::Class(other, _) if *other == key));
-        ClassTypes { supers, bounds }
+        ClassTypes {
+            supers: supers.into(),
+            bounds,
+        }
     }
 
     fn resolve_bounds(
@@ -1455,7 +1540,7 @@ impl<'a, 'p> View<'a, 'p> {
         place: Place,
         parameters: &[crate::ast::TypeParameter],
         emit: &mut Emit<'_>,
-    ) -> Vec<Ty> {
+    ) -> Box<[Ty]> {
         let code = &self.facts.code;
         let bounds = parameters.iter().map(|parameter| {
             let bounds = parameter.bounds.iter();
@@ -1524,7 +1609,7 @@ impl<'a, 'p> View<'a, 'p> {
                 }
                 Owner::Member(member) => {
                     let member = &self.facts.members[member.at()];
-                    (&member.parameters, member.owner)
+                    (&member.more().parameters, member.owner)
                 }
             };
             if !self.spend(1 + parameters.len() / 4) {
@@ -1552,18 +1637,19 @@ impl<'a, 'p> View<'a, 'p> {
     /// The types in the declaration of a member, as the file writes them.
     pub(crate) fn resolve_signature(&self, index: MemberIndex, emit: &mut Emit<'_>) -> Signature {
         let member = &self.facts.members[index.at()];
+        let more = member.more();
         let place = Place {
             owner: Owner::Member(index),
-            previous: member.previous,
+            previous: more.previous,
             header: None,
         };
         let code = &self.facts.code;
-        let bounds = self.resolve_bounds(place, &member.parameters, emit);
+        let bounds = self.resolve_bounds(place, &more.parameters, emit);
         let mut resolve = |id: TypeId| self.resolve_type(place, code, id, emit);
-        let receiver = member.receiver.map(&mut resolve);
+        let receiver = more.receiver.map(|id| Box::new(resolve(id)));
         let values = member.values.iter();
         let values = values.map(|value| value.ty.map(&mut resolve).unwrap_or_default());
-        let values = values.collect::<Vec<_>>();
+        let values = values.collect::<Box<[_]>>();
         let null_of = |id: Option<TypeId>, ty: &Ty| {
             id.map_or(Null::Unknown, |id| self.null_of(place, code, id, ty))
         };
@@ -1758,7 +1844,8 @@ impl<'a, 'p> View<'a, 'p> {
         let pairs = args.as_slice().iter().zip(wanted.as_slice());
         let mut all = Likely::Yes;
         for (one, other) in pairs {
-            if one == other && one.is_complete() {
+            // `?` takes everything.
+            if one == other && one.is_complete() || self.is_some(other) {
                 continue;
             }
             if self.is_some(one) && !matches!(other, Ty::Parameter(_)) {
@@ -2326,7 +2413,8 @@ impl<'a, 'p> View<'a, 'p> {
         {
             return Likely::No;
         }
-        let receivers = one_types.receiver.iter().zip(&other_types.receiver);
+        let receivers = one_types.receiver.as_deref().into_iter();
+        let receivers = receivers.zip(other_types.receiver.as_deref());
         let values = one_types.values.iter().zip(&other_types.values);
         // Java writes the type of the array, and Kotlin that of an element.
         let whole = |found: &Candidate<'p>, ty: &Ty, index: Option<usize>| {

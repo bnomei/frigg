@@ -4,8 +4,7 @@ use frigg_scip::{Definition, Key, Name, SymbolKind, Target, Writer};
 
 use crate::Jvm;
 use crate::ast::{
-    Ast, ClassIndex, ClassKind, Flags, Ident, Language, Member, MemberIndex, MemberKind, Owner,
-    Span,
+    Ast, ClassIndex, ClassKind, Flags, Language, Member, MemberIndex, MemberKind, Owner, Span,
 };
 use crate::code::{Coder, Sink};
 use crate::lexer;
@@ -254,7 +253,7 @@ impl File<'_, '_, '_, '_, '_> {
             of_type,
         };
         self.says.define(at, key, what);
-        for (own, parameter) in info.parameters.iter().zip(&member.parameters) {
+        for (own, parameter) in info.parameters.iter().zip(&member.more().parameters) {
             self.type_parameter(own.key, parameter.name.span);
         }
         for (number, (own, value)) in info.values.iter().zip(&member.values).enumerate() {
@@ -307,8 +306,8 @@ impl File<'_, '_, '_, '_, '_> {
         let names = view.import_path(index);
         let found = view.class_at_path(&names);
         let used = found.as_ref().map_or(0, |(_, used)| *used);
-        let spans = import.path.iter().map(|name| name.span);
-        let spans = spans.collect::<Vec<_>>();
+        let places = &self.ast.imports[index];
+        let spans = &*places.path;
         let mut last = Vec::new();
         if let Some((class, used)) = &found {
             let mut emit = |at: Span, link: Link| self.says.link(at, link);
@@ -334,6 +333,11 @@ impl File<'_, '_, '_, '_, '_> {
                     });
                 }
             }
+            if let Some((Meaning::Open, _)) = &found
+                && view.declares(*name)
+            {
+                last.push(Link::Open);
+            }
             if is_kotlin && (used == 0 || used == names.len()) {
                 let (functions, is_open) = view.functions_in(&before.into(), *name);
                 members.extend(functions);
@@ -347,9 +351,8 @@ impl File<'_, '_, '_, '_, '_> {
         for span in &spans[used.min(end)..end] {
             self.says.link(*span, Link::Outside);
         }
-        let alias = import.alias.as_ref().map(|alias: &Ident| alias.span);
         let at = spans.last().copied().filter(|_| used < names.len());
-        for span in at.into_iter().chain(alias) {
+        for span in at.into_iter().chain(places.alias) {
             let is_known = last.iter().any(Link::is_known);
             for link in &last {
                 if !is_known || link.is_known() {

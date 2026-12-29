@@ -10,10 +10,10 @@ use frigg_scip::{Budget, Name};
 
 use crate::ast::{
     AnonymousFunction, Argument, Ast, Body, Call, Catch, Class, ClassIndex, ClassKind, Condition,
-    Construct, Constructed, Entry, Expr, ExprId, Flags, ForEach, Ident, If, Import, Invoke, Lambda,
+    Construct, Constructed, Entry, Expr, ExprId, Flags, ForEach, Ident, If, Invoke, Lambda,
     Language, Literal, Member, MemberIndex, MemberKind, Operator, Owner, Parameter, Pattern,
-    Primitive, Setter, Span, Super, Try, TypeId, TypeParameter, TypePart, TypeRef, Variable, When,
-    Word,
+    Primitive, Setter, Span, Super, Try, TypeId, TypeParameter, TypePart, TypePath, TypeRef,
+    Variable, When, Word,
 };
 use crate::builder::{Breaks, Builder};
 use crate::java;
@@ -796,12 +796,7 @@ impl<'s> Reader<'s> {
         };
         self.eat(";");
         self.b.check_path(path.len());
-        self.b.ast.facts.imports.push(Import {
-            path: path.into(),
-            alias,
-            is_star,
-            is_static: false,
-        });
+        self.b.import(&path, alias, is_star, false);
     }
 
     // Modifiers and annotations.
@@ -1167,10 +1162,10 @@ impl<'s> Reader<'s> {
     fn mention(&mut self, name: Ident) {
         let owner = self.b.owner;
         self.placed(false, |reader| {
-            let path = Box::new([TypePart {
+            let path = TypePath::One(TypePart {
                 name,
                 arguments: Box::default(),
-            }]);
+            });
             let ty = reader.b.ty(TypeRef::Named(path));
             reader.b.annotation(owner, ty, Box::default());
         });
@@ -1423,14 +1418,15 @@ impl<'s> Reader<'s> {
                     (again, _) => again,
                 };
                 let other_names = java_names(&modifiers, &name.text, true);
-                property = Some(self.b.member(Member {
+                let mut own = Member {
                     kind: MemberKind::Property,
                     name: name.clone(),
                     flags,
                     ty: again,
-                    other_names,
                     ..Member::default()
-                }));
+                };
+                own.with_more(|more| more.other_names = other_names);
+                property = Some(self.b.member(own));
             }
             let mut default = None;
             if self.eat("=") {
@@ -1566,7 +1562,8 @@ impl<'s> Reader<'s> {
                 });
                 self.deeper(|reader| reader.class_rest(class, false));
                 self.b.leave(around);
-                self.b.member_mut(member).constant_class = Some(class);
+                let member = self.b.member_mut(member);
+                member.with_more(|more| more.constant_class = Some(class));
             }
             if !self.eat(",") && !self.at(";") && !self.at("}") {
                 return self.b.broken();
@@ -1659,11 +1656,13 @@ impl<'s> Reader<'s> {
             other_names.extend(property.map(|property| Name::of(&property)));
         }
         let member_ref = self.b.member_mut(member);
-        member_ref.other_names = other_names;
         member_ref.name = name;
         member_ref.flags = flags;
-        member_ref.parameters = parameters.into();
-        member_ref.receiver = receiver;
+        member_ref.with_more(|more| {
+            more.other_names = other_names;
+            more.parameters = parameters.into();
+            more.receiver = receiver;
+        });
         member_ref.values = values.into();
         member_ref.ty = ty;
         if breaks != self.b.breaks {
@@ -1748,7 +1747,8 @@ impl<'s> Reader<'s> {
             let ty = self.placed(true, Self::ty);
             self.b.member_mut(member).ty = Some(ty);
         }
-        self.b.member_mut(member).parameters = parameters.into();
+        let member = self.b.member_mut(member);
+        member.with_more(|more| more.parameters = parameters.into());
         self.b.leave(around);
     }
 
@@ -1889,16 +1889,18 @@ impl<'s> Reader<'s> {
         }
         let name = self.word(name);
         let property = self.b.member_mut(member);
-        property.other_names = java_names(&modifiers, &name.text, true);
+        property.with_more(|more| {
+            more.other_names = java_names(&modifiers, &name.text, true);
+            more.parameters = parameters.into();
+            more.receiver = receiver;
+            more.getter = getter;
+            more.setter = setter;
+        });
         property.values = modifiers.contexts.into();
         property.name = name;
         property.flags = flags;
-        property.parameters = parameters.into();
-        property.receiver = receiver;
         property.ty = ty;
         property.body = value;
-        property.getter = getter;
-        property.setter = setter;
         None
     }
 

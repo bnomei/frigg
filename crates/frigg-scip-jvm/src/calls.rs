@@ -330,7 +330,7 @@ impl<'p> Coder<'_, '_, 'p> {
             return Ty::Unknown;
         };
         let Some(place) = place else {
-            return types.receiver.clone().unwrap_or_default();
+            return types.receiver.as_deref().cloned().unwrap_or_default();
         };
         let ty = types.values.get(place).cloned().unwrap_or_default();
         let is_vararg = found.info.values[place].is_vararg;
@@ -607,7 +607,7 @@ impl<'p> Coder<'_, '_, 'p> {
     /// Whether the arguments fit to what an extension is called on, where both are about the same
     /// type parameter. It can be about a type above both, so this is not needed for a call.
     pub(super) fn agrees(&self, found: &Candidate<'p>, receiver: &Ty, calling: &Calling) -> bool {
-        let own = found.types.and_then(|types| types.receiver.as_ref());
+        let own = found.types.and_then(|types| types.receiver.as_deref());
         let (Some(own), Some((places, _)), false) = (
             own,
             self.places(found, calling),
@@ -858,8 +858,8 @@ impl<'p> Coder<'_, '_, 'p> {
         let is_like = |one: &(Candidate<'p>, Fit), other: &(Candidate<'p>, Fit)| {
             let types = |found: &Candidate<'p>| {
                 let types = found.types?;
-                let receiver = types.receiver.iter();
-                let types = receiver.chain(&types.values);
+                let receiver = types.receiver.as_deref().into_iter();
+                let types = receiver.chain(&*types.values);
                 let own = |key: Key| found.info.parameters.iter().any(|own| own.key == key);
                 let plain = |ty: &Ty| ty.replace(&|key| own(key).then_some(Ty::Unknown));
                 Some(types.map(plain).collect::<Vec<_>>())
@@ -932,7 +932,7 @@ impl<'p> Coder<'_, '_, 'p> {
         }
         if receiver.is_some() {
             let extended = |found: &Candidate<'p>| {
-                let receiver = found.types.and_then(|types| types.receiver.as_ref());
+                let receiver = found.types.and_then(|types| types.receiver.as_deref());
                 receiver.map(|receiver| self.free_bounds(found, receiver))
             };
             let (own, others) = (extended(&one.0), extended(&other.0));
@@ -940,7 +940,7 @@ impl<'p> Coder<'_, '_, 'p> {
                 compare(one, other, None);
             }
             let null = |found: &Candidate<'p>| {
-                let receiver = found.types?.receiver.as_ref()?;
+                let receiver = found.types?.receiver.as_deref()?;
                 match found.info.flags.has(Flags::FOR_NULL) {
                     true => Some(Null::Can),
                     false => (!matches!(receiver, Ty::Parameter(_))).then_some(Null::Never),
@@ -970,10 +970,8 @@ impl<'p> Coder<'_, '_, 'p> {
                     let types = found.0.types.into_iter();
                     let mut types = types.flat_map(|types| {
                         let is_part = |ty: &&Ty| !matches!(ty, Ty::Parameter(_));
-                        types
-                            .receiver
-                            .iter()
-                            .chain(types.values.iter().filter(is_part))
+                        let receiver = types.receiver.as_deref().into_iter();
+                        receiver.chain(types.values.iter().filter(is_part))
                     });
                     types.any(|ty| is_own(&found.0, ty))
                 };
@@ -1059,7 +1057,7 @@ impl<'p> Coder<'_, '_, 'p> {
             true => ty,
             false => ty.with(found.parameters, &found.args),
         };
-        if let Some(own) = found.types.and_then(|types| types.receiver.as_ref())
+        if let Some(own) = found.types.and_then(|types| types.receiver.as_deref())
             && let Some(receiver) = receiver
         {
             self.bind(&known(own.clone()), receiver, &mut bindings);

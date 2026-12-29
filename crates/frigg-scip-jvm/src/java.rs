@@ -9,10 +9,9 @@ use frigg_syntax::{Node, Parser, Tree};
 
 use crate::ast::{
     Argument, Ast, Body, Call, Catch, Class, ClassIndex, ClassKind, Condition, Construct,
-    Constructed, Entry, Expr, ExprId, Flags, For, ForEach, Ident, If, Import, Lambda, Language,
-    Literal, MAX_PARAMETERS, Member, MemberIndex, MemberKind, New, Operator, Owner, Parameter,
-    Pattern, Primitive, Span, Super, Try, TypeId, TypeParameter, TypePart, TypeRef, Variable, When,
-    Word,
+    Constructed, Entry, Expr, ExprId, Flags, For, ForEach, Ident, If, Lambda, Language, Literal,
+    MAX_PARAMETERS, Member, MemberIndex, MemberKind, New, Operator, Owner, Parameter, Pattern,
+    Primitive, Span, Super, Try, TypeId, TypeParameter, TypePart, TypeRef, Variable, When, Word,
 };
 use crate::builder::{Breaks, Builder};
 use crate::lexer;
@@ -481,16 +480,13 @@ impl<'s> Reader<'s> {
         let Some(path) = parts(node).find(|part| kind(*part) != Kind::Asterisk) else {
             return;
         };
-        let import = Import {
-            path: self.path(path),
-            alias: None,
-            // A module has a package with its name, and many others that nobody knows here.
-            is_star: is_module || part(node, Kind::Asterisk).is_some(),
-            is_static: has_token(node, "static"),
-        };
-        let first = import.path.first();
+        let path = self.path(path);
+        let first = path.first();
         self.has_generators |= first.is_some_and(|first| first.name == Name::of("lombok"));
-        self.b.ast.facts.imports.push(import);
+        // A module has a package with its name, and many others that nobody knows here.
+        let is_star = is_module || part(node, Kind::Asterisk).is_some();
+        self.b
+            .import(&path, None, is_star, has_token(node, "static"));
     }
 
     /// The modifiers of a declaration. Adds the annotations among them.
@@ -589,8 +585,8 @@ impl<'s> Reader<'s> {
             name: *name,
             arguments: Box::default(),
         });
-        let path = path.collect();
-        self.b.ty(TypeRef::Named(path))
+        let path = path.collect::<Vec<_>>();
+        self.b.ty(TypeRef::Named(path.into()))
     }
 
     fn type_ref(&mut self, node: Node<'_>) -> TypeRef {
@@ -608,7 +604,7 @@ impl<'s> Reader<'s> {
                     name: *name,
                     arguments: Box::default(),
                 });
-                TypeRef::Named(path.collect())
+                TypeRef::Named(path.collect::<Vec<_>>().into())
             }
             Kind::ArrayType => {
                 let Some(element) = node.child_by_field_name("element") else {
@@ -1052,7 +1048,7 @@ impl<'s> Reader<'s> {
                 let ty = node.child_by_field_name("type");
                 let ty = ty.map(|ty| reader.declared_type(ty, node, 0));
                 let member = reader.b.member_mut(index);
-                member.parameters = parameters;
+                member.with_more(|more| more.parameters = parameters);
                 member.ty = ty;
             });
             if let Some(list) = node.child_by_field_name("parameters") {
@@ -1063,13 +1059,15 @@ impl<'s> Reader<'s> {
                 let result = node.child_by_field_name("type");
                 let member = reader.b.member_mut(index);
                 let is_getter = !member.flags.has(Flags::STATIC)
-                    && member.parameters.is_empty()
+                    && member.more().parameters.is_empty()
                     && result.is_some_and(|result| result.kind() != "void_type");
                 if (is_getter || !values.is_empty())
                     && let Some(property) =
                         property_name(reader.text(node_name(node)), values.len())
                 {
-                    reader.b.member_mut(index).other_names = vec![Name::of(&property)];
+                    let names = vec![Name::of(&property)];
+                    let member = reader.b.member_mut(index);
+                    member.with_more(|more| more.other_names = names);
                 }
                 reader.b.member_mut(index).values = values;
             }
@@ -1190,7 +1188,8 @@ impl<'s> Reader<'s> {
                 .leave_code(index, around, list.map_or(Span::NONE, span));
             if let Some(body) = node.child_by_field_name("body") {
                 let class = reader.anonymous(body);
-                reader.b.member_mut(index).constant_class = Some(class);
+                let member = reader.b.member_mut(index);
+                member.with_more(|more| more.constant_class = Some(class));
             }
         });
     }

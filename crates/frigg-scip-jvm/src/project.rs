@@ -1,32 +1,33 @@
 //! The declarations of all files together, and what a file can ask about them.
 
+use std::collections::hash_map::Entry;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 
-use frigg_scip::{Budget, Key, Name, Source, Suffix, Symbols, stored, written};
-use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
+use frigg_scip::{Budget, Key, Name, Out, Source, Suffix, Symbols, Written, stored, written};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet, FxHasher};
 
 use crate::ast::{
-    Class, ClassIndex, ClassKind, Code, Facts, Flags, Gap, Language, Member, MemberIndex,
+    Class, ClassIndex, ClassKind, Code, Facts, Flags, Gap, Language, MAX_PATH, Member, MemberIndex,
     MemberKind, Owner, Primitive, TypeId, TypeRef,
 };
 use crate::builder::DECLARATION;
-use crate::types::{Args, Null, Path, Ty};
+use crate::types::{Args, Null, Path, PathId, Ty};
 
 stored! {
     /// What a file can want to know. A name of a file is its path.
     #[derive(Debug, Clone, PartialEq, Eq, Hash)]
     pub enum Question {
-        /// The declarations of the file itself.
+        /// The declarations of the file itself, with everything about its members.
         File(Name),
         /// The classes that belong to the languages.
         Known,
         /// Whether there is a package.
-        Package(Path),
+        Package(PathId),
         /// The class or alias at the top of a package that code in a source set means.
-        Class { from: Name, package: Path, name: Name },
+        Class { from: Name, at: PathId },
         /// Functions, properties and aliases at the top of Kotlin files, for a source set.
-        Functions { from: Name, package: Path, name: Name },
+        Functions { from: Name, at: PathId },
         /// The class directly in another one.
         Nested { class: Key, name: Name },
         /// What a class says about itself, without the types.
@@ -48,16 +49,18 @@ stored! {
         Function(Key),
         /// Whether anything in the project has this name.
         Declared(Name),
-        /// Whether something at the top of a package, or a class inside of another one, has this
+        /// Where something at the top of a package, or a class inside of another one, has this
         /// name. Most names in code have no such thing, and then nobody has to look for it in
-        /// every package.
-        Placed(Name),
+        /// every package and class.
+        Places(Name),
         /// The member of a class with this name, if there is only one in the project.
         OnlyMember(Name),
         /// The members of classes with this name that extend something.
         Extensions(Name),
-        /// Whether a file that cannot be read mentions this name.
+        /// Whether a file that cannot be read mentions this name, or could.
         Gap(Name),
+        /// The packages that could have more than is known, because of files that nobody can read.
+        Blanks,
         /// The `actual` declarations that a source set has for an `expect` one.
         Actuals { from: Name, key: Key },
         /// The `expect` declaration for an `actual` one.
@@ -77,13 +80,36 @@ written! {
         Alias(Key),
         Keys(Arc<[Key]>),
         Found(Arc<[Found]>),
-        File(&'p FileKeys),
+        File(Own<'p>),
         Known(&'p Known),
         Class(&'p ClassInfo),
         Header { info: &'p ClassInfo, types: Option<&'p ClassTypes> },
         Above(Arc<Above>),
         Member { info: &'p MemberInfo, types: Option<&'p Signature> },
         Type(&'p Ty),
+        Places(Places),
+        Blanks(&'p [Blank]),
+    }
+
+    /// A package that a file can be in about which nothing is known at all.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct Blank {
+        pub package: PathId,
+        /// Whether it is a Kotlin file, which can have functions at its top.
+        pub is_kotlin: bool,
+    }
+
+    /// Where a name is that something at the top of a package, or a class inside of another one, has.
+    #[derive(Debug, Clone, Default)]
+    pub struct Places {
+        /// The packages, or `None` if they are many.
+        pub packages: Option<Arc<[PathId]>>,
+        /// The same for classes that something is directly in.
+        pub classes: Option<Arc<[Key]>>,
+        /// Whether a file that cannot be read mentions it.
+        pub is_in_gap: bool,
+        /// Whether one of those does not say its package.
+        pub is_anywhere: bool,
     }
 
     /// What the declarations of a file are called, in the order of its lists.
@@ -117,7 +143,7 @@ written! {
         pub package: Path,
         /// The class directly around it.
         pub owner: Option<Key>,
-        pub parameters: Vec<Named>,
+        pub parameters: Box<[Named]>,
         pub companion: Option<Key>,
         /// Whether it comes with this crate, and is not a part of the project.
         pub is_std: bool,
@@ -129,15 +155,15 @@ written! {
     #[derive(Debug, Default)]
     pub struct ClassTypes {
         /// Classes come before interfaces.
-        pub supers: Vec<Ty>,
+        pub supers: Box<[Ty]>,
         /// What each type parameter extends.
-        pub bounds: Vec<Ty>,
+        pub bounds: Box<[Ty]>,
     }
 
     /// A class with everything above it.
     #[derive(Debug, Default)]
     pub struct Above {
-        pub parameters: Vec<Named>,
+        pub parameters: Box<[Named]>,
         /// With type arguments in terms of its own parameters. The class itself comes first.
         pub classes: Vec<(Key, Args)>,
         /// Supertypes that are not in the project.
@@ -193,8 +219,8 @@ written! {
         pub package: Path,
         /// The class that it is in, if it is not a function inside of code.
         pub owner: Option<Key>,
-        pub parameters: Vec<Named>,
-        pub values: Vec<ValueInfo>,
+        pub parameters: Box<[Named]>,
+        pub values: Box<[ValueInfo]>,
         pub is_std: bool,
         /// Whether it is at the top of a Kotlin file.
         pub is_top: bool,
@@ -205,14 +231,14 @@ written! {
     /// The types in the declaration of a member.
     #[derive(Debug, Default)]
     pub struct Signature {
-        pub values: Vec<Ty>,
-        pub values_null: Vec<Null>,
+        pub values: Box<[Ty]>,
+        pub values_null: Box<[Null]>,
         /// The type of the value or result, or what an alias stands for. Without one, the code
         /// decides.
         pub ty: Option<Ty>,
         pub null: Null,
-        pub receiver: Option<Ty>,
-        pub bounds: Vec<Ty>,
+        pub receiver: Option<Box<Ty>>,
+        pub bounds: Box<[Ty]>,
     }
 
     /// Classes that literals and operators have.
@@ -360,17 +386,21 @@ impl Platforms {
 }
 
 impl SourceSet {
+    /// Finds `src/main/java` in the directories of a file.
+    fn marked(parts: &[&str]) -> Option<usize> {
+        let is_language = |name: &&str| matches!(*name, "java" | "kotlin" | "groovy" | "scala");
+        (0..parts.len().saturating_sub(1)).rev().find(|at| {
+            let follows = parts.get(at + 2);
+            parts[*at] == "src" && (follows.is_none() || follows.is_some_and(is_language))
+        })
+    }
+
     /// Finds out where the packages start. `package` are the names in the declaration.
     fn new(path: &str, package: &[&str]) -> Self {
         let mut parts = path.split('/').collect::<Vec<_>>();
         parts.pop();
-        let is_language = |name: &&str| matches!(*name, "java" | "kotlin" | "groovy" | "scala");
-        let marked = (0..parts.len().saturating_sub(1)).rev().find(|at| {
-            let follows = parts.get(at + 2);
-            parts[*at] == "src" && (follows.is_none() || follows.is_some_and(is_language))
-        });
         // Below `src/main/java`, or else above the directories that repeat the package.
-        let (module, name, end) = match marked {
+        let (module, name, end) = match Self::marked(&parts) {
             Some(at) => (at, parts[at + 1], at + 2),
             None => {
                 let mut end = parts.len();
@@ -456,6 +486,37 @@ struct Spot {
     shape: u64,
 }
 
+/// What a file declares. It needs to know everything about its own members, so they are a part of
+/// this instead of many questions that nobody else asks.
+#[derive(Debug, Clone, Copy)]
+pub struct Own<'p> {
+    pub keys: &'p FileKeys,
+    all: &'p Table<MemberEntry>,
+}
+
+impl<'p> Own<'p> {
+    /// Finds a member of the file. This does not work for others.
+    pub(crate) fn member(&self, key: Key, file: Name) -> Option<AboutMember<'p>> {
+        let entry = self.all.get(&key)?;
+        (entry.info.file == file).then(|| (&entry.info, entry.types.get()))
+    }
+}
+
+impl Written for Own<'_> {
+    fn write(&self, out: &mut Out) {
+        self.keys.write(out);
+        for key in &self.keys.members {
+            let entry = self.all.get(key);
+            entry
+                .map(|entry| (&entry.info, entry.types.get()))
+                .write(out);
+        }
+    }
+}
+
+/// A member, and the types in its declaration if they are known.
+pub(crate) type AboutMember<'p> = (&'p MemberInfo, Option<&'p Signature>);
+
 #[derive(Debug)]
 pub struct ClassEntry {
     pub info: ClassInfo,
@@ -474,7 +535,87 @@ pub struct MemberEntry {
     pub index: MemberIndex,
     pub types: OnceLock<Signature>,
     /// The type if the code decides it.
-    pub inferred: OnceLock<Ty>,
+    pub inferred: OnceLock<Box<Ty>>,
+}
+
+/// Declarations by their keys. A map with everything in it would have room for twice as many.
+#[derive(Debug)]
+pub struct Table<T> {
+    numbers: FxHashMap<Key, u32>,
+    entries: Vec<T>,
+}
+
+impl<T> Default for Table<T> {
+    fn default() -> Self {
+        Self {
+            numbers: FxHashMap::default(),
+            entries: Vec::new(),
+        }
+    }
+}
+
+impl<T> Table<T> {
+    fn with_capacity(count: usize) -> Self {
+        Self {
+            numbers: FxHashMap::with_capacity_and_hasher(count, FxBuildHasher),
+            entries: Vec::with_capacity(count),
+        }
+    }
+
+    fn insert(&mut self, key: Key, entry: T) {
+        self.numbers.insert(key, self.entries.len() as u32);
+        self.entries.push(entry);
+    }
+
+    pub(crate) fn get(&self, key: &Key) -> Option<&T> {
+        self.entries.get(*self.numbers.get(key)? as usize)
+    }
+
+    fn get_mut(&mut self, key: &Key) -> Option<&mut T> {
+        self.entries.get_mut(*self.numbers.get(key)? as usize)
+    }
+
+    pub(crate) fn has(&self, key: &Key) -> bool {
+        self.numbers.contains_key(key)
+    }
+}
+
+/// What there is for each key, in the order in which it was added.
+#[derive(Debug)]
+pub struct Lists<K, V> {
+    /// The first one, and how many there are.
+    places: FxHashMap<K, (u32, u32)>,
+    values: Box<[V]>,
+}
+
+impl<K, V> Default for Lists<K, V> {
+    fn default() -> Self {
+        Self {
+            places: FxHashMap::default(),
+            values: Box::default(),
+        }
+    }
+}
+
+impl<K: Copy + Ord + Hash, V> Lists<K, V> {
+    fn new(mut pairs: Vec<(K, V)>) -> Self {
+        pairs.sort_by_key(|(key, _)| *key);
+        let same = || pairs.chunk_by(|(one, _), (other, _)| one == other);
+        let mut places = FxHashMap::with_capacity_and_hasher(same().count(), FxBuildHasher);
+        let mut start = 0;
+        for pairs in same() {
+            let count = pairs.len() as u32;
+            places.insert(pairs[0].0, (start, count));
+            start += count;
+        }
+        let values = pairs.into_iter().map(|(_, value)| value).collect();
+        Self { places, values }
+    }
+
+    pub(crate) fn get(&self, key: &K) -> Option<&[V]> {
+        let (start, count) = *self.places.get(key)?;
+        self.values.get(start as usize..)?.get(..count as usize)
+    }
 }
 
 /// A name of a member, and who uses it.
@@ -494,28 +635,27 @@ pub struct Project {
     pub files: FxHashMap<Name, FileKeys>,
     sets: Vec<SourceSet>,
     set_numbers: FxHashMap<Name, u32>,
-    packages: FxHashSet<Path>,
-    classes_at: FxHashMap<(Path, Name), Vec<Spot>>,
-    functions_at: FxHashMap<(Path, Name), Vec<Spot>>,
-    pub classes: FxHashMap<Key, ClassEntry>,
-    pub members: FxHashMap<Key, MemberEntry>,
+    packages: FxHashSet<PathId>,
+    classes_at: Lists<PathId, Spot>,
+    functions_at: Lists<PathId, Spot>,
+    pub classes: Table<ClassEntry>,
+    pub members: Table<MemberEntry>,
     /// What declares a type parameter, and its position there.
     pub parameters: FxHashMap<Key, (Key, u32)>,
-    named: FxHashMap<(Key, Name), Vec<MemberName>>,
+    named: Lists<(Key, Name), MemberName>,
     /// The members of an interface without a body.
-    pub abstracts: FxHashMap<Key, Vec<Key>>,
+    pub abstracts: Lists<Key, Key>,
     /// `None` if several have the name.
     nested: FxHashMap<(Key, Name), Option<Key>>,
-    /// Classes that Java sees for Kotlin files, by package, name and module. Several files can add
-    /// to one.
-    file_classes: FxHashMap<(Path, Name, Name), Key>,
     declared: FxHashSet<Name>,
-    /// The names in the tables of packages and of nested classes.
-    placed: FxHashSet<Name>,
+    /// The packages in whose tables a name is.
+    placed: Lists<Name, PathId>,
+    /// The classes in which a class with this name is.
+    nested_in: Lists<Name, Key>,
     /// Members of classes that others can use, by name.
-    members_named: FxHashMap<Name, Vec<Key>>,
+    members_named: Lists<Name, Key>,
     /// Those of them that extend something.
-    extensions_named: FxHashMap<Name, Vec<Key>>,
+    extensions_named: Lists<Name, Key>,
     gaps: Gaps,
     /// The `expect` declaration for each `actual` one, and the other way around.
     expected: FxHashMap<Key, Key>,
@@ -523,39 +663,59 @@ pub struct Project {
     pub known: Option<Known>,
 }
 
+/// What becomes the lists of the project when all files were added.
+#[derive(Debug, Default)]
+struct Pairs {
+    classes_at: Vec<(PathId, Spot)>,
+    functions_at: Vec<(PathId, Spot)>,
+    named: Vec<((Key, Name), MemberName)>,
+    abstracts: Vec<(Key, Key)>,
+    placed: Vec<(Name, PathId)>,
+    nested_in: Vec<(Name, Key)>,
+    members_named: Vec<(Name, Key)>,
+    extensions_named: Vec<(Name, Key)>,
+    /// Classes that Java sees for Kotlin files, by package, name and module. Several files can add
+    /// to one.
+    file_classes: FxHashMap<(PathId, Name), Key>,
+}
+
 /// The files that cannot be read. They can declare anything with the names that are in them.
 #[derive(Debug, Default)]
 struct Gaps {
     names: FxHashSet<Name>,
     /// The same by package.
-    in_packages: FxHashSet<(Path, Name)>,
+    in_packages: FxHashSet<PathId>,
     /// The names of files that do not say their package.
     anywhere: FxHashSet<Name>,
-    /// Whether there is a file about which nothing is known at all.
-    is_blank: bool,
+    /// For files about which nothing is known at all. Sorted.
+    blanks: Vec<Blank>,
 }
 
 impl Gaps {
     fn add(&mut self, facts: &Facts, gap: &Gap) {
-        let package = facts.package.iter().map(|word| word.name).collect::<Path>();
+        let package = facts.package.iter().map(|word| word.name);
+        let package = package.collect::<Vec<_>>();
         for name in &gap.names {
             self.names.insert(*name);
             match gap.has_package {
-                true => self.in_packages.insert((package.clone(), *name)),
+                true => self.in_packages.insert(PathId::at(&package, *name)),
                 false => self.anywhere.insert(*name),
             };
         }
     }
 
     fn has(&self, name: Name) -> bool {
-        self.is_blank || self.names.contains(&name)
+        self.names.contains(&name)
     }
 
-    /// Whether one of them could declare this at the top of a package.
-    fn can_declare(&self, package: &Path, name: Name) -> bool {
-        self.is_blank
-            || self.anywhere.contains(&name)
-            || !self.in_packages.is_empty() && self.in_packages.contains(&(package.clone(), name))
+    /// Whether one of them that says its package could declare this at the top of it.
+    fn can_declare(&self, at: PathId) -> bool {
+        self.in_packages.contains(&at)
+    }
+
+    /// Whether one of them that does not say its package mentions a name.
+    fn has_anywhere(&self, name: Name) -> bool {
+        self.anywhere.contains(&name)
     }
 }
 
@@ -599,6 +759,9 @@ const MAX_SAME: usize = 400;
 /// The same for a package in all modules, before those are left out that a file does not see.
 const MAX_SPOTS: usize = 2_000;
 
+/// Names in more packages or classes than this are looked for in all that matter to a file.
+const MAX_PLACES: usize = 8;
+
 /// Reports how much work something is, and returns whether to go on.
 #[must_use]
 pub(crate) fn has_time(budget: &Budget, steps: usize) -> bool {
@@ -620,12 +783,19 @@ impl Project {
         symbols: &mut Symbols,
         budget: &Budget,
     ) -> Self {
-        let mut project = Self::default();
+        let facts = || sources.iter().filter_map(|source| source.facts.as_ref());
+        let mut project = Self {
+            classes: Table::with_capacity(facts().map(|facts| facts.classes.len()).sum()),
+            members: Table::with_capacity(facts().map(|facts| facts.members.len()).sum()),
+            ..Self::default()
+        };
+        let mut pairs = Pairs::default();
         let mut paths = FxHashMap::<Vec<Name>, Path>::default();
+        let mut blanks = Vec::new();
         for (number, source) in sources.iter().enumerate() {
             let is_std = number < library;
             let Some(facts) = &source.facts else {
-                project.gaps.is_blank = true;
+                blanks.push(&*source.path);
                 continue;
             };
             if let Some(gap) = &facts.gap {
@@ -638,7 +808,7 @@ impl Project {
                     .iter()
                     .map(|word| word.name)
                     .collect::<Vec<_>>();
-                let packages = (1..=names.len()).map(|end| Path::from(&names[..end]));
+                let packages = (1..=names.len()).map(|end| PathId::of(&names[..end]));
                 project.packages.extend(packages);
                 continue;
             }
@@ -666,9 +836,7 @@ impl Project {
             let mut names = Vec::new();
             for word in &facts.package {
                 names.push(word.name);
-                let path = paths.entry(names.clone());
-                let path = path.or_insert_with(|| names.clone().into());
-                project.packages.insert(path.clone());
+                project.packages.insert(PathId::of(&names));
                 place = symbols.share(place, Suffix::Namespace, &word.text);
             }
             let package = paths
@@ -677,6 +845,7 @@ impl Project {
                 .clone();
             let mut add = Adder {
                 project: &mut project,
+                pairs: &mut pairs,
                 symbols,
                 facts,
                 file: Name::of(&source.path),
@@ -701,9 +870,89 @@ impl Project {
             };
             project.files.insert(Name::of(&source.path), keys);
         }
+        project.add_blanks(&blanks, sources, budget);
+        project.classes_at = Lists::new(pairs.classes_at);
+        project.functions_at = Lists::new(pairs.functions_at);
+        project.named = Lists::new(pairs.named);
+        project.abstracts = Lists::new(pairs.abstracts);
+        pairs.placed.sort_unstable();
+        pairs.placed.dedup();
+        project.placed = Lists::new(pairs.placed);
+        project.nested_in = Lists::new(pairs.nested_in);
+        project.members_named = Lists::new(pairs.members_named);
+        project.extensions_named = Lists::new(pairs.extensions_named);
         project.pair(sources, budget);
         project.known = project.find_known();
         project
+    }
+
+    /// Finds out in which packages files can be that nobody can read. Both languages expect them in
+    /// directories with the name of their package, and Kotlin can leave out what all have in common.
+    fn add_blanks(&mut self, blanks: &[&str], sources: &[Source<Facts>], budget: &Budget) {
+        if blanks.is_empty() {
+            return;
+        }
+        fn directory(path: &str) -> &str {
+            path.rsplit_once('/').map_or("", |(directory, _)| directory)
+        }
+        // What other files say about their packages, by the last name in it, and by directory.
+        let mut packages = FxHashMap::<Name, FxHashSet<&Path>>::default();
+        let mut neighbors = FxHashMap::<&str, FxHashSet<&Path>>::default();
+        for source in sources {
+            let Some(keys) = self.files.get(&Name::of(&source.path)) else {
+                continue;
+            };
+            if let (Some(last), false) = (keys.package.last(), keys.is_std) {
+                packages.entry(*last).or_default().insert(&keys.package);
+            }
+            let neighbors = neighbors.entry(directory(&source.path)).or_default();
+            neighbors.insert(&keys.package);
+        }
+        let mut found = FxHashSet::default();
+        for path in blanks {
+            // Nobody else sees what a script declares.
+            if path.ends_with(".kts") {
+                continue;
+            }
+            let is_kotlin = !path.ends_with(".java");
+            let directory = directory(path);
+            let texts = directory.split('/').collect::<Vec<_>>();
+            let marked = SourceSet::marked(&texts).filter(|at| at + 2 < texts.len());
+            let parts = texts.into_iter().map(Name::of).collect::<Vec<_>>();
+            let starts = match marked {
+                Some(at) => at + 3..at + 4,
+                // Any part of it can be the first of the package.
+                None => parts.len().saturating_sub(MAX_PATH)..parts.len() + 1,
+            };
+            let mut add = |package: &[Name]| {
+                let package = PathId::of(package);
+                found.insert(Blank { package, is_kotlin })
+            };
+            let neighbors = neighbors.get(directory).into_iter().flatten();
+            neighbors.for_each(|package| _ = add(package));
+            let below = &parts[starts.start..];
+            if !has_time(budget, below.len() * below.len()) {
+                return;
+            }
+            for start in starts {
+                let package = &parts[start..];
+                let around = (1..=package.len()).map(|end| PathId::of(&package[..end]));
+                self.packages.extend(around);
+                add(package);
+            }
+            let similar = below.last().filter(|_| is_kotlin);
+            let similar = similar.and_then(|last| packages.get(last));
+            for package in similar.into_iter().flatten() {
+                if !has_time(budget, below.len()) {
+                    return;
+                }
+                if marked.is_none() || package.ends_with(below) {
+                    add(package);
+                }
+            }
+        }
+        self.gaps.blanks = found.into_iter().collect();
+        self.gaps.blanks.sort_unstable();
     }
 
     /// Finds out which declarations of a multiplatform project are one thing.
@@ -799,7 +1048,7 @@ impl Project {
     fn expected_at<'s>(
         &'s self,
         keys: &FileKeys,
-        spots: Option<&'s Vec<Spot>>,
+        spots: Option<&'s [Spot]>,
         budget: &Budget,
     ) -> impl Iterator<Item = Key> {
         let own = self.set_numbers.get(&keys.set);
@@ -812,7 +1061,7 @@ impl Project {
     }
 
     fn expected_class(&self, keys: &FileKeys, name: Name, budget: &Budget) -> Option<Key> {
-        let spots = self.classes_at.get(&(keys.package.clone(), name));
+        let spots = self.classes_at.get(&PathId::at(&keys.package, name));
         let mut expected = self.expected_at(keys, spots, budget);
         expected.next().filter(|_| expected.next().is_none())
     }
@@ -834,7 +1083,7 @@ impl Project {
         };
         let candidates = match facts.classes[owner.at()].kind {
             ClassKind::File => {
-                let spots = self.functions_at.get(&(keys.package.clone(), name));
+                let spots = self.functions_at.get(&PathId::at(&keys.package, name));
                 self.expected_at(keys, spots, budget).collect::<Vec<_>>()
             }
             _ => {
@@ -883,9 +1132,8 @@ impl Project {
 
     fn find_known(&self) -> Option<Known> {
         let find = |path: &str| {
-            let (package, name) = path.rsplit_once('.')?;
-            let package = package.split('.').map(Name::of).collect::<Path>();
-            let spots = self.classes_at.get(&(package, Name::of(name)))?;
+            let path = path.split('.').map(Name::of).collect::<Vec<_>>();
+            let spots = self.classes_at.get(&PathId::of(&path))?;
             let mut keys = spots.iter().map(|spot| spot.key);
             keys.find(|key| self.classes.get(key).is_some_and(|class| class.info.is_std))
         };
@@ -963,7 +1211,10 @@ impl Project {
     /// somebody has resolved those.
     pub(crate) fn answer<'p>(&'p self, question: &Question, budget: &Budget) -> Option<Answer<'p>> {
         Some(match question {
-            Question::File(path) => Answer::File(self.files.get(path)?),
+            Question::File(path) => Answer::File(Own {
+                keys: self.files.get(path)?,
+                all: &self.members,
+            }),
             Question::Known => Answer::Known(self.known.as_ref()?),
             Question::Package(path) => {
                 if !self.packages.contains(path) {
@@ -971,16 +1222,11 @@ impl Project {
                 }
                 Answer::Yes
             }
-            Question::Class {
-                from,
-                package,
-                name,
-            } => {
-                let at = (package.clone(), *name);
-                if self.gaps.can_declare(package, *name) {
+            Question::Class { from, at } => {
+                if self.gaps.can_declare(*at) {
                     return Some(Answer::Open);
                 }
-                let spots = self.classes_at.get(&at)?;
+                let spots = self.classes_at.get(at)?;
                 if spots.len() > MAX_SPOTS {
                     return Some(Answer::Cut);
                 }
@@ -996,16 +1242,11 @@ impl Project {
                     _ => Answer::Open,
                 }
             }
-            Question::Functions {
-                from,
-                package,
-                name,
-            } => {
-                let at = (package.clone(), *name);
-                if self.gaps.can_declare(package, *name) {
+            Question::Functions { from, at } => {
+                if self.gaps.can_declare(*at) {
                     return Some(Answer::Open);
                 }
-                let spots = self.functions_at.get(&at)?;
+                let spots = self.functions_at.get(at)?;
                 if spots.len() > MAX_SPOTS {
                     return Some(Answer::Cut);
                 }
@@ -1054,7 +1295,7 @@ impl Project {
             Question::Type(member) => {
                 let member = self.members.get(member)?;
                 let written = member.types.get().and_then(|types| types.ty.as_ref());
-                Answer::Type(written.or(member.inferred.get())?)
+                Answer::Type(written.or(member.inferred.get().map(|ty| &**ty))?)
             }
             Question::Bound(parameter) => {
                 let (declarer, index) = self.parameters.get(parameter)?;
@@ -1087,7 +1328,7 @@ impl Project {
                 if keys.len() > MAX_SAME || !has_time(budget, keys.len()) {
                     return Some(Answer::Cut);
                 }
-                Answer::Keys(keys.as_slice().into())
+                Answer::Keys(keys.into())
             }
             Question::Actuals { from, key } => {
                 let around = self.outermost(*key, budget)?;
@@ -1111,16 +1352,25 @@ impl Project {
             }
             Question::Expected(key) => Answer::Key(*self.expected.get(key)?),
             Question::Gap(name) => {
-                if !self.gaps.has(*name) {
+                if !self.gaps.has(*name) && self.gaps.blanks.is_empty() {
                     return None;
                 }
                 Answer::Yes
             }
-            Question::Placed(name) => {
-                if !self.gaps.has(*name) && !self.placed.contains(name) {
+            Question::Blanks => Answer::Blanks(&self.gaps.blanks),
+            Question::Places(name) => {
+                let packages = self.placed.get(name).unwrap_or_default();
+                let classes = self.nested_in.get(name).unwrap_or_default();
+                let places = Places {
+                    packages: (packages.len() <= MAX_PLACES).then(|| packages.into()),
+                    classes: (classes.len() <= MAX_PLACES).then(|| classes.into()),
+                    is_in_gap: self.gaps.has(*name),
+                    is_anywhere: self.gaps.has_anywhere(*name),
+                };
+                if packages.is_empty() && classes.is_empty() && !places.is_in_gap {
                     return None;
                 }
-                Answer::Yes
+                Answer::Places(places)
             }
             Question::Declared(name) => {
                 if !self.gaps.has(*name) && !self.declared.contains(name) {
@@ -1241,6 +1491,7 @@ impl Project {
 /// Adds the declarations of one file.
 struct Adder<'a> {
     project: &'a mut Project,
+    pairs: &'a mut Pairs,
     symbols: &'a mut Symbols,
     facts: &'a Facts,
     file: Name,
@@ -1309,7 +1560,7 @@ impl Adder<'_> {
         key
     }
 
-    fn parameters(&mut self, key: Key, parameters: &[crate::ast::TypeParameter]) -> Vec<Named> {
+    fn parameters(&mut self, key: Key, parameters: &[crate::ast::TypeParameter]) -> Box<[Named]> {
         let mut named = Vec::with_capacity(parameters.len());
         for (index, parameter) in parameters.iter().enumerate() {
             let own = self
@@ -1322,7 +1573,7 @@ impl Adder<'_> {
                 is_bounded: !parameter.bounds.is_empty(),
             });
         }
-        named
+        named.into()
     }
 
     fn link(&mut self) {
@@ -1399,8 +1650,8 @@ impl Adder<'_> {
             (Owner::File, _) => {
                 if class.kind == ClassKind::File {
                     let module = self.project.sets[self.set as usize].place;
-                    let at = (self.package.clone(), name, module);
-                    if *self.project.file_classes.entry(at).or_insert(key) != key {
+                    let at = (PathId::at(&self.package, name), module);
+                    if *self.pairs.file_classes.entry(at).or_insert(key) != key {
                         return;
                     }
                 }
@@ -1408,37 +1659,46 @@ impl Adder<'_> {
                 if class.flags.has(Flags::PRIVATE) {
                     return;
                 }
-                self.project.placed.insert(name);
-                let spots = self.project.classes_at.entry((self.package.clone(), name));
-                spots.or_default().push(Spot {
+                let at = self.place_name(name);
+                let spot = Spot {
                     key,
                     set: self.set,
                     is_alias: false,
                     is_expected: class.flags.has(Flags::EXPECT),
                     shape: 0,
-                });
+                };
+                self.pairs.classes_at.push((at, spot));
             }
-            (_, Some(owner)) => {
-                self.project.placed.insert(name);
-                let nested = self.project.nested.entry((owner, name));
-                nested
-                    .and_modify(|other| *other = None)
-                    .or_insert(Some(key));
-            }
+            (_, Some(owner)) => match self.project.nested.entry((owner, name)) {
+                Entry::Occupied(mut other) => {
+                    other.insert(None);
+                }
+                Entry::Vacant(free) => {
+                    free.insert(Some(key));
+                    self.pairs.nested_in.push((name, owner));
+                }
+            },
             _ => {}
         }
+    }
+
+    /// Notes that something at the top of the package has a name, and returns where it is.
+    fn place_name(&mut self, name: Name) -> PathId {
+        self.pairs.placed.push((name, PathId::of(&self.package)));
+        PathId::at(&self.package, name)
     }
 
     /// The class in which others find the members of a file.
     fn file_class(&self, class: &Class) -> Option<Key> {
         let module = self.project.sets[self.set as usize].place;
-        let at = (self.package.clone(), class.name.name, module);
-        self.project.file_classes.get(&at).copied()
+        let at = (PathId::at(&self.package, class.name.name), module);
+        self.pairs.file_classes.get(&at).copied()
     }
 
     fn link_member(&mut self, key: Key, index: MemberIndex, member: &Member) {
         let facts = self.facts;
-        let parameters = self.parameters(key, &member.parameters);
+        let more = member.more();
+        let parameters = self.parameters(key, &more.parameters);
         let mut values = Vec::with_capacity(member.values.len());
         for value in &member.values {
             let own = self.symbols.add(key, Suffix::Parameter, &value.name.text);
@@ -1471,10 +1731,9 @@ impl Adder<'_> {
             _ => owner,
         };
         if let Some(owner) = finder {
-            let named = &mut self.project.named;
             // Java knows a function only by its other name. A property is found by both, because
             // Java can see its field.
-            let others = &member.other_names;
+            let others = &more.other_names;
             let is_renamed = facts.language == Language::Kotlin
                 && member.kind == MemberKind::Method
                 && !others.is_empty()
@@ -1484,30 +1743,25 @@ impl Adder<'_> {
                 false if is_renamed => Use::Own,
                 false => Use::Both,
             };
-            let names = named.entry((owner, name)).or_default();
-            names.push((key, own));
-            for other in &member.other_names {
+            self.pairs.named.push(((owner, name), (key, own)));
+            for other in &more.other_names {
                 if !self.is_std {
                     self.project.declared.insert(*other);
                 }
-                let named = &mut self.project.named;
-                let names = named.entry((owner, *other)).or_default();
-                names.push((key, Use::Other));
+                self.pairs.named.push(((owner, *other), (key, Use::Other)));
             }
             let is_hidden = is_top || self.is_std || member.flags.has(Flags::PRIVATE);
             if !is_hidden && member.kind != MemberKind::Constructor {
-                let names = member.other_names.iter().chain([&name]);
+                let names = more.other_names.iter().chain([&name]);
                 for name in names {
-                    let named = &mut self.project.members_named;
-                    named.entry(*name).or_default().push(key);
-                    if member.receiver.is_some() {
-                        let named = &mut self.project.extensions_named;
-                        named.entry(*name).or_default().push(key);
+                    self.pairs.members_named.push((*name, key));
+                    if more.receiver.is_some() {
+                        self.pairs.extensions_named.push((*name, key));
                     }
                 }
             }
             if member.flags.has(Flags::ABSTRACT) && member.kind == MemberKind::Method {
-                self.project.abstracts.entry(owner).or_default().push(key);
+                self.pairs.abstracts.push((owner, key));
             }
         }
         if is_top && !member.flags.has(Flags::PRIVATE) && !member.flags.has(Flags::HIDDEN) {
@@ -1518,13 +1772,12 @@ impl Adder<'_> {
                 is_expected: member.flags.has(Flags::EXPECT),
                 shape: shape(facts, member),
             };
-            self.project.placed.insert(name);
-            let at = (self.package.clone(), name);
+            let at = self.place_name(name);
             let spots = match spot.is_alias {
-                true => &mut self.project.classes_at,
-                false => &mut self.project.functions_at,
+                true => &mut self.pairs.classes_at,
+                false => &mut self.pairs.functions_at,
             };
-            spots.entry(at).or_default().push(spot);
+            spots.push((at, spot));
         }
         let entry = MemberEntry {
             info: MemberInfo {
@@ -1536,10 +1789,10 @@ impl Adder<'_> {
                 package: self.package.clone(),
                 owner,
                 parameters,
-                values,
+                values: values.into(),
                 is_std: self.is_std,
                 is_top,
-                has_one_name: member.other_names.contains(&name),
+                has_one_name: more.other_names.contains(&name),
             },
             file: self.number,
             index,
@@ -1565,7 +1818,7 @@ fn shape(facts: &Facts, member: &Member) -> u64 {
     }
     let mut hasher = FxHasher::default();
     member.kind.hash(&mut hasher);
-    add(&facts.code, member.receiver, &mut hasher);
+    add(&facts.code, member.more().receiver, &mut hasher);
     for value in &member.values {
         add(&facts.code, value.ty, &mut hasher);
     }

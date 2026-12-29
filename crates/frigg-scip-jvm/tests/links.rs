@@ -7,8 +7,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use frigg_scip::check::{Texts, run};
-use frigg_scip::{Guess, Language, Occurrence, Place};
+use frigg_scip::{File, Guess, Language, Occurrence, Place, update};
 use frigg_scip_jvm::Jvm;
+
+const UNREADABLE: &str = "Nobody can read this.";
 
 /// The words in a text with the lines and columns in front of them, and the text without them.
 fn marks(text: &str) -> (String, Vec<(u32, u32, String)>) {
@@ -34,7 +36,8 @@ fn check(files: &[(&str, &str)]) {
     check_unfinished(files, 0);
 }
 
-/// `count` is how many of the files cannot be read or followed completely.
+/// `count` is how many of the files cannot be read or followed completely. Those with the text
+/// [`UNREADABLE`] are listed, but nobody gets their text.
 #[track_caller]
 fn check_unfinished(files: &[(&str, &str)], count: usize) {
     let mut texts = Texts::new();
@@ -44,15 +47,28 @@ fn check_unfinished(files: &[(&str, &str)], count: usize) {
         texts.insert((*path).to_owned(), plain);
         expected.insert(*path, marks);
     }
-    let run = run(&Jvm, &texts, None);
-    assert_eq!(run.summary.unfinished, count);
+    let listed = texts.keys().map(|path| File {
+        path: path.clone(),
+        bytes: 0,
+        signature: 0,
+    });
+    let listed = listed.collect::<Vec<_>>();
+    let read = |path: &str| texts.get(path).filter(|text| *text != UNREADABLE).cloned();
+    let mut documents = BTreeMap::new();
+    let take = |path: &str, document| {
+        documents.extend(Some(path.to_owned()).zip(document));
+        Ok(())
+    };
+    let updated = update(&Jvm, 4, &listed, read, None, |document| document, take);
+    let (_, summary) = updated.expect("nothing here can fail");
+    assert_eq!(summary.unfinished, count);
     let is_at = |place: Place, line: u32, column: u32| {
         (place.end_line, place.end_column) == (line, column) && place.start_line == line
     };
     let mut declared = BTreeMap::<String, BTreeSet<String>>::new();
     let mut used = Vec::new();
     for (path, marks) in &expected {
-        let document = &run.documents[*path];
+        let document = &documents[*path];
         for (line, column, word) in marks {
             let here = document.occurrences.iter();
             let here = here.filter(|occurrence| is_at(occurrence.place, *line, *column));
@@ -762,7 +778,8 @@ actual class File§file { actual fun read§read() = \"\" }";
 
 #[test]
 fn what_a_file_that_cannot_be_read_could_declare_is_open() {
-    let use_it = "package a; class Use { Shape§? s; Other§other o; void f() { o.more§?(); o.size§size(); } }";
+    let use_it = "package a; class Use { Shape§? s; Other§other o; Other§other.Part§? p; class In { class Part {} }
+  void f() { o.more§?(); o.size§size(); } }";
     let other = "package a; class Other§other extends Shape { void grow() {} void size§size() {} }";
     let broken = "package a; class Shape { void grow() {} void more() { ";
     check_unfinished(
@@ -772,6 +789,39 @@ fn what_a_file_that_cannot_be_read_could_declare_is_open() {
             ("a/Shape.java", broken),
         ],
         1,
+    );
+}
+
+#[test]
+fn a_file_that_nobody_can_read_only_matters_to_its_package() {
+    let near = "package a; import b.*;
+class Near { Big§? big; Known§known known; Far§? far; void f() { known.run§run(); big.run§?(); } }";
+    let far = "package c; import a.Known; import b.*;
+class Use { Known§known known; Far§far far; void f() { known.run§run(); far.run§far(); String.valueOf§-(1); } }";
+    let kotlin = "package c
+import a.Known
+import b.Far
+import a.help§?
+fun use(known: Known§known, far: Far§far) { known.run§run(); far.run§far(); help§?(); near§near() }
+fun near§near() {}
+class Other { fun help() {} }";
+    check_unfinished(
+        &[
+            ("src/main/java/a/Big.java", UNREADABLE),
+            ("src/main/java/a/Near.java", near),
+            (
+                "src/main/java/a/Known.java",
+                "package a; public class Known§known { public void run§run() {} }",
+            ),
+            (
+                "src/main/java/b/Far.java",
+                "package b; public class Far§far { public void run§far() {} }",
+            ),
+            ("src/main/java/c/Use.java", far),
+            ("src/main/kotlin/c/Use.kt", kotlin),
+            ("src/main/kotlin/a/help.kt", UNREADABLE),
+        ],
+        2,
     );
 }
 
@@ -888,6 +938,8 @@ sealed interface Shape§shape permits Shape§shape.Dot§dot, Shape§shape.Line§
 import module java.base;
 class Base { Base§base(int a) {} }
 class A extends Base {
+  double number = 00d + 09f + 1__0; String text = \"\"\"
+    ///\"\"\";
   final int own§own;
   A§int(int a§a) {
     if (a§a < 0) throw new IllegalArgumentException();
@@ -1016,6 +1068,7 @@ class Use {
     box.get().run§run();
   }
 }
+class Sub extends Missing { void c§c(Box<?> a) {} void f(Box<?> box) { c§c(box); } }
 class Box<T extends Job> { T get() { return null; } }
 class Job { void run§run() {} }";
     let kotlin = "package p

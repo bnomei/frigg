@@ -420,16 +420,17 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
     /// Follows the code of a member, and returns the type that it has because of that.
     fn member(&mut self, index: MemberIndex) -> Ty {
         let member = &self.facts.members[index.at()];
+        let more = member.more();
         let key = self.view.keys.members[index.at()];
         let around = Place {
-            previous: member.previous,
+            previous: more.previous,
             ..Place::of(Owner::Member(index))
         };
         let place = self.go_to(around);
         let mark = self.enter();
         let levels = self.levels.len();
         let types = self.view.member(key).and_then(|(_, types)| types);
-        if let Some(receiver) = types.and_then(|types| types.receiver.as_ref()) {
+        if let Some(receiver) = types.and_then(|types| types.receiver.as_deref()) {
             self.levels.push(Level {
                 ty: receiver.clone(),
                 class: None,
@@ -439,7 +440,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                 is_possible: false,
                 is_foreign: false,
                 is_unmade: false,
-                null: member.receiver.map_or(Null::Unknown, |id| {
+                null: more.receiver.map_or(Null::Unknown, |id| {
                     let code = &self.facts.code;
                     self.view.null_of(self.place, code, id, receiver)
                 }),
@@ -474,7 +475,7 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
             }
         }
         self.leave(&mark);
-        if member.getter.is_some() || member.setter.is_some() {
+        if more.getter.is_some() || more.setter.is_some() {
             // They run later, and see the value instead of the parameters of the constructor.
             let mark = self.enter();
             self.add_values(index);
@@ -489,19 +490,19 @@ impl<'c, 'a, 'p> Coder<'c, 'a, 'p> {
                     level: self.levels.len(),
                 },
             );
-            if let Some(getter) = member.getter {
+            if let Some(getter) = more.getter {
                 let value = self.function(member, getter, &expected);
                 if member.body.is_none() {
                     found = value;
                 }
             }
-            if let Some(setter) = &member.setter {
+            if let Some(setter) = &more.setter {
                 self.variable(setter.value, &ty, null, true);
                 self.function(member, setter.body, &Ty::Void);
             }
             self.leave(&mark);
         }
-        if let Some(class) = member.constant_class {
+        if let Some(class) = more.constant_class {
             self.class(class);
         }
         self.levels.truncate(levels);

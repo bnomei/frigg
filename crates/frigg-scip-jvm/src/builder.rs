@@ -4,8 +4,8 @@ use frigg_scip::{Budget, Name};
 
 use crate::ast::{
     Annotation, Argument, Ast, Class, ClassIndex, ClassKind, Code, Exit, Expr, ExprId, Facts,
-    Flags, Ident, Language, MAX_PARAMETERS, MAX_PATH, MAX_TYPE_PARAMETERS, Member, MemberIndex,
-    Owner, Span, TypeId, TypeRef,
+    Flags, Ident, Import, ImportSpans, Language, MAX_PARAMETERS, MAX_PATH, MAX_TYPE_PARAMETERS,
+    Member, MemberIndex, Owner, Span, TypeId, TypeRef,
 };
 
 /// The steps that a declaration costs. Those of real code have so much text that a file has ten
@@ -223,12 +223,33 @@ impl<'b> Builder<'b> {
         if let Owner::Class(owner) = self.owner {
             self.ast.facts.classes[owner.at()].members.push(index);
         }
-        self.ast.facts.members.push(Member {
+        let mut member = Member {
             owner: self.owner,
-            previous: self.previous,
             ..member
-        });
+        };
+        member.with_more(|more| more.previous = self.previous);
+        self.ast.facts.members.push(member);
         index
+    }
+
+    /// Adds an import. A `*` is not a part of its path.
+    pub(crate) fn import(
+        &mut self,
+        path: &[Ident],
+        alias: Option<Ident>,
+        is_star: bool,
+        is_static: bool,
+    ) {
+        self.ast.facts.imports.push(Import {
+            path: path.iter().map(|name| name.name).collect(),
+            alias: alias.map(|name| name.name),
+            is_star,
+            is_static,
+        });
+        self.ast.imports.push(ImportSpans {
+            path: path.iter().map(|name| name.span).collect(),
+            alias: alias.map(|name| name.span),
+        });
     }
 
     pub(crate) fn annotation(&mut self, owner: Owner, ty: TypeId, arguments: Box<[Argument]>) {

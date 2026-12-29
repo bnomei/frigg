@@ -4,6 +4,8 @@
 //! from a state that anybody wrote, so nothing here relies on them: [`Facts::is_sound`] checks
 //! those that lead to declarations, and whoever follows the others counts the steps.
 
+use std::sync::LazyLock;
+
 use frigg_scip::{In, Name, Out, Stored, Written, stored};
 
 /// A range of bytes in a file. Facts have none, because every edit moves something.
@@ -302,15 +304,21 @@ stored! {
         pub flags: Flags,
         /// The class, or the member whose code a local function is in.
         pub owner: Owner,
-        /// The last local class before a local function.
-        pub previous: Option<ClassIndex>,
-        pub parameters: Box<[TypeParameter]>,
-        pub receiver: Option<TypeId>,
         pub values: Box<[Parameter]>,
         /// The type of a value or result, or what an alias stands for. Without one it is `void`,
         /// inferred or unknown.
         pub ty: Option<TypeId>,
         pub body: Option<Body>,
+        pub more: Option<Box<More>>,
+    }
+
+    /// What few members have. Projects have so many of them that the room for it matters.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct More {
+        /// The last local class before a local function.
+        pub previous: Option<ClassIndex>,
+        pub parameters: Box<[TypeParameter]>,
+        pub receiver: Option<TypeId>,
         pub getter: Option<Body>,
         pub setter: Option<Box<Setter>>,
         /// How the other language calls a method, or the getter and the setter of a property.
@@ -338,10 +346,11 @@ stored! {
         pub default: Option<Body>,
     }
 
+    /// Where it is in the text is in [`Ast::imports`].
     #[derive(Debug, Clone, Default, PartialEq, Eq)]
     pub struct Import {
-        pub path: Box<[Ident]>,
-        pub alias: Option<Ident>,
+        pub path: Box<[Name]>,
+        pub alias: Option<Name>,
         pub is_star: bool,
         pub is_static: bool,
     }
@@ -378,6 +387,48 @@ impl Primitive {
     }
 }
 
+/// `a.b.Outer<A>.Inner<B>`. Most types have only one part, which needs no list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TypePath {
+    One(TypePart),
+    More(Box<[TypePart]>),
+}
+
+impl From<Vec<TypePart>> for TypePath {
+    fn from(mut parts: Vec<TypePart>) -> Self {
+        match (parts.pop(), parts.is_empty()) {
+            (Some(only), true) => Self::One(only),
+            (last, _) => {
+                parts.extend(last);
+                Self::More(parts.into())
+            }
+        }
+    }
+}
+
+impl std::ops::Deref for TypePath {
+    type Target = [TypePart];
+
+    fn deref(&self) -> &[TypePart] {
+        match self {
+            Self::One(only) => std::slice::from_ref(only),
+            Self::More(parts) => parts,
+        }
+    }
+}
+
+impl Written for TypePath {
+    fn write(&self, out: &mut Out) {
+        (**self).write(out);
+    }
+}
+
+impl Stored for TypePath {
+    fn read(from: &mut In<'_>) -> Option<Self> {
+        Vec::read(from).map(Self::from)
+    }
+}
+
 stored! {
     /// A type as the file writes it.
     #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -386,8 +437,7 @@ stored! {
         Unknown,
         Void,
         Primitive(Primitive),
-        /// `a.b.Outer<A>.Inner<B>`.
-        Named(Box<[TypePart]>),
+        Named(TypePath),
         Array(TypeId),
         /// `?`, or `*` in Kotlin.
         Any,
@@ -799,6 +849,13 @@ stored! {
     }
 }
 
+/// Where the names of an import are.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImportSpans {
+    pub path: Box<[Span]>,
+    pub alias: Option<Span>,
+}
+
 /// Where an annotation is, which decides what its names mean.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Annotation {
@@ -810,6 +867,8 @@ pub struct Annotation {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Ast {
     pub facts: Facts,
+    /// The places of the imports among the facts.
+    pub imports: Vec<ImportSpans>,
     /// All other code, which matters only to the file itself.
     pub bodies: Code,
     /// Their types and arguments are in `bodies`.
@@ -820,6 +879,20 @@ pub struct Ast {
     /// The code of members with something in it that could not be read. Sorted, and none is inside
     /// of another one.
     pub broken: Vec<Span>,
+}
+
+impl Member {
+    pub(crate) fn more(&self) -> &More {
+        static NOTHING: LazyLock<More> = LazyLock::new(More::default);
+        self.more.as_deref().unwrap_or(&NOTHING)
+    }
+
+    /// Changes what few members have. Nothing takes no room.
+    pub(crate) fn with_more(&mut self, change: impl FnOnce(&mut More)) {
+        let mut more = self.more.take().unwrap_or_default();
+        change(&mut more);
+        self.more = Some(more).filter(|more| **more != More::default());
+    }
 }
 
 impl Ast {
@@ -883,11 +956,12 @@ impl Facts {
         });
         let members = self.members.iter().all(|member| {
             let mut values = member.values.iter();
-            member.previous.is_none_or(has_class)
-                && member.constant_class.is_none_or(has_class)
+            let more = member.more();
+            more.previous.is_none_or(has_class)
+                && more.constant_class.is_none_or(has_class)
                 && values.all(|value| value.property.is_none_or(has_member))
                 && member.values.len() <= MAX_PARAMETERS
-                && are_short(&member.parameters)
+                && are_short(&more.parameters)
         });
         let mut paths = self.imports.iter().map(|import| import.path.len());
         let mut types = self.code.types.iter();

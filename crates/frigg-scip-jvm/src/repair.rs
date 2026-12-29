@@ -4,7 +4,7 @@
 //! first text to see what was there.
 
 use crate::ast::Span;
-use crate::lexer;
+use crate::lexer::{self, JavaPart};
 
 /// Changes what the grammar cannot read. Returns `None` if there is nothing like that.
 pub(crate) fn repair(text: &str) -> Option<String> {
@@ -15,6 +15,7 @@ pub(crate) fn repair(text: &str) -> Option<String> {
         is_changed: false,
     };
     repair.annotations_of_varargs();
+    repair.literals();
     let mut at = 0;
     while at < repair.words.len() {
         at = repair.word(at).max(at + 1);
@@ -76,6 +77,31 @@ impl<'s> Repair<'s> {
                 }
                 self.put(start as u32 - 1, before.len() as u32, b' ');
                 end = start - 1;
+            }
+        }
+    }
+
+    /// `00d`, `1__0`, and text blocks that end behind what looks like a comment.
+    fn literals(&mut self) {
+        for number in lexer::java_literals(self.text, JavaPart::Number) {
+            let digits = self.text(number.start, number.end).as_bytes();
+            for (at, pair) in (number.start..).zip(digits.windows(2)) {
+                if pair == b"__" {
+                    self.put(at, at + 1, b'0');
+                }
+            }
+            let is_float = digits.iter().any(|byte| b"dDeEfF".contains(byte));
+            if is_float && matches!(digits, [b'0', b'0'..=b'9' | b'_', ..]) {
+                self.put(number.start, number.start + 1, b'1');
+            }
+        }
+        for literal in lexer::java_literals(self.text, JavaPart::Text) {
+            let text = self.text(literal.start, literal.end);
+            if text.starts_with("\"\"\"") {
+                for (at, _) in text.match_indices('/') {
+                    let at = literal.start + at as u32;
+                    self.put(at, at + 1, b' ');
+                }
             }
         }
     }

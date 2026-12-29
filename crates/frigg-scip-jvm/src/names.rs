@@ -84,7 +84,7 @@ pub(super) fn extends(found: &Candidate<'_>) -> bool {
 
 /// Whether it extends values that can be `null` too.
 fn takes_null(found: &Candidate<'_>) -> bool {
-    let receiver = found.types.and_then(|types| types.receiver.as_ref());
+    let receiver = found.types.and_then(|types| types.receiver.as_deref());
     receiver.is_some_and(|receiver| {
         found.info.flags.has(Flags::FOR_NULL) || matches!(receiver, Ty::Parameter(_))
     })
@@ -230,8 +230,11 @@ impl<'p> Coder<'_, '_, 'p> {
         }
     }
 
-    /// Whether other classes of the project have a member with the same name.
+    /// Whether other classes of the project have a member with the same name, or could.
     fn is_shared(&self, name: Name, member: Key) -> bool {
+        if self.view.has_gap(name) {
+            return true;
+        }
         match self.view.ask(Question::OnlyMember(name)) {
             Some(Answer::Key(only)) => only != member,
             Some(_) => true,
@@ -650,7 +653,7 @@ impl<'p> Coder<'_, '_, 'p> {
 
     /// Whether a function or property is for values of a type.
     pub(super) fn accepts(&self, found: &Candidate<'p>, receiver: &Ty) -> Likely {
-        let Some(wanted) = found.types.and_then(|types| types.receiver.as_ref()) else {
+        let Some(wanted) = found.types.and_then(|types| types.receiver.as_deref()) else {
             return Likely::No;
         };
         let wanted = self.free_bounds(found, wanted);
@@ -719,7 +722,7 @@ impl<'p> Coder<'_, '_, 'p> {
 
     fn is_receiver_closer(&self, one: &Candidate<'p>, other: &Candidate<'p>) -> bool {
         let receiver = |found: &Candidate<'p>| {
-            let receiver = found.types.and_then(|types| types.receiver.as_ref());
+            let receiver = found.types.and_then(|types| types.receiver.as_deref());
             receiver.map(|receiver| self.free_bounds(found, receiver))
         };
         match (receiver(one), receiver(other)) {

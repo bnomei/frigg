@@ -526,7 +526,10 @@ pub(crate) fn names(path: &str, text: &str) -> Vec<Name> {
     // With one sign too many, code looks like a comment or text.
     let mut is_hidden = text.contains("\"\"\"");
     if is_java {
-        is_hidden |= !all_java_words(text, |_, word, _| add(word));
+        is_hidden |= !is_java_closed(text);
+        for word in all_java_names(text) {
+            add(&text[word.start as usize..word.end as usize]);
+        }
     } else if path.ends_with(".kt") {
         for lexeme in lex(text) {
             is_hidden |= lexeme.token == Token::Broken && lexeme.end as usize == text.len();
@@ -570,8 +573,12 @@ pub(crate) fn gap(path: &str, text: &str) -> Facts {
 /// Everything in a Java file that can be a name.
 pub(crate) fn java_words(text: &str) -> Vec<Span> {
     let mut words = Vec::new();
-    all_java_words(text, |span, word, is_label| {
-        if !is_label && JAVA_WORDS.binary_search(&word).is_err() {
+    all_java_parts(text, |span, part| {
+        if part == JavaPart::Name
+            && JAVA_WORDS
+                .binary_search(&&text[span.start as usize..span.end as usize])
+                .is_err()
+        {
             words.push(span);
         }
     });
@@ -581,23 +588,52 @@ pub(crate) fn java_words(text: &str) -> Vec<Span> {
 /// All words of a Java file, with those that belong to the language.
 pub(crate) fn all_java_names(text: &str) -> Vec<Span> {
     let mut words = Vec::new();
-    all_java_words(text, |span, _, _| words.push(span));
+    all_java_parts(text, |span, part| {
+        if matches!(part, JavaPart::Name | JavaPart::Label) {
+            words.push(span);
+        }
+    });
     words
+}
+
+/// The numbers of a Java file, or its strings and characters.
+pub(crate) fn java_literals(text: &str, wanted: JavaPart) -> Vec<Span> {
+    let mut literals = Vec::new();
+    all_java_parts(text, |span, part| {
+        if part == wanted {
+            literals.push(span);
+        }
+    });
+    literals
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JavaPart {
+    /// Also a word of the language.
+    Name,
+    /// Behind `break` or `continue`.
+    Label,
+    Number,
+    Text,
 }
 
 /// Whether all comments and text blocks in a Java file have an end.
 pub(crate) fn is_java_closed(text: &str) -> bool {
-    all_java_words(text, |_, _, _| ())
+    all_java_parts(text, |_, _| ())
 }
 
-/// Goes through the words of a Java file, with whether they are labels. Returns false if a comment
-/// or a text block has no end.
-fn all_java_words(text: &str, mut found: impl FnMut(Span, &str, bool)) -> bool {
+/// Goes through the words and literals of a Java file. Returns false if a comment or a text block
+/// has no end.
+fn all_java_parts(text: &str, mut found: impl FnMut(Span, JavaPart)) -> bool {
     let bytes = text.as_bytes();
     let mut is_closed = true;
     let mut at = 0;
     // `break label` and `continue label`.
     let mut is_label = false;
+    let span = |start: usize, end: usize| Span {
+        start: start as u32,
+        end: end as u32,
+    };
     while at < bytes.len() {
         let rest = &text[at..];
         if rest.starts_with("//") {
@@ -609,11 +645,15 @@ fn all_java_words(text: &str, mut found: impl FnMut(Span, &str, bool)) -> bool {
         } else if matches!(bytes[at], b'"' | b'\'') {
             let end = end_of_text(text, at);
             is_closed &= end.is_some();
-            at = end.unwrap_or(text.len());
+            let end = end.unwrap_or(text.len());
+            found(span(at, end), JavaPart::Text);
+            at = end;
         } else if bytes[at].is_ascii_digit() {
             // `0x1F`, `1e5` and `10L` are no names.
             let is_part = |char: char| char.is_alphanumeric() || char == '_';
-            at += rest.find(|char| !is_part(char)).unwrap_or(rest.len());
+            let length = rest.find(|char| !is_part(char)).unwrap_or(rest.len());
+            found(span(at, at + length), JavaPart::Number);
+            at += length;
         } else {
             let is_part = |char: char| char.is_alphanumeric() || matches!(char, '_' | '$');
             let length = rest.find(|char| !is_part(char)).unwrap_or(rest.len());
@@ -624,11 +664,11 @@ fn all_java_words(text: &str, mut found: impl FnMut(Span, &str, bool)) -> bool {
             }
             let word = &rest[..length];
             let is_named = std::mem::replace(&mut is_label, matches!(word, "break" | "continue"));
-            let span = Span {
-                start: at as u32,
-                end: (at + length) as u32,
+            let part = match is_named {
+                true => JavaPart::Label,
+                false => JavaPart::Name,
             };
-            found(span, word, is_named);
+            found(span(at, at + length), part);
             at += length;
         }
     }

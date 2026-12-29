@@ -467,6 +467,12 @@ fn code_that_only_moves_changes_nothing_elsewhere() {
 }
 
 #[test]
+fn an_unreadable_file_could_contain_anything() {
+    check::unreadable_files(&Jvm, &project(JAVA), &[]);
+    check::unreadable_files(&Jvm, &project(KOTLIN), &[]);
+}
+
+#[test]
 fn broken_code_is_survived() {
     check::broken_code(&Jvm, &project(JAVA), 20);
     check::broken_code(&Jvm, &project(KOTLIN), 20);
