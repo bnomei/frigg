@@ -1652,3 +1652,19 @@ var depth = 1
 echo log(depth-1-1) #? log m.nim:1
 echo log(if true: depth else: 1) #= log m.nim:1
 echo log("") #= log a.nim:2
+=== parameters after `varargs`
+==> a.nim
+proc f(x: varargs[string, `$`], y: int): string = ""
+template f(x: varargs[untyped]): string = ""
+proc g(x: int, y: varargs[int], z: string, u: int): string = ""
+template g(x: varargs[untyped]): string = ""
+proc h(x: varargs[int], y: int, z = 1): string = ""
+template h(x: varargs[untyped]): string = ""
+echo f(1, 2) #= f a.nim:1
+echo f(1, 2, 3) #= f a.nim:1
+echo f(1) #= f a.nim:2
+echo f(1, "") #= f a.nim:2
+echo g(1, 2, 3, "", 4) #= g a.nim:3
+echo g(1, "", 4) #= g a.nim:4
+echo h(1, 2) #= h a.nim:6
+echo h(1, 2, 3) #= h a.nim:5

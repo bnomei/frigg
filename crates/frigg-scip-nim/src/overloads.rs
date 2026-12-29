@@ -149,7 +149,7 @@ pub(crate) fn places(routine: &RoutineDecl, arguments: &[Argument]) -> Option<Ve
     let mut places = Vec::with_capacity(arguments.len());
     let mut is_given = vec![false; parameters.len()];
     let (mut next, mut block) = (0, first_block);
-    for argument in arguments {
+    for (number, argument) in arguments.iter().enumerate() {
         let place = if let Some(name) = argument.name {
             parameters
                 .iter()
@@ -159,11 +159,11 @@ pub(crate) fn places(routine: &RoutineDecl, arguments: &[Argument]) -> Option<Ve
             block - 1
         } else {
             let place = next;
-            next += usize::from(
-                !parameters
-                    .get(place)
-                    .is_some_and(|parameter| is_list(&parameter.ty)),
-            );
+            // In `f(a, b, c)` with `x: varargs[int], y: int` the last one is for `y`.
+            let is_last = arguments.len() + place == parameters.len() + number;
+            let parameter = parameters.get(place);
+            let has_more = parameter.is_some_and(|parameter| is_list(&parameter.ty));
+            next += usize::from(is_last || !has_more);
             place
         };
         let is_repeated = std::mem::replace(is_given.get_mut(place)?, true);
