@@ -83,6 +83,8 @@ struct Current<'a> {
     /// The hash of the text, or `None` if it cannot be read.
     text: Option<u64>,
     facts: Bytes<'a>,
+    /// How much memory the facts take.
+    memory: Option<usize>,
     is_new: bool,
 }
 
@@ -111,7 +113,7 @@ pub fn version<L: Language>(language: &L) -> u64 {
 
 /// How many bytes the facts of a file can have. Facts repeat only a part of the text.
 fn facts_limit(bytes: u64) -> usize {
-    usize::try_from(bytes).map_or(usize::MAX, |bytes| bytes.saturating_mul(32) + (4 << 10))
+    usize::try_from(bytes).map_or(usize::MAX, |bytes| bytes.saturating_mul(16) + 512)
 }
 
 /// Facts as bytes, or `None` if they are not known or take too much work or memory.
@@ -126,16 +128,18 @@ fn declare<L: Language>(language: &L, path: &str, text: &str) -> Option<Vec<u8>>
     Some(bytes)
 }
 
-/// Reads the facts of a file with this many bytes, or returns `None` if they are damaged or take
-/// too much memory. Real ones need a sixth of the limit at most.
-fn read_facts<L: Language>(bytes: &[u8], file: u64) -> Option<L::Facts> {
+/// Reads the facts of a file with this many bytes and says how much memory they take, or returns
+/// `None` if they are damaged or take too much. Real ones need 39 % of the limit at most.
+fn read_facts<L: Language>(bytes: &[u8], file: u64) -> Option<(L::Facts, usize)> {
     let limit = facts_limit(file);
     if bytes.len() > limit {
         return None;
     }
-    let mut from = In::with_memory(bytes, limit.saturating_mul(4));
+    let memory = limit.saturating_mul(4);
+    let mut from = In::with_memory(bytes, memory);
     let facts = L::Facts::read(&mut from)?;
-    from.bytes.is_empty().then_some(facts)
+    let used = memory - from.memory;
+    from.bytes.is_empty().then_some((facts, used))
 }
 
 fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
@@ -296,11 +300,13 @@ where
                 Some(bytes) => Some(read_facts::<L>(bytes, file.bytes)?),
                 None => None,
             };
+            let (facts, memory) = facts.unzip();
             let current = Current {
                 file,
                 is_source,
                 text: Some(record.text),
                 facts: record.facts.map(Cow::Borrowed),
+                memory,
                 is_new: false,
             };
             Some((current, source(facts)))
@@ -318,6 +324,7 @@ where
                 is_source,
                 text: None,
                 facts: None,
+                memory: None,
                 is_new: true,
             };
             return Some((current, source(None)));
@@ -332,11 +339,13 @@ where
         let bytes = declare(self.language, &file.path, &text);
         let facts = bytes.as_deref();
         let facts = facts.and_then(|bytes| read_facts::<L>(bytes, text.len() as u64));
+        let (facts, memory) = facts.unzip();
         let current = Current {
             file,
             is_source,
             text: Some(hash),
             facts: bytes.filter(|_| facts.is_some()).map(Cow::Owned),
+            memory,
             is_new: true,
         };
         Some((current, source(facts)))
@@ -374,7 +383,7 @@ where
     fn library(&self) -> Vec<(Bytes<'a>, Source<L::Facts>)> {
         let files = self.language.library();
         let files = files.par_iter().enumerate().map(|(number, (path, text))| {
-            let read = |bytes: &[u8]| read_facts::<L>(bytes, text.len() as u64);
+            let read = |bytes: &[u8]| Some(read_facts::<L>(bytes, text.len() as u64)?.0);
             let earlier = self.earlier.and_then(|earlier| {
                 let bytes = earlier.library[number]?;
                 Some((Some(Cow::Borrowed(bytes)), Some(read(bytes)?)))
@@ -430,9 +439,24 @@ where
         });
 
         let mut symbols = Symbols::new(L::NAME);
-        let bytes = files.iter().map(|current| &current.facts).chain(&library);
-        let bytes = bytes.flatten().map(|facts| facts.len() as u64).sum();
-        let budget = Budget::for_text(bytes);
+        let count = |facts: &Bytes<'_>| facts.as_ref().map_or(0, |facts| facts.len() as u64);
+        let own = files.iter().map(|current| count(&current.facts));
+        let text = files.iter().map(|current| current.file.bytes).sum::<u64>();
+        // They have less than the text in real projects, but many times as much for small files
+        // that are made for it.
+        let own = own.sum::<u64>().min(text);
+        let budget = Budget::for_text(library.iter().map(count).sum::<u64>() + own);
+        // In memory they take up to six times as much as the text in real projects.
+        let memory = files
+            .iter()
+            .filter_map(|current| current.memory)
+            .sum::<usize>();
+        if memory as u64 > text.saturating_mul(16) + (64 << 20) {
+            budget.exhaust();
+            for source in &mut sources[library.len()..] {
+                source.facts = None;
+            }
+        }
         let project = self.language.project(sources, &mut symbols, &budget);
         let ground = Ground {
             language: self.language,
@@ -691,8 +715,8 @@ mod tests {
             vec![Box::<str>::from(""); count.into()].write(&mut out);
             out.bytes
         };
-        assert_eq!(read_with(Some(&empty(1_000))), Some(0));
-        assert_eq!(read_with(Some(&empty(2_000))), Some(1));
+        assert_eq!(read_with(Some(&empty(100))), Some(0));
+        assert_eq!(read_with(Some(&empty(200))), Some(1));
         assert_eq!(read_with(Some(&copies(1)[1..])), Some(1));
         assert_eq!(read_with(Some(&[copies(1), vec![0]].concat())), Some(1));
     }

@@ -131,7 +131,7 @@ pub struct In<'a> {
     pub(crate) bytes: &'a [u8],
     depth: u32,
     /// How many more bytes of memory the values can take.
-    memory: usize,
+    pub(crate) memory: usize,
 }
 
 impl<'a> In<'a> {
