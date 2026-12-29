@@ -328,10 +328,13 @@ impl FriggMcpServer {
         spec: &PreciseGeneratorSpec,
         workspace_root: &Path,
         files: &RepositoryFiles<'_>,
+        config: &WorkspacePreciseConfig,
     ) -> bool {
-        // Frigg itself does not need a manifest at the root.
+        // Sources alone are work only for Frigg. If another index covers them, that must not
+        // start a tool that does not fit the project, such as scip-java without Kotlin sources.
         Self::workspace_has_precise_generator_markers(workspace_root, spec)
-            || OwnIndex::of(workspace_root, spec).is_some_and(|own| own.has_sources(files))
+            || OwnIndex::of(workspace_root, spec)
+                .is_some_and(|own| own.has_sources(files) && !own.has_rival(config))
     }
 
     /// Whether a repository looks like what the external tool of a generator works on.
@@ -1018,13 +1021,15 @@ impl FriggMcpServer {
         if Self::workspace_precise_generator_disabled(&precise_config, spec.generator_id) {
             return false;
         }
-        if !Self::workspace_has_precise_generator_work(spec, &workspace.root, files) {
+        if !Self::workspace_has_precise_generator_work(
+            spec,
+            &workspace.root,
+            files,
+            &precise_config,
+        ) {
             return false;
         }
         let own = OwnIndex::of(&workspace.root, spec);
-        if spec.tool_candidates.is_empty() && own.is_none_or(|own| own.is_unwanted()) {
-            return false;
-        }
         let expected_artifact = Self::precise_generator_expected_output_path(&workspace.root, spec);
         let own = own.filter(|own| expected_artifact == own.path());
         // The index tells what it was made from, so this also knows the changes that an earlier run
@@ -1416,7 +1421,12 @@ impl FriggMcpServer {
         }
         let files = RepositoryFiles::new(&workspace.root);
         if looked_up.is_none()
-            && !Self::workspace_has_precise_generator_work(spec, &workspace.root, &files)
+            && !Self::workspace_has_precise_generator_work(
+                spec,
+                &workspace.root,
+                &files,
+                &precise_config,
+            )
         {
             return finish(WorkspacePreciseGenerationSummary {
                 status: WorkspacePreciseGenerationStatus::NotConfigured,

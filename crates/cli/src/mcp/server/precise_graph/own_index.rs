@@ -592,7 +592,7 @@ impl<'a> OwnIndex<'a> {
         resolver_for(spec.language).is_some_and(|own| own.name() == self.resolver.name())
     }
 
-    fn has_rival(&self, config: &WorkspacePreciseConfig) -> bool {
+    pub(super) fn has_rival(&self, config: &WorkspacePreciseConfig) -> bool {
         let Ok(entries) = fs::read_dir(self.root.join(".frigg/scip")) else {
             return false;
         };

@@ -281,7 +281,12 @@ impl FriggMcpServer {
         Self::precise_generator_specs()
             .into_iter()
             .filter(|spec| {
-                Self::workspace_has_precise_generator_work(spec, &workspace.root, &files)
+                Self::workspace_has_precise_generator_work(
+                    spec,
+                    &workspace.root,
+                    &files,
+                    &precise_config,
+                )
             })
             .map(|spec| {
                 if Self::workspace_precise_generator_disabled(&precise_config, spec.generator_id) {

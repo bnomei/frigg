@@ -1926,6 +1926,10 @@ fn java_without_kotlin_uses_frigg_even_with_scip_java_installed() {
     let indexes = root.join(".frigg/scip");
     fs::create_dir_all(&indexes).expect("index directory");
     fs::write(indexes.join("manual.json"), manual.to_string()).expect("manual index");
+    let run = with_fake_precise_generator_path(&root, || {
+        generate_for_command_line(&server, &workspace.repository_id, &["App.java".to_owned()])
+    });
+    assert!(run.generators.is_empty());
     assert_eq!(definition(), 5);
     let _ = fs::remove_dir_all(root);
 }
