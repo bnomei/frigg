@@ -20,8 +20,15 @@ pub(in crate::mcp::server) struct DirectPreciseNavigationTarget {
     pub ingest_stats: PreciseIngestStats,
     pub graph: Arc<SymbolGraph>,
     pub source_files_discovered: usize,
-    /// The file that was asked for together with the name of the symbol.
-    pub file_beside_name: Option<String>,
+}
+
+/// A symbol of a precise index that a name can mean.
+struct Meaning {
+    /// Whether it has the name only in another case, is not in the file, is a variable of another
+    /// file, or is not in the line. Of all, those with the least count.
+    misfit: [bool; 4],
+    target: crate::graph::PreciseSymbolRecord,
+    definition: crate::graph::PreciseOccurrenceRecord,
 }
 
 /// A symbol of a precise index, and the same for tools that need a symbol of the corpus, which has no
@@ -99,6 +106,16 @@ impl OccurrenceSource {
         };
         let line = &self.text[start..end - 1];
         Some(line.strip_suffix('\r').unwrap_or(line))
+    }
+
+    /// What stands in this range of a line.
+    fn text_at(&self, range: &PreciseRange) -> Option<&str> {
+        let columns = range.start_column.checked_sub(1)?..range.end_column.checked_sub(1)?;
+        let is_in_line = range.start_line == range.end_line;
+        let line = is_in_line
+            .then(|| self.line(range.start_line - 1))
+            .flatten()?;
+        line.get(columns)
     }
 
     /// Whether the text right behind this range calls what stands in it.
@@ -373,11 +390,7 @@ impl FriggMcpServer {
             let Some(name) = name.filter(is_name).filter(|_| range.is_name()) else {
                 return true;
             };
-            let text = source.line(range.start_line - 1).and_then(|line| {
-                let columns = range.start_column - 1..range.end_column - 1;
-                line.get(columns)
-            });
-            text.is_some_and(|text| {
+            source.text_at(range).is_some_and(|text| {
                 // scip-typescript numbers the keys of objects: `retries0` for `retries`.
                 let number = name.strip_prefix(text.trim_matches(['"', '\'', '$']));
                 text.contains(&name)
@@ -528,30 +541,11 @@ impl FriggMcpServer {
                 graph.precise_definition_occurrence_for_symbol(repository_id, &symbol.symbol)?;
             Some((symbol, definition))
         })?;
-        let name = Self::precise_symbol_label(&precise_target);
-
-        let symbols = corpus.symbols_by_relative_path.get(&definition.path);
-        let symbol = symbols.into_iter().flatten().rev().find_map(|index| {
-            let symbol = &corpus.symbols[*index];
-            (symbol.line == definition.range.start_line && symbol.name == name).then_some(symbol)
-        });
-        // A parameter can have the name of its function, and stand in the same line.
-        let is_first_in_line = || {
-            let others = graph.precise_occurrences_for_file(repository_id, &definition.path);
-            !others.iter().any(|other| {
-                other.is_definition()
-                    && other.range.is_name()
-                    && other.range.start_line == definition.range.start_line
-                    && other.range.start_column < definition.range.start_column
-                    && graph
-                        .precise_symbol(repository_id, &other.symbol)
-                        .is_some_and(|other| Self::precise_symbol_label(&other) == name)
-            })
-        };
-        let symbol = symbol.filter(|_| is_first_in_line());
+        let symbol = Self::corpus_symbol_of(corpus, &graph, &precise_target, &definition);
         let resolved = symbol.map(|symbol| {
+            let candidate = Self::symbol_candidate(corpus, symbol.clone(), 0);
             let precise_graph = Some(precise_graph.clone());
-            Self::resolved_target_of_index(corpus, symbol.clone(), &precise_target, precise_graph)
+            Self::resolved_target_of_index(corpus, candidate, &precise_target, precise_graph)
         });
         let of_file = Self::precise_graph_for_file(precise_graph.clone(), &path);
         let direct = DirectPreciseNavigationTarget {
@@ -562,13 +556,269 @@ impl FriggMcpServer {
             ingest_stats: of_file.ingest_stats,
             graph,
             source_files_discovered: corpus.source_paths.len(),
-            file_beside_name: None,
         };
         Some((direct, resolved))
     }
 
-    /// Lets a symbol that the corpus lacks, such as a field or a variable, stand for one of the
-    /// corpus. Its id is that of the index. There is none in a language that Frigg does not know.
+    /// The symbol of the corpus that an index defines at a place.
+    fn corpus_symbol_of<'c>(
+        corpus: &'c RepositorySymbolCorpus,
+        graph: &SymbolGraph,
+        precise_target: &crate::graph::PreciseSymbolRecord,
+        definition: &crate::graph::PreciseOccurrenceRecord,
+    ) -> Option<&'c SymbolDefinition> {
+        let name = Self::precise_symbol_label(precise_target);
+        let symbols = corpus.symbols_by_relative_path.get(&definition.path);
+        let symbol = symbols.into_iter().flatten().rev().find_map(|index| {
+            let symbol = &corpus.symbols[*index];
+            (symbol.line == definition.range.start_line && symbol.name == name).then_some(symbol)
+        });
+        // A parameter can have the name of its function, and stand in the same line.
+        let is_first_in_line = || {
+            let repository_id = &corpus.repository_id;
+            let line = definition.range.start_line;
+            let others = graph.precise_definitions_in_line(repository_id, &definition.path, line);
+            !others.iter().any(|other| {
+                other.range.is_name()
+                    && other.range.start_column < definition.range.start_column
+                    && graph
+                        .precise_symbol(repository_id, &other.symbol)
+                        .is_some_and(|other| Self::precise_symbol_label(&other) == name)
+            })
+        };
+        symbol.filter(|_| is_first_in_line())
+    }
+
+    /// The symbols of an index that a name can mean in a file, and maybe in a line of it: those that
+    /// the file has, or that files of its language define.
+    fn meanings_of_name(
+        corpus: &RepositorySymbolCorpus,
+        graph: &SymbolGraph,
+        name: &str,
+        (file, line): (&str, Option<usize>),
+    ) -> Vec<Meaning> {
+        let id = &corpus.repository_id;
+        let source =
+            read_text(&corpus.root.join(file)).map(|text| OccurrenceSource::new(text, false));
+        let mut targets = graph
+            .matching_precise_symbols_for_navigation(id, name, name)
+            .into_iter()
+            .map(|target| (target.symbol.clone(), target))
+            .collect::<BTreeMap<_, _>>();
+        // By symbol, whether it has another name in the file, or is not in the line.
+        let mut in_file = BTreeMap::new();
+        for place in graph.precise_occurrences_for_file(id, file) {
+            let range = &place.range;
+            let text = source.as_ref().and_then(|source| source.text_at(range));
+            // Not every index says what variables are called.
+            let is_called_so = text == Some(name);
+            if is_called_so && !targets.contains_key(&place.symbol) {
+                let target = graph.precise_symbol(id, &place.symbol);
+                targets.extend(target.map(|target| (place.symbol.clone(), target)));
+            }
+            let misfit = [!is_called_so, Some(range.start_line) != line];
+            let least = in_file.entry(place.symbol).or_insert(misfit);
+            *least = misfit.min(*least);
+        }
+
+        let language = SymbolLanguage::of_names_in(Path::new(file));
+        let meanings = targets.into_values().filter_map(|target| {
+            let is_here = in_file.get(&target.symbol);
+            let [is_called_otherwise, is_off_line] = is_here.unwrap_or(&[true; 2]);
+            let is_exact = !is_called_otherwise
+                || target.symbol == name
+                || target.display_name == name
+                || target.display_name.is_empty() && Self::precise_symbol_label(&target) == name;
+            let definition = graph.precise_definition_occurrence_for_symbol(id, &target.symbol)?;
+            let is_in_language =
+                SymbolLanguage::of_names_in(Path::new(&definition.path)) == language;
+            let is_variable = crate::graph::is_local_symbol(&target.symbol);
+            (is_here.is_some() || is_in_language).then(|| Meaning {
+                misfit: [
+                    !is_exact,
+                    is_here.is_none(),
+                    is_here.is_none() && is_variable,
+                    *is_off_line,
+                ],
+                target,
+                definition,
+            })
+        });
+        meanings.collect()
+    }
+
+    /// What a name means that is asked for together with a file, and maybe a line of it. If that is
+    /// more than one symbol, Frigg asks back, because an answer about one would leave out the others.
+    ///
+    /// `outlined` is what the outlines have for the name, which lack fields and variables. Returns
+    /// `None` if neither an index nor the line knows better.
+    pub(in crate::mcp::server) fn resolve_name_beside_file(
+        &self,
+        corpora: &[Arc<RepositorySymbolCorpus>],
+        name: &str,
+        place: (&str, Option<usize>),
+        outlined: Option<&NavigationTargetSelection>,
+    ) -> Option<ResolvedNavigationTarget> {
+        let (file, line) = place;
+        let language = SymbolLanguage::of_names_in(Path::new(file))?;
+        let budgets = self.find_references_resource_budgets();
+        let loaded = corpora.iter().filter_map(|corpus| {
+            let precise_graph = self.precise_graph_for_corpus(corpus, budgets).ok()?;
+            let meanings = Self::meanings_of_name(corpus, &precise_graph.graph, name, place);
+            Some((corpus, precise_graph, meanings))
+        });
+        let mut loaded = loaded.collect::<Vec<_>>();
+
+        let mut candidates = match outlined {
+            Some(NavigationTargetSelection::Resolved(target)) => vec![&target.candidate],
+            Some(NavigationTargetSelection::DisambiguationRequired(target)) => {
+                target.candidates.iter().collect()
+            }
+            None => Vec::new(),
+        };
+        candidates.retain(|candidate| {
+            let symbol = &candidate.symbol;
+            symbol.name == name && SymbolLanguage::of_names_in(&symbol.path) == Some(language)
+        });
+        let path_of = |candidate: &SymbolCandidate| {
+            Self::relative_display_path(&candidate.root, &candidate.symbol.path)
+        };
+        let misfit_of = |candidate: &SymbolCandidate| {
+            let is_here = path_of(candidate) == file;
+            let is_in_line = is_here && Some(candidate.symbol.line) == line;
+            [false, !is_here, false, !is_in_line]
+        };
+        let least = (loaded.iter().flat_map(|(.., meanings)| meanings))
+            .map(|meaning| meaning.misfit)
+            .chain(candidates.iter().map(|candidate| misfit_of(candidate)))
+            .min()?;
+        let [is_in_other_case, _, is_variable_elsewhere, is_off_line] = least;
+        if outlined.is_some() && (is_in_other_case || is_variable_elsewhere) {
+            return None;
+        }
+        for (.., meanings) in &mut loaded {
+            meanings.retain(|meaning| meaning.misfit == least);
+        }
+        candidates.retain(|candidate| misfit_of(candidate) == least);
+
+        // Leaves out what an index knows too. One symbol can have several definitions, such as an
+        // overloaded function.
+        let mut defined = BTreeSet::new();
+        for (corpus, precise_graph, meanings) in &loaded {
+            let id = &corpus.repository_id;
+            for Meaning { target, .. } in meanings {
+                let places =
+                    (precise_graph.graph).precise_definitions_for_symbol(id, &target.symbol);
+                defined.extend(
+                    places
+                        .into_iter()
+                        .map(|it| (id, it.path, it.range.start_line)),
+                );
+            }
+        }
+        // An index of another tool can have a symbol where it was before an edit.
+        let is_moved = |candidate: &SymbolCandidate| {
+            let (id, path) = (&candidate.repository_id, path_of(candidate));
+            loaded.iter().any(|(corpus, precise_graph, meanings)| {
+                corpus.repository_id == *id
+                    && !precise_graph.graph.is_file_of_own_index(id, &path)
+                    && meanings.iter().any(|it| {
+                        it.definition.path == path
+                            && !crate::graph::is_local_symbol(&it.target.symbol)
+                    })
+            })
+        };
+        let is_only_one = candidates.len() == 1;
+        let settled = match outlined {
+            Some(NavigationTargetSelection::Resolved(target)) if is_only_one => Some(target),
+            _ => None,
+        };
+        candidates.retain(|candidate| {
+            let place = (
+                &candidate.repository_id,
+                path_of(candidate),
+                candidate.symbol.line,
+            );
+            !defined.contains(&place) && !(is_only_one && is_moved(candidate))
+        });
+
+        let known = loaded
+            .iter()
+            .map(|(.., meanings)| meanings.len())
+            .sum::<usize>();
+        let count = known + candidates.len();
+        if known == 0 {
+            let candidate = match candidates[..] {
+                [candidate] if !is_off_line => candidate,
+                _ => return None,
+            };
+            let mut corpora = corpora.iter();
+            let corpus = corpora.find(|corpus| corpus.repository_id == candidate.repository_id)?;
+            return Some(ResolvedNavigationTarget {
+                symbol_query: name.to_owned(),
+                selection: Self::selection_of_outlined(corpus, candidate.clone()),
+                resolution_source: "symbol",
+                precise_graph: None,
+            });
+        }
+        let mut candidates = candidates.into_iter().cloned().collect::<Vec<_>>();
+        for (corpus, precise_graph, meanings) in loaded {
+            for Meaning {
+                target, definition, ..
+            } in meanings
+            {
+                // The outline has it where it is now, and the index knows which of several symbols
+                // with this name it is.
+                if let (1, Some(settled)) = (count, settled) {
+                    let settled = ResolvedSymbolTarget {
+                        precise_symbol: Some(target),
+                        ..ResolvedSymbolTarget::clone(settled)
+                    };
+                    return Some(ResolvedNavigationTarget {
+                        symbol_query: name.to_owned(),
+                        selection: NavigationTargetSelection::Resolved(Box::new(settled)),
+                        resolution_source: "symbol",
+                        precise_graph: Some(precise_graph),
+                    });
+                }
+                let symbol =
+                    Self::corpus_symbol_of(corpus, &precise_graph.graph, &target, &definition);
+                let mut candidate = match symbol {
+                    Some(symbol) => Self::symbol_candidate(corpus, symbol.clone(), 0),
+                    None => Self::candidate_outside_corpus(corpus, &target, &definition, name)?,
+                };
+                if count == 1 {
+                    let precise_graph = Some(precise_graph);
+                    return Some(ResolvedNavigationTarget {
+                        resolution_source: "symbol",
+                        ..Self::resolved_target_of_index(corpus, candidate, &target, precise_graph)
+                    });
+                }
+                // A question about the place of the name means this symbol.
+                candidate.symbol.span.start_column = definition.range.start_column;
+                candidates.push(candidate);
+            }
+        }
+        candidates.sort_by(|left, right| {
+            let place = |it: &SymbolCandidate| (it.symbol.line, it.symbol.span.start_column);
+            (left.repository_id.cmp(&right.repository_id))
+                .then_with(|| left.symbol.path.cmp(&right.symbol.path))
+                .then_with(|| place(left).cmp(&place(right)))
+        });
+        candidates.truncate(Self::MAX_LISTED_CANDIDATES);
+        let target = DisambiguationRequiredSymbolTarget {
+            candidates,
+            candidate_count: count,
+            selected_rank_candidate_count: count,
+        };
+        Some(ResolvedNavigationTarget {
+            symbol_query: name.to_owned(),
+            selection: NavigationTargetSelection::DisambiguationRequired(target),
+            resolution_source: "symbol",
+            precise_graph: None,
+        })
+    }
+
     pub(in crate::mcp::server) fn resolved_target_outside_corpus(
         corpus: &Arc<RepositorySymbolCorpus>,
         target: &DirectPreciseNavigationTarget,
@@ -580,6 +830,24 @@ impl FriggMcpServer {
             &target.repository_id,
             &precise_target.symbol,
         )?;
+        let name = Self::precise_symbol_label(precise_target);
+        let candidate = Self::candidate_outside_corpus(corpus, precise_target, &definition, &name)?;
+        Some(Self::resolved_target_of_index(
+            corpus,
+            candidate,
+            precise_target,
+            precise_graph,
+        ))
+    }
+
+    /// Lets a symbol that the corpus lacks, such as a field or a variable, stand for one of the
+    /// corpus. Its id is that of the index. There is none in a language that Frigg does not know.
+    fn candidate_outside_corpus(
+        corpus: &RepositorySymbolCorpus,
+        precise_target: &crate::graph::PreciseSymbolRecord,
+        definition: &crate::graph::PreciseOccurrenceRecord,
+        name: &str,
+    ) -> Option<SymbolCandidate> {
         let kind = SymbolKind::ALL
             .into_iter()
             .find(|kind| kind.as_str() == precise_target.kind);
@@ -587,7 +855,7 @@ impl FriggMcpServer {
             stable_id: precise_target.symbol.clone(),
             language: SymbolLanguage::of_names_in(Path::new(&definition.path))?,
             kind: kind.unwrap_or(SymbolKind::Property),
-            name: Self::precise_symbol_label(precise_target),
+            name: name.to_owned(),
             path: corpus.root.join(&definition.path).into(),
             line: definition.range.start_line,
             span: SourceSpan {
@@ -599,24 +867,24 @@ impl FriggMcpServer {
                 end_column: definition.range.end_column,
             },
         };
-        Some(Self::resolved_target_of_index(
-            corpus,
-            symbol,
-            precise_target,
-            precise_graph,
-        ))
+        let kind = Self::display_symbol_kind(&precise_target.kind);
+        let candidate = Self::symbol_candidate(corpus, symbol, 0);
+        Some(SymbolCandidate {
+            kind: kind.unwrap_or(candidate.kind),
+            ..candidate
+        })
     }
 
     fn resolved_target_of_index(
         corpus: &Arc<RepositorySymbolCorpus>,
-        symbol: SymbolDefinition,
+        candidate: SymbolCandidate,
         precise_target: &crate::graph::PreciseSymbolRecord,
         precise_graph: Option<CachedPreciseGraph>,
     ) -> ResolvedNavigationTarget {
         ResolvedNavigationTarget {
-            symbol_query: Self::precise_symbol_label(precise_target),
+            symbol_query: candidate.symbol.name.clone(),
             selection: NavigationTargetSelection::Resolved(Box::new(ResolvedSymbolTarget {
-                candidate: Self::symbol_candidate(corpus, symbol, 0),
+                candidate,
                 corpus: Arc::clone(corpus),
                 candidate_count: 1,
                 selected_rank_candidate_count: 1,
@@ -744,8 +1012,8 @@ impl FriggMcpServer {
             .collect()
     }
 
-    /// A symbol of the precise data with this name. If a file is asked for together with it, one that
-    /// the file defines, or else one of the same language.
+    /// A symbol of the precise data with this name. If a file is asked for together with it, one of the
+    /// same language.
     pub(in crate::mcp::server) fn select_direct_precise_navigation_target(
         &self,
         corpora: &[Arc<RepositorySymbolCorpus>],
@@ -779,9 +1047,7 @@ impl FriggMcpServer {
                 }
                 let definition =
                     graph.precise_definition_occurrence_for_symbol(&corpus.repository_id, symbol);
-                let path = definition.as_ref().map(|occurrence| &occurrence.path);
                 let candidate_rank = (
-                    file.is_some() && path.map(String::as_str) != file,
                     symbol_rank,
                     usize::from(definition.is_none()),
                     definition
@@ -807,7 +1073,6 @@ impl FriggMcpServer {
                     ingest_stats: cached_precise_graph.ingest_stats.clone(),
                     graph: Arc::clone(&graph),
                     source_files_discovered: corpus.source_paths.len(),
-                    file_beside_name: file.map(str::to_owned),
                 };
                 if best_rank
                     .as_ref()
@@ -888,7 +1153,6 @@ impl FriggMcpServer {
                     ingest_stats: cached_precise_graph.ingest_stats.clone(),
                     graph: Arc::clone(&graph),
                     source_files_discovered: corpus.source_paths.len(),
-                    file_beside_name: None,
                 };
                 if best_rank
                     .as_ref()
@@ -904,7 +1168,7 @@ impl FriggMcpServer {
     }
 
     /// The symbol of the target, or every local symbol with its name: a name without a file may
-    /// mean the variable of any file. With one it means those in this file, or else in its language.
+    /// mean the variable of any file.
     pub(in crate::mcp::server) fn symbols_of_direct_precise_target(
         target: &DirectPreciseNavigationTarget,
         symbol_query: &str,
@@ -921,21 +1185,6 @@ impl FriggMcpServer {
             crate::graph::is_local_symbol(&symbol.symbol)
                 && symbol.display_name == target.precise_target.display_name
         });
-        if let Some(file) = &target.file_beside_name {
-            let is_in_file = |symbol: &crate::graph::PreciseSymbolRecord| {
-                crate::graph::local_symbol_file(&symbol.symbol) == Some(file)
-            };
-            let language = SymbolLanguage::of_names_in(Path::new(file));
-            let is_in_language = |symbol: &crate::graph::PreciseSymbolRecord| {
-                crate::graph::local_symbol_file(&symbol.symbol)
-                    .is_some_and(|file| SymbolLanguage::of_names_in(Path::new(file)) == language)
-            };
-            if symbols.iter().any(is_in_file) {
-                symbols.retain(is_in_file);
-            } else if language.is_some() {
-                symbols.retain(is_in_language);
-            }
-        }
         symbols
     }
 

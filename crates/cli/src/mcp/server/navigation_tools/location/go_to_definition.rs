@@ -467,20 +467,30 @@ impl FriggMcpServer {
                     )?;
                     let cache_freshness = scoped_execution_context.cache_freshness.clone();
 
-                    let response = if params_for_blocking.symbol.is_none() {
+                    let corpora = server.collect_repository_symbol_corpora(
+                        params_for_blocking.repository_id.as_deref(),
+                    )?;
+                    held_corpora = corpora.clone();
+                    scoped_repository_ids = corpora
+                        .iter()
+                        .map(|corpus| corpus.repository_id.clone())
+                        .collect::<Vec<_>>();
+                    let symbol = Self::symbol_beside_place(
+                        &corpora,
+                        params_for_blocking.symbol.as_deref(),
+                        (
+                            params_for_blocking.path.as_deref(),
+                            params_for_blocking.line,
+                            params_for_blocking.column,
+                        ),
+                        params_for_blocking.repository_id.as_deref(),
+                    );
+
+                    let response = if symbol.is_none() {
                         if let (Some(path), Some(line)) = (
                             params_for_blocking.path.as_deref(),
                             params_for_blocking.line,
                         ) {
-                            let corpora = server.collect_repository_symbol_corpora(
-                                params_for_blocking.repository_id.as_deref(),
-                            )?;
-                            held_corpora = corpora.clone();
-                            scoped_repository_ids = corpora
-                                .iter()
-                                .map(|corpus| corpus.repository_id.clone())
-                                .collect::<Vec<_>>();
-
                             let location_hint = params_for_blocking.column.and_then(|column| {
                                 Self::navigation_symbol_query_token_from_location(
                                     &corpora,
@@ -799,19 +809,10 @@ impl FriggMcpServer {
                                 }
                             }
                         } else {
-                            let corpora = server.collect_repository_symbol_corpora(
-                                params_for_blocking.repository_id.as_deref(),
-                            )?;
-                            held_corpora = corpora.clone();
-                            scoped_repository_ids = corpora
-                                .iter()
-                                .map(|corpus| corpus.repository_id.clone())
-                                .collect::<Vec<_>>();
-
                             let resolved_target = server.resolve_navigation_request(
                                 &corpora,
                                 params_for_blocking.target.as_ref(),
-                                params_for_blocking.symbol.as_deref(),
+                                symbol,
                                 params_for_blocking.path.as_deref(),
                                 params_for_blocking.line,
                                 params_for_blocking.column,
@@ -1087,19 +1088,10 @@ impl FriggMcpServer {
                             }
                         }
                     } else {
-                        let corpora = server.collect_repository_symbol_corpora(
-                            params_for_blocking.repository_id.as_deref(),
-                        )?;
-                        held_corpora = corpora.clone();
-                        scoped_repository_ids = corpora
-                            .iter()
-                            .map(|corpus| corpus.repository_id.clone())
-                            .collect::<Vec<_>>();
-
                         match server.resolve_navigation_request(
                             &corpora,
                             params_for_blocking.target.as_ref(),
-                            params_for_blocking.symbol.as_deref(),
+                            symbol,
                             params_for_blocking.path.as_deref(),
                             params_for_blocking.line,
                             params_for_blocking.column,
@@ -1364,9 +1356,7 @@ impl FriggMcpServer {
                                 }
                             }
                             Err(error) if error_code_tag(&error) == Some("resource_not_found") => {
-                                let symbol_query = params_for_blocking
-                                    .symbol
-                                    .as_deref()
+                                let symbol_query = symbol
                                     .unwrap_or_default()
                                     .trim()
                                     .to_owned();
@@ -1708,8 +1698,18 @@ impl FriggMcpServer {
                         .map(|corpus| corpus.repository_id.clone())
                         .collect::<Vec<_>>();
 
+                    let symbol = Self::symbol_beside_place(
+                        &corpora,
+                        params_for_blocking.symbol.as_deref(),
+                        (
+                            params_for_blocking.path.as_deref(),
+                            params_for_blocking.line,
+                            params_for_blocking.column,
+                        ),
+                        params_for_blocking.repository_id.as_deref(),
+                    );
                     if params_for_blocking.target.is_none()
-                        && params_for_blocking.symbol.is_none()
+                        && symbol.is_none()
                         && let (Some(path), Some(line)) = (
                             params_for_blocking.path.as_deref(),
                             params_for_blocking.line,
@@ -1749,7 +1749,7 @@ impl FriggMcpServer {
                     let resolved_target = server.resolve_navigation_request(
                         &corpora,
                         params_for_blocking.target.as_ref(),
-                        params_for_blocking.symbol.as_deref(),
+                        symbol,
                         params_for_blocking.path.as_deref(),
                         params_for_blocking.line,
                         params_for_blocking.column,

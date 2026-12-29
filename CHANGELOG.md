@@ -54,6 +54,11 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   is a field, a variable or another name that is in no outline. `find_references`, the call tools and
   `find_implementations` used to answer about a function with the same name, or about the one around
   the place.
+- A `symbol` with a `path` means what has exactly this name in that file, or else in its language,
+  also if it is a field or a variable. If that is more than one symbol, all navigation tools ask back
+  and list them. They used to pick one, or `struct Connection` for `connection`, and call the answer
+  complete. A `line` in the same request narrows the list, now also in `find_references`, which
+  answered about the symbol around the line. With a `column` at the name, the place decides.
 - Roc files are read in the syntax of Roc 0.1.0. Methods in `.{ … }`, names from patterns, and
   functions that the platform or the compiler provides are symbols now, functions have the kind
   `function`, and `$n = …` no longer counts as a declaration. Names of nodes for `search_structural`

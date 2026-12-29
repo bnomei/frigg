@@ -3446,12 +3446,12 @@ fn a_place_is_not_answered_precisely_from_another_language() {
     });
 }
 
-const RUST_OF_PLACES: &str = "pub struct Wire { size: u32 }\nimpl Wire {\n\
-    pub fn send(&self) { let size = self.size; drop(size) }\n}\npub fn size() {}\n";
+const RUST_OF_PLACES: &str = "pub struct Wire { size: u32, part: u8 }\nimpl Wire {\n\
+    pub fn send(&self) { let size = self.size; drop(size) }\n}\npub fn size() { let wire = 1; let drain = wire; drop(drain) }\nmod extra;\n";
 const GO_OF_PLACES: &str = "package wire\ntype Wire struct { size int }\n\
     func (w *Wire) Send() { w.size = 1; w.fill() }\n\
     func (w *Wire) fill() { drain(w); print(\"size\"); Println(nil) }\n\
-    func Idle() {\n\n}\nfunc size() { w := 1 }\n";
+    func Idle() {\n\n}\nfunc size() { w := 1 }\nfunc init() {}\nfunc init() {}\n";
 
 /// A file that the index of the other tool lacks.
 const GO_OUTSIDE_INDEX: &str =
@@ -3471,6 +3471,13 @@ fn server_with_an_index_of_another_tool(label: &str) -> (PathBuf, FriggMcpServer
         json!({"symbol": symbol, "range": [line - 1, start, start + length], "symbol_roles": roles})
     };
     let symbol = |symbol: &str, name: &str, kind: &str| json!({"symbol": symbol, "display_name": name, "kind": kind});
+    let one_function = |path: &str, name: &str| {
+        json!({
+            "relative_path": path,
+            "occurrences": [{"symbol": name, "range": [1, 5, 9], "symbol_roles": 1}],
+            "symbols": [symbol(name, "open", "function")],
+        })
+    };
     let go_index = json!({"documents": [{
         "relative_path": "wire.go",
         "occurrences": [
@@ -3487,6 +3494,8 @@ fn server_with_an_index_of_another_tool(label: &str) -> (PathBuf, FriggMcpServer
             occurrence(4, "Println", 7, "go fmt/Println().", 0),
             occurrence(5, "Idle", 4, "go Idle().", 1),
             occurrence(8, "size", 4, "go size().", 1),
+            occurrence(9, "init", 4, "go init().", 1),
+            occurrence(10, "init", 4, "go init().", 1),
         ],
         "symbols": [
             symbol("go wire/", "wire", "module"),
@@ -3498,13 +3507,27 @@ fn server_with_an_index_of_another_tool(label: &str) -> (PathBuf, FriggMcpServer
             symbol("go fmt/Println().", "Println", "function"),
             symbol("go Idle().", "Idle", "function"),
             symbol("go size().", "size", "function"),
+            symbol("go init().", "init", "function"),
         ],
-    }]});
+    }, one_function("one/open.go", "go one/open()."),
+        // One symbol, in a file for each system.
+        one_function("two/open_unix.go", "go two/open()."),
+        one_function("two/open_windows.go", "go two/open()."),
+    ]});
     for (path, contents) in [
         ("Cargo.toml", "[package]\nname = \"demo\"\n"),
         ("src/lib.rs", RUST_OF_PLACES),
+        ("src/extra.rs", "pub struct Part;\n"),
         ("wire.go", GO_OF_PLACES),
         ("drain.go", GO_OUTSIDE_INDEX),
+        ("one/open.go", "package one\nfunc open() {}\n"),
+        ("two/open_unix.go", "package two\nfunc open() {}\n"),
+        ("two/open_windows.go", "package two\nfunc open() {}\n"),
+        // No index has this language.
+        (
+            "web/app.ts",
+            "class One { draw() {} }\nclass Two { draw() {} }\none.draw();\n",
+        ),
         (".frigg/scip/go.json", &go_index.to_string()),
     ] {
         let path = workspace_root.join(path);
@@ -3632,6 +3655,137 @@ fn every_navigation_tool_answers_about_the_symbol_at_a_place() {
         let place = json!({"path": "wire.go", "line": 3, "column": column_of(&edited, 3, "size")});
         for (tool, answer) in navigation_answers(&server, &place) {
             assert_eq!(answer["mode"], "heuristic_no_precise", "{tool} {place}");
+        }
+
+        let _ = fs::remove_dir_all(workspace_root);
+    });
+}
+
+#[test]
+fn a_name_beside_a_file_means_one_symbol_or_frigg_asks_back() {
+    // No tool, because one that is installed would add its own index at any time.
+    let bin_dir = temp_workspace_root("no-generators");
+    with_fake_precise_generator_path(&bin_dir, || {
+        let (workspace_root, server) = server_with_an_index_of_another_tool("navigation-names");
+        let about = |answer: &Value| {
+            let selection = &answer["metadata"]["target_selection"];
+            json!([selection["selected_path"], selection["selected_line"]])
+        };
+        for (name, path, defined_in, line, uses) in [
+            // Not the structs `Wire` and `Part`, nor the function `drain` in Go.
+            ("wire", "src/lib.rs", "src/lib.rs", 5, 2),
+            ("drain", "src/lib.rs", "src/lib.rs", 5, 2),
+            ("part", "src/extra.rs", "src/lib.rs", 1, 1),
+            // A variable of another file is not meant.
+            ("wire", "src/extra.rs", "src/lib.rs", 1, 2),
+            // The index has the same symbol for both functions.
+            ("init", "wire.go", "wire.go", 9, 2),
+            // Not the function in `one`.
+            ("open", "two/open_windows.go", "two/open_windows.go", 2, 2),
+        ] {
+            let question = json!({"symbol": name, "path": path});
+            for (tool, answer) in navigation_answers(&server, &question) {
+                assert_eq!(
+                    about(&answer),
+                    json!([defined_in, line]),
+                    "{tool} {question}"
+                );
+                if tool == "find_references" {
+                    assert_eq!(answer["mode"], "precise", "{question}");
+                    assert_eq!(answer["total_matches"], uses, "{question}");
+                    let directory = path.split_once('/').map(|(directory, _)| directory);
+                    let rows = answer["matches"].as_array().expect("there are rows").iter();
+                    let mut paths = rows.filter_map(|row| row["path"].as_str());
+                    assert!(paths.all(|it| it.starts_with(directory.unwrap_or_default())));
+                }
+            }
+        }
+
+        for (path, source, places) in [
+            (
+                "src/lib.rs",
+                RUST_OF_PLACES,
+                vec![(1, "size"), (3, "size ="), (5, "size")],
+            ),
+            ("wire.go", GO_OF_PLACES, vec![(2, "size"), (8, "size")]),
+        ] {
+            let places = places.into_iter();
+            let places = places.map(|(line, text)| (line, column_of(source, line, text)));
+            let places = places.collect::<Vec<_>>();
+            let question = json!({"symbol": "size", "path": path});
+            for (tool, answer) in navigation_answers(&server, &question) {
+                let selection = &answer["target_selection"];
+                assert_eq!(
+                    selection["status"], "disambiguation_required",
+                    "{tool} {question}"
+                );
+                assert_eq!(
+                    answer["completeness"]["complete"], false,
+                    "{tool} {question}"
+                );
+                let listed = selection["candidates"]
+                    .as_array()
+                    .expect("there are candidates");
+                let listed = listed.iter().map(|row| json!([row["line"], row["column"]]));
+                assert_eq!(
+                    listed.collect::<Vec<_>>(),
+                    places.iter().map(|it| json!(it)).collect::<Vec<_>>()
+                );
+            }
+            // The place of a candidate settles it, also together with the name.
+            for (line, column) in places {
+                let question = json!({"path": path, "line": line, "column": column});
+                let mut with_name = question.clone();
+                with_name["symbol"] = json!("size");
+                for (tool, answer) in navigation_answers(&server, &with_name) {
+                    let status = &answer["target_selection"]["status"];
+                    assert_ne!(status, "disambiguation_required", "{tool} {with_name}");
+                }
+                for question in [question, with_name] {
+                    let (_, definition) = navigation_answers(&server, &question).remove(0);
+                    let rows = json!([[
+                        definition["matches"][0]["line"],
+                        definition["matches"][0]["column"]
+                    ]]);
+                    assert_eq!(rows, json!([[line, column]]), "{question}");
+                    assert_eq!(definition["mode"], "precise", "{question}");
+                }
+            }
+        }
+
+        // In these lines the name means one symbol. That is not the one around the line.
+        for (name, path, line, mode) in [
+            ("size", "src/lib.rs", 1, "precise"),
+            ("size", "src/lib.rs", 5, "precise"),
+            ("size", "wire.go", 2, "precise"),
+            ("size", "wire.go", 8, "precise"),
+            ("draw", "web/app.ts", 1, "heuristic_no_precise"),
+            ("draw", "web/app.ts", 2, "heuristic_no_precise"),
+        ] {
+            let mut question = json!({"symbol": name, "path": path});
+            for (tool, answer) in navigation_answers(&server, &question) {
+                let status = &answer["target_selection"]["status"];
+                assert_eq!(status, "disambiguation_required", "{tool} {question}");
+            }
+            question["line"] = json!(line);
+            for (tool, answer) in navigation_answers(&server, &question) {
+                assert_eq!(about(&answer), json!([path, line]), "{tool} {question}");
+                if tool == "find_references" {
+                    assert_eq!(answer["mode"], mode, "{question}");
+                }
+            }
+        }
+        // Without an index, a place says as much with the name as without it.
+        for (line, column, defined_in) in [(1, 13, 1), (3, 5, 1)] {
+            let place = json!({"path": "web/app.ts", "line": line, "column": column});
+            let mut with_name = place.clone();
+            with_name["symbol"] = json!("draw");
+            for question in [place, with_name] {
+                for (tool, answer) in navigation_answers(&server, &question) {
+                    let expected = json!(["web/app.ts", defined_in]);
+                    assert_eq!(about(&answer), expected, "{tool} {question}");
+                }
+            }
         }
 
         let _ = fs::remove_dir_all(workspace_root);
@@ -4007,6 +4161,13 @@ fn rust_navigation_is_precise_without_rust_analyzer() {
         // Fields and variables are not in the corpus, where only other things can have these names.
         assert_eq!(declaration(17, 43), both);
         assert_eq!(declaration(11, 31), both[..1]);
+        // The name beside the place does not take one of the two away.
+        let named = json!({"symbol": "size", "path": "src/lib.rs", "line": 17, "column": 43});
+        for (tool, answer) in navigation_answers(&server, &named).into_iter().take(2) {
+            let rows = answer["matches"].as_array().expect("there are rows").iter();
+            let lines = rows.map(|row| row["line"].as_u64()).collect::<Vec<_>>();
+            assert_eq!(lines, [Some(9), Some(17)], "{tool}");
+        }
         assert_eq!(declaration(7, 2), variable);
         // The keywords before a name stand for what it declares.
         let around = [("src/lib.rs".to_owned(), 13, precise.clone())];

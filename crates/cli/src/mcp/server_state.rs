@@ -231,6 +231,8 @@ pub(crate) struct SymbolCandidate {
     pub path_class: &'static str,
     pub repository_id: String,
     pub root: PathBuf,
+    /// The kind to show. An index has more of them than the outlines.
+    pub kind: String,
     pub symbol: SymbolDefinition,
 }
 

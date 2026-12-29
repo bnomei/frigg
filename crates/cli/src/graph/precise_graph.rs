@@ -142,6 +142,27 @@ impl SymbolGraph {
             .collect()
     }
 
+    /// The definitions that start in a line of a file, sorted by range.
+    pub(crate) fn precise_definitions_in_line(
+        &self,
+        repository_id: &str,
+        path: &str,
+        line: usize,
+    ) -> Vec<PreciseOccurrenceRecord> {
+        let Some(precise) = self.part_with_file(repository_id, path) else {
+            return Vec::new();
+        };
+        let occurrences = precise.occurrences_in(path);
+        let line_of = |occurrence: &StoredOccurrence| occurrence.start_line as usize + 1;
+        let start = occurrences.partition_point(|occurrence| line_of(occurrence) < line);
+        occurrences[start..]
+            .iter()
+            .take_while(|occurrence| line_of(occurrence) == line)
+            .filter(|occurrence| is_definition(occurrence.roles))
+            .map(|occurrence| precise.to_record(repository_id, path, occurrence))
+            .collect()
+    }
+
     /// What the name at a place means, or the one right before it.
     ///
     /// Of several names, the one that starts last wins. A name has two meanings if it refers to a field

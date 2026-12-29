@@ -531,12 +531,26 @@ impl FriggMcpServer {
                     + manifest_read_diagnostics_count
                     + symbol_extraction_diagnostics_count;
 
-                let resolve_by_location = params_for_blocking.line.is_some()
-                    || params_for_blocking.column.is_some()
-                    || (params_for_blocking.path.is_some() && params_for_blocking.symbol.is_none());
-                let symbol_query = params_for_blocking
-                    .symbol
-                    .as_deref()
+                let symbol = Self::symbol_beside_place(
+                    &corpora,
+                    params_for_blocking.symbol.as_deref(),
+                    (
+                        params_for_blocking.path.as_deref(),
+                        params_for_blocking.line,
+                        params_for_blocking.column,
+                    ),
+                    params_for_blocking.repository_id.as_deref(),
+                );
+                // If the name is not in the line, the line counts.
+                let place = params_for_blocking.path.as_deref().zip(params_for_blocking.line);
+                let symbol = symbol.filter(|name| {
+                    let repository_id = params_for_blocking.repository_id.as_deref();
+                    place.is_none_or(|place| {
+                        !Self::columns_beside_symbol(&corpora, name, place, repository_id).is_empty()
+                    })
+                });
+                let resolve_by_location = params_for_blocking.target.is_none() && symbol.is_none();
+                let symbol_query = symbol
                     .unwrap_or_default()
                     .trim()
                     .to_owned();
@@ -550,7 +564,7 @@ impl FriggMcpServer {
                         params_for_blocking.column,
                     );
                     match place {
-                        (Some(path), Some(line), Some(column)) if params_for_blocking.target.is_none() => {
+                        (Some(path), Some(line), Some(column)) => {
                             let (precise_graph, found) =
                                 server.precise_target_at(&corpora, path, line, column);
                             match found {
@@ -573,7 +587,7 @@ impl FriggMcpServer {
                         }
                         _ => Ok(server.resolve_navigation_request(
                             &corpora,
-                            params_for_blocking.target.as_ref(),
+                            None,
                             None,
                             params_for_blocking.path.as_deref(),
                             params_for_blocking.line,
@@ -585,10 +599,10 @@ impl FriggMcpServer {
                     match server.resolve_navigation_request(
                         &corpora,
                         params_for_blocking.target.as_ref(),
-                        params_for_blocking.symbol.as_deref(),
+                        symbol,
                         params_for_blocking.path.as_deref(),
-                        None,
-                        None,
+                        params_for_blocking.line,
+                        params_for_blocking.column,
                         params_for_blocking.repository_id.as_deref(),
                     ) {
                         Ok(resolved_target) => Ok(resolved_target),

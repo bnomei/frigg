@@ -15,12 +15,13 @@ use crate::mcp::types::{INDEX_HINT, TargetRef};
 use crate::storage::StorageSession;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
+use std::ops::RangeInclusive;
 use std::path::Component;
 
 impl FriggMcpServer {
     /// Symbols listed when a name fits several. Their number is in the answer, and one file can
     /// repeat a name a million times.
-    const MAX_LISTED_CANDIDATES: usize = 10_000;
+    pub(super) const MAX_LISTED_CANDIDATES: usize = 10_000;
 
     /// Longer names of containers and longer signatures are left out, because every symbol in a
     /// module would repeat its name.
@@ -51,6 +52,8 @@ impl FriggMcpServer {
                 None => self.resolve_target_ref(corpora, target),
             };
         }
+        let symbol =
+            Self::symbol_beside_place(corpora, symbol, (path, line, column), repository_id_hint);
         let mut precise_graph = None;
         if let (None, Some(path), Some(line), Some(column)) = (symbol, path, line, column) {
             let (loaded, found) = self.precise_target_at(corpora, path, line, column);
@@ -71,10 +74,19 @@ impl FriggMcpServer {
             line,
             column,
             repository_id_hint,
-        )?;
+        );
+        if let Some(name) = symbol.map(str::trim).filter(|name| !name.is_empty())
+            && let Some(file) = Self::file_beside_symbol(corpora, path, repository_id_hint)
+        {
+            let outlined = resolved.as_ref().ok().map(|resolved| &resolved.selection);
+            let target = self.resolve_name_beside_file(corpora, name, (&file, line), outlined);
+            if let Some(target) = target {
+                return Ok(target);
+            }
+        }
         Ok(ResolvedNavigationTarget {
             precise_graph,
-            ..resolved
+            ..resolved?
         })
     }
 
@@ -533,6 +545,7 @@ impl FriggMcpServer {
             path_class,
             repository_id: corpus.repository_id.clone(),
             root: corpus.root.clone(),
+            kind: symbol.kind.as_str().to_owned(),
             symbol,
         }
     }
@@ -1165,6 +1178,71 @@ impl FriggMcpServer {
             let files = Self::navigation_location_absolute_paths(corpora, path, repository_id_hint);
             (!files.is_empty()).then(|| Self::requested_location_path_for_corpus(corpus, path))
         })
+    }
+
+    /// The symbol that is asked for, or `None` if the request also has a place at which this name
+    /// stands. That says more than the name, so all tools answer as they do for the place alone.
+    pub(in crate::mcp::server) fn symbol_beside_place<'a>(
+        corpora: &[Arc<RepositorySymbolCorpus>],
+        symbol: Option<&'a str>,
+        place: (Option<&str>, Option<usize>, Option<usize>),
+        repository_id_hint: Option<&str>,
+    ) -> Option<&'a str> {
+        let (Some(path), Some(line), Some(column)) = place else {
+            return symbol;
+        };
+        symbol.filter(|name| {
+            let place = (path, line);
+            let columns = Self::columns_beside_symbol(corpora, name, place, repository_id_hint);
+            !columns.iter().any(|columns| columns.contains(&column))
+        })
+    }
+
+    /// Where the name that is asked for stands in the line that is asked for.
+    pub(in crate::mcp::server) fn columns_beside_symbol(
+        corpora: &[Arc<RepositorySymbolCorpus>],
+        name: &str,
+        (path, line): (&str, usize),
+        repository_id_hint: Option<&str>,
+    ) -> Vec<RangeInclusive<usize>> {
+        let files = Self::navigation_location_absolute_paths(corpora, path, repository_id_hint);
+        let columns = files
+            .first()
+            .map(|file| Self::columns_of_name(file, line, name.trim()));
+        columns.unwrap_or_default()
+    }
+
+    /// Where a name stands in a line, with the column behind it, which editors count to the name.
+    fn columns_of_name(file: &Path, line: usize, name: &str) -> Vec<RangeInclusive<usize>> {
+        let Ok(source) = Self::read_source_line_for_navigation(file, line) else {
+            return Vec::new();
+        };
+        if name.is_empty() {
+            return Vec::new();
+        }
+        let is_in_name = |letter: char| letter.is_alphanumeric() || letter == '_';
+        let found = source.match_indices(name).filter_map(|(start, _)| {
+            let end = start + name.len();
+            let is_part =
+                source[..start].ends_with(is_in_name) || source[end..].starts_with(is_in_name);
+            (!is_part).then_some(start + 1..=end + 1)
+        });
+        found.collect()
+    }
+
+    /// Selects a symbol of the outlines that nothing else competes with.
+    pub(in crate::mcp::server) fn selection_of_outlined(
+        corpus: &Arc<RepositorySymbolCorpus>,
+        candidate: SymbolCandidate,
+    ) -> NavigationTargetSelection {
+        NavigationTargetSelection::Resolved(Box::new(ResolvedSymbolTarget {
+            candidate,
+            corpus: Arc::clone(corpus),
+            candidate_count: 1,
+            selected_rank_candidate_count: 1,
+            namesakes: Vec::new(),
+            precise_symbol: None,
+        }))
     }
 
     pub(in crate::mcp::server) fn validate_navigation_location_line_bounds(

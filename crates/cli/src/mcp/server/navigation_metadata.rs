@@ -169,7 +169,7 @@ impl FriggMcpServer {
             "query": symbol_query,
             "selected_symbol_id": target.symbol.stable_id,
             "selected_symbol": target.symbol.name,
-            "selected_kind": target.symbol.kind,
+            "selected_kind": target.kind,
             "selected_repository_id": target.repository_id,
             "selected_path": Self::relative_display_path(&target.root, &target.symbol.path),
             "selected_path_class": target.path_class,
@@ -194,20 +194,16 @@ impl FriggMcpServer {
         let path_class = Self::navigation_path_class(&path);
         let column =
             (candidate.symbol.span.start_column > 0).then_some(candidate.symbol.span.start_column);
-        let excerpt = signature.clone().or_else(|| {
-            Some(format!(
-                "{} {}",
-                candidate.symbol.kind.as_str(),
-                candidate.symbol.name
-            ))
-        });
+        let excerpt = signature
+            .clone()
+            .or_else(|| Some(format!("{} {}", candidate.kind, candidate.symbol.name)));
         SymbolMatch {
             match_id: None,
             target_ref: None,
             stable_symbol_id: Some(candidate.symbol.stable_id.clone()),
             repository_id: candidate.repository_id.clone(),
             symbol: candidate.symbol.name.clone(),
-            kind: candidate.symbol.kind.as_str().to_owned(),
+            kind: candidate.kind.clone(),
             path,
             line: candidate.symbol.line,
             column,
