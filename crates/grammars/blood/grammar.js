@@ -14,9 +14,10 @@
  * @license MIT
  *
  * Changed for Frigg, from `editors/tree-sitter/grammar.js` of Blood at a063899: it reads strings with a
- * tag, `catch` after a block or an operator chain, and `${` in the names of tests as Blood 0.0.25 does.
- * The scanner tells the `.` of a path from the one of a `member_expr`, so that the parser seldom has to
- * follow both.
+ * tag, `catch` after a block or an operator chain, `${` in the names of tests, the fields in conditions
+ * such as `if a is B { c } && d`, and a `defer` after a `return` as Blood 0.0.25 does.
+ * The scanner tells the `.` of a path from the one of a `member_expr`, and the `{` of fields from the one
+ * of a block, so that the parser seldom has to follow both.
  * After an edit, run `crates/grammars/update.sh blood`.
  */
 
@@ -60,14 +61,26 @@ const VIEW_EXCLUDED_WORDS = [
 const CONTEXT_WORDS = [
   'pub', 'prop', 'default', 'bundle', 'shareable',
   'extern', 'service', 'layer', 'trait', 'impl', 'type', 'linear',
-  'defer', 'errdefer', 'view', 'dyn',
+  'view', 'dyn',
   'fail', 'try', 'provide',
 ];
+
+// Names too, but a line that starts with one after a `return` without a value is a statement, and not
+// the value.
+const DEFER_WORDS = ['defer', 'errdefer'];
 
 const FORK_CONTEXT_WORDS = [
   'assert',
   'scope', 'fork', 'all', 'race', 'race_ok', 'with_timeout', 'quote',
 ];
+
+// A `{` after an expression opens the fields of a `construct_expr` or a block. The scanner looks at what
+// follows. It says `_record_lbrace` for fields, `{` for a block, and `_open_lbrace` where it could not
+// tell, as in `{ a }`, and the parser follows both.
+const recordBrace = $ => alias(choice($._record_lbrace, $._open_lbrace), '{');
+const blockBrace = $ => choice('{', alias($._open_lbrace, '{'));
+// For what follows a word that is also a name, as `provide { a, b }`.
+const anyBrace = $ => choice('{', recordBrace($));
 
 const BLOCK_STRING = /"""([^"]|"[^"]|""[^"])*"""/;
 
@@ -94,6 +107,8 @@ module.exports = grammar({
     $._member_dot,
     $._path_dot,
     $._open_dot,
+    $._record_lbrace,
+    $._open_lbrace,
     $._view_eol,
     $._applied_end,
     $._applied_lbrace,
@@ -734,7 +749,7 @@ module.exports = grammar({
 
     _catch_block: $ => seq(
       'catch',
-      '{',
+      anyBrace($),
       repeat(seq($.catch_arm, optional(','))),
       '}',
     ),
@@ -795,7 +810,7 @@ module.exports = grammar({
     // condition or clause (e.g. `if x.ok { a => 1 }`) stays attached to its
     // enclosing construct instead of turning into a trailing-closure call.
     _header_block: $ => seq(
-      choice(alias($._no_nl_closure_lbrace, '{'), '{'),
+      choice(alias($._no_nl_closure_lbrace, '{'), blockBrace($)),
       $._block_tail,
     ),
 
@@ -1004,16 +1019,20 @@ module.exports = grammar({
 
     construct_expr: $ => seq(
       choice(
-        '.',
-        $.path,
-        $.self_type,
-        $.implicit_variant,
-        $.member_expr,
-        $.applied_member_expr,
-        $.applied_head,
-        $.dollar_hole,
+        seq('.', anyBrace($)),
+        seq(
+          choice(
+            $.path,
+            $.self_type,
+            $.implicit_variant,
+            $.member_expr,
+            $.applied_member_expr,
+            $.applied_head,
+            $.dollar_hole,
+          ),
+          recordBrace($),
+        ),
       ),
-      '{',
       repeat(seq($.field_initializer, optional(','))),
       '}',
     ),
@@ -1024,7 +1043,7 @@ module.exports = grammar({
       $.spread,
     ),
 
-    block: $ => seq('{', $._block_tail),
+    block: $ => seq(blockBrace($), $._block_tail),
 
     _block_header: $ => choice(
       seq(optional($.block_params), '=>'),
@@ -1088,7 +1107,7 @@ module.exports = grammar({
     match_expr: $ => seq(
       'match',
       field('value', $._expr),
-      choice(alias($._no_nl_closure_lbrace, '{'), '{'),
+      choice(alias($._no_nl_closure_lbrace, '{'), blockBrace($)),
       repeat(seq($.match_arm, optional(','))),
       '}',
     ),
@@ -1155,7 +1174,7 @@ module.exports = grammar({
       field('body', $.block),
     ),
 
-    _provide_list: $ => seq('{', repeat(seq(optional(choice('mut', 'move')), $._expr, optional(','))), '}'),
+    _provide_list: $ => seq(anyBrace($), repeat(seq(optional(choice('mut', 'move')), $._expr, optional(','))), '}'),
 
     // Contextual concurrency expression heads (compiler/syntax/parse_expr.blood).
     // `scope`, `fork`, `all`, `race`, `race_ok`, and `with_timeout` remain valid identifiers elsewhere via `_ident`.
@@ -1180,7 +1199,7 @@ module.exports = grammar({
 
     race_expr: $ => prec.dynamic(1, seq(choice('race', 'race_ok'), $._arm_block)),
 
-    _arm_block: $ => seq('{', repeat(seq(field('arm', $._expr), optional(','))), '}'),
+    _arm_block: $ => seq(anyBrace($), repeat(seq(field('arm', $._expr), optional(','))), '}'),
 
     with_timeout_expr: $ => prec.dynamic(1, seq(
       'with_timeout',
@@ -1287,6 +1306,7 @@ module.exports = grammar({
     _view_ident: $ => choice(
       $.identifier,
       prec(-1, alias(choice(...CONTEXT_WORDS), $.identifier)),
+      prec.dynamic(-1, prec(-1, alias(choice(...DEFER_WORDS), $.identifier))),
       alias($._view_eol, $.identifier),
       alias(choice(...FORK_CONTEXT_WORDS), $.identifier),
     ),
@@ -1294,6 +1314,7 @@ module.exports = grammar({
     _ident: $ => choice(
       $.identifier,
       prec(-1, alias(choice(...CONTEXT_WORDS, ...VIEW_EXCLUDED_WORDS), $.identifier)),
+      prec.dynamic(-1, prec(-1, alias(choice(...DEFER_WORDS), $.identifier))),
       alias($._view_eol, $.identifier),
       alias(choice(...FORK_CONTEXT_WORDS), $.identifier),
     ),

@@ -6,7 +6,7 @@
 //!
 //! `update.sh` does not regenerate this file. When the C scanner changes, carry the change over here.
 //!
-//! Changed for Frigg: `PATH_DOT` and `OPEN_DOT` are not in the C scanner.
+//! Changed for Frigg: `PATH_DOT`, `OPEN_DOT`, `RECORD_LBRACE` and `OPEN_LBRACE` are not in the C scanner.
 
 use frigg_syntax_tables::{ExternalScanner, Lexer};
 
@@ -29,28 +29,32 @@ const MEMBER_DOT: u16 = 5;
 const PATH_DOT: u16 = 6;
 /// The same where the scanner cannot tell which of the two it is.
 const OPEN_DOT: u16 = 7;
+/// `{` before the fields of a `construct_expr`, on the line of what they belong to.
+const RECORD_LBRACE: u16 = 8;
+/// `{` where the scanner cannot tell fields from a block.
+const OPEN_LBRACE: u16 = 9;
 /// `view` at the end of a line, where it is a plain name and does not open `view T`.
-const VIEW_EOL: u16 = 8;
+const VIEW_EOL: u16 = 10;
 /// The empty end of an applied expression after its `>` (`type_scan_close_step` in
 /// `expr/type_args.blood`).
-const APPLIED_END: u16 = 9;
+const APPLIED_END: u16 = 11;
 /// Empty, between the `>` of an applied expression and a `{` on the same line.
-const APPLIED_LBRACE: u16 = 10;
+const APPLIED_LBRACE: u16 = 12;
 /// The empty separator of type arguments on two lines (`parse_expr_type_args` in `closure.blood`).
-const TYPE_ARG_NL: u16 = 11;
+const TYPE_ARG_NL: u16 = 13;
 
 // These are never emitted. The grammar allows them where the scanner has to hold a token back.
 
 /// After a keyword such as `assert` or `try`, where `(` and `[` start the operand.
-const NO_POSTFIX_OPEN: u16 = 12;
+const NO_POSTFIX_OPEN: u16 = 14;
 /// After a keyword such as `fail` or `try`, where `{` opens a block.
-const NO_POSTFIX_BRACE: u16 = 13;
+const NO_POSTFIX_BRACE: u16 = 15;
 /// After `assert` and `fail`, where `.Variant` after a space starts the operand.
-const NO_DETACHED_DOT: u16 = 14;
+const NO_DETACHED_DOT: u16 = 16;
 /// After `try` and `let assert`, where `.Variant` always starts the operand.
-const NO_MEMBER_DOT: u16 = 15;
+const NO_MEMBER_DOT: u16 = 17;
 /// Valid only while the parser recovers from an error, when it allows every token.
-const ERROR_SENTINEL: u16 = 16;
+const ERROR_SENTINEL: u16 = 18;
 
 const MAX_NEST_DEPTH: usize = 64;
 /// How far a closure header or type argument is read ahead, so that unclosed input stays cheap.
@@ -59,6 +63,9 @@ const MAX_LOOKAHEAD: usize = 4096;
 /// How far the names of a path are read ahead. Each dot does it again, so a path of a megabyte must not
 /// read all of its rest each time.
 const MAX_NAMES_AHEAD: usize = 256;
+
+/// Words that can be alone in a block and are no fields.
+const NOT_FIELDS: [&str; 6] = ["return", "break", "continue", "true", "false", "self"];
 
 /// The scanner has no state.
 struct Scanner;
@@ -201,11 +208,29 @@ fn scan(lexer: &mut Lexer<'_>, valid_symbols: &[bool]) -> Option<u16> {
             lexer.mark_end();
             Some(NO_NL_LPAREN)
         }
-        b'{' if valid(NO_NL_CLOSURE_LBRACE) && !valid(NO_POSTFIX_BRACE) && !saw_newline => {
+        b'{' if (valid(NO_NL_CLOSURE_LBRACE) || valid(RECORD_LBRACE))
+            && !valid(NO_POSTFIX_BRACE)
+            && !saw_newline =>
+        {
             lexer.advance(false);
             lexer.mark_end();
-            closure_header(&mut Ahead::new(lexer, MAX_LOOKAHEAD))?;
-            Some(NO_NL_CLOSURE_LBRACE)
+            let start = lexer.position();
+            let mut ahead = Ahead::new(lexer, MAX_LOOKAHEAD);
+            let is_closure = closure_header(&mut ahead).is_some();
+            // It stopped before the `>` of a `=>`, maybe of one inside a type.
+            let may_be_closure = ahead.sees(b'>') || ahead.budget == 0;
+            if is_closure && valid(NO_NL_CLOSURE_LBRACE) {
+                return Some(NO_NL_CLOSURE_LBRACE);
+            }
+            if !valid(RECORD_LBRACE) {
+                return None;
+            }
+            lexer.reset(start);
+            match opens_fields(&mut Ahead::new(lexer, MAX_LOOKAHEAD)) {
+                Some(true) if !may_be_closure => Some(RECORD_LBRACE),
+                Some(false) => None,
+                _ => Some(OPEN_LBRACE),
+            }
         }
         b'.' if (MEMBER_DOT..=OPEN_DOT).any(valid)
             && !valid(NO_MEMBER_DOT)
@@ -295,6 +320,74 @@ fn names_a_path(ahead: &mut Ahead<'_, '_>) -> Option<bool> {
             _ if is_ident_start(next) => return Some(true),
             _ => return None,
         }
+    }
+}
+
+/// Whether the text after a `{` can only be the fields of a record, or only a block (`brace_field_shape`
+/// in `control.blood`). `None` where both occur, as in `{ a }`.
+fn opens_fields(ahead: &mut Ahead<'_, '_>) -> Option<bool> {
+    ahead.trivia()?;
+    loop {
+        match ascii(ahead.peek()) {
+            b'}' => {
+                ahead.advance()?;
+                return ended_fields(ahead);
+            }
+            b'.' => {
+                ahead.advance()?;
+                if !ahead.sees(b'.') {
+                    return Some(false);
+                }
+                ahead.advance()?;
+                // A template can have `..$items` in both.
+                return (!ahead.sees(b'$') && !ahead.sees(b'=')).then_some(true);
+            }
+            _ if !is_ident_start(ahead.peek()) => return Some(false),
+            _ => {}
+        }
+        let word = ahead.ident()?;
+        if NOT_FIELDS.iter().any(|reserved| word.is(reserved)) {
+            return Some(false);
+        }
+        let saw_newline = ahead.trivia()?;
+        match ascii(ahead.peek()) {
+            b',' => return Some(true),
+            b':' => {
+                ahead.advance()?;
+                return Some(!ahead.sees(b':'));
+            }
+            b'}' | b'.' => {}
+            // Fields without a comma are on lines of their own.
+            _ if !saw_newline => return Some(false),
+            _ => {}
+        }
+    }
+}
+
+/// The same for a `{ a }` or `{}` that was read, from the token after it.
+fn ended_fields(ahead: &mut Ahead<'_, '_>) -> Option<bool> {
+    let (next, after_newline) = ahead.next_token();
+    let operator = ascii(next);
+    match operator {
+        b'{' if !after_newline => Some(true),
+        // `Some { a } = value`, `Some { a } => value` and `Some { a } == value`.
+        b'=' => Some(true),
+        b'&' | b'|' => {
+            ahead.advance()?;
+            ahead.sees(operator).then_some(true)
+        }
+        b'!' => {
+            ahead.advance()?;
+            ahead.sees(b'=').then_some(true)
+        }
+        b'e' | b'i' => {
+            let word = ahead.ident()?;
+            if word.is("else") {
+                return Some(false);
+            }
+            word.is("is").then_some(true)
+        }
+        _ => None,
     }
 }
 
@@ -399,7 +492,9 @@ impl<'l, 's> Ahead<'l, 's> {
                 self.advance()?;
                 let blanks = self.lexer.advance_blanks(false);
                 *saw_newline |= blanks.contains(&b'\n');
-                self.budget = self.budget.checked_sub(blanks.len())?;
+                let left = self.budget.checked_sub(blanks.len());
+                self.budget = left.unwrap_or(0);
+                left?;
             } else if is(c, b'/') {
                 self.advance()?;
                 if !self.sees(b'/') {

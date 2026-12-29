@@ -334,9 +334,10 @@ fn kotlin_finds_declarations_after_an_open_quote_or_comment() {
     }
 }
 
-/// The compiler of Blood 0.0.25 accepts these, and upstream's grammar does not read them.
+/// The compiler of Blood 0.0.25 accepts these, and upstream's grammar does not read them, or reads
+/// something else.
 #[test]
-fn blood_strings_with_a_tag_catch_and_test_names() {
+fn blood_that_upstream_does_not_read() {
     for (source, kind, expected) in [
         (
             "fn f(a: A) { match a { .X => sql\"SELECT 1\", .Y => c.d\"\"\"e\"\"\"? } }",
@@ -369,6 +370,31 @@ fn blood_strings_with_a_tag_catch_and_test_names() {
             "prop \"$a ${...}\" (b: u8) where b > 1 { \"$c\" }",
             "interpolation_name",
             &["$c"],
+        ),
+        (
+            "fn f() { if a is B { c } && d(c) { return 1 } }",
+            "if_expr",
+            &["if a is B { c } && d(c) { return 1 }"],
+        ),
+        (
+            "fn f() { if a is B { c, .. } && d == e { return g } }",
+            "if_expr",
+            &["if a is B { c, .. } && d == e { return g }"],
+        ),
+        (
+            "fn f() { if a > b { return false }\n{ c() } }",
+            "if_expr",
+            &["if a > b { return false }"],
+        ),
+        (
+            "fn f() { let a: B = B { c }\nlet d = B\n{ c } }",
+            "construct_expr",
+            &["B { c }"],
+        ),
+        (
+            "fn f() { let a = b() ?? return\ndefer c(a) }",
+            "defer_statement",
+            &["defer c(a)"],
         ),
     ] {
         let mut parser = Parser::new(frigg_grammar_blood::LANGUAGE.into());

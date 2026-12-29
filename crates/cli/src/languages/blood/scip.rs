@@ -65,7 +65,7 @@ impl Resolver for Blood {
     /// Raise this when a change to the resolver, the grammar or the state gives other results for the
     /// same sources. A new version of Frigg does the same.
     fn version(&self) -> u64 {
-        6
+        7
     }
 
     fn role_of(&self, path: &str) -> Option<Role> {
