@@ -6,7 +6,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use crate::indexer::{FileMetadataDigest, ManifestDiagnosticKind};
@@ -21,8 +21,9 @@ use super::surfaces::{
     is_entrypoint_build_workflow_path, is_root_scoped_runtime_config_path,
 };
 use super::{
-    HybridRankingIntent, NormalizedSearchFilters, SearchCandidateFile, SearchCandidateFiles,
-    SearchDiagnostic, SearchDiagnosticKind, SearchExecutionDiagnostics, SearchTextQuery,
+    HybridRankingIntent, Moment, NormalizedSearchFilters, SearchCandidateFile,
+    SearchCandidateFiles, SearchDiagnostic, SearchDiagnosticKind, SearchExecutionDiagnostics,
+    SearchTextQuery,
 };
 
 /// The files of `supplement` that `listed` does not have yet, each once.
@@ -58,6 +59,8 @@ pub(super) struct ListedFiles {
     pub(super) files: SearchCandidateFiles,
     /// Where each file is in the list that this one was made from.
     places: Vec<u32>,
+    /// When the last look at all files began, and whether it found all of them inside the root.
+    last_look: Mutex<Option<(Moment, bool)>>,
 }
 
 impl ListedFiles {
@@ -78,6 +81,31 @@ impl ListedFiles {
         Self {
             files: candidate_files(files.collect()),
             places,
+            last_look: Mutex::default(),
+        }
+    }
+
+    /// Share a link and metadata check only if it started after this search began. A request that
+    /// arrives mid-check must see any edits made before it arrived, so it waits for the next check.
+    /// A list with links still needs the individual path checks and diagnostics.
+    pub(super) fn are_inside_root(&self, since: Moment, look: impl FnOnce(Moment) -> bool) -> bool {
+        // The check calls Rayon under the lock. A worker must never wait for that same lock.
+        if rayon::current_thread_index().is_some() {
+            return false;
+        }
+        let mut last_look = self
+            .last_look
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match *last_look {
+            Some((_, false)) => false,
+            Some((began_at, true)) if began_at > since => true,
+            _ => {
+                let began_at = Moment::now();
+                let are_inside = look(began_at);
+                *last_look = Some((began_at, are_inside));
+                are_inside
+            }
         }
     }
 
@@ -441,4 +469,21 @@ fn sort_search_diagnostics(diagnostics: &mut [SearchDiagnostic]) {
             .then(left.kind.cmp(&right.kind))
             .then(left.message.cmp(&right.message))
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn questions_share_a_look_that_began_after_them() {
+        let mut listed = ListedFiles::new(Path::new("/repo"), &[]);
+        // A concurrent request checked all files while this one waited.
+        listed.last_look = Mutex::new(Some((Moment(2), true)));
+        assert!(listed.are_inside_root(Moment(1), |_| false));
+
+        // Even at the same clock reading, the request could have arrived after a link replaced a file.
+        assert!(!listed.are_inside_root(Moment(2), |_| false));
+        assert!(!listed.are_inside_root(Moment(3), |_| true));
+    }
 }

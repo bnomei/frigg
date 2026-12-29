@@ -23,7 +23,7 @@ use crate::workspace_ignores::{build_root_ignore_matcher, should_ignore_runtime_
 
 use super::attribution::elapsed_us;
 use super::candidates::{
-    hidden_workflow_candidates_for_repository, normalize_repository_relative_path,
+    ListedFiles, hidden_workflow_candidates_for_repository, normalize_repository_relative_path,
     retain_candidate_files, retain_wanted_files,
     root_scoped_runtime_config_candidates_for_repository,
     search_root_scoped_runtime_config_candidates_for_repository, unlisted_candidate_files,
@@ -88,13 +88,14 @@ impl TextSearcher {
             .enumerate()
             .collect::<Vec<_>>();
         // The request may have looked at the files already.
+        let started = Moment::now();
         let listed_at = repositories
             .iter()
             .filter_map(|(_, (repository, _))| {
                 Some(list_of_request(Path::new(&repository.root_path))?.listed_at)
             })
             .min()
-            .unwrap_or_else(Moment::now);
+            .unwrap_or(started);
         let mut candidate_intake_elapsed_us = 0_u64;
         let mut freshness_validation_elapsed_us = 0_u64;
         let mut manifest_backed_repository_count = 0_usize;
@@ -135,7 +136,7 @@ impl TextSearcher {
                         None
                     });
                 let mut changed_files = Arc::default();
-                let are_confirmed;
+                let unconfirmed;
                 let (snapshot_id, mut candidates) = match manifest_candidates {
                     Some(manifest) => {
                         candidate_intake_elapsed_us = candidate_intake_elapsed_us
@@ -145,12 +146,12 @@ impl TextSearcher {
                         manifest_backed_repository_count =
                             manifest_backed_repository_count.saturating_add(1);
                         changed_files = manifest.changed_files;
-                        are_confirmed = manifest.are_confirmed;
+                        unconfirmed = manifest.unconfirmed;
                         (Some(manifest.snapshot_id), manifest.candidates)
                     }
                     None => {
                         let walk_started_at = Instant::now();
-                        let (walked, walk_confirmed) = self.walked_candidate_files(
+                        let (walked, not_confirmed) = self.walked_candidate_files(
                             &repository_id,
                             &root,
                             query,
@@ -159,18 +160,27 @@ impl TextSearcher {
                         );
                         candidate_intake_elapsed_us =
                             candidate_intake_elapsed_us.saturating_add(elapsed_us(walk_started_at));
-                        are_confirmed = walk_confirmed;
+                        unconfirmed = not_confirmed;
                         (None, walked)
                     }
                 };
-                drop_candidate_files_outside_root(
-                    &repository_id,
-                    &root,
-                    &mut candidates,
-                    are_confirmed,
-                    listed_at,
-                    &mut diagnostics,
-                );
+                // For a few files, a look at all of them would take longer.
+                let are_inside_root = unconfirmed.as_ref().is_some_and(|all| {
+                    candidates.len() * 4 >= all.files.len() * 3
+                        && all.are_inside_root(started, |now| {
+                            confirm_unlinked_files(&root, &all.files, now)
+                        })
+                });
+                if !are_inside_root {
+                    drop_candidate_files_outside_root(
+                        &repository_id,
+                        &root,
+                        &mut candidates,
+                        unconfirmed.is_none(),
+                        listed_at,
+                        &mut diagnostics,
+                    );
+                }
                 let path_scope_excludes_root =
                     query.path_regex.as_ref().is_some_and(|path_regex| {
                         !path_regex.is_match("Cargo.toml") && !path_regex.is_match("package.json")
@@ -342,7 +352,7 @@ impl TextSearcher {
                 &self.validated_manifest_candidate_cache,
             )?;
         }
-        let (snapshot_id, (files, are_confirmed), changes) =
+        let (snapshot_id, (files, unconfirmed), changes) =
             if let (Some(snapshot_id), Some(since_index)) = (indexed_id, since_index) {
                 // These files were listed just now, with the current ignore rules.
                 let relative = |path: &PathBuf| normalize_repository_relative_path(root, path);
@@ -365,7 +375,7 @@ impl TextSearcher {
                 };
                 (snapshot_id, listed, Some(changes))
             } else if let Some(snapshot) = validated {
-                let (mut files, are_confirmed) =
+                let (mut files, unconfirmed) =
                     self.shared_candidate_files(repository_id, root, &snapshot.files);
                 let root_is_dirty = self
                     .validated_manifest_candidate_cache
@@ -380,7 +390,7 @@ impl TextSearcher {
                 }
                 self.projection_store_service
                     .forget_changed_files(repository_id);
-                (snapshot.snapshot_id, (files, are_confirmed), None)
+                (snapshot.snapshot_id, (files, unconfirmed), None)
             } else {
                 return Ok(None);
             };
@@ -408,7 +418,7 @@ impl TextSearcher {
             snapshot_id,
             changed_files,
             candidates,
-            are_confirmed,
+            unconfirmed,
             candidate_intake_elapsed_us: elapsed_us(candidate_intake_started_at),
             freshness_validation_elapsed_us,
         }))
@@ -422,24 +432,24 @@ impl TextSearcher {
         query: &SearchTextQuery,
         filters: &NormalizedSearchFilters,
         diagnostics: &mut SearchExecutionDiagnostics,
-    ) -> (SearchCandidateFiles, bool) {
+    ) -> (SearchCandidateFiles, Option<Arc<ListedFiles>>) {
         let Some(live) = walk_repository(repository_id, root, diagnostics) else {
             return Default::default();
         };
-        let (mut files, are_confirmed) =
+        let (mut files, unconfirmed) =
             self.shared_candidate_files(repository_id, root, &live.entries);
         retain_wanted_files(&mut files, query, filters);
-        (files, are_confirmed)
+        (files, unconfirmed)
     }
 
-    /// The candidates for all `files` of a repository, and whether the current request has noted the
-    /// state of each.
+    /// The candidates for all `files` of a repository, and the list with them, unless the current
+    /// request has noted the state of each.
     fn shared_candidate_files(
         &self,
         repository_id: &str,
         root: &Path,
         files: &Arc<Vec<FileMetadataDigest>>,
-    ) -> (SearchCandidateFiles, bool) {
+    ) -> (SearchCandidateFiles, Option<Arc<ListedFiles>>) {
         let service = &self.projection_store_service;
         let listed = service.listed_files(repository_id, root, files);
         if let Some(live) = list_of_request(root) {
@@ -447,7 +457,8 @@ impl TextSearcher {
         }
         let live = live_files_in_request(root, files);
         let are_confirmed = live.is_some_and(|live| listed.confirm(&live));
-        (Arc::clone(&listed.files), are_confirmed)
+        let files = Arc::clone(&listed.files);
+        (files, (!are_confirmed).then_some(listed))
     }
 }
 
@@ -473,6 +484,29 @@ fn has_linked_directory(root: &Path, files: &[Arc<SearchCandidateFile>]) -> bool
     directories
         .into_par_iter()
         .any(|directory| fs::symlink_metadata(directory).is_ok_and(|found| found.is_symlink()))
+}
+
+/// Notes the state of each file, unless one of them or a directory above it is a link. Then it returns
+/// `false`, because a link can lead out of `root`.
+fn confirm_unlinked_files(root: &Path, files: &[Arc<SearchCandidateFile>], now: Moment) -> bool {
+    let settled = settled_before(SystemTime::now());
+    !has_linked_directory(root, files)
+        && files.par_iter().all(|file| {
+            let Ok(metadata) = fs::symlink_metadata(&file.absolute_path) else {
+                return false;
+            };
+            if metadata.is_symlink() {
+                return false;
+            }
+            confirm(file, &metadata, now, settled);
+            true
+        })
+}
+
+fn confirm(file: &SearchCandidateFile, metadata: &fs::Metadata, now: Moment, settled: SystemTime) {
+    if let Some(state) = FileState::of(metadata) {
+        file.pieces.confirm(state, now, settled);
+    }
 }
 
 fn drop_candidate_files_outside_root(
@@ -503,11 +537,6 @@ fn drop_candidate_files_outside_root(
         return;
     }
     let settled = settled_before(SystemTime::now());
-    let confirm = |file: &SearchCandidateFile, metadata: &fs::Metadata| {
-        if let Some(state) = FileState::of(metadata) {
-            file.pieces.confirm(state, listed_at, settled);
-        }
-    };
     let inside_root = candidates
         .par_iter()
         .map(|file| {
@@ -516,11 +545,11 @@ fn drop_candidate_files_outside_root(
             match (!are_confirmed).then(|| fs::symlink_metadata(path)) {
                 Some(Ok(metadata)) if metadata.is_symlink() => {
                     if let Ok(target) = fs::metadata(path) {
-                        confirm(file, &target);
+                        confirm(file, &target, listed_at, settled);
                     }
                     return resolves_inside_root(path);
                 }
-                Some(Ok(metadata)) => confirm(file, &metadata),
+                Some(Ok(metadata)) => confirm(file, &metadata, listed_at, settled),
                 Some(Err(_)) | None => {}
             }
             resolved_directories.as_ref().is_none_or(|directories| {

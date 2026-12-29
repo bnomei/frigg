@@ -15,6 +15,7 @@ use crate::domain::{
 use crate::languages::SymbolLanguage;
 
 use super::attribution::SearchStageAttribution;
+use super::candidates::ListedFiles;
 use super::file_pieces::KeptPieces;
 use super::path_witness_projection::StoredPathFacts;
 use super::policy::PostSelectionTrace;
@@ -316,13 +317,12 @@ pub(crate) struct SearchCandidateUniverseBuild {
 }
 
 /// Manifest-derived candidate paths for one repository after freshness validation.
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ManifestCandidateFilesBuild {
     pub(crate) snapshot_id: String,
     pub(crate) changed_files: Arc<ChangedFiles>,
     pub(crate) candidates: SearchCandidateFiles,
-    /// The current request has noted the state of each candidate.
-    pub(crate) are_confirmed: bool,
+    /// The list that the candidates come from, unless the request has noted the state of each file.
+    pub(super) unconfirmed: Option<Arc<ListedFiles>>,
     pub(crate) candidate_intake_elapsed_us: u64,
     pub(crate) freshness_validation_elapsed_us: u64,
 }
