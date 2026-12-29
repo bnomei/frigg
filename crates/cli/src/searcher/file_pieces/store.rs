@@ -499,10 +499,14 @@ fn is_on_local_disk(_file: &File) -> bool {
 mod tests {
     use std::fs;
 
+    use regex::Regex;
+
     use super::super::super::regex_support::LinePattern;
     use super::super::super::scan_engine::{search_blocks, search_file};
     use super::super::super::types::FileMatchSummary;
+    use super::super::super::{NormalizedSearchFilters, SearchTextQuery, TextSearcher};
     use super::*;
+    use crate::settings::FriggConfig;
 
     #[test]
     fn blocks_of_a_large_file_answer_like_the_whole_file() {
@@ -675,6 +679,38 @@ mod tests {
         let needed = Needed::by_text("join").expect("pieces");
         let known = store.look_up(&after[0], &needed, Moment(0));
         assert_eq!(known, Known::CannotMatch, "it stays in the list");
+    }
+
+    #[test]
+    fn a_search_without_an_index_makes_room_for_new_files() {
+        let root = std::env::temp_dir().join(format!("frigg-walked-{}", std::process::id()));
+        fs::create_dir_all(root.join(".git")).expect("directory");
+        fs::write(root.join("old.txt"), "spawn one").expect("file");
+        let is_local = is_on_local_disk(&File::open(root.join("old.txt")).expect("open"));
+        let config = FriggConfig::from_workspace_roots(vec![root.clone()]).expect("config");
+        let searcher = TextSearcher::new(config);
+        let search = |scope: Option<&str>| {
+            let query = SearchTextQuery {
+                query: "spawn".to_owned(),
+                path_regex: scope.map(|scope| Regex::new(scope).expect("scope")),
+                limit: 5,
+            };
+            let filters = NormalizedSearchFilters::default();
+            let found = searcher.build_candidate_universe(&query, &filters);
+            Arc::clone(&found.repositories[0].candidates)
+        };
+        let before = search(None);
+        let settled = SystemTime::now() + Duration::from_secs(2);
+        let store = FilePiecesStore::of_process();
+        store.add_files(&before, Moment::now(), settled, &mut PieceSet::new());
+        let has_pieces = || before[0].pieces.known.read().expect("lock").is_some();
+
+        assert!(search(Some(r"\.rs$")).is_empty());
+        assert_eq!(has_pieces(), is_local, "the file is still there");
+        fs::rename(root.join("old.txt"), root.join("new.txt")).expect("rename");
+        search(None);
+        fs::remove_dir_all(&root).expect("clean up");
+        assert!(!has_pieces());
     }
 
     #[cfg(target_os = "linux")]

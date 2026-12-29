@@ -23,11 +23,11 @@ use crate::workspace_ignores::{build_root_ignore_matcher, should_ignore_runtime_
 
 use super::attribution::elapsed_us;
 use super::candidates::{
-    candidate_files, hidden_workflow_candidates_for_repository, normalize_repository_relative_path,
-    repository_path_is_hidden, retain_candidate_files,
+    hidden_workflow_candidates_for_repository, normalize_repository_relative_path,
+    retain_candidate_files, retain_wanted_files,
     root_scoped_runtime_config_candidates_for_repository,
     search_root_scoped_runtime_config_candidates_for_repository, unlisted_candidate_files,
-    walk_candidate_files_for_repository,
+    walk_repository,
 };
 use super::file_pieces::settled_before;
 use super::ordering::sort_search_diagnostics_deterministically;
@@ -122,11 +122,22 @@ impl TextSearcher {
                         query,
                         filters,
                         ranked,
-                    );
+                    )
+                    .unwrap_or_else(|err| {
+                        diagnostics.entries.push(SearchDiagnostic {
+                            repository_id: repository_id.clone(),
+                            path: Some(root.display().to_string()),
+                            kind: SearchDiagnosticKind::Read,
+                            message: format!(
+                                "failed to read validated manifest snapshot from storage: {err}"
+                            ),
+                        });
+                        None
+                    });
                 let mut changed_files = Arc::default();
-                let mut are_confirmed = false;
+                let are_confirmed;
                 let (snapshot_id, mut candidates) = match manifest_candidates {
-                    Ok(Some(manifest)) => {
+                    Some(manifest) => {
                         candidate_intake_elapsed_us = candidate_intake_elapsed_us
                             .saturating_add(manifest.candidate_intake_elapsed_us);
                         freshness_validation_elapsed_us = freshness_validation_elapsed_us
@@ -137,9 +148,9 @@ impl TextSearcher {
                         are_confirmed = manifest.are_confirmed;
                         (Some(manifest.snapshot_id), manifest.candidates)
                     }
-                    Ok(None) => {
+                    None => {
                         let walk_started_at = Instant::now();
-                        let walked = walk_candidate_files_for_repository(
+                        let (walked, walk_confirmed) = self.walked_candidate_files(
                             &repository_id,
                             &root,
                             query,
@@ -148,28 +159,8 @@ impl TextSearcher {
                         );
                         candidate_intake_elapsed_us =
                             candidate_intake_elapsed_us.saturating_add(elapsed_us(walk_started_at));
-                        (None, candidate_files(walked))
-                    }
-                    Err(err) => {
-                        diagnostics.entries.push(SearchDiagnostic {
-                            repository_id: repository_id.clone(),
-                            path: Some(root.display().to_string()),
-                            kind: SearchDiagnosticKind::Read,
-                            message: format!(
-                                "failed to read validated manifest snapshot from storage: {err}"
-                            ),
-                        });
-                        let walk_started_at = Instant::now();
-                        let walked = walk_candidate_files_for_repository(
-                            &repository_id,
-                            &root,
-                            query,
-                            filters,
-                            &mut diagnostics,
-                        );
-                        candidate_intake_elapsed_us =
-                            candidate_intake_elapsed_us.saturating_add(elapsed_us(walk_started_at));
-                        (None, candidate_files(walked))
+                        are_confirmed = walk_confirmed;
+                        (None, walked)
                     }
                 };
                 drop_candidate_files_outside_root(
@@ -351,19 +342,12 @@ impl TextSearcher {
                 &self.validated_manifest_candidate_cache,
             )?;
         }
-        let list_of = |files: &Arc<Vec<FileMetadataDigest>>| {
-            let service = &self.projection_store_service;
-            let listed = service.listed_files(repository_id, root, files);
-            let live = live_files_in_request(root, files);
-            let are_confirmed = live.is_some_and(|live| listed.confirm(&live));
-            (Arc::clone(&listed.files), are_confirmed)
-        };
         let (snapshot_id, (files, are_confirmed), changes) =
             if let (Some(snapshot_id), Some(since_index)) = (indexed_id, since_index) {
                 // These files were listed just now, with the current ignore rules.
                 let relative = |path: &PathBuf| normalize_repository_relative_path(root, path);
                 let files = &since_index.files;
-                let listed = list_of(files);
+                let listed = self.shared_candidate_files(repository_id, root, files);
                 let changes = FileChanges {
                     snapshot_id: snapshot_id.clone(),
                     changed: since_index
@@ -377,7 +361,8 @@ impl TextSearcher {
                 };
                 (snapshot_id, listed, Some(changes))
             } else if let Some(snapshot) = validated {
-                let (mut files, are_confirmed) = list_of(&snapshot.digests);
+                let (mut files, are_confirmed) =
+                    self.shared_candidate_files(repository_id, root, &snapshot.digests);
                 let root_is_dirty = self
                     .validated_manifest_candidate_cache
                     .read()
@@ -414,17 +399,7 @@ impl TextSearcher {
         let freshness_validation_elapsed_us = elapsed_us(freshness_started_at);
         let candidate_intake_started_at = Instant::now();
         let mut candidates = files;
-        retain_candidate_files(&mut candidates, |file| {
-            let path = file.relative_path.as_str();
-            (filters.include_hidden || !repository_path_is_hidden(path))
-                && filters
-                    .language
-                    .is_none_or(|language| language.matches_path(&file.absolute_path))
-                && query
-                    .path_regex
-                    .as_ref()
-                    .is_none_or(|path_regex| path_regex.is_match(path))
-        });
+        retain_wanted_files(&mut candidates, query, filters);
         Ok(Some(ManifestCandidateFilesBuild {
             snapshot_id,
             changed_files,
@@ -433,6 +408,39 @@ impl TextSearcher {
             candidate_intake_elapsed_us: elapsed_us(candidate_intake_started_at),
             freshness_validation_elapsed_us,
         }))
+    }
+
+    /// The files that are there now, for a question that does not use the index.
+    fn walked_candidate_files(
+        &self,
+        repository_id: &str,
+        root: &Path,
+        query: &SearchTextQuery,
+        filters: &NormalizedSearchFilters,
+        diagnostics: &mut SearchExecutionDiagnostics,
+    ) -> (SearchCandidateFiles, bool) {
+        let Some(live) = walk_repository(repository_id, root, diagnostics) else {
+            return Default::default();
+        };
+        let (mut files, are_confirmed) =
+            self.shared_candidate_files(repository_id, root, &live.entries);
+        retain_wanted_files(&mut files, query, filters);
+        (files, are_confirmed)
+    }
+
+    /// The candidates for all `files` of a repository, and whether the current request has noted the
+    /// state of each.
+    fn shared_candidate_files(
+        &self,
+        repository_id: &str,
+        root: &Path,
+        files: &Arc<Vec<FileMetadataDigest>>,
+    ) -> (SearchCandidateFiles, bool) {
+        let service = &self.projection_store_service;
+        let listed = service.listed_files(repository_id, root, files);
+        let live = live_files_in_request(root, files);
+        let are_confirmed = live.is_some_and(|live| listed.confirm(&live));
+        (Arc::clone(&listed.files), are_confirmed)
     }
 }
 
@@ -541,6 +549,7 @@ fn drop_candidate_files_outside_root(
 mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    use super::super::candidates::candidate_files;
     use super::*;
 
     fn temp_search_root(test_name: &str) -> PathBuf {

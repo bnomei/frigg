@@ -120,13 +120,31 @@ pub(super) fn retain_candidate_files(
     }
 }
 
-pub(super) fn walk_candidate_files_for_repository(
-    repository_id: &str,
-    root: &Path,
+/// Drops the files that the filters or the path scope of a question leave out.
+pub(super) fn retain_wanted_files(
+    files: &mut SearchCandidateFiles,
     query: &SearchTextQuery,
     filters: &NormalizedSearchFilters,
+) {
+    retain_candidate_files(files, |file| {
+        let path = file.relative_path.as_str();
+        (filters.include_hidden || !repository_path_is_hidden(path))
+            && filters
+                .language
+                .is_none_or(|language| language.matches_path(&file.absolute_path))
+            && query
+                .path_regex
+                .as_ref()
+                .is_none_or(|path_regex| path_regex.is_match(path))
+    });
+}
+
+/// Lists all files of a repository, and reports what could not be read.
+pub(super) fn walk_repository(
+    repository_id: &str,
+    root: &Path,
     diagnostics: &mut SearchExecutionDiagnostics,
-) -> Vec<(String, PathBuf)> {
+) -> Option<Arc<LiveFiles>> {
     let mut report = |path: Option<&Path>, kind, message| {
         diagnostics.entries.push(SearchDiagnostic {
             repository_id: repository_id.to_owned(),
@@ -139,7 +157,7 @@ pub(super) fn walk_candidate_files_for_repository(
         Ok(live) => live,
         Err(error) => {
             report(None, SearchDiagnosticKind::Walk, error.to_string());
-            return Vec::new();
+            return None;
         }
     };
     for diagnostic in &live.diagnostics {
@@ -151,28 +169,7 @@ pub(super) fn walk_candidate_files_for_repository(
         };
         report(diagnostic.path.as_deref(), kind, diagnostic.message.clone());
     }
-    let mut candidates = live
-        .entries
-        .iter()
-        .filter(|file| {
-            filters
-                .language
-                .is_none_or(|language| language.matches_path(&file.path))
-        })
-        .map(|file| {
-            let rel_path = normalize_repository_relative_path(root, &file.path);
-            (rel_path, file.path.clone())
-        })
-        .filter(|(rel_path, _)| {
-            (filters.include_hidden || !repository_path_is_hidden(rel_path))
-                && query
-                    .path_regex
-                    .as_ref()
-                    .is_none_or(|path_regex| path_regex.is_match(rel_path))
-        })
-        .collect::<Vec<_>>();
-    candidates.sort();
-    candidates
+    Some(live)
 }
 
 pub(super) fn hidden_workflow_candidates_for_repository(
