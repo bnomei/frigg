@@ -7,9 +7,11 @@ use rustc_hash::FxHashSet;
 
 use crate::Php;
 use crate::facts::{ClassKind, Space, Visibility};
+use crate::infer::Wanted;
 use crate::inherit::{
     Bindings, FOUND, Fitting, Found, Inherited, MAX_USERS, Meaning, Way, bind, work,
 };
+use crate::laravel::{accessor, as_method};
 use crate::project::{
     Answer, ClassEntry, ConstantEntry, FunctionEntry, Global, Keys, MAX_ALIASES, MemberEntry,
     Origin, Question,
@@ -157,6 +159,30 @@ impl<'v, 'c> ProjectView<'v, 'c> {
     /// Whether any class of the project has a member with this name.
     pub(crate) fn is_declared(&self, space: Space, name: Name) -> bool {
         self.view.ask(Question::Declared((space, name))).is_some()
+    }
+
+    /// Whether any class of the project has an accessor or a relation for a property.
+    pub(crate) fn has_accessor(&self, property: &str) -> bool {
+        self.is_declared(Space::Property, accessor(property))
+    }
+
+    /// Whether any class of the project has a method that can be behind a property. `__get` often
+    /// calls the one with the same name.
+    pub(crate) fn has_method(&self, property: &str) -> bool {
+        self.is_declared(Space::Method, class_name(&as_method(property)))
+    }
+
+    /// Whether the project declares a method for a class that can be behind a property of it.
+    pub(crate) fn has_method_for(&self, instance: &Instance<'v>, wanted: Wanted<'_>) -> bool {
+        if wanted.space != Space::Property {
+            return false;
+        }
+        let method = as_method(wanted.text);
+        let has = |name: &str| {
+            let found = self.found(instance, Space::Method, class_name(name));
+            found.is_some_and(|found| found.origin == Origin::Project)
+        };
+        has(&method) || has(&format!("get{method}Property"))
     }
 
     /// The class with a name, and with what a type says about its type parameters.

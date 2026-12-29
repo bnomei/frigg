@@ -13,6 +13,7 @@ use crate::facts::{
 };
 use crate::inherit::{Bindings, Found, Inherited, MadeFrom};
 use crate::is_manifest;
+use crate::laravel::other_name;
 use crate::templates::{SetupKind, Templates};
 use crate::types::{Scope, Ty, class_name};
 
@@ -44,7 +45,7 @@ stored! {
         Parent { of: Key, class: Name },
         /// Whether a class that is made from it has a member of its own with this name.
         ReplacedBelow { of: Key, space: Space, name: Name },
-        /// Whether any class has a member with this name.
+        /// Whether any class has a member with this name, or one that Laravel gives this name to.
         Declared((Space, Name)),
         /// The classes that use the trait with a key. Traits are among them if they use it
         /// themselves.
@@ -394,6 +395,7 @@ impl Project {
                 let name = member.space.name(&member.text);
                 if origin == Origin::Project {
                     self.declared.insert((member.space, name));
+                    self.declared.extend(other_name(&member));
                 }
                 let text = &*member.text;
                 let key = match member.space {

@@ -383,6 +383,8 @@ function f(\Child|Half $one, $any) {         //= Child# App/Half#
 class NoIterator { public $own; function current(): \Child {} } //= Child#
 class IsIterator implements \Iterator { function current(): \Child {} } //= Child#
 foreach (new NoIterator as $a) { $a->look(); } foreach (new IsIterator as $b) { $b->look(); } //= App/NoIterator# look? App/IsIterator# Sees#look().
+class Gives { function __get($name) { return $this->$name(); } function fullName() {} }
+(new Gives)->full_name; (new Gives)->look; $any->fullName; //= App/Gives# full_name? App/Gives# any? fullname?
 ",
         ),
     ]);

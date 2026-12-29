@@ -220,7 +220,7 @@ class Team extends \Vendor\Team {
 class Page extends \Vendor\Page { public function owner() { return $this->belongsTo(User::class); } } //= App/Models/User#
 function f(Team $team, Page $page) {                       //= Team# Page#
     $team->owner->posts(); Team::where('x', 1)->first()->owner(); //= Team#owner(). App/Models/User#posts(). Team# Team#owner().
-    $page->owner->posts(); Page::where('x', 1)->first()->owner(); //= posts? Page# owner?
+    $page->owner->posts(); Page::where('x', 1)->first()->owner(); //= owner? posts? Page# owner?
 }
 ",
         ),
@@ -237,6 +237,37 @@ fn columns_are_no_functions() {
             "app/use.php",
             r"function value() {} array_map('value', []); use App\Models\Post; //= value(). App/Models/Post#
 Post::where('value', 1)->orWhere('value', 2)->get()->contains('value'); //= App/Models/Post#
+",
+        ),
+    ]);
+}
+
+/// A name that no class declares can be a method of the project that Laravel calls.
+#[test]
+fn names_are_open_where_laravel_can_mean_a_method() {
+    expect(&[
+        COMPOSER,
+        MODELS,
+        (
+            "app/helpers.php",
+            "class Sheet { public $id; function getTotalProperty() {} function run() {} }",
+        ),
+        (
+            "app/use.php",
+            r"use App\Models\{Post, User}; use Illuminate\Database\Eloquent\{Builder, Model}; //= App/Models/Post# App/Models/User#
+function f($some, Model $model, Builder $query, User $user) { //= App/Models/User#
+    $some->posts; $some->comments; $some->initials; $some->favorite_tag; $some->favoriteTag; //= posts? comments? initials? favorite_tag? favoritetag?
+    $some->total; $some->run; $some->missing;              //= total? run?
+    $model->author; $model->id; $model->run; $model->save(); //= author? id?
+    $query->published(); $query->recent(); $query->get();  //= published? recent?
+    $user->run; $user->total_run;                          //=
+    optional($some)->run(); optional($some)->total;        //= run? total?
+}
+",
+        ),
+        (
+            "resources/views/a.blade.php",
+            r"@foreach ($all as $one) {{ $loop->author }} {{ $one->author }} @endforeach {{--= author? --}}
 ",
         ),
     ]);

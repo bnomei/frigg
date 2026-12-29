@@ -476,7 +476,11 @@ impl<'v> Body<'v, '_, '_> {
         if name == "this" {
             return self.frame.this.clone().unwrap_or(Ty::Unknown);
         }
-        Ty::Unknown
+        // Blade makes an object about the loop.
+        match name == "loop" && self.out.is_template() {
+            true => Ty::of_php("stdclass"),
+            false => Ty::Unknown,
+        }
     }
 
     /// Puts a value into a variable, a property, an array element or a list of them.
@@ -1239,11 +1243,17 @@ impl<'v> Body<'v, '_, '_> {
         }
         // An object can have a member that its class does not have.
         let is_open = match targets.others {
-            Others::None => targets.is_empty(),
+            Others::None | Others::Model => targets.is_empty(),
             Others::Laravel | Others::Outside => false,
-            Others::Unknown => true,
+            Others::Partly | Others::Unknown => true,
         };
-        if is_open && self.view.is_declared(space, space.name(name)) {
+        // A property that no class declares often comes from a method.
+        let is_made = || {
+            space == Space::Property
+                && (self.view.has_accessor(name)
+                    || targets.others == Others::Unknown && self.view.has_method(name))
+        };
+        if is_open && (self.view.is_declared(space, space.name(name)) || is_made()) {
             self.link_open(place);
         } else if targets.found.is_empty() {
             self.link_outside(place);
@@ -1558,8 +1568,10 @@ impl<'v> Body<'v, '_, '_> {
             open = Ty::Class((*name, parts.collect()));
         }
         let targets = self.members(&open, Space::Method, "__construct");
+        // `new self` is about this class, even if the constructor comes from outside.
         if let Some(place) = place
             && let [(found, _)] = &targets.found[..]
+            && found.origin == Origin::Project
         {
             self.link_member(place, found);
         }

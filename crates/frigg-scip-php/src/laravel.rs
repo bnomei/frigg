@@ -7,12 +7,13 @@
 //! for that, and this module says what they mean. What a project can change in a way that its code
 //! does not show stays open.
 
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use frigg_scip::Name;
 use rustc_hash::FxHashSet;
 
-use crate::facts::{ClassKind, Space, Visibility};
+use crate::facts::{ClassKind, Member, Space, Visibility};
 use crate::infer::{Infer, Others, Passed, Targets, Wanted};
 use crate::inherit::{Found, Way};
 use crate::project::{Answer, MODEL, Origin, Question};
@@ -29,6 +30,8 @@ const FACADE: &str = "Illuminate\\Support\\Facades\\Facade";
 /// What `$collection->each->name()` and `tap($object)->name()` go through.
 const EACH: &str = "Illuminate\\Support\\HigherOrderCollectionProxy";
 const TAP: &str = "Illuminate\\Support\\HigherOrderTapProxy";
+/// What `optional($object)->name()` goes through.
+const OPTIONAL: &str = "Illuminate\\Support\\Optional";
 
 /// The model for who is logged in if no `config/auth.php` says another one.
 const USER: &str = "App\\Models\\User";
@@ -86,6 +89,59 @@ pub(crate) fn is_vague(ty: &Ty) -> bool {
         }
         _ => false,
     })
+}
+
+/// The methods of a model that make a relation.
+const RELATES: [&str; 11] = [
+    "belongsTo",
+    "belongsToMany",
+    "hasMany",
+    "hasManyThrough",
+    "hasOne",
+    "hasOneThrough",
+    "morphMany",
+    "morphOne",
+    "morphTo",
+    "morphToMany",
+    "morphedByMany",
+];
+
+/// The other name that Laravel or Livewire knows a method by: `active()` for `scopeActive()`, and a
+/// property for an accessor or a relation, as `full_name` for `getFullNameAttribute()`.
+pub(crate) fn other_name(member: &Member) -> Option<(Space, Name)> {
+    if member.space != Space::Method {
+        return None;
+    }
+    let text = &*member.text;
+    let is_word = |name: &&str| name.starts_with(|first: char| first.is_ascii_uppercase());
+    if let Some(scope) = text.strip_prefix("scope").filter(is_word) {
+        return Some((Space::Method, class_name(scope)));
+    }
+    let getter = text.strip_prefix("get").filter(is_word);
+    let mut ends = ["Attribute", "Property"].into_iter();
+    let getter = getter.and_then(|name| ends.find_map(|end| name.strip_suffix(end)));
+    if let Some(getter) = getter.filter(|name| !name.is_empty()) {
+        return Some((Space::Property, accessor(getter)));
+    }
+    let signature = &member.signature;
+    let mut types = [&signature.native, &signature.doc].into_iter().flatten();
+    let mut calls = signature.chains.iter().flat_map(|chain| &chain.calls);
+    let is_property = types.any(|ty| is_relation(ty) || *ty == Ty::class(VAGUE[0]))
+        || calls.any(|call| RELATES.contains(&&*call.method));
+    is_property.then(|| (Space::Property, accessor(text)))
+}
+
+/// The name of all properties that an accessor or a relation is for. No real property has it.
+pub(crate) fn accessor(property: &str) -> Name {
+    class_name(&format!("->{}", as_method(property)))
+}
+
+/// How the method behind a property is called: `fullName()` for `full_name`.
+pub(crate) fn as_method(property: &str) -> Cow<'_, str> {
+    match property.trim_start_matches('_').contains('_') {
+        true => property.replace('_', "").into(),
+        false => property.into(),
+    }
 }
 
 /// The ways to say which class a model uses.
@@ -388,7 +444,10 @@ impl<'v> Infer<'v, '_> {
                     let query = self.view.related(Related::Builder, object);
                     self.add_scope(object, query, wanted.text, targets)
                 }
-                false => self.add_attribute(object, instance, wanted.text, targets),
+                false => {
+                    self.add_attribute(object, instance, wanted.text, targets);
+                    true
+                }
             };
         }
         for parent in [BUILDER, RELATION] {
@@ -424,6 +483,10 @@ impl<'v> Infer<'v, '_> {
         }
         let names = [Name::of("TValue"), Name::of("TTarget")];
         let mut bindings = instance.meaning.bindings.iter();
+        if class == class_name(OPTIONAL) && bindings.any(|(_, inner)| inner.is_unknown()) {
+            targets.add(Others::Unknown);
+            return true;
+        }
         let is_tap = class == class_name(TAP);
         if (is_tap || class == class_name(EACH))
             && let Some((_, inner)) = bindings.find(|(name, _)| names.contains(name))
@@ -498,7 +561,10 @@ impl<'v> Infer<'v, '_> {
         instance: &Instance<'v>,
         name: &str,
         targets: &mut Targets<'v>,
-    ) -> bool {
+    ) {
+        if instance.class.origin != Origin::Project {
+            return targets.add(Others::Model);
+        }
         let find = |name: &str| self.view.of_project(instance, Space::Method, name);
         let plain = name.replace('_', "");
         let value = find(&format!("get{plain}Attribute")).map(|found| (found, Way::Value));
@@ -510,15 +576,13 @@ impl<'v> Infer<'v, '_> {
         });
         if let Some((mut found, way)) = value {
             found.way = way;
-            targets.found.push((found, object.clone()));
-            return true;
+            return targets.found.push((found, object.clone()));
         }
         if let Some(ty) = self.cast(instance, name) {
-            targets.known.push(ty);
-            return true;
+            return targets.known.push(ty);
         }
         let Some(mut found) = find(name).filter(|found| !found.member.facts.is_static) else {
-            return false;
+            return targets.add(Others::Partly);
         };
         let relation = self.type_through(&found, object, false);
         let relation = relation.map_or(Ty::Unknown, |ty| self.settled_for(&ty, object));
@@ -526,11 +590,15 @@ impl<'v> Infer<'v, '_> {
         let is_relation = parts.any(|part| {
             matches!(part, Ty::Class((name, _)) if self.is_a(*name, class_name(RELATION)) == Some(true))
         });
-        if is_relation {
-            found.way = Way::Relation;
-            targets.found.push((found, object.clone()));
+        match is_relation {
+            true => {
+                found.way = Way::Relation;
+                targets.found.push((found, object.clone()));
+            }
+            // What the method returns is not known.
+            false if relation.is_unknown() => targets.add(Others::Unknown),
+            false => targets.add(Others::Partly),
         }
-        is_relation
     }
 
     /// What a model turns the value of a column into, as `$casts` or `casts()` says it.

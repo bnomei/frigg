@@ -49,8 +49,13 @@ pub(crate) enum Others {
     /// Members of a class of Laravel that is only written down in part. If the name leads to
     /// something else as well, it hardly means one of these.
     Laravel,
+    /// Properties of a model of which only Laravel's own class is known. The real class is one of
+    /// the project, unless the name leads to something else as well.
+    Model,
     /// Members of classes that the project does not have.
     Outside,
+    /// Members of a class of which some parents are not known, or that makes up its members itself.
+    Partly,
     Unknown,
 }
 
@@ -85,8 +90,8 @@ impl Targets<'_> {
     pub(crate) fn is_complete(&self) -> bool {
         match self.others {
             Others::None => true,
-            Others::Laravel => !self.is_empty(),
-            Others::Outside | Others::Unknown => false,
+            Others::Laravel | Others::Model => !self.is_empty(),
+            Others::Outside | Others::Partly | Others::Unknown => false,
         }
     }
 
@@ -205,7 +210,8 @@ impl<'v, 'c> Infer<'v, 'c> {
                         if !self.add_magic(ty, &instance, wanted, targets, &add) {
                             targets.add(match instance.class.origin {
                                 Origin::Laravel => Others::Laravel,
-                                _ => Others::Unknown,
+                                _ if self.view.has_method_for(&instance, wanted) => Others::Unknown,
+                                _ => Others::Partly,
                             });
                         }
                     }
