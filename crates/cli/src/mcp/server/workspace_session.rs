@@ -1267,31 +1267,51 @@ impl FriggMcpServer {
         &self,
         params: &ReadFileParams,
     ) -> Result<ResolvedFile, ErrorData> {
-        let requested = PathBuf::from(&params.path);
-        let roots = if requested.is_absolute() && params.repository_id.is_none() {
-            self.attached_workspaces()
-                .into_iter()
-                .map(|workspace| (workspace.repository_id, workspace.root))
-                .collect::<Vec<_>>()
+        let repository_id = params.repository_id.as_deref();
+        let roots = if Path::new(&params.path).is_absolute() && repository_id.is_none() {
+            let workspaces = self.attached_workspaces().into_iter();
+            Self::canonical_roots(
+                workspaces.map(|workspace| (workspace.repository_id, workspace.root)),
+            )?
         } else {
-            self.roots_for_repository(params.repository_id.as_deref())?
-        }
-        .into_iter()
-        .map(|(repository_id, root)| {
-            let root_canonical = root.canonicalize().map_err(|err| {
-                Self::internal(
-                    format!("failed to canonicalize root {}: {err}", root.display()),
-                    None,
-                )
-            })?;
-            Ok((repository_id, root_canonical))
-        })
-        .collect::<Result<Vec<_>, ErrorData>>()?;
+            self.canonical_roots_for_repository(repository_id)?
+        };
+        Self::resolve_file_path_in_roots(&roots, &params.path, repository_id)
+    }
 
+    fn canonical_roots(
+        roots: impl Iterator<Item = (String, PathBuf)>,
+    ) -> Result<Vec<(String, PathBuf)>, ErrorData> {
+        roots
+            .map(|(repository_id, root)| {
+                let root_canonical = root.canonicalize().map_err(|err| {
+                    Self::internal(
+                        format!("failed to canonicalize root {}: {err}", root.display()),
+                        None,
+                    )
+                })?;
+                Ok((repository_id, root_canonical))
+            })
+            .collect()
+    }
+
+    pub(super) fn canonical_roots_for_repository(
+        &self,
+        repository_id: Option<&str>,
+    ) -> Result<Vec<(String, PathBuf)>, ErrorData> {
+        Self::canonical_roots(self.roots_for_repository(repository_id)?.into_iter())
+    }
+
+    pub(super) fn resolve_file_path_in_roots(
+        roots: &[(String, PathBuf)],
+        path: &str,
+        repository_id: Option<&str>,
+    ) -> Result<ResolvedFile, ErrorData> {
+        let requested = PathBuf::from(path);
         let mut saw_workspace_candidate = false;
         let mut matches = Vec::new();
 
-        for (repository_id, root_canonical) in &roots {
+        for (repository_id, root_canonical) in roots {
             let candidate = if requested.is_absolute() {
                 requested.clone()
             } else {
@@ -1339,7 +1359,7 @@ impl FriggMcpServer {
             }
         }
 
-        if matches.len() > 1 && params.repository_id.is_none() {
+        if matches.len() > 1 && repository_id.is_none() {
             let ambiguity_message = if requested.is_absolute() {
                 "path is ambiguous across adopted repositories; pass repository_id"
             } else {
@@ -1348,7 +1368,7 @@ impl FriggMcpServer {
             return Err(Self::invalid_params(
                 ambiguity_message,
                 Some(serde_json::json!({
-                    "path": params.path,
+                    "path": path,
                     "repository_ids": matches
                         .iter()
                         .map(|file| &file.repository_id)
@@ -1363,13 +1383,13 @@ impl FriggMcpServer {
         if saw_workspace_candidate {
             return Err(Self::resource_not_found(
                 "file not found",
-                Some(serde_json::json!({ "path": params.path })),
+                Some(serde_json::json!({ "path": path })),
             ));
         }
 
         Err(Self::access_denied(
             "path is outside workspace roots",
-            Some(serde_json::json!({ "path": params.path })),
+            Some(serde_json::json!({ "path": path })),
         ))
     }
 }

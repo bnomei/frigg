@@ -14,6 +14,7 @@ use crate::mcp::types::{
     ResultUnit, SearchHybridDiagnosticsSummary, SearchHybridMatch, SearchHybridMetadata,
     SearchHybridParams, SearchHybridRankReason, canonical_next_action,
 };
+use rayon::prelude::*;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -894,35 +895,32 @@ impl FriggMcpServer {
         &self,
         pending: impl IntoIterator<Item = (String, String)>,
     ) -> BTreeMap<(String, String), Arc<crate::mcp::server_cache::ResultHandleSourceSnapshot>> {
+        let mut files = BTreeMap::<String, BTreeSet<String>>::new();
+        for (repository_id, path) in pending {
+            files.entry(repository_id).or_default().insert(path);
+        }
         let mut snapshots = BTreeMap::new();
-        for (repository_id, path) in pending.into_iter().collect::<BTreeSet<_>>() {
-            let read_params = ReadFileParams {
-                path: path.clone(),
-                repository_id: Some(repository_id.clone()),
-                max_bytes: None,
-                start_line: None,
-                end_line: None,
-                line_count: None,
-                presentation_mode: None,
-                include_context_efficiency: None,
-            };
-            let Ok(file) = self.resolve_file_path(&read_params) else {
+        for (repository_id, paths) in files {
+            // Looked up once, because each time tells the watcher that the repository is in use.
+            let Ok(roots) = self.canonical_roots_for_repository(Some(&repository_id)) else {
                 continue;
             };
-            if file.repository_id != repository_id {
-                continue;
-            }
-            let Ok(revision) = self.file_source_revision(&file.root, &file.path) else {
-                continue;
+            let paths = paths.into_iter().collect::<Vec<_>>();
+            let of_file = |path: String| {
+                let file =
+                    Self::resolve_file_path_in_roots(&roots, &path, Some(&repository_id)).ok()?;
+                if file.repository_id != repository_id {
+                    return None;
+                }
+                let snapshot = crate::mcp::server_cache::ResultHandleSourceSnapshot {
+                    repository_id: file.repository_id,
+                    path: path.clone(),
+                    revision: self.file_source_revision(&file.root, &file.path).ok()?,
+                };
+                Some(((repository_id.clone(), path), Arc::new(snapshot)))
             };
-            snapshots.insert(
-                (repository_id.clone(), path.clone()),
-                Arc::new(crate::mcp::server_cache::ResultHandleSourceSnapshot {
-                    repository_id,
-                    path,
-                    revision,
-                }),
-            );
+            // An answer can list hundreds of files, and each of them is read.
+            snapshots.par_extend(paths.into_par_iter().with_min_len(8).filter_map(of_file));
         }
         snapshots
     }
