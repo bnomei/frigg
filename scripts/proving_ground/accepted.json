@@ -5585,8 +5585,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "edited:find_references/go:target:V2ProxyTransportSpec",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "fa0117e92a6fffe3"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "80b55158d3409a3f"
   },
   {
     "corpus": "fatedier/frp",
@@ -5627,14 +5627,14 @@
   {
     "corpus": "fatedier/frp",
     "answer": "find_references/go:target:V2ProxyTransportSpec",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "fa0117e92a6fffe3"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "80b55158d3409a3f"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "find_references/go:target:startCommonTCPListenersHandler",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "bb4fbb8cdc2cdc1f"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "834d36c97345e891"
   },
   {
     "corpus": "fatedier/frp",
@@ -5681,8 +5681,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "restored:find_references/go:target:V2ProxyTransportSpec",
-    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026.",
-    "differences": "fa0117e92a6fffe3"
+    "reason": "search_symbol searches everywhere when runtime code has no match (ba29fd9), and search_batch does so too. bnomei approved this on December 28, 2026. Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "80b55158d3409a3f"
   },
   {
     "corpus": "fatedier/frp",
@@ -6323,8 +6323,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "edited:impact_bundle/go:symbol:startCommonTCPListenersHandler",
-    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
-    "differences": "b33d6fd34a6b880f"
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "24261ee25c9d7618"
   },
   {
     "corpus": "fatedier/frp",
@@ -6341,20 +6341,20 @@
   {
     "corpus": "fatedier/frp",
     "answer": "impact_bundle/go:symbol:V2ProxyTransportSpec",
-    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
-    "differences": "58df5a64dca04777"
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "1bec65a280afb2d5"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "impact_bundle/go:symbol:startCommonTCPListenersHandler",
-    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
-    "differences": "b33d6fd34a6b880f"
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "24261ee25c9d7618"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "impact_bundle/go:symbol:visitorStoreEntries",
-    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
-    "differences": "bc5e97450607b29b"
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "4f011a2e0bab9466"
   },
   {
     "corpus": "fatedier/frp",
@@ -6395,8 +6395,8 @@
   {
     "corpus": "fatedier/frp",
     "answer": "restored:impact_bundle/go:symbol:startCommonTCPListenersHandler",
-    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name.",
-    "differences": "b33d6fd34a6b880f"
+    "reason": "`impact_bundle` without a class now looks for its symbol in all files when runtime code does not have it, and lists similar names when no symbol has the name. Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "24261ee25c9d7618"
   },
   {
     "corpus": "fatedier/frp",
@@ -9647,32 +9647,32 @@
   {
     "corpus": "fatedier/frp",
     "answer": "find_declarations/go:target:V2ProxyTransportSpec",
-    "reason": "search_symbol finds names outside of runtime code, so there is a target to ask about, and find_declarations asks the SCIP file what stands at a place.",
-    "differences": "0a5d8c54ee9e46d1"
+    "reason": "search_symbol finds names outside of runtime code, so there is a target to ask about, and find_declarations asks the SCIP file what stands at a place. Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "ec9c5f6ca4388db2"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "go_to_definition/go:target:V2ProxyTransportSpec",
-    "reason": "search_symbol finds names outside of runtime code, so there is a target to ask about, and find_declarations asks the SCIP file what stands at a place.",
-    "differences": "b734dd3f543f7121"
+    "reason": "search_symbol finds names outside of runtime code, so there is a target to ask about, and find_declarations asks the SCIP file what stands at a place. Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "557e79d8f0afec4d"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "impact_bundle/go:target:V2ProxyTransportSpec",
-    "reason": "search_symbol finds names outside of runtime code, so there is a target to ask about, and find_declarations asks the SCIP file what stands at a place.",
-    "differences": "873a4dbae7665b5a"
+    "reason": "search_symbol finds names outside of runtime code, so there is a target to ask about, and find_declarations asks the SCIP file what stands at a place. Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "690cf6215c0c6023"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "incoming_calls/go:target:V2ProxyTransportSpec",
-    "reason": "search_symbol finds names outside of runtime code, so there is a target to ask about, and find_declarations asks the SCIP file what stands at a place.",
-    "differences": "ccdb423cdb0adef5"
+    "reason": "search_symbol finds names outside of runtime code, so there is a target to ask about, and find_declarations asks the SCIP file what stands at a place. Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "b5e7d0d317d7453f"
   },
   {
     "corpus": "fatedier/frp",
     "answer": "outgoing_calls/go:target:V2ProxyTransportSpec",
-    "reason": "search_symbol finds names outside of runtime code, so there is a target to ask about, and find_declarations asks the SCIP file what stands at a place.",
-    "differences": "2aa363ede666c46c"
+    "reason": "search_symbol finds names outside of runtime code, so there is a target to ask about, and find_declarations asks the SCIP file what stands at a place. Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "87718d5292d55c70"
   },
   {
     "corpus": "fatedier/frp",
@@ -9823,5 +9823,305 @@
     "answer": "restored:incoming_calls/nim:target:requireSep",
     "reason": "Names in Nim no longer end in the `*` that exports them, so navigation finds them by name.",
     "differences": "e9344de6d77ba039"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:find_declarations/go:location:V2ProxyTransportSpec",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "9006364f13403f0e"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:find_references/go:location:startCommonTCPListenersHandler",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "63be659f7ef25099"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:find_references/go:symbol:V2ProxyTransportSpec",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "82a5b62f38ccf91e"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:find_references/go:variable",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "338fe5771012eb49"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:go_to_definition/go:field",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "3cffda2bcfd5e8cc"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:go_to_definition/go:symbol:startCommonTCPListenersHandler",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "706700e44f28aed4"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:go_to_definition/go:symbol:visitorStoreEntries",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "0a00e2f2df02cadc"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:go_to_definition/go:variable",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "279388b9496602c4"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "edited:outgoing_calls/go:symbol:visitorStoreEntries",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "d3e2ea48bcd4a82e"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_declarations/go:field",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "ba85f3b2e27bc111"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_declarations/go:location:V2ProxyTransportSpec",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "9006364f13403f0e"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_declarations/go:location:startCommonTCPListenersHandler",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "529d20e649fc1192"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_declarations/go:symbol:V2ProxyTransportSpec",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "874608f4948c55fc"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_declarations/go:symbol:startCommonTCPListenersHandler",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "706700e44f28aed4"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_declarations/go:symbol:visitorStoreEntries",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "0a00e2f2df02cadc"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_declarations/go:variable",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "f4a0f146da73495a"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_implementations/go:location:V2ProxyTransportSpec",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "5b808c141da652dc"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_references/go:field",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "c2652f41d0e31eb7"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_references/go:location:V2ProxyTransportSpec",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "22f5b55530de4075"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_references/go:location:startCommonTCPListenersHandler",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "63be659f7ef25099"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_references/go:symbol:V2ProxyTransportSpec",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "82a5b62f38ccf91e"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_references/go:symbol:startCommonTCPListenersHandler",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "fa4c9268597f1d4d"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_references/go:symbol:visitorStoreEntries",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "d116342c28d6fcfe"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "find_references/go:variable",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "c86671ab96c96737"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "go_to_definition/go:field",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "3cffda2bcfd5e8cc"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "go_to_definition/go:location:V2ProxyTransportSpec",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "75ff12898c55e70d"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "go_to_definition/go:location:startCommonTCPListenersHandler",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "4678db5ac016bd2c"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "go_to_definition/go:symbol:V2ProxyTransportSpec",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "874608f4948c55fc"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "go_to_definition/go:symbol:startCommonTCPListenersHandler",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "706700e44f28aed4"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "go_to_definition/go:symbol:visitorStoreEntries",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "0a00e2f2df02cadc"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "go_to_definition/go:variable",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "279388b9496602c4"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "incoming_calls/go:location:V2ProxyTransportSpec",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "e168381657bb6c71"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "incoming_calls/go:location:startCommonTCPListenersHandler",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "a3a9a5712c5fc5cb"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "incoming_calls/go:symbol:V2ProxyTransportSpec",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "9f584bbd44b1d0f6"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "incoming_calls/go:symbol:startCommonTCPListenersHandler",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "7c47ba2806c55a3f"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "incoming_calls/go:symbol:visitorStoreEntries",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "295072f5d2e62f99"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "outgoing_calls/go:location:V2ProxyTransportSpec",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "1f6874ae23c591dd"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "outgoing_calls/go:location:startCommonTCPListenersHandler",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "ca04ac1bb37ae218"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "outgoing_calls/go:symbol:V2ProxyTransportSpec",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "d3e2ea48bcd4a82e"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "outgoing_calls/go:symbol:startCommonTCPListenersHandler",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "3fce24923dce446b"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "outgoing_calls/go:symbol:visitorStoreEntries",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "d3e2ea48bcd4a82e"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:find_declarations/go:location:V2ProxyTransportSpec",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "9006364f13403f0e"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:find_references/go:location:startCommonTCPListenersHandler",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "63be659f7ef25099"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:find_references/go:symbol:V2ProxyTransportSpec",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "82a5b62f38ccf91e"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:find_references/go:variable",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "c86671ab96c96737"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:go_to_definition/go:field",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "3cffda2bcfd5e8cc"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:go_to_definition/go:symbol:startCommonTCPListenersHandler",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "706700e44f28aed4"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:go_to_definition/go:symbol:visitorStoreEntries",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "0a00e2f2df02cadc"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:go_to_definition/go:variable",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "279388b9496602c4"
+  },
+  {
+    "corpus": "fatedier/frp",
+    "answer": "restored:outgoing_calls/go:symbol:visitorStoreEntries",
+    "reason": "Frigg resolves names in Go code itself (frigg-scip-go), so navigation follows types and packages instead of equal names. Checked against scip-go on 637 random names of frp.",
+    "differences": "d3e2ea48bcd4a82e"
   }
 ]
