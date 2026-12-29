@@ -8,6 +8,7 @@ use frigg_scip::Guess;
 use super::precise_graph::read_text;
 use super::*;
 use crate::graph::{PreciseRange, is_symbol_of_own_index};
+use crate::indexer::SymbolKind;
 use crate::languages::{lua_is_called, resolver_of_symbol};
 use crate::mcp::types::{PRECISE_DATA_HINT, ResultUnit};
 
@@ -415,6 +416,7 @@ impl FriggMcpServer {
         };
         let path = path.map(|path| Self::canonicalize_navigation_path(&corpus.root, path));
         if let Some(path) = &path
+            && target.precise_symbol.is_none()
             && Self::is_guess_at_place(
                 &data.graph,
                 corpus,
@@ -436,13 +438,16 @@ impl FriggMcpServer {
         if has_unknown_namesake && data.coverage_mode == PreciseCoverageMode::Full {
             data.coverage_mode = PreciseCoverageMode::Partial;
         }
-        let symbols = Self::matching_precise_symbols_for_resolved_target(
-            &data.graph,
-            &corpus.repository_id,
-            &corpus.root,
-            symbol_query,
-            &candidate.symbol,
-        );
+        let symbols = match &target.precise_symbol {
+            Some(symbol) => vec![symbol.clone()],
+            None => Self::matching_precise_symbols_for_resolved_target(
+                &data.graph,
+                &corpus.repository_id,
+                &corpus.root,
+                symbol_query,
+                &candidate.symbol,
+            ),
+        };
         Ok((data, symbols))
     }
 
@@ -506,6 +511,7 @@ impl FriggMcpServer {
         (precise_graph, target)
     }
 
+    /// What `go_to_definition` names first, so that all tools answer about the same symbol.
     fn target_in_precise_index(
         corpus: &Arc<RepositorySymbolCorpus>,
         precise_graph: &CachedPreciseGraph,
@@ -516,21 +522,19 @@ impl FriggMcpServer {
         let path = Self::canonicalize_navigation_path(&corpus.root, raw_path);
         let graph = Arc::clone(&precise_graph.graph);
         let symbols = Self::precise_symbols_at(&graph, corpus, &path, line, Some(column));
-        let precise_target = symbols.into_iter().next()?;
         let repository_id = &corpus.repository_id;
-        let definitions =
-            graph.precise_definitions_for_symbol(repository_id, &precise_target.symbol);
-        let definition = definitions.first()?;
+        let (precise_target, definition) = symbols.into_iter().find_map(|symbol| {
+            let definition =
+                graph.precise_definition_occurrence_for_symbol(repository_id, &symbol.symbol)?;
+            Some((symbol, definition))
+        })?;
         let name = Self::precise_symbol_label(&precise_target);
 
-        let mut candidates = Vec::new();
         let symbols = corpus.symbols_by_relative_path.get(&definition.path);
-        for index in symbols.into_iter().flatten() {
+        let symbol = symbols.into_iter().flatten().rev().find_map(|index| {
             let symbol = &corpus.symbols[*index];
-            if symbol.line == definition.range.start_line && symbol.name == name {
-                Self::push_symbol_candidate(&mut candidates, corpus, *index, 0);
-            }
-        }
+            (symbol.line == definition.range.start_line && symbol.name == name).then_some(symbol)
+        });
         // A parameter can have the name of its function, and stand in the same line.
         let is_first_in_line = || {
             let others = graph.precise_occurrences_for_file(repository_id, &definition.path);
@@ -544,18 +548,10 @@ impl FriggMcpServer {
                         .is_some_and(|other| Self::precise_symbol_label(&other) == name)
             })
         };
-        let candidate = candidates.pop().filter(|_| is_first_in_line());
-        let resolved = candidate.map(|candidate| ResolvedNavigationTarget {
-            symbol_query: name,
-            selection: NavigationTargetSelection::Resolved(Box::new(ResolvedSymbolTarget {
-                candidate,
-                corpus: Arc::clone(corpus),
-                candidate_count: 1,
-                selected_rank_candidate_count: 1,
-                namesakes: Vec::new(),
-            })),
-            resolution_source: "location_precise",
-            precise_graph: Some(precise_graph.clone()),
+        let symbol = symbol.filter(|_| is_first_in_line());
+        let resolved = symbol.map(|symbol| {
+            let precise_graph = Some(precise_graph.clone());
+            Self::resolved_target_of_index(corpus, symbol.clone(), &precise_target, precise_graph)
         });
         let of_file = Self::precise_graph_for_file(precise_graph.clone(), &path);
         let direct = DirectPreciseNavigationTarget {
@@ -569,6 +565,67 @@ impl FriggMcpServer {
             file_beside_name: None,
         };
         Some((direct, resolved))
+    }
+
+    /// Lets a symbol that the corpus lacks, such as a field or a variable, stand for one of the
+    /// corpus. Its id is that of the index. There is none in a language that Frigg does not know.
+    pub(in crate::mcp::server) fn resolved_target_outside_corpus(
+        corpus: &Arc<RepositorySymbolCorpus>,
+        target: &DirectPreciseNavigationTarget,
+        precise_graph: Option<CachedPreciseGraph>,
+    ) -> Option<ResolvedNavigationTarget> {
+        let precise_target = &target.precise_target;
+        let definition = Self::precise_definition_occurrence_for_symbol(
+            &target.graph,
+            &target.repository_id,
+            &precise_target.symbol,
+        )?;
+        let kind = SymbolKind::ALL
+            .into_iter()
+            .find(|kind| kind.as_str() == precise_target.kind);
+        let symbol = SymbolDefinition {
+            stable_id: precise_target.symbol.clone(),
+            language: SymbolLanguage::of_names_in(Path::new(&definition.path))?,
+            kind: kind.unwrap_or(SymbolKind::Property),
+            name: Self::precise_symbol_label(precise_target),
+            path: corpus.root.join(&definition.path).into(),
+            line: definition.range.start_line,
+            span: SourceSpan {
+                start_byte: 0,
+                end_byte: 0,
+                start_line: definition.range.start_line,
+                start_column: definition.range.start_column,
+                end_line: definition.range.end_line,
+                end_column: definition.range.end_column,
+            },
+        };
+        Some(Self::resolved_target_of_index(
+            corpus,
+            symbol,
+            precise_target,
+            precise_graph,
+        ))
+    }
+
+    fn resolved_target_of_index(
+        corpus: &Arc<RepositorySymbolCorpus>,
+        symbol: SymbolDefinition,
+        precise_target: &crate::graph::PreciseSymbolRecord,
+        precise_graph: Option<CachedPreciseGraph>,
+    ) -> ResolvedNavigationTarget {
+        ResolvedNavigationTarget {
+            symbol_query: Self::precise_symbol_label(precise_target),
+            selection: NavigationTargetSelection::Resolved(Box::new(ResolvedSymbolTarget {
+                candidate: Self::symbol_candidate(corpus, symbol, 0),
+                corpus: Arc::clone(corpus),
+                candidate_count: 1,
+                selected_rank_candidate_count: 1,
+                namesakes: Vec::new(),
+                precise_symbol: Some(precise_target.clone()),
+            })),
+            resolution_source: "location_precise",
+            precise_graph,
+        }
     }
 
     pub(in crate::mcp::server) fn canonicalize_navigation_path(
@@ -672,6 +729,10 @@ impl FriggMcpServer {
                         && graph.language_of_precise_symbol(repository_id, symbol) == language
             })
             .collect::<Vec<_>>();
+        // If the index knows the target itself, all others are different symbols with its name.
+        if candidates.iter().any(|((rank, ..), _)| *rank <= 1) {
+            candidates.retain(|((rank, ..), _)| *rank <= 1);
+        }
         candidates.sort_by(|(left_rank, left), (right_rank, right)| {
             left_rank
                 .cmp(right_rank)

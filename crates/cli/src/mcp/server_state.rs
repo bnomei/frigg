@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::domain::ChannelHealthStatus;
-use crate::graph::{ScipEncoding, SymbolGraph};
+use crate::graph::{PreciseSymbolRecord, ScipEncoding, SymbolGraph};
 use crate::indexer::SymbolDefinition;
 use crate::languages::{
     BladeSourceEvidence, GooseImport, GooseImports, PhpSourceEvidence, RustImplementationFact,
@@ -243,6 +243,8 @@ pub(crate) struct ResolvedSymbolTarget {
     pub selected_rank_candidate_count: usize,
     /// If only a name was asked for, a file of every other language in which a symbol has that name.
     pub namesakes: Vec<String>,
+    /// The symbol of the precise data that stands at the place in the request.
+    pub precise_symbol: Option<PreciseSymbolRecord>,
 }
 
 /// Ambiguous navigation target requiring caller disambiguation.

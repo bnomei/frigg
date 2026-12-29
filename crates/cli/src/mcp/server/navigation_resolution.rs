@@ -54,7 +54,12 @@ impl FriggMcpServer {
         let mut precise_graph = None;
         if let (None, Some(path), Some(line), Some(column)) = (symbol, path, line, column) {
             let (loaded, found) = self.precise_target_at(corpora, path, line, column);
-            if let Some((_, Some(resolved))) = found {
+            let resolved = found.and_then(|(direct, resolved)| {
+                resolved.or_else(|| {
+                    Self::resolved_target_outside_corpus(&corpora[0], &direct, loaded.clone())
+                })
+            });
+            if let Some(resolved) = resolved {
                 return Ok(resolved);
             }
             precise_graph = loaded;
@@ -283,6 +288,7 @@ impl FriggMcpServer {
                             candidate_count: 1,
                             selected_rank_candidate_count: 1,
                             namesakes: Vec::new(),
+                            precise_symbol: None,
                         },
                     )),
                     resolution_source: "result_match",
@@ -336,6 +342,7 @@ impl FriggMcpServer {
                             candidate_count: 1,
                             selected_rank_candidate_count: 1,
                             namesakes: Vec::new(),
+                            precise_symbol: None,
                         },
                     )),
                     resolution_source: "stable_symbol",
@@ -510,16 +517,24 @@ impl FriggMcpServer {
         rank: u8,
     ) {
         let symbol = corpus.symbols[symbol_index].clone();
+        candidates.push(Self::symbol_candidate(corpus, symbol, rank));
+    }
+
+    pub(in crate::mcp::server) fn symbol_candidate(
+        corpus: &RepositorySymbolCorpus,
+        symbol: SymbolDefinition,
+        rank: u8,
+    ) -> SymbolCandidate {
         let relative_path = Self::relative_display_path(&corpus.root, &symbol.path);
         let path_class = Self::navigation_path_class(&relative_path);
-        candidates.push(SymbolCandidate {
+        SymbolCandidate {
             rank,
             path_class_rank: Self::navigation_path_class_rank(path_class),
             path_class,
             repository_id: corpus.repository_id.clone(),
             root: corpus.root.clone(),
             symbol,
-        });
+        }
     }
 
     pub(in crate::mcp::server) fn source_span_strictly_contains(
@@ -897,6 +912,7 @@ impl FriggMcpServer {
                 candidate_count,
                 selected_rank_candidate_count,
                 namesakes,
+                precise_symbol: None,
             },
         )))
     }

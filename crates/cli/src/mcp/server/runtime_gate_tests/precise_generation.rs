@@ -2837,9 +2837,8 @@ fn every_language_that_frigg_resolves_has_an_index_of_its_own() {
         };
         let two = |graph: &crate::graph::SymbolGraph, line: usize| {
             let path = "toys/app.toy";
-            let target =
-                graph.select_precise_symbol_for_location(repository_id, path, line, Some(14));
-            let target = target.expect("the name should be linked");
+            let mut target = graph.precise_symbols_at_location(repository_id, path, line, Some(14));
+            let target = target.pop().expect("the name should be linked");
             let definitions = graph.precise_definitions_for_symbol(repository_id, &target.symbol);
             let places = definitions.into_iter().map(|place| place.path);
             let open = graph.open_places_with_name_of(repository_id, &target);
@@ -3086,15 +3085,10 @@ fn an_own_index_is_outdated_after_an_edit_that_keeps_size_and_date() {
                     .expect("SCIP data should load");
                 let symbol = |line| {
                     let graph = &graph.graph;
-                    graph.select_precise_symbol_for_location(
-                        repository_id,
-                        "app.toy",
-                        line,
-                        Some(14),
-                    )
+                    graph.precise_symbols_at_location(repository_id, "app.toy", line, Some(14))
                 };
                 let mut lines = vec![3, 4];
-                lines.retain(|line| symbol(*line).is_some());
+                lines.retain(|line| !symbol(*line).is_empty());
                 lines
             };
             assert_eq!(known(), [3]);
@@ -3570,6 +3564,75 @@ fn a_place_that_no_index_covers_is_answered_from_the_sources() {
             json!({"path": "wire.go", "line": 4, "column": column_of(GO_OF_PLACES, 4, "drain")});
         let (_, definition) = navigation_answers(&server, &place).remove(0);
         assert_eq!(definition["matches"][0]["path"], "drain.go");
+
+        let _ = fs::remove_dir_all(workspace_root);
+    });
+}
+
+#[test]
+fn every_navigation_tool_answers_about_the_symbol_at_a_place() {
+    // No tool, because one that is installed would add its own index at any time.
+    let bin_dir = temp_workspace_root("no-generators");
+    with_fake_precise_generator_path(&bin_dir, || {
+        let (workspace_root, server) = server_with_an_index_of_another_tool("navigation-places");
+        // The file and line of the symbol that an answer is about.
+        let about = |tool: &str, answer: &Value| {
+            let rows = answer["matches"].as_array().cloned().unwrap_or_default();
+            let has_definitions = !tool.ends_with("calls") && tool != "find_implementations";
+            let is_definition =
+                |row: &&Value| tool != "find_references" || row["match_kind"] == "definition";
+            if let Some(row) = rows.iter().find(is_definition).filter(|_| has_definitions) {
+                return (row["path"].clone(), row["line"].clone());
+            }
+            let selection = &answer["metadata"]["target_selection"];
+            (
+                selection["selected_path"].clone(),
+                selection["selected_line"].clone(),
+            )
+        };
+        for (path, source, line, text, defined_at) in [
+            // The function with the same name is not meant.
+            ("wire.go", GO_OF_PLACES, 3, "size", 2),
+            ("wire.go", GO_OF_PLACES, 2, "size", 2),
+            ("wire.go", GO_OF_PLACES, 3, "w.size", 3),
+            ("wire.go", GO_OF_PLACES, 3, "fill", 4),
+            ("src/lib.rs", RUST_OF_PLACES, 3, "size;", 1),
+            ("src/lib.rs", RUST_OF_PLACES, 3, "size =", 3),
+        ] {
+            let place =
+                json!({"path": path, "line": line, "column": column_of(source, line, text)});
+            for (tool, answer) in navigation_answers(&server, &place) {
+                assert_eq!(
+                    about(tool, &answer),
+                    (json!(path), json!(defined_at)),
+                    "{tool} {place}"
+                );
+                let has_rows = matches!(
+                    tool,
+                    "go_to_definition" | "find_declarations" | "find_references"
+                );
+                if has_rows {
+                    assert_eq!(answer["mode"], "precise", "{tool} {place}");
+                }
+            }
+        }
+
+        let place =
+            json!({"path": "wire.go", "line": 3, "column": column_of(GO_OF_PLACES, 3, "size")});
+        let mut answers = navigation_answers(&server, &place);
+        let (_, outgoing) = answers.pop().expect("there are six answers");
+        let (_, incoming) = answers.pop().expect("there are six answers");
+        assert_eq!(incoming["matches"][0]["source_symbol"], "Send");
+        // An index does not tell where the value of a field or a variable makes calls.
+        assert_eq!(outgoing["completeness"]["complete"], false);
+
+        // The index has `Send` where `size` is after an edit.
+        let edited = format!("\n{GO_OF_PLACES}");
+        fs::write(workspace_root.join("wire.go"), &edited).expect("failed to edit fixture");
+        let place = json!({"path": "wire.go", "line": 3, "column": column_of(&edited, 3, "size")});
+        for (tool, answer) in navigation_answers(&server, &place) {
+            assert_eq!(answer["mode"], "heuristic_no_precise", "{tool} {place}");
+        }
 
         let _ = fs::remove_dir_all(workspace_root);
     });

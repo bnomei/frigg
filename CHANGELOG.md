@@ -50,6 +50,10 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   exactly there. At keywords, words in a text and names from outside the repository,
   `go_to_definition` used to name the nearest earlier symbol and call it precise. Such an answer
   comes from the sources now and is marked as a guess, also in a file that the index does not have.
+- At a place, all navigation tools answer about the symbol that `go_to_definition` names, also if it
+  is a field, a variable or another name that is in no outline. `find_references`, the call tools and
+  `find_implementations` used to answer about a function with the same name, or about the one around
+  the place.
 - Roc files are read in the syntax of Roc 0.1.0. Methods in `.{ … }`, names from patterns, and
   functions that the platform or the compiler provides are symbols now, functions have the kind
   `function`, and `$n = …` no longer counts as a declaration. Names of nodes for `search_structural`

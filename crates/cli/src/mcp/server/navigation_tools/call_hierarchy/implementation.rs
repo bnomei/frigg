@@ -996,9 +996,13 @@ impl FriggMcpServer {
                 }
 
                 // That nothing was found says something only if the index knows the target and leaves
-                // no call open that could be meant.
+                // no call open that could be meant. What a variable stands for can have calls, but only
+                // symbols of the corpus have a known extent.
                 if precise_coverage == PreciseCoverageMode::Full
                     && !precise_targets.is_empty()
+                    && target_corpus
+                        .symbol_index(&target.symbol.stable_id)
+                        .is_some()
                     && open_calls.unwrap_or_default() == 0
                 {
                     let precision = Self::precise_resolution_precision(precise_coverage).to_owned();

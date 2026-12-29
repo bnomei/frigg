@@ -142,23 +142,11 @@ impl SymbolGraph {
             .collect()
     }
 
-    /// The precise symbol whose name is at a place, or right before it.
+    /// What the name at a place means, or the one right before it.
     ///
-    /// Of several, the one that starts last wins. Returns `None` when there is no name: one nearby
-    /// says nothing about the place.
-    pub fn select_precise_symbol_for_location(
-        &self,
-        repository_id: &str,
-        path: &str,
-        line: usize,
-        column: Option<usize>,
-    ) -> Option<PreciseSymbolRecord> {
-        let (precise, selected) = self.occurrence_at(repository_id, path, line, column)?;
-        precise.symbol_record(repository_id, selected.symbol)
-    }
-
-    /// Like [`Self::select_precise_symbol_for_location`], but with both meanings of a name that refers
-    /// to a field and to a variable, as `port` in `Server { port }`. The field comes first.
+    /// Of several names, the one that starts last wins. A name has two meanings if it refers to a field
+    /// and to a variable, as `port` in `Server { port }`. The field comes first. Where there is no name,
+    /// there is nothing: one nearby says nothing about the place.
     pub(crate) fn precise_symbols_at_location(
         &self,
         repository_id: &str,

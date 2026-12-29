@@ -691,26 +691,23 @@ fn precise_navigation_location_selection_takes_the_occurrence_at_the_place() {
     )
     .expect("fixture payload should ingest");
 
-    let containing = graph
-        .select_precise_symbol_for_location("repo-001", "src/a.rs", 1, Some(9))
-        .expect("containing occurrence should resolve");
+    let at = |line, column| {
+        let mut symbols =
+            graph.precise_symbols_at_location("repo-001", "src/a.rs", line, Some(column));
+        symbols.pop()
+    };
+    let containing = at(1, 9).expect("containing occurrence should resolve");
     assert_eq!(containing.symbol, "scip-rust pkg a#User");
 
-    let later = graph
-        .select_precise_symbol_for_location("repo-001", "src/a.rs", 1, Some(15))
-        .expect("later containing occurrence should resolve");
+    let later = at(1, 15).expect("later containing occurrence should resolve");
     assert_eq!(later.symbol, "scip-rust pkg a#Entity");
 
-    let reference = graph
-        .select_precise_symbol_for_location("repo-001", "src/a.rs", 2, Some(20))
-        .expect("reference occurrence should resolve");
+    let reference = at(2, 20).expect("reference occurrence should resolve");
     assert_eq!(reference.symbol, "scip-rust pkg a#User");
 
     // Between two names, beside the only name in a line, and where a module has an empty range.
     for (line, column) in [(1, 13), (2, 5), (2, 30), (3, 1)] {
-        let nothing =
-            graph.select_precise_symbol_for_location("repo-001", "src/a.rs", line, Some(column));
-        assert_eq!(nothing, None, "{line}:{column}");
+        assert_eq!(at(line, column), None, "{line}:{column}");
     }
 }
 
@@ -1107,7 +1104,7 @@ fn graphs_that_share_their_scip_data_answer_like_one_graph() {
             answers.push(format!("{to:?}"));
         }
         for (path, _) in files {
-            let at_place = graph.select_precise_symbol_for_location(id, path, 3, Some(6));
+            let at_place = graph.precise_symbols_at_location(id, path, 3, Some(6));
             answers.push(format!("{at_place:?}"));
             answers.push(format!(
                 "{:?}",
