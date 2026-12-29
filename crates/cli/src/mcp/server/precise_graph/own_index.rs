@@ -1049,21 +1049,31 @@ impl FriggMcpServer {
         outdated: &[OwnIndex<'_>],
         changed_paths: &[String],
     ) -> Vec<&'static str> {
+        let repeat_failed = match changed_paths.is_empty() {
+            true => RepeatFailed::No,
+            false => RepeatFailed::Yes,
+        };
         let mut specs = Self::precise_generator_specs();
         specs.retain(|spec| {
-            let has_failed = || {
-                self.scip_cached_workspace_precise_generation(repository_id, spec.generator_id)
-                    .is_some_and(|run| run.status != WorkspacePreciseGenerationStatus::Succeeded)
-            };
-            outdated.iter().any(|own| own.is_for(spec)) && !has_failed()
+            outdated.iter().any(|own| own.is_for(spec))
+                && (repeat_failed == RepeatFailed::Yes
+                    || !self.has_failed_precise_generation(repository_id, spec))
         });
         if !specs.is_empty()
             && let Ok(workspace) = self.workspace_for_precise_generation(repository_id)
         {
             let resolvers = specs.iter().filter_map(|spec| resolver_for(spec.language));
             let names = resolvers.map(|resolver| resolver.name()).collect();
-            self.spawn_workspace_precise_generation(&workspace, specs, changed_paths, &[]);
-            return names;
+            let action = self.spawn_workspace_precise_generation(
+                &workspace,
+                specs,
+                repeat_failed,
+                changed_paths,
+                &[],
+            );
+            if action != WorkspacePreciseGenerationAction::SkippedNoWork {
+                return names;
+            }
         }
         Vec::new()
     }

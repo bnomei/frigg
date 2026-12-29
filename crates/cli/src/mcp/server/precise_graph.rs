@@ -51,6 +51,13 @@ pub(super) struct WorkspacePreciseConfig {
     generator_extra_args: BTreeMap<String, Vec<String>>,
 }
 
+/// Whether to start a generator again whose last run failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RepeatFailed {
+    Yes,
+    No,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PreciseGeneratorSpec {
     pub(super) language: SymbolLanguage,

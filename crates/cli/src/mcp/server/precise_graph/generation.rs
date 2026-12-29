@@ -375,6 +375,15 @@ impl FriggMcpServer {
             .map(|cached| cached.summary.clone())
     }
 
+    pub(super) fn has_failed_precise_generation(
+        &self,
+        repository_id: &str,
+        spec: &PreciseGeneratorSpec,
+    ) -> bool {
+        self.scip_cached_workspace_precise_generation(repository_id, spec.generator_id)
+            .is_some_and(|run| run.status != WorkspacePreciseGenerationStatus::Succeeded)
+    }
+
     pub(in crate::mcp::server) fn scip_cache_workspace_precise_generation(
         &self,
         repository_id: &str,
@@ -1670,13 +1679,20 @@ impl FriggMcpServer {
             );
             return WorkspacePreciseGenerationAction::SkippedNoWork;
         }
-        self.spawn_workspace_precise_generation(workspace, selected, changed_paths, deleted_paths)
+        self.spawn_workspace_precise_generation(
+            workspace,
+            selected,
+            RepeatFailed::Yes,
+            changed_paths,
+            deleted_paths,
+        )
     }
 
     pub(super) fn spawn_workspace_precise_generation(
         &self,
         workspace: &AttachedWorkspace,
-        selected_generators: Vec<PreciseGeneratorSpec>,
+        mut selected_generators: Vec<PreciseGeneratorSpec>,
+        repeat_failed: RepeatFailed,
         changed_paths: &[String],
         deleted_paths: &[String],
     ) -> WorkspacePreciseGenerationAction {
@@ -1695,6 +1711,16 @@ impl FriggMcpServer {
                 .precise_generation_pending_dirty_paths
                 .write()
                 .expect("precise generation pending dirty paths poisoned");
+            // A run can fail after the caller looked. It only ends under this lock, and says before
+            // that it failed.
+            if repeat_failed == RepeatFailed::No {
+                selected_generators.retain(|spec| {
+                    !self.has_failed_precise_generation(&workspace.repository_id, spec)
+                });
+                if selected_generators.is_empty() {
+                    return WorkspacePreciseGenerationAction::SkippedNoWork;
+                }
+            }
             match RuntimeTaskGuard::try_start_if_no_active_for_any_repository(
                 Arc::clone(&self.runtime_state.runtime_task_registry),
                 &[crate::mcp::types::RuntimeTaskKind::PreciseGenerate],
@@ -1829,6 +1855,7 @@ impl FriggMcpServer {
                             server.spawn_workspace_precise_generation(
                                 &workspace,
                                 selected,
+                                RepeatFailed::Yes,
                                 &pending_changed,
                                 &pending_deleted,
                             );
