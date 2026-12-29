@@ -110,7 +110,7 @@ Common outputs:
 - `completeness`
 - `result_handle`
 - `mode`
-- `ambiguous_location` / `location_warning` when path+line was used **without** `symbol` (do not edit from those defs until re-resolved with `symbol=`)
+- `ambiguous_location` / `location_warning` when path+line was used **without** `symbol` and `column` on a line with several names (do not edit from those defs until re-resolved with one of them)
 - `metadata` and `note` only when `response_mode=full`
 
 **Path+line trap:** Prefer `search_symbol` → `go_to_definition(symbol=…)`. On dense lines, path+line alone can jump to the wrong identity. When `ambiguous_location=true` (or `location_warning` is set), retry with `symbol` (and pass `column` only when the symbol hit includes one). Do not invent `column: 1` to “fix” dense lines — prefer `symbol=` always.

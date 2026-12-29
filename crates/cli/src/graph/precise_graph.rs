@@ -142,6 +142,20 @@ impl SymbolGraph {
             .collect()
     }
 
+    /// Where names stand in a line of a file, in bytes from its start.
+    pub(crate) fn precise_names_in_line(
+        &self,
+        repository_id: &str,
+        path: &str,
+        line: usize,
+    ) -> Vec<std::ops::Range<usize>> {
+        let precise = self.part_with_file(repository_id, path).into_iter();
+        let found = precise.flat_map(|precise| occurrences_at(precise, path, line, None));
+        found
+            .map(|found| found.start_column as usize..found.end_column as usize)
+            .collect()
+    }
+
     /// The definitions that start in a line of a file, sorted by range.
     pub(crate) fn precise_definitions_in_line<'g>(
         &'g self,

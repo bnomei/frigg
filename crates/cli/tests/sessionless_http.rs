@@ -361,6 +361,8 @@ async fn only_the_first_of_many_open_repositories_are_listed() {
 async fn proposed_calls_work_while_several_repositories_are_open() {
     let fixture = Fixture::new();
     let (first, second) = (fixture.repository("first"), fixture.repository("second"));
+    // A line with two names, for which Frigg proposes to look at the symbols of the file.
+    write(&first, "src/two.rs", "pub fn one() {} pub fn two() {}\n");
     let server = Server::start(&[]).await;
     let id = repository_id(&server.open(&first).await);
     let other_id = repository_id(&server.open(&second).await);
@@ -372,7 +374,7 @@ async fn proposed_calls_work_while_several_repositories_are_open() {
         ("search_symbol", json!({"query": "missing_name"})),
         ("search_text", json!({"query": "missing_name"})),
         ("search_hybrid", json!({"query": "where is first"})),
-        ("go_to_definition", json!({"path": "src/lib.rs", "line": 1})),
+        ("go_to_definition", json!({"path": "src/two.rs", "line": 1})),
         (
             "search_batch",
             json!({"probes": [

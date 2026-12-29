@@ -168,10 +168,10 @@ pub struct GoToDefinitionResponse {
     pub metadata: Option<MetadataObject>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
-    /// Soft warning when path+line was used without `symbol` (generic or density-specific copy).
+    /// Says that a request with path and line, but without `symbol` and `column`, fits several names.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub location_warning: Option<String>,
-    /// True when path+line without symbol may be wrong. Check this or location_warning before edits; prefer symbol= from search_symbol.
+    /// True when the line has several names and neither symbol nor column says which one is meant. Check this before edits, and ask again with one of them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ambiguous_location: Option<bool>,
     /// Flattened recovery fields on empty definition results (and soft re-plan on ambiguous hits).

@@ -1253,6 +1253,42 @@ impl FriggMcpServer {
         columns.unwrap_or_default()
     }
 
+    /// How many different names a line has. Where precise data knows the line, only names count that
+    /// it knows, so keywords and words of comments do not.
+    pub(in crate::mcp::server) fn count_names_in_line(
+        &self,
+        corpora: &[Arc<RepositorySymbolCorpus>],
+        path: &str,
+        line: usize,
+        repository_id_hint: Option<&str>,
+    ) -> usize {
+        let files = Self::navigation_location_absolute_paths(corpora, path, repository_id_hint);
+        let text = files
+            .first()
+            .and_then(|file| Self::read_source_line_for_navigation(file, line).ok())
+            .unwrap_or_default();
+        let known = match corpora {
+            [corpus] => {
+                let budgets = self.find_references_resource_budgets();
+                let path = Self::canonicalize_navigation_path(&corpus.root, path);
+                let precise = self.precise_graph_for_corpus(corpus, budgets).ok();
+                precise.map_or_else(Vec::new, |precise| {
+                    let graph = &precise.graph;
+                    graph.precise_names_in_line(&corpus.repository_id, &path, line)
+                })
+            }
+            _ => Vec::new(),
+        };
+        let is_in_word = |letter: char| letter.is_alphanumeric() || letter == '_';
+        let words = text.split(|letter| !is_in_word(letter));
+        let words = words.filter(|word| word.starts_with(|first: char| !first.is_numeric()));
+        let names = match known.is_empty() {
+            true => words.collect::<BTreeSet<_>>(),
+            false => known.into_iter().filter_map(|at| text.get(at)).collect(),
+        };
+        names.len()
+    }
+
     /// Where a name stands in a line, with the column behind it, which editors count to the name.
     fn columns_of_name(file: &Path, line: usize, name: &str) -> Vec<RangeInclusive<usize>> {
         let Ok(source) = Self::read_source_line_for_navigation(file, line) else {

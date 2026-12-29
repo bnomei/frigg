@@ -3248,6 +3248,66 @@ fn go_lua_and_goose_navigation_is_precise_without_a_tool() {
     let _ = fs::remove_dir_all(workspace_root);
 }
 
+const RUST_WITH_AN_OPEN_FIELD: &str = "pub struct Reel { pub size: u8 }\npub fn run() {\n\
+    let _ = missing().size;\n}\n";
+
+/// Asks at a line of [`RUST_WITH_AN_OPEN_FIELD`], or at a text in it.
+fn ask_beside_an_open_field(
+    questions: &[(usize, Option<&str>)],
+    mut check: impl FnMut((usize, Option<&str>), &'static str, Value),
+) {
+    // No tool, because one that is installed would add its own index at any time.
+    let bin_dir = temp_workspace_root("no-generators");
+    with_fake_precise_generator_path(&bin_dir, || {
+        let workspace_root = temp_workspace_root("navigation-open-field");
+        fs::create_dir_all(workspace_root.join("src")).expect("failed to create a directory");
+        for (path, contents) in [
+            ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+            ("src/lib.rs", RUST_WITH_AN_OPEN_FIELD),
+        ] {
+            fs::write(workspace_root.join(path), contents).expect("failed to write fixture");
+        }
+        let server = FriggMcpServer::new(
+            FriggConfig::from_workspace_roots(vec![workspace_root.clone()])
+                .expect("workspace root must produce valid config"),
+        );
+        let workspace = server.known_workspaces().remove(0);
+        server
+            .adopt_workspace(&workspace, true)
+            .expect("server should adopt known workspace");
+        generate_for_command_line(&server, &workspace.repository_id, &[]);
+        for (line, text) in questions {
+            let mut question = json!({"path": "src/lib.rs", "line": line});
+            if let Some(text) = text {
+                question["column"] = json!(column_of(RUST_WITH_AN_OPEN_FIELD, *line, text));
+            }
+            for (tool, answer) in navigation_answers(&server, &question) {
+                check((*line, *text), tool, answer);
+            }
+        }
+        let _ = fs::remove_dir_all(&workspace_root);
+    });
+}
+
+#[test]
+fn only_a_line_with_several_names_is_ambiguous() {
+    let questions = [(1, Some("Reel")), (3, Some("size")), (1, None), (2, None)];
+    ask_beside_an_open_field(&questions, |question, tool, answer| {
+        if tool == "go_to_definition" {
+            let is_ambiguous = question == (1, None);
+            let expected = if is_ambiguous {
+                json!(true)
+            } else {
+                Value::Null
+            };
+            assert_eq!(answer["ambiguous_location"], expected, "{question:?}");
+            assert_eq!(answer["location_warning"].is_string(), is_ambiguous);
+            let hint = answer["correction_hint"].as_str().unwrap_or_default();
+            assert_eq!(hint.contains("ambiguous"), is_ambiguous, "{hint}");
+        }
+    });
+}
+
 /// What all navigation tools answer to one question, as JSON.
 fn navigation_answers(server: &FriggMcpServer, question: &Value) -> Vec<(&'static str, Value)> {
     let runtime = tokio::runtime::Runtime::new().expect("runtime should start");

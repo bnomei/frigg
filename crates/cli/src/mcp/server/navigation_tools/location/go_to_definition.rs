@@ -393,8 +393,8 @@ impl FriggMcpServer {
         }
     }
 
-    /// Resolve definition anchors. Path+line without `symbol` always sets `ambiguous_location`
-    /// and a soft warning; prefer `symbol=` (column only when the hit includes a real span).
+    /// Resolve definition anchors. Without `symbol` and `column`, a line with several names sets
+    /// `ambiguous_location` and a warning.
     pub(in crate::mcp::server) async fn go_to_definition_impl(
         &self,
         mut params: GoToDefinitionParams,
@@ -1509,16 +1509,16 @@ impl FriggMcpServer {
                 );
 
                 let result = result.map(|Json(mut response)| {
-                    if !has_symbol && has_location {
-                        let dense = server.dense_location_warning_for_params(&params_for_blocking);
-                        if response.location_warning.is_none() {
-                            response.location_warning = dense.or_else(|| {
-                                Some(
-                                    "path+line without symbol can be ambiguous on dense lines; prefer symbol=<name> or pass column when known."
-                                        .to_owned(),
-                                )
-                            });
-                        }
+                    let place = params_for_blocking.path.as_deref().zip(params_for_blocking.line);
+                    let is_whole_line = !has_symbol && params_for_blocking.column.is_none();
+                    let names = place.filter(|_| is_whole_line).map_or(0, |(path, line)| {
+                        let repository_id = params_for_blocking.repository_id.as_deref();
+                        server.count_names_in_line(&held_corpora, path, line, repository_id)
+                    });
+                    if names > 1 {
+                        response.location_warning = Some(format!(
+                            "This line has {names} names, and path+line does not say which one is meant. Pass column, or symbol=<name>."
+                        ));
                         response.ambiguous_location = Some(true);
                         if !response.matches.is_empty() {
                             if response.recovery.correction_hint.is_none() {
@@ -1585,53 +1585,6 @@ impl FriggMcpServer {
             execution.result,
             execution.provenance_result,
         )
-    }
-
-    /// Soft warning when path+line without `symbol` sits on a dense/ambiguous line.
-    fn dense_location_warning_for_params(&self, params: &GoToDefinitionParams) -> Option<String> {
-        let path = params.path.as_deref()?;
-        let line = params.line?;
-        if line == 0 {
-            return None;
-        }
-        let read_params = ReadFileParams {
-            path: path.to_owned(),
-            repository_id: params.repository_id.clone(),
-            max_bytes: None,
-            start_line: Some(line),
-            end_line: Some(line),
-            line_count: None,
-            presentation_mode: None,
-            include_context_efficiency: None,
-        };
-        let (_, absolute_path, _) = self.resolve_file_path(&read_params).ok()?;
-        let source = fs::read_to_string(absolute_path).ok()?;
-        let line_text = source.lines().nth(line.saturating_sub(1))?;
-        let identifier_count = Self::count_identifier_tokens_on_line(line_text);
-        let dense_threshold = if params.column.is_some() { 5 } else { 3 };
-        if identifier_count < dense_threshold {
-            return None;
-        }
-        Some(format!(
-            "path+line without symbol looks dense/ambiguous ({identifier_count} identifier tokens on line {line}); pass symbol=<name> or a precise column."
-        ))
-    }
-
-    fn count_identifier_tokens_on_line(line: &str) -> usize {
-        let mut count = 0usize;
-        let mut in_ident = false;
-        for byte in line.bytes() {
-            let is_ident = byte.is_ascii_alphanumeric() || byte == b'_';
-            if is_ident {
-                if !in_ident {
-                    count = count.saturating_add(1);
-                    in_ident = true;
-                }
-            } else {
-                in_ident = false;
-            }
-        }
-        count
     }
 
     pub(in crate::mcp::server) async fn find_declarations_impl(
