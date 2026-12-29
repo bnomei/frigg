@@ -91,7 +91,20 @@ impl LiveFiles {
             Some(states) => states[place],
             None => FileState::of(&self.entries[place].path.metadata().ok()?),
         };
-        state.filter(|state| state.changed.0 < self.listed_at_seconds - 2)
+        state.filter(|state| self.is_settled(state))
+    }
+
+    fn is_settled(&self, state: &FileState) -> bool {
+        state.changed.0 < self.listed_at_seconds - 2
+    }
+
+    /// The files that can still change without getting another state.
+    pub(crate) fn unsettled_files(&self) -> impl Iterator<Item = &Path> {
+        let states = self.states.iter().flatten();
+        let files = self.entries.iter().zip(states);
+        files
+            .filter(|(_, state)| state.as_ref().is_some_and(|state| !self.is_settled(state)))
+            .map(|(file, _)| file.path.as_path())
     }
 
     /// Differs if a file changed, also one that kept its size and date.

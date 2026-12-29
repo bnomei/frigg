@@ -939,11 +939,18 @@ impl FriggMcpServer {
             .map(|snapshot| snapshot.snapshot_id.clone());
         let mut diagnostics = RepositoryDiagnosticsSummary::default();
         let mut states_hash = None;
+        let mut unsettled = Vec::new();
         let file_digests = match validated_snapshot {
             Some(snapshot) => snapshot.digests,
             None => {
                 let live = live_files(root).map_err(Self::map_frigg_error)?;
-                states_hash = (!watched).then(|| live.states_hash());
+                if !watched {
+                    states_hash = Some(live.states_hash());
+                    let files = live.unsettled_files();
+                    unsettled = files
+                        .map(|path| Self::relative_display_path(root, path))
+                        .collect();
+                }
                 for manifest_diagnostic in &live.diagnostics {
                     match manifest_diagnostic.kind {
                         ManifestDiagnosticKind::Walk => diagnostics.manifest_walk_count += 1,
@@ -967,8 +974,10 @@ impl FriggMcpServer {
         if !watched {
             // Nobody reports an edit that keeps size and time. But then the files no longer match the
             // index, or match a newer one, or have another state if they did not match before. So
-            // every change makes the next request compare all files.
+            // every change makes the next request compare all files. Only a file that was edited right
+            // before the last request can have changed again and kept its state.
             let mut last_files = lock(&builds.unwatched_files);
+            let last_unsettled = std::mem::replace(&mut *lock(&builds.unsettled_files), unsettled);
             let files = Some(UnwatchedFiles {
                 root_signature: root_signature.clone(),
                 snapshot_id: snapshot_id.clone(),
@@ -977,6 +986,9 @@ impl FriggMcpServer {
             if *last_files != files {
                 self.report_symbol_corpus_files(repository_id, None);
                 *last_files = files;
+            } else if !last_unsettled.is_empty() {
+                self.forget_whether_own_indexes_are_current(repository_id);
+                self.report_symbol_corpus_files(repository_id, Some(&last_unsettled));
             }
         }
         Ok(SymbolCorpusManifest {

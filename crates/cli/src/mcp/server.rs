@@ -464,6 +464,8 @@ struct SymbolCorpusBuilds {
     /// Held while the repository's corpus is built.
     latest: Mutex<LatestSymbolCorpus>,
     unwatched_files: Mutex<Option<UnwatchedFiles>>,
+    /// Those of the unwatched files that could still change without another state.
+    unsettled_files: Mutex<Vec<String>>,
     /// The last list of files and its signature. Hashing a long list takes milliseconds, and warm
     /// requests share one list.
     signature: Mutex<(std::sync::Weak<Vec<FileMetadataDigest>>, String)>,
