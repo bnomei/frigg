@@ -200,27 +200,36 @@ impl Found {
     }
 }
 
+/// The state of a run holds one for each declaration of a project. So here and in what it consists
+/// of, the state has short names for the fields, and only those that are not empty.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Item {
+    #[serde(rename = "k")]
     pub kind: ItemKind,
     /// Dotted name, such as `shop.Line.total`.
+    #[serde(rename = "n")]
     pub name: Arc<str>,
+    #[serde(rename = "in", default = "no_name", skip_serializing_if = "is_no_name")]
     pub namespace: Arc<str>,
     /// See [`Scope::owner`].
-    #[serde(default = "no_name", skip_serializing_if = "is_no_name")]
+    #[serde(rename = "of", default = "no_name", skip_serializing_if = "is_no_name")]
     pub owner: Arc<str>,
     /// Set when the item becomes part of a [`Project`].
     #[serde(skip)]
     pub file: u32,
+    #[serde(rename = "at")]
     pub position: Position,
-    #[serde(default, skip_serializing_if = "Visibility::is_default")]
+    #[serde(rename = "v", default, skip_serializing_if = "Visibility::is_default")]
     pub visibility: Visibility,
     /// Without those in `shared`.
+    #[serde(rename = "t", default, skip_serializing_if = "<[_]>::is_empty")]
     pub type_parameters: Box<[TypeParameter]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared: Option<SharedParameters>,
+    #[serde(rename = "s")]
     pub shape: Shape,
     /// Traits in `@derive(..)`, or the services that a layer provides.
+    #[serde(rename = "i", default, skip_serializing_if = "<[_]>::is_empty")]
     pub implements: Box<[TypeExpr]>,
 }
 
@@ -249,30 +258,41 @@ pub(super) enum Shape {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Signature {
+    #[serde(rename = "p", default, skip_serializing_if = "<[_]>::is_empty")]
     pub parameters: Box<[TypeExpr]>,
+    #[serde(rename = "r")]
     pub result: TypeExpr,
     /// Error types in the `fails` clause.
+    #[serde(rename = "f", default, skip_serializing_if = "<[_]>::is_empty")]
     pub failures: Box<[TypeExpr]>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct TypeParameter {
+    #[serde(rename = "n")]
     pub name: Box<str>,
+    #[serde(rename = "b", default, skip_serializing_if = "<[_]>::is_empty")]
     pub bounds: Box<[TypeExpr]>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Field {
     /// Empty for the positional fields of a variant.
+    #[serde(rename = "n", default, skip_serializing_if = "str::is_empty")]
     pub name: Box<str>,
+    #[serde(rename = "t")]
     pub written_type: TypeExpr,
+    #[serde(rename = "at")]
     pub position: Position,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Variant {
+    #[serde(rename = "n")]
     pub name: Box<str>,
+    #[serde(rename = "at")]
     pub position: Position,
+    #[serde(rename = "f", default, skip_serializing_if = "<[_]>::is_empty")]
     pub fields: Box<[Field]>,
 }
 
