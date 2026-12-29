@@ -137,9 +137,10 @@ pub use types::{
 };
 pub(crate) use types::{
     ManifestCandidateFilesBuild, NormalizedSearchFilters, RepositoryCandidateUniverse,
-    SearchCandidateFile, SearchCandidateUniverse, SearchCandidateUniverseBuild, SearchRepositoryId,
-    empty_channel_result, hybrid_execution_note_from_channel_results, hybrid_lexical_only_mode,
-    match_count_for_hits, search_diagnostics_to_channel_diagnostics,
+    SearchCandidateFile, SearchCandidateFiles, SearchCandidateUniverse,
+    SearchCandidateUniverseBuild, SearchRepositoryId, empty_channel_result,
+    hybrid_execution_note_from_channel_results, hybrid_lexical_only_mode, match_count_for_hits,
+    search_diagnostics_to_channel_diagnostics,
 };
 
 #[cfg(test)]
@@ -828,7 +829,7 @@ fn partition_candidate_universe_for_ripgrep(
     for repository in &candidate_universe.repositories {
         let mut ripgrep_candidates = Vec::new();
         let mut native_candidates = Vec::new();
-        for candidate in &repository.candidates {
+        for candidate in repository.candidates.iter() {
             if query
                 .path_regex
                 .as_ref()
@@ -852,7 +853,7 @@ fn partition_candidate_universe_for_ripgrep(
                 root: repository.root.clone(),
                 snapshot_id: repository.snapshot_id.clone(),
                 changed_files: Arc::clone(&repository.changed_files),
-                candidates: ripgrep_candidates,
+                candidates: Arc::new(ripgrep_candidates),
             });
         }
         if !native_candidates.is_empty() {
@@ -862,7 +863,7 @@ fn partition_candidate_universe_for_ripgrep(
                 root: repository.root.clone(),
                 snapshot_id: repository.snapshot_id.clone(),
                 changed_files: Arc::clone(&repository.changed_files),
-                candidates: native_candidates,
+                candidates: Arc::new(native_candidates),
             });
         }
     }

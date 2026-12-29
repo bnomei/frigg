@@ -70,7 +70,7 @@ impl PathWitnessCandidate<'_> {
 struct OverlaySeedCandidateRef<'a> {
     score: f32,
     has_overlay: bool,
-    candidate: &'a SearchCandidateFile,
+    candidate: &'a Arc<SearchCandidateFile>,
 }
 
 /// What the seed selection and the recall of one query both start from. Scoring classifies every
@@ -371,16 +371,13 @@ impl TextSearcher {
                 per_repository_limit,
                 overlay_seed_candidate_order,
             );
-            let mut candidates = Vec::<SearchCandidateFile>::new();
+            let mut candidates = Vec::<Arc<SearchCandidateFile>>::new();
             let mut selected_paths = BTreeSet::<String>::new();
             let base_take = per_repository_limit.saturating_sub(overlay_reserve);
             for scored_candidate in scored.iter().take(base_take) {
                 let candidate = scored_candidate.candidate;
                 selected_paths.insert(candidate.relative_path.clone());
-                candidates.push(SearchCandidateFile {
-                    relative_path: candidate.relative_path.clone(),
-                    absolute_path: candidate.absolute_path.clone(),
-                });
+                candidates.push(Arc::clone(candidate));
             }
             if overlay_reserve > 0 {
                 for scored_candidate in &overlay_scored {
@@ -388,10 +385,7 @@ impl TextSearcher {
                     if !selected_paths.insert(candidate.relative_path.clone()) {
                         continue;
                     }
-                    candidates.push(SearchCandidateFile {
-                        relative_path: candidate.relative_path.clone(),
-                        absolute_path: candidate.absolute_path.clone(),
-                    });
+                    candidates.push(Arc::clone(candidate));
                     if candidates.len() >= per_repository_limit {
                         break;
                     }
@@ -403,10 +397,7 @@ impl TextSearcher {
                     if !selected_paths.insert(candidate.relative_path.clone()) {
                         continue;
                     }
-                    candidates.push(SearchCandidateFile {
-                        relative_path: candidate.relative_path.clone(),
-                        absolute_path: candidate.absolute_path.clone(),
-                    });
+                    candidates.push(Arc::clone(candidate));
                     if candidates.len() >= per_repository_limit {
                         break;
                     }
@@ -418,7 +409,7 @@ impl TextSearcher {
                 root: repository.root.clone(),
                 snapshot_id: repository.snapshot_id.clone(),
                 changed_files: Arc::clone(&repository.changed_files),
-                candidates,
+                candidates: Arc::new(candidates),
             });
         }
         if repositories.is_empty() {

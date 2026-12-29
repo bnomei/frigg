@@ -511,7 +511,7 @@ pub(super) fn candidate_universe_delta(
             root: repository.root.clone(),
             snapshot_id: repository.snapshot_id.clone(),
             changed_files: Arc::clone(&repository.changed_files),
-            candidates,
+            candidates: Arc::new(candidates),
         });
     }
 

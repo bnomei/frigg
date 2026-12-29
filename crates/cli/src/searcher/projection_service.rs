@@ -7,8 +7,9 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
+use crate::indexer::FileMetadataDigest;
 use crate::storage::{
     PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection, ProjectionRows,
     SubtreeCoverageProjection,
@@ -18,6 +19,7 @@ use super::graph_channel::HybridGraphStore;
 use super::overlay_projection::StoredEntrypointSurfaceProjection;
 use super::overlay_projection::StoredTestSubjectProjection;
 use super::path_witness_projection::StoredPathWitnessProjection;
+use super::types::SearchCandidateFiles;
 
 mod changed_files;
 mod loaders;
@@ -36,6 +38,8 @@ where
         let _ = cache.pop_first();
     }
 }
+
+type IndexedFiles = (Weak<Vec<FileMetadataDigest>>, SearchCandidateFiles);
 
 /// Repository id and root of a [`FamilyCache`] entry.
 type RepositoryKey = (String, PathBuf);
@@ -62,6 +66,8 @@ pub(crate) struct ProjectionStoreService {
     path_anchor_sketch_cache: FamilyCache<Vec<PathAnchorSketchProjection>>,
     /// Changed files per repository, as the last question found them.
     changed_files: Arc<Mutex<BTreeMap<String, Arc<ChangedFiles>>>>,
+    /// Files per repository, and the checked index that they were listed from.
+    indexed_files: Arc<Mutex<BTreeMap<String, IndexedFiles>>>,
     /// Graphs for queries that stored relations cannot answer.
     pub(super) hybrid_graphs: Arc<HybridGraphStore>,
     projection_cache_epoch: Arc<AtomicU64>,
@@ -173,6 +179,7 @@ impl ProjectionStoreService {
         self.projection_cache_epoch.fetch_add(1, Ordering::Relaxed);
         self.hybrid_graphs.invalidate_repository(repository_id);
         self.forget_changed_files(repository_id);
+        self.forget_indexed_files(repository_id);
         expire(&self.path_witness_cache, repository_id);
         expire(&self.test_subject_cache, repository_id);
         expire(&self.entrypoint_surface_cache, repository_id);

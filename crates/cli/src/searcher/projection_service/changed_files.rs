@@ -14,11 +14,13 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use rayon::prelude::*;
 
 use crate::domain::FriggResult;
+use crate::indexer::FileMetadataDigest;
 use crate::storage::{
     FileRow, PathAnchorSketchProjection, PathRelationProjection, PathSurfaceTermProjection,
     ProjectionRows, SubtreeCoverageProjection,
 };
 
+use super::super::candidates::list_candidate_files;
 use super::super::lexical_channel::HybridPathWitnessQueryContext;
 use super::super::overlay_projection::{
     StoredTestSubjectProjection, build_entrypoint_surface_projection_records_from_paths,
@@ -32,6 +34,7 @@ use super::super::retrieval_projection::{
     file_may_have_terms, normalize_path_relation_projection_records, read_file_rows,
     scip_anchors_by_path, words_in_any_case,
 };
+use super::super::types::SearchCandidateFiles;
 use super::ProjectionStoreService;
 
 /// A syntax tree takes many times the memory of its file. When every thread parses a large file, the
@@ -250,6 +253,30 @@ impl ProjectionStoreService {
     /// Whether files had changed when the last question looked.
     pub(crate) fn has_changed_files(&self, repository_id: &str) -> bool {
         lock(&self.changed_files).contains_key(repository_id)
+    }
+
+    /// The files of an index that the live files match. Every question starts from this list, so it is
+    /// made once per check of the live files.
+    pub(crate) fn indexed_files(
+        &self,
+        repository_id: &str,
+        root: &Path,
+        digests: &Arc<Vec<FileMetadataDigest>>,
+    ) -> SearchCandidateFiles {
+        let mut lists = lock(&self.indexed_files);
+        let made_from = Arc::downgrade(digests);
+        if let Some((last_made_from, files)) = lists.get(repository_id)
+            && last_made_from.ptr_eq(&made_from)
+        {
+            return Arc::clone(files);
+        }
+        let files = list_candidate_files(root, digests.iter().map(|digest| &digest.path));
+        lists.insert(repository_id.to_owned(), (made_from, Arc::clone(&files)));
+        files
+    }
+
+    pub(super) fn forget_indexed_files(&self, repository_id: &str) {
+        lock(&self.indexed_files).remove(repository_id);
     }
 
     /// Frees the rows of changed files, for a repository whose files are all indexed.

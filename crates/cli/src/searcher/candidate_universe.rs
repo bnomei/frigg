@@ -18,8 +18,9 @@ use crate::workspace_ignores::{build_root_ignore_matcher, should_ignore_runtime_
 
 use super::attribution::elapsed_us;
 use super::candidates::{
-    hidden_workflow_candidates_for_repository, normalize_repository_relative_path,
-    repository_path_is_hidden, root_scoped_runtime_config_candidates_for_repository,
+    candidate_files, hidden_workflow_candidates_for_repository, list_candidate_files,
+    normalize_repository_relative_path, repository_path_is_hidden, retain_candidate_files,
+    root_scoped_runtime_config_candidates_for_repository,
     search_root_scoped_runtime_config_candidates_for_repository, unlisted_candidate_files,
     walk_candidate_files_for_repository,
 };
@@ -28,8 +29,8 @@ use super::projection_service::FileChanges;
 use super::retrieval_projection::required_retrieval_projection_versions;
 use super::{
     HybridRankingIntent, ManifestCandidateFilesBuild, NormalizedSearchFilters,
-    RepositoryCandidateUniverse, SearchCandidateFile, SearchCandidateUniverse,
-    SearchCandidateUniverseBuild, SearchDiagnostic, SearchDiagnosticKind,
+    RepositoryCandidateUniverse, SearchCandidateFile, SearchCandidateFiles,
+    SearchCandidateUniverse, SearchCandidateUniverseBuild, SearchDiagnostic, SearchDiagnosticKind,
     SearchExecutionDiagnostics, SearchTextExecutionOptions, SearchTextQuery, TextSearcher,
 };
 
@@ -51,9 +52,9 @@ impl TextSearcher {
         options: &SearchTextExecutionOptions,
     ) -> SearchCandidateUniverse {
         for repository in &mut universe.repositories {
-            repository
-                .candidates
-                .retain(|candidate| options.allows_path(&candidate.relative_path));
+            retain_candidate_files(&mut repository.candidates, |file| {
+                options.allows_path(&file.relative_path)
+            });
         }
         universe
     }
@@ -131,7 +132,7 @@ impl TextSearcher {
                         );
                         candidate_intake_elapsed_us =
                             candidate_intake_elapsed_us.saturating_add(elapsed_us(walk_started_at));
-                        (None, walked)
+                        (None, candidate_files(walked))
                     }
                     Err(err) => {
                         diagnostics.entries.push(SearchDiagnostic {
@@ -152,7 +153,7 @@ impl TextSearcher {
                         );
                         candidate_intake_elapsed_us =
                             candidate_intake_elapsed_us.saturating_add(elapsed_us(walk_started_at));
-                        (None, walked)
+                        (None, candidate_files(walked))
                     }
                 };
                 let path_scope_excludes_root =
@@ -168,16 +169,17 @@ impl TextSearcher {
                         filters,
                         &mut diagnostics,
                     );
-                    let listed = candidates.iter().map(|(rel_path, path)| (rel_path, path));
-                    let added = unlisted_candidate_files(listed, root_config);
-                    candidates.extend(added);
+                    let added = unlisted_candidate_files(&candidates, root_config);
+                    if !added.is_empty() {
+                        Arc::make_mut(&mut candidates).extend_from_slice(&added);
+                    }
                     candidate_intake_elapsed_us = candidate_intake_elapsed_us
                         .saturating_add(elapsed_us(root_config_started_at));
                 }
-                let candidates = contained_search_candidate_files(
+                drop_candidate_files_outside_root(
                     &repository_id,
                     &root,
-                    candidates,
+                    &mut candidates,
                     &mut diagnostics,
                 );
                 RepositoryCandidateUniverse {
@@ -233,17 +235,16 @@ impl TextSearcher {
                 intent,
                 &mut candidate_universe.diagnostics,
             ));
-            let listed = repository.candidates.iter();
-            let listed = listed.map(|file| (&file.relative_path, &file.absolute_path));
-            let added = unlisted_candidate_files(listed, added);
-            repository
-                .candidates
-                .extend(contained_search_candidate_files(
-                    &repository.repository_id,
-                    &repository.root,
-                    added,
-                    &mut candidate_universe.diagnostics,
-                ));
+            let mut added = unlisted_candidate_files(&repository.candidates, added);
+            drop_candidate_files_outside_root(
+                &repository.repository_id,
+                &repository.root,
+                &mut added,
+                &mut candidate_universe.diagnostics,
+            );
+            if !added.is_empty() {
+                Arc::make_mut(&mut repository.candidates).extend_from_slice(&added);
+            }
         }
 
         sort_search_diagnostics_deterministically(&mut candidate_universe.diagnostics.entries);
@@ -311,40 +312,45 @@ impl TextSearcher {
         } else if let (Some(id), None) = (&indexed_id, &since_index) {
             since_index = changes_since_snapshot(&storage, id, root)?;
         }
-        let (snapshot_id, files, changes) =
-            if let (Some(snapshot_id), Some(since_index)) = (indexed_id, since_index) {
-                // These files were listed just now, with the current ignore rules.
-                let relative = |path: &PathBuf| normalize_repository_relative_path(root, path);
-                let changes = FileChanges {
-                    snapshot_id: snapshot_id.clone(),
-                    changed: since_index
-                        .changed
-                        .into_iter()
-                        .map(|(path, hash)| (relative(&path), hash))
-                        .collect(),
-                    all_paths: since_index
-                        .other_files
-                        .then(|| since_index.files.iter().map(relative).collect()),
-                };
-                (snapshot_id, since_index.files, Some(changes))
-            } else if let Some(snapshot) = validated {
-                let files = snapshot.digests.iter().map(|digest| digest.path.clone());
-                let mut files = files.collect::<Vec<_>>();
-                let root_is_dirty = self
-                    .validated_manifest_candidate_cache
-                    .read()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .is_dirty_root(root);
-                if root_is_dirty {
-                    let matcher = build_root_ignore_matcher(root);
-                    files.retain(|path| !should_ignore_runtime_path(root, path, Some(&matcher)));
-                }
-                self.projection_store_service
-                    .forget_changed_files(repository_id);
-                (snapshot.snapshot_id, files, None)
-            } else {
-                return Ok(None);
+        let (snapshot_id, files, changes) = if let (Some(snapshot_id), Some(since_index)) =
+            (indexed_id, since_index)
+        {
+            // These files were listed just now, with the current ignore rules.
+            let relative = |path: &PathBuf| normalize_repository_relative_path(root, path);
+            let files = list_candidate_files(root, since_index.files.iter());
+            let changes = FileChanges {
+                snapshot_id: snapshot_id.clone(),
+                changed: since_index
+                    .changed
+                    .into_iter()
+                    .map(|(path, hash)| (relative(&path), hash))
+                    .collect(),
+                all_paths: since_index
+                    .other_files
+                    .then(|| since_index.files.iter().map(relative).collect()),
             };
+            (snapshot_id, files, Some(changes))
+        } else if let Some(snapshot) = validated {
+            let mut files =
+                self.projection_store_service
+                    .indexed_files(repository_id, root, &snapshot.digests);
+            let root_is_dirty = self
+                .validated_manifest_candidate_cache
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_dirty_root(root);
+            if root_is_dirty {
+                let matcher = build_root_ignore_matcher(root);
+                retain_candidate_files(&mut files, |file| {
+                    !should_ignore_runtime_path(root, &file.absolute_path, Some(&matcher))
+                });
+            }
+            self.projection_store_service
+                .forget_changed_files(repository_id);
+            (snapshot.snapshot_id, files, None)
+        } else {
+            return Ok(None);
+        };
         // Without a readable key the cached rows stay, which is better than failing the search.
         if let Ok(Some(scip_key)) =
             storage.load_projection_scip_key(storage_repository_id, &snapshot_id)
@@ -363,28 +369,18 @@ impl TextSearcher {
         });
         let freshness_validation_elapsed_us = elapsed_us(freshness_started_at);
         let candidate_intake_started_at = Instant::now();
-        let mut candidates = Vec::new();
-        for path in files {
-            let rel_path = normalize_repository_relative_path(root, &path);
-
-            if let Some(language) = filters.language
-                && !language.matches_path(&path)
-            {
-                continue;
-            }
-            if !filters.include_hidden && repository_path_is_hidden(&rel_path) {
-                continue;
-            }
-            if let Some(path_regex) = &query.path_regex
-                && !path_regex.is_match(&rel_path)
-            {
-                continue;
-            }
-
-            candidates.push((rel_path, path));
-        }
-        candidates.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
-        candidates.dedup_by(|left, right| left.0 == right.0 && left.1 == right.1);
+        let mut candidates = files;
+        retain_candidate_files(&mut candidates, |file| {
+            let path = file.relative_path.as_str();
+            (filters.include_hidden || !repository_path_is_hidden(path))
+                && filters
+                    .language
+                    .is_none_or(|language| language.matches_path(&file.absolute_path))
+                && query
+                    .path_regex
+                    .as_ref()
+                    .is_none_or(|path_regex| path_regex.is_match(path))
+        });
         Ok(Some(ManifestCandidateFilesBuild {
             snapshot_id,
             changed_files,
@@ -396,11 +392,11 @@ impl TextSearcher {
 }
 
 /// Whether a directory between `root` and one of the files is a link, or a file is not below `root`.
-fn has_linked_directory(root: &Path, files: &[(String, PathBuf)]) -> bool {
+fn has_linked_directory(root: &Path, files: &[Arc<SearchCandidateFile>]) -> bool {
     let mut directories = HashSet::new();
     let mut previous = None;
-    for (_, path) in files {
-        let Some(mut directory) = path.parent() else {
+    for file in files {
+        let Some(mut directory) = file.absolute_path.parent() else {
             return true;
         };
         // Files are sorted, so most of them are in the same directory as the one before.
@@ -419,12 +415,12 @@ fn has_linked_directory(root: &Path, files: &[(String, PathBuf)]) -> bool {
         .any(|directory| fs::symlink_metadata(directory).is_ok_and(|found| found.is_symlink()))
 }
 
-fn contained_search_candidate_files(
+fn drop_candidate_files_outside_root(
     repository_id: &str,
     root: &Path,
-    candidates: Vec<(String, PathBuf)>,
+    candidates: &mut SearchCandidateFiles,
     diagnostics: &mut SearchExecutionDiagnostics,
-) -> Vec<SearchCandidateFile> {
+) {
     let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let resolves_inside_root = |path: &Path| match fs::canonicalize(path) {
         Ok(canonical_path) => canonical_path.starts_with(&canonical_root),
@@ -432,10 +428,10 @@ fn contained_search_candidate_files(
     };
     // Resolving a directory looks at every directory above it. If none of them is a link, they are all
     // inside the root, and only the files that are links themselves have to be resolved.
-    let resolved_directories = has_linked_directory(root, &candidates).then(|| {
+    let resolved_directories = has_linked_directory(root, candidates).then(|| {
         candidates
             .iter()
-            .filter_map(|(_, path)| path.parent())
+            .filter_map(|file| file.absolute_path.parent())
             .collect::<HashSet<_>>()
             .into_par_iter()
             .map(|directory| (directory, resolves_inside_root(directory)))
@@ -443,7 +439,8 @@ fn contained_search_candidate_files(
     });
     let inside_root = candidates
         .par_iter()
-        .map(|(_, path)| {
+        .map(|file| {
+            let path = file.absolute_path.as_path();
             if fs::symlink_metadata(path).is_ok_and(|file| file.is_symlink()) {
                 return resolves_inside_root(path);
             }
@@ -455,28 +452,25 @@ fn contained_search_candidate_files(
             })
         })
         .collect::<Vec<_>>();
-    candidates
-        .into_iter()
-        .zip(inside_root)
-        .filter_map(|((relative_path, absolute_path), inside_root)| {
-            if inside_root {
-                return Some(SearchCandidateFile {
-                    relative_path,
-                    absolute_path,
-                });
-            }
-
-            diagnostics.entries.push(SearchDiagnostic {
-                repository_id: repository_id.to_owned(),
-                path: Some(relative_path),
-                kind: SearchDiagnosticKind::Read,
-                message:
-                    "skipped search candidate whose canonical target is outside the repository root"
-                        .to_owned(),
-            });
-            None
-        })
-        .collect()
+    if inside_root.iter().all(|inside_root| *inside_root) {
+        return;
+    }
+    let mut kept = Vec::with_capacity(candidates.len());
+    for (file, inside_root) in candidates.iter().zip(inside_root) {
+        if inside_root {
+            kept.push(Arc::clone(file));
+            continue;
+        }
+        diagnostics.entries.push(SearchDiagnostic {
+            repository_id: repository_id.to_owned(),
+            path: Some(file.relative_path.clone()),
+            kind: SearchDiagnosticKind::Read,
+            message:
+                "skipped search candidate whose canonical target is outside the repository root"
+                    .to_owned(),
+        });
+    }
+    *candidates = Arc::new(kept);
 }
 
 #[cfg(test)]
@@ -498,7 +492,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn contained_search_candidate_files_drops_symlink_escape() {
+    fn candidate_files_that_escape_by_symlink_are_dropped() {
         let workspace = temp_search_root("candidate-symlink-escape");
         let repo_root = workspace.join("repo");
         let src_root = repo_root.join("src");
@@ -528,14 +522,9 @@ mod tests {
             "src/linked/outside-secret.rs",
             "src/missing.rs",
         ];
-        let candidates = contained_search_candidate_files(
-            "repo",
-            &repo_root,
-            paths
-                .map(|path| (path.to_owned(), repo_root.join(path)))
-                .into(),
-            &mut diagnostics,
-        );
+        let files = paths.map(|path| (path.to_owned(), repo_root.join(path)));
+        let mut candidates = candidate_files(files.into());
+        drop_candidate_files_outside_root("repo", &repo_root, &mut candidates, &mut diagnostics);
 
         let kept = candidates.iter().map(|file| file.relative_path.as_str());
         assert!(

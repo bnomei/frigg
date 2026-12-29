@@ -402,7 +402,7 @@ impl ProjectionStoreService {
             }
         }
 
-        for candidate in &repository.candidates {
+        for candidate in repository.candidates.iter() {
             if stored_projection_paths.contains(&candidate.relative_path) {
                 continue;
             }

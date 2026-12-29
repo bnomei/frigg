@@ -241,8 +241,11 @@ impl SearchLexicalBackend {
     }
 }
 
+/// Files in the order of their paths. The list of an unchanged index is shared by all questions.
+pub(crate) type SearchCandidateFiles = Arc<Vec<Arc<SearchCandidateFile>>>;
+
 /// One filesystem candidate admitted into lexical or hybrid scan scope.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct SearchCandidateFile {
     pub(crate) relative_path: String,
     pub(crate) absolute_path: PathBuf,
@@ -257,7 +260,7 @@ pub(crate) struct RepositoryCandidateUniverse {
     pub(crate) snapshot_id: Option<String>,
     /// Files that differ from that snapshot.
     pub(crate) changed_files: Arc<ChangedFiles>,
-    pub(crate) candidates: Vec<SearchCandidateFile>,
+    pub(crate) candidates: SearchCandidateFiles,
 }
 
 /// The two names of a searched repository.
@@ -292,7 +295,7 @@ pub(crate) struct SearchCandidateUniverseBuild {
 pub(crate) struct ManifestCandidateFilesBuild {
     pub(crate) snapshot_id: String,
     pub(crate) changed_files: Arc<ChangedFiles>,
-    pub(crate) candidates: Vec<(String, PathBuf)>,
+    pub(crate) candidates: SearchCandidateFiles,
     pub(crate) candidate_intake_elapsed_us: u64,
     pub(crate) freshness_validation_elapsed_us: u64,
 }

@@ -995,7 +995,7 @@ fn select_hybrid_graph_candidate_paths(
     }
 
     if exact_stem_relation_candidate_count == 0 || relation_candidate_count < 2 {
-        for candidate in &repository.candidates {
+        for candidate in repository.candidates.iter() {
             let relative_path = &candidate.relative_path;
             let absolute_path = &candidate.absolute_path;
             let Some(language) = SymbolLanguage::from_path(absolute_path) else {
@@ -1060,7 +1060,7 @@ fn select_non_exact_graph_seed_paths(
 
 fn hybrid_graph_key(
     repository: &super::RepositoryCandidateUniverse,
-    files: &[&SearchCandidateFile],
+    files: &[&Arc<SearchCandidateFile>],
 ) -> HybridGraphKey {
     let mut hasher = SignatureHasher::new();
     for file in files {
@@ -1087,7 +1087,7 @@ fn hybrid_graph_key(
 
 fn build_hybrid_graph(
     repository: &super::RepositoryCandidateUniverse,
-    files: &[&SearchCandidateFile],
+    files: &[&Arc<SearchCandidateFile>],
     builds: &HybridGraphBuilds,
 ) -> FriggResult<HybridGraph> {
     let stored_facts = StoredSourceFacts::load(

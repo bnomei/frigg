@@ -18,31 +18,63 @@ use super::surfaces::{
     is_entrypoint_build_workflow_path, is_root_scoped_runtime_config_path,
 };
 use super::{
-    HybridRankingIntent, NormalizedSearchFilters, SearchDiagnostic, SearchDiagnosticKind,
-    SearchExecutionDiagnostics, SearchTextQuery,
+    HybridRankingIntent, NormalizedSearchFilters, SearchCandidateFile, SearchCandidateFiles,
+    SearchDiagnostic, SearchDiagnosticKind, SearchExecutionDiagnostics, SearchTextQuery,
 };
 
-/// The files of `supplement` that `candidates` does not list yet, each once.
+/// The files of `supplement` that `listed` does not have yet, each once.
 ///
-/// A repository has many candidates and a supplement only a few files, so only candidates with the
-/// path of such a file are kept for the comparison.
-pub(super) fn unlisted_candidate_files<'a>(
-    candidates: impl Iterator<Item = (&'a String, &'a PathBuf)>,
+/// A repository has many files and a supplement only a few, so only listed files with the path of
+/// such a file are kept for the comparison.
+pub(super) fn unlisted_candidate_files(
+    listed: &[Arc<SearchCandidateFile>],
     supplement: Vec<(String, PathBuf)>,
-) -> Vec<(String, PathBuf)> {
+) -> SearchCandidateFiles {
+    let supplement = candidate_files(supplement);
     let paths = supplement
         .iter()
-        .map(|(rel_path, _)| rel_path.as_str())
+        .map(|file| file.relative_path.as_str())
         .collect::<HashSet<_>>();
-    let mut seen = candidates
-        .filter(|(rel_path, _)| paths.contains(rel_path.as_str()))
-        .map(|(rel_path, path)| (rel_path.clone(), path.clone()))
-        .collect::<HashSet<_>>();
-    supplement
+    let mut seen = listed
         .iter()
-        .filter(|file| seen.insert((*file).clone()))
-        .cloned()
-        .collect()
+        .filter(|file| paths.contains(file.relative_path.as_str()))
+        .collect::<HashSet<_>>();
+    let unlisted = supplement.iter().filter(|file| seen.insert(file));
+    Arc::new(unlisted.cloned().collect())
+}
+
+pub(super) fn candidate_files(files: Vec<(String, PathBuf)>) -> SearchCandidateFiles {
+    let files = files.into_iter().map(|(relative_path, absolute_path)| {
+        Arc::new(SearchCandidateFile {
+            relative_path,
+            absolute_path,
+        })
+    });
+    Arc::new(files.collect())
+}
+
+/// The files of an index or a walk in the order of an answer, each once.
+pub(super) fn list_candidate_files<'a>(
+    root: &Path,
+    paths: impl Iterator<Item = &'a PathBuf>,
+) -> SearchCandidateFiles {
+    let files = paths.map(|path| (normalize_repository_relative_path(root, path), path.clone()));
+    let mut files = files.collect::<Vec<_>>();
+    files.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
+    files.dedup();
+    candidate_files(files)
+}
+
+/// Drops the files that `keep` refuses. A list that keeps all of them stays shared.
+pub(super) fn retain_candidate_files(
+    files: &mut SearchCandidateFiles,
+    keep: impl Fn(&SearchCandidateFile) -> bool,
+) {
+    let kept = files.iter().filter(|file| keep(file)).cloned();
+    let kept = kept.collect::<Vec<_>>();
+    if kept.len() < files.len() {
+        *files = Arc::new(kept);
+    }
 }
 
 pub(super) fn walk_candidate_files_for_repository(
