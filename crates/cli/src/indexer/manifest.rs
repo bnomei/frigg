@@ -47,7 +47,7 @@ impl FileState {
     }
 
     /// Whether nothing about the file has changed since `time_ns`, a Unix time in nanoseconds.
-    fn is_unchanged_since(&self, time_ns: u64) -> bool {
+    pub(crate) fn is_unchanged_since(&self, time_ns: u64) -> bool {
         let (seconds, nanoseconds) = self.changed;
         let changed_ns = seconds
             .saturating_mul(1_000_000_000)

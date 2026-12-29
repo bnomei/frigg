@@ -3,7 +3,8 @@
 //! Rebuilds lightweight metadata digests for candidate paths and caches validated snapshots so
 //! hybrid search can trust manifest-backed universes without repeating full content walks.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::Metadata;
 use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
@@ -518,7 +519,11 @@ struct ValidatedManifestCandidateCacheEntry {
     checked: Option<Arc<CheckedManifest>>,
     /// Whether the watcher has reported every change since `checked`.
     changes_reported: bool,
+    read_files: Arc<ReadFiles>,
 }
+
+/// State and content hash of the files that the last question read to compare them with a snapshot.
+type ReadFiles = HashMap<PathBuf, (FileState, String)>;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct ValidatedManifestCandidateCacheKey {
@@ -581,6 +586,17 @@ impl ValidatedManifestCandidateCache {
         let entry = self.entries.entry(Self::cache_key(root)).or_default();
         entry.checked = Some(checked);
         entry.changes_reported = false;
+        entry.read_files = Arc::default();
+    }
+
+    fn read_files(&self, root: &Path) -> Arc<ReadFiles> {
+        let entry = self.entries.get(&Self::cache_key(root));
+        entry.map_or_else(Arc::default, |entry| Arc::clone(&entry.read_files))
+    }
+
+    fn store_read_files(&mut self, root: &Path, files: ReadFiles) {
+        let entry = self.entries.entry(Self::cache_key(root)).or_default();
+        entry.read_files = Arc::new(files);
     }
 
     /// Lets later lookups use the last check without looking at the live files.
@@ -604,6 +620,8 @@ impl ValidatedManifestCandidateCache {
             },
         );
         let entry = self.entries.entry(Self::cache_key(root)).or_default();
+        // The hashes of the new snapshot are newer.
+        entry.read_files = Arc::default();
         // The run took over the files that nobody reported from the snapshot before it, without
         // reading them. So that one must have been checked, unless there was none.
         let previous = run.previous_snapshot_id.as_ref();
@@ -834,6 +852,9 @@ impl ChangesSinceSnapshot {
     }
 }
 
+/// A file of a snapshot, its content hash, and the state in which this process read it.
+type StoredFile<'a> = (&'a FileMetadataDigest, &'a str, Option<FileState>);
+
 /// Compare a snapshot with the files on disk. Returns `None` when the files cannot all be listed, or
 /// the snapshot has none, as after another process deleted it.
 pub(crate) fn changes_since_snapshot(
@@ -842,10 +863,12 @@ pub(crate) fn changes_since_snapshot(
     root: &Path,
     cache: &SharedValidatedManifestCandidateCache,
 ) -> FriggResult<Option<ChangesSinceSnapshot>> {
+    let session = storage.open_session()?;
+    let checked_at_ns = session.load_files_checked_at(snapshot_id)?;
     if let Some(checked) = last_check_of(cache, root, snapshot_id) {
-        let hashes = checked.contents.iter().map(|(hash, _)| hash.as_str());
-        let stored = checked.digests.iter().zip(hashes);
-        return Ok(changes_since(&*live_files(root)?, stored));
+        let stored = checked.digests.iter().zip(&checked.contents);
+        let stored = stored.map(|(digest, (hash, state))| (digest, hash.as_str(), *state));
+        return changes_since(root, stored, checked_at_ns, cache);
     }
     let known = in_request(root, |checks| {
         let mut latest = checks.latest.values();
@@ -857,7 +880,7 @@ pub(crate) fn changes_since_snapshot(
     let entries = match &known {
         Some(latest) => &latest.entries,
         None => {
-            loaded = storage.load_manifest_for_snapshot(snapshot_id)?;
+            loaded = session.load_manifest_for_snapshot(snapshot_id)?;
             let Some(loaded) = &loaded else {
                 return Ok(None);
             };
@@ -874,51 +897,87 @@ pub(crate) fn changes_since_snapshot(
     });
     let mut stored = stored.collect::<Vec<_>>();
     stored.sort_by(|left, right| file_metadata_digest_order(&left.0, &right.0));
-    let stored = stored.iter().map(|(digest, hash)| (digest, *hash));
-    Ok(changes_since(&*live_files(root)?, stored))
+    let stored = stored.iter().map(|(digest, hash)| (digest, *hash, None));
+    changes_since(root, stored, checked_at_ns, cache)
 }
 
-/// `stored` has the files of a snapshot in the order of their paths, each with its content hash.
+/// `stored` has the files of a snapshot in the order of their paths. A file can be replaced by another
+/// one of the same size and date. So those that have changed in any way since `checked_at_ns` are read,
+/// and `cache` keeps what they contain for the next question.
 fn changes_since<'a>(
-    live: &LiveFiles,
-    stored: impl ExactSizeIterator<Item = (&'a FileMetadataDigest, &'a str)>,
-) -> Option<ChangesSinceSnapshot> {
+    root: &Path,
+    stored: impl ExactSizeIterator<Item = StoredFile<'a>>,
+    checked_at_ns: Option<u64>,
+    cache: &SharedValidatedManifestCandidateCache,
+) -> FriggResult<Option<ChangesSinceSnapshot>> {
+    let live = live_files(root)?;
     let stored_count = stored.len();
     if stored_count == 0 || !live.diagnostics.is_empty() {
-        return None;
+        return Ok(None);
     }
+    let known = cache
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .read_files(root);
     let mut stored = stored.peekable();
     let stored_file_of = |file: &FileMetadataDigest| {
         while stored
-            .next_if(|(digest, _)| digest.path < file.path)
+            .next_if(|(digest, ..)| digest.path < file.path)
             .is_some()
         {}
-        stored.next_if(|(digest, _)| digest.path == file.path)
+        stored.next_if(|(digest, ..)| digest.path == file.path)
     };
     let stored = live.entries.iter().map(stored_file_of);
     let stored = stored.collect::<Vec<_>>();
-    let changed = live
-        .entries
-        .par_iter()
+    let files = live.entries.par_iter().enumerate();
+    let read = files
         .zip(&stored)
-        .filter_map(|(file, stored)| {
-            if stored.is_some_and(|(digest, _)| {
+        .filter_map(|((place, file), stored)| {
+            let state = live.settled_state_of(place);
+            let is_unchanged = |known| match state {
+                Some(state) => {
+                    known == Some(state)
+                        || checked_at_ns.is_some_and(|time| state.is_unchanged_since(time))
+                }
+                None => cfg!(not(unix)),
+            };
+            if stored.is_some_and(|(digest, _, known)| {
                 (digest.size_bytes, digest.mtime_ns) == (file.size_bytes, file.mtime_ns)
+                    && is_unchanged(known)
             }) {
                 return None;
             }
-            // A file that cannot be read has no hash, so it counts as changed.
-            let hash = stream_file_blake3_digest(&file.path)
-                .map(|(_, hash)| hash)
-                .unwrap_or_default();
-            (stored.map(|(_, hash)| hash) != Some(&hash)).then(|| (file.path.clone(), hash))
+            let known = known.get(&file.path);
+            let hash = match known.filter(|(known, _)| Some(*known) == state) {
+                Some((_, hash)) => Cow::Borrowed(hash.as_str()),
+                // A file that cannot be read has no hash, so it counts as changed.
+                None => stream_file_blake3_digest(&file.path)
+                    .map(|(_, hash)| Cow::Owned(hash))
+                    .unwrap_or_default(),
+            };
+            let is_changed = stored.map(|(_, hash, _)| hash) != Some(&*hash);
+            Some((&file.path, hash, is_changed, state))
         })
-        .collect();
-    Some(ChangesSinceSnapshot {
+        .collect::<Vec<_>>();
+    let is_known = |hash: &Cow<'_, str>| matches!(hash, Cow::Borrowed(_));
+    if read.len() != known.len() || !read.iter().all(|(_, hash, ..)| is_known(hash)) {
+        let to_keep = read.iter().filter_map(|(path, hash, _, state)| {
+            let state = (*state).filter(|_| !hash.is_empty())?;
+            Some((path.to_path_buf(), (state, hash.to_string())))
+        });
+        cache
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .store_read_files(root, to_keep.collect());
+    }
+    let changed = read.into_iter().filter(|(_, _, is_changed, _)| *is_changed);
+    Ok(Some(ChangesSinceSnapshot {
         other_files: live.entries.len() != stored_count || stored.iter().any(Option::is_none),
         files: Arc::clone(&live.entries),
-        changed,
-    })
+        changed: changed
+            .map(|(path, hash, ..)| (path.clone(), hash.into_owned()))
+            .collect(),
+    }))
 }
 
 /// Manifest snapshot freshness relative to the live workspace root.
@@ -1679,6 +1738,61 @@ mod tests {
         assert_eq!(stats.dirty_bypasses, 1);
 
         cleanup_workspace(&workspace_root);
+        Ok(())
+    }
+
+    #[test]
+    fn questions_read_files_that_changed_after_the_snapshot_once() -> FriggResult<()> {
+        // Nobody can set the time of the last change, so these are files that nobody has just written.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/graph");
+        let files = ManifestBuilder::default().build(&root)?;
+        let entries = files.iter().map(|file| ManifestEntry {
+            path: file.path.display().to_string(),
+            sha256: file.hash_blake3_hex.clone(),
+            size_bytes: file.size_bytes,
+            mtime_ns: file.mtime_ns,
+        });
+        let database_root = temp_workspace_root("read-files");
+        fs::create_dir_all(&database_root).map_err(FriggError::Io)?;
+        let storage = Storage::new(database_root.join("provenance.db"));
+        storage.initialize()?;
+        storage.upsert_manifest("repo-001", "snapshot-001", &entries.collect::<Vec<_>>())?;
+        let cache = SharedValidatedManifestCandidateCache::default();
+        let changed = || -> FriggResult<_> {
+            let changes = changes_since_snapshot(&storage, "snapshot-001", &root, &cache)?;
+            let read_files = cache.read().expect("cache").read_files(&root);
+            Ok((
+                changes.expect("the files can be listed").changed,
+                read_files,
+            ))
+        };
+
+        // Nobody knows when these hashes were made.
+        let (none, read_files) = changed()?;
+        assert_eq!((none, read_files.len()), (Vec::new(), files.len()));
+        let mut other_files = (*read_files).clone();
+        let (edited, other) = (&files[0].path, &files[1].path);
+        let other_state = other_files[edited].0;
+        other_files.get_mut(edited).expect("a file that was read").1 = "other".to_owned();
+        // This one was read in another state than it has now.
+        other_files.insert(other.clone(), (other_state, "other".to_owned()));
+        cache
+            .write()
+            .expect("cache")
+            .store_read_files(&root, other_files);
+        assert_eq!(changed()?.0, [(edited.clone(), "other".to_owned())]);
+
+        // This check reads all files too.
+        assert!(latest_validated_manifest_snapshot(&storage, "repo-001", &root, &cache)?.is_some());
+        assert_eq!(changed()?, (Vec::new(), Arc::default()));
+
+        cache.write().expect("cache").forget_root(&root);
+        let now = system_time_to_unix_nanos(SystemTime::now()).expect("time");
+        let session = storage.open_session()?;
+        session.save_files_checked_at("snapshot-001", now)?;
+        assert_eq!(changed()?, (Vec::new(), Arc::default()));
+
+        cleanup_workspace(&database_root);
         Ok(())
     }
 

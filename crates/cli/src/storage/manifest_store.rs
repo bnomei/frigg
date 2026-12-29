@@ -8,7 +8,7 @@ use crate::context_efficiency::{
     ManifestMetadataCacheKey, ManifestMetadataSummary, cached_manifest_metadata_summary,
     store_manifest_metadata_summary,
 };
-use rusqlite::{Transaction, TransactionBehavior};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 
 use super::projection_store::{
     Block, FILES_OF_SNAPSHOT, delete_unused_blocks, encode_blocks, hash_of_list, load_listed_rows,
@@ -182,12 +182,14 @@ impl StorageSession {
             [snapshot_id],
             |row| row.get::<_, Option<i64>>(0),
         );
-        let time_ns = time_ns.map_err(|err| {
+        let time_ns = time_ns.optional().map_err(|err| {
             FriggError::Internal(format!(
                 "failed to load when the files of snapshot '{snapshot_id}' were checked: {err}"
             ))
         })?;
-        Ok(time_ns.and_then(|time_ns| u64::try_from(time_ns).ok()))
+        Ok(time_ns
+            .flatten()
+            .and_then(|time_ns| u64::try_from(time_ns).ok()))
     }
 
     pub(crate) fn save_files_checked_at(&self, snapshot_id: &str, time_ns: u64) -> FriggResult<()> {

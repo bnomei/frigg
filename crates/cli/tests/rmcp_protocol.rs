@@ -774,6 +774,26 @@ async fn every_call_sees_the_changes_before_it_without_a_watcher() {
                 "{tool} misses the edit {when}: {answer}"
             );
         }
+        // No line of this file has the words of the question, so it shows one that the index knows.
+        let answer = call(
+            "search_hybrid",
+            json!({ "query": "the entry point of file0" }),
+        )
+        .await;
+        let answer = serde_json::from_str::<Value>(&answer).expect("an answer");
+        let matches = answer["matches"].as_array().expect("matches");
+        let shown = matches
+            .iter()
+            .filter(|found| found["path"] == "src/file0.rs");
+        let shown = shown.map(|found| found["excerpt"].as_str().expect("an excerpt"));
+        let shown = shown.collect::<Vec<_>>();
+        assert!(
+            !shown.is_empty()
+                && shown
+                    .iter()
+                    .all(|line| line.contains(&format!("needle_{number}"))),
+            "search_hybrid shows a line from before the edit {when}: {shown:?}"
+        );
     };
     let index = || {
         let run = std::process::Command::new(env!("CARGO_BIN_EXE_frigg"))
