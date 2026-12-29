@@ -6,13 +6,16 @@
 use std::collections::BTreeSet;
 use std::time::Instant;
 
+use rustc_hash::FxHashSet;
+
 use crate::domain::{
     ChannelHealth, ChannelHealthStatus, ChannelResult, ChannelStats, EvidenceChannel, FriggResult,
     model::TextMatch,
 };
 use crate::searcher::policy::QueryPathFacts;
 use crate::searcher::ranker::{
-    blend_hybrid_evidence, group_all_hybrid_ranked_evidence, rank_lexical_hybrid_hits,
+    RankedAnchor, blend_hybrid_anchors, blend_hybrid_evidence, group_all_hybrid_ranked_evidence,
+    rank_lexical_hybrid_hits,
 };
 use crate::searcher::reranker::{
     CoverageProjectionHintMap, build_coverage_grouped_pool, diversify_hybrid_ranked_evidence,
@@ -20,8 +23,8 @@ use crate::searcher::reranker::{
 use crate::searcher::{
     HybridChannelWeights, HybridRankedEvidence, HybridRankingIntent, SearchExecutionDiagnostics,
     SearchExecutionOutput, SearchStageSample, bounded_ranked_anchor_pool, empty_channel_result,
-    match_count_for_hits, rank_hybrid_anchor_evidence_with_witness,
-    search_diagnostics_to_channel_diagnostics, sort_search_diagnostics_deterministically,
+    match_count_for_hits, search_diagnostics_to_channel_diagnostics,
+    sort_search_diagnostics_deterministically,
 };
 
 pub(super) struct HybridFusionOutput {
@@ -106,9 +109,8 @@ pub(super) fn run_hybrid_fusion(
 
     let rank_limit = limit.saturating_mul(4).max(32);
     let blend_started_at = Instant::now();
-    let all_anchors = rank_hybrid_anchor_evidence_with_witness(
-        ranking_lexical_hits,
-        witness_hits,
+    let all_anchors = blend_hybrid_anchors(
+        [ranking_lexical_hits, witness_hits],
         graph_hits,
         semantic_hits,
         weights,
@@ -147,10 +149,11 @@ pub(super) fn run_hybrid_fusion(
     if matches.len() < limit {
         // A few files with many matches can take up the bounded pool. The other files that the
         // search found fill the empty rows, first those that took part in the ranking.
+        let all_anchors = all_anchors.iter().map(RankedAnchor::to_evidence).collect();
         let found_text = blend_hybrid_evidence(lexical_hits, &[], &[], weights)?;
         let mut listed = matches.iter().map(file_key).collect::<BTreeSet<_>>();
-        for anchors in [&all_anchors, &found_text] {
-            let mut unlisted = group_all_hybrid_ranked_evidence(anchors, weights);
+        for anchors in [all_anchors, found_text] {
+            let mut unlisted = group_all_hybrid_ranked_evidence(&anchors, weights);
             unlisted.retain(|entry| listed.insert(file_key(entry)));
             matches.extend(unlisted);
         }
@@ -274,21 +277,18 @@ pub(super) fn merged_ranking_matches_with_witness(
     witness_matches: &[TextMatch],
     limit: usize,
 ) -> Vec<TextMatch> {
-    let mut combined = Vec::new();
-    let mut seen = BTreeSet::new();
-    for found in witness_matches.iter().chain(lexical_matches.iter()) {
-        if seen.insert((
-            found.repository_id.clone(),
-            found.path.clone(),
+    let mut seen = FxHashSet::default();
+    let matches = witness_matches.iter().chain(lexical_matches);
+    let matches = matches.filter(|found| {
+        seen.insert((
+            found.repository_id.as_str(),
+            found.path.as_str(),
             found.line,
             found.column,
-            found.excerpt.clone(),
-        )) {
-            combined.push(found.clone());
-        }
-    }
-    combined.truncate(limit);
-    combined
+            found.excerpt.as_ref(),
+        ))
+    });
+    matches.take(limit).cloned().collect()
 }
 
 pub(super) fn prefers_graph_over_path_witness(intent: &HybridRankingIntent) -> bool {

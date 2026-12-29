@@ -29,12 +29,12 @@ type HybridScoresByAnchor<'a> =
     BTreeMap<(&'a HybridDocumentRef, &'a EvidenceAnchor), HybridScoreAccumulator<'a>>;
 
 impl HybridScoreAccumulator<'_> {
-    fn into_evidence(
-        self,
+    fn to_evidence(
+        &self,
         (document, anchor): (&HybridDocumentRef, &EvidenceAnchor),
         blended_score: f32,
     ) -> HybridRankedEvidence {
-        let owned = |sources: Vec<&String>| sources.into_iter().cloned().collect();
+        let owned = |sources: &[&String]| sources.iter().copied().cloned().collect();
         HybridRankedEvidence {
             document: document.clone(),
             anchor: anchor.clone(),
@@ -44,10 +44,10 @@ impl HybridScoreAccumulator<'_> {
             witness_score: self.witness_score,
             graph_score: self.graph_score,
             semantic_score: self.semantic_score,
-            lexical_sources: owned(self.lexical_sources),
-            witness_sources: owned(self.witness_sources),
-            graph_sources: owned(self.graph_sources),
-            semantic_sources: owned(self.semantic_sources),
+            lexical_sources: owned(&self.lexical_sources),
+            witness_sources: owned(&self.witness_sources),
+            graph_sources: owned(&self.graph_sources),
+            semantic_sources: owned(&self.semantic_sources),
         }
     }
 }
@@ -97,7 +97,7 @@ pub(super) fn rank_lexical_hybrid_hits(
 ) -> FriggResult<Vec<HybridRankedEvidence>> {
     let weights = weights.validate()?;
     let mut by_anchor = HybridScoresByAnchor::new();
-    apply_hybrid_channel_hits(lexical_hits, &mut by_anchor);
+    apply_hybrid_channel_hits(&[lexical_hits], &mut by_anchor);
 
     let mut ranked = by_anchor
         .into_iter()
@@ -105,7 +105,7 @@ pub(super) fn rank_lexical_hybrid_hits(
             let blended_score =
                 blended_lexical_family_score(state.lexical_score, state.witness_score)
                     * weights.lexical;
-            state.into_evidence(key, blended_score)
+            state.to_evidence(key, blended_score)
         })
         .collect::<Vec<_>>();
 
@@ -129,12 +129,39 @@ pub(super) fn blend_hybrid_evidence(
     semantic_hits: &[HybridChannelHit],
     weights: HybridChannelWeights,
 ) -> FriggResult<Vec<HybridRankedEvidence>> {
+    let ranked = blend_hybrid_anchors([lexical_hits, &[]], graph_hits, semantic_hits, weights)?;
+    Ok(ranked.iter().map(RankedAnchor::to_evidence).collect())
+}
+
+/// A found place with its scores. Most of the thousands that a question finds take no part in the
+/// selection, so only those that do become evidence of their own.
+pub(super) struct RankedAnchor<'a> {
+    pub(super) document: &'a HybridDocumentRef,
+    anchor: &'a EvidenceAnchor,
+    blended_score: f32,
+    scores: HybridScoreAccumulator<'a>,
+}
+
+impl RankedAnchor<'_> {
+    pub(super) fn to_evidence(&self) -> HybridRankedEvidence {
+        self.scores
+            .to_evidence((self.document, self.anchor), self.blended_score)
+    }
+}
+
+/// The hits of the text search and those of paths count as one channel.
+pub(super) fn blend_hybrid_anchors<'a>(
+    lexical_hits: [&'a [HybridChannelHit]; 2],
+    graph_hits: &'a [HybridChannelHit],
+    semantic_hits: &'a [HybridChannelHit],
+    weights: HybridChannelWeights,
+) -> FriggResult<Vec<RankedAnchor<'a>>> {
     let weights = weights.validate()?;
     let mut by_anchor = HybridScoresByAnchor::new();
 
-    apply_hybrid_channel_hits(lexical_hits, &mut by_anchor);
-    apply_hybrid_channel_hits(graph_hits, &mut by_anchor);
-    apply_hybrid_channel_hits(semantic_hits, &mut by_anchor);
+    apply_hybrid_channel_hits(&lexical_hits, &mut by_anchor);
+    apply_hybrid_channel_hits(&[graph_hits], &mut by_anchor);
+    apply_hybrid_channel_hits(&[semantic_hits], &mut by_anchor);
 
     let mut ranked = by_anchor
         .into_iter()
@@ -144,21 +171,39 @@ pub(super) fn blend_hybrid_evidence(
                     * weights.lexical)
                     + (state.graph_score * weights.graph)
                     + (state.semantic_score * weights.semantic);
-            state.into_evidence(key, blended_score)
+            let (document, anchor) = key;
+            RankedAnchor {
+                document,
+                anchor,
+                blended_score,
+                scores: state,
+            }
         })
         .collect::<Vec<_>>();
 
     ranked.sort_by(|left, right| {
+        let (left_scores, right_scores) = (&left.scores, &right.scores);
         right
             .blended_score
             .total_cmp(&left.blended_score)
-            .then_with(|| right.lexical_score.total_cmp(&left.lexical_score))
-            .then_with(|| right.witness_score.total_cmp(&left.witness_score))
-            .then_with(|| right.graph_score.total_cmp(&left.graph_score))
-            .then_with(|| right.semantic_score.total_cmp(&left.semantic_score))
-            .then(left.document.cmp(&right.document))
-            .then(left.anchor.cmp(&right.anchor))
-            .then(left.excerpt.cmp(&right.excerpt))
+            .then_with(|| {
+                right_scores
+                    .lexical_score
+                    .total_cmp(&left_scores.lexical_score)
+            })
+            .then_with(|| {
+                right_scores
+                    .witness_score
+                    .total_cmp(&left_scores.witness_score)
+            })
+            .then_with(|| right_scores.graph_score.total_cmp(&left_scores.graph_score))
+            .then_with(|| {
+                right_scores
+                    .semantic_score
+                    .total_cmp(&left_scores.semantic_score)
+            })
+            .then_with(|| left.document.cmp(right.document))
+            .then_with(|| left.anchor.cmp(right.anchor))
     });
 
     Ok(ranked)
@@ -337,18 +382,14 @@ fn corroborate_channel_score(
 }
 
 fn apply_hybrid_channel_hits<'a>(
-    hits: &'a [HybridChannelHit],
+    hits: &[&'a [HybridChannelHit]],
     by_anchor: &mut HybridScoresByAnchor<'a>,
 ) {
-    if hits.is_empty() {
-        return;
-    }
-
-    let max_raw_score = hits
+    let mut ordered_hits = hits.iter().copied().flatten().collect::<Vec<_>>();
+    let max_raw_score = ordered_hits
         .iter()
         .map(|hit| hit.raw_score.max(0.0))
         .fold(0.0_f32, f32::max);
-    let mut ordered_hits = hits.iter().collect::<Vec<_>>();
     ordered_hits.sort_by(|left, right| {
         left.document
             .cmp(&right.document)

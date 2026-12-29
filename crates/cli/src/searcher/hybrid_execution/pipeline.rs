@@ -3,6 +3,7 @@
 //! Runs lexical seeding, path-witness frontier expansion, graph and semantic channels, then hands
 //! channel hits to fusion with stage attribution samples.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::rc::Rc;
@@ -423,29 +424,27 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
         path_witness_working_limit,
     );
     let ranking_lexical_hits = if witness_output.matches.is_empty() && named_matches.is_empty() {
-        lexical_hits.clone()
+        Cow::Borrowed(&lexical_hits)
     } else {
-        build_hybrid_lexical_hits_with_features(
+        Cow::Owned(build_hybrid_lexical_hits_with_features(
             &merged_ranking_matches,
             &ranking_intent,
             &lexical_query_features,
             path_quality,
-        )
+        ))
     };
     let graph_seed_matches = if prefer_graph_over_path_witness {
-        merged_ranking_matches
-            .iter()
-            .filter(|matched| {
-                matches!(
-                    SymbolLanguage::from_path(Path::new(&matched.path)),
-                    Some(SymbolLanguage::Php | SymbolLanguage::Blade)
-                )
-            })
-            .cloned()
-            .collect::<Vec<TextMatch>>()
+        let seeds = merged_ranking_matches.iter().filter(|matched| {
+            matches!(
+                SymbolLanguage::from_path(Path::new(&matched.path)),
+                Some(SymbolLanguage::Php | SymbolLanguage::Blade)
+            )
+        });
+        Cow::Owned(seeds.cloned().collect::<Vec<TextMatch>>())
     } else {
-        merged_ranking_matches.clone()
+        Cow::Borrowed(&merged_ranking_matches)
     };
+    let graph_seed_count = graph_seed_matches.len();
     let has_exact_anchor_graph_seed = graph_seed_matches.iter().any(|matched| {
         matches!(
             SymbolLanguage::from_path(Path::new(&matched.path)),
@@ -602,7 +601,7 @@ pub(in crate::searcher) fn search_hybrid_with_filters_using_executor(
             ),
             graph_expansion: SearchStageSample::new(
                 graph_expansion_elapsed_us,
-                graph_seed_matches.len(),
+                graph_seed_count,
                 graph_hit_count,
             ),
             semantic_retrieval: SearchStageSample::new(

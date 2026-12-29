@@ -98,24 +98,14 @@ pub(super) fn build_hybrid_path_witness_hits_with_intent(
     query_text: &str,
 ) -> Vec<HybridChannelHit> {
     let query_features = HybridLexicalQueryFeatures::from_query_text(query_text);
-    let mut hits = build_hybrid_hits_from_matches_with_intent(
+    build_hybrid_hits_from_matches_with_intent(
         matches,
         intent,
         &query_features,
         |path| hybrid_path_quality_multiplier_with_intent(path, intent),
         EvidenceChannel::PathSurfaceWitness,
         EvidenceAnchorKind::PathWitness,
-    );
-    for (hit, found) in hits.iter_mut().zip(matches.iter()) {
-        hit.provenance_ids = vec![format!(
-            "path_witness:{}:{}:{}",
-            hit.document.path, hit.document.line, hit.document.column
-        )];
-        if let Some(score_hint_millis) = found.witness_score_hint_millis {
-            hit.raw_score = score_hint_millis as f32 / 1000.0;
-        }
-    }
-    hits
+    )
 }
 
 fn build_hybrid_hits_from_matches_with_intent(
@@ -132,6 +122,10 @@ fn build_hybrid_hits_from_matches_with_intent(
             .entry((&found.repository_id, &found.path))
             .or_insert(0.0) += 1.0;
     }
+    let provenance = match channel {
+        EvidenceChannel::PathSurfaceWitness => "path_witness",
+        _ => "text",
+    };
     // The rows of one line share its excerpt, and a minified line can be megabytes long with thousands
     // of matches.
     let mut excerpt_alignment = FxHashMap::<*const str, f32>::default();
@@ -183,7 +177,7 @@ fn build_hybrid_hits_from_matches_with_intent(
                 raw_score,
                 excerpt: found.excerpt.clone(),
                 provenance_ids: vec![format!(
-                    "text:{}:{}:{}",
+                    "{provenance}:{}:{}:{}",
                     found.path, found.line, found.column
                 )],
             }

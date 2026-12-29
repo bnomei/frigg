@@ -90,11 +90,11 @@ use query_terms::{
     hybrid_identifier_tokens, hybrid_overlap_count, hybrid_path_overlap_count,
     hybrid_path_overlap_tokens, hybrid_query_exact_terms, hybrid_query_overlap_terms,
 };
-use ranker::blend_hybrid_evidence;
-#[cfg(test)]
-use ranker::group_hybrid_ranked_evidence;
+use ranker::RankedAnchor;
 /// Blends lexical, graph, and semantic channel hits into a bounded ranked anchor list.
 pub use ranker::rank_hybrid_evidence;
+#[cfg(test)]
+use ranker::{blend_hybrid_anchors, group_hybrid_ranked_evidence};
 use regex_support::{LinePattern, regex_error_to_frigg_error};
 /// Bounded regex compilation helpers used by [`TextSearcher::search_regex`].
 pub use regex_support::{RegexSearchError, compile_safe_regex};
@@ -164,76 +164,34 @@ fn rank_hybrid_evidence_for_query(
     )
 }
 
-fn rank_hybrid_anchor_evidence_with_witness(
-    lexical_hits: &[HybridChannelHit],
-    witness_hits: &[HybridChannelHit],
-    graph_hits: &[HybridChannelHit],
-    semantic_hits: &[HybridChannelHit],
-    weights: HybridChannelWeights,
-) -> FriggResult<Vec<HybridRankedEvidence>> {
-    let mut lexical_and_witness_hits = lexical_hits.to_vec();
-    lexical_and_witness_hits.extend_from_slice(witness_hits);
-    blend_hybrid_evidence(
-        &lexical_and_witness_hits,
-        graph_hits,
-        semantic_hits,
-        weights,
-    )
-}
-
+/// The best anchors, and room for the best one of a few more files.
 fn bounded_ranked_anchor_pool(
-    ranked: &[HybridRankedEvidence],
+    ranked: &[RankedAnchor<'_>],
     limit: usize,
 ) -> Vec<HybridRankedEvidence> {
     if ranked.len() <= limit {
-        return ranked.to_vec();
+        return ranked.iter().map(RankedAnchor::to_evidence).collect();
     }
 
     let exemplar_reserve = usize::min(8, usize::max(2, limit / 4)).min(limit);
     let base_take = limit.saturating_sub(exemplar_reserve);
-    let mut selected_anchor_keys = BTreeSet::new();
-    let mut seen_documents = BTreeSet::new();
-
-    for anchor in ranked.iter().take(base_take) {
-        selected_anchor_keys.insert((anchor.document.clone(), anchor.anchor.clone()));
-        seen_documents.insert((
-            anchor.document.repository_id.clone(),
-            anchor.document.path.clone(),
-        ));
-    }
-
-    let mut added_exemplars = 0usize;
-    for anchor in ranked.iter().skip(base_take) {
-        let document_key = (
-            anchor.document.repository_id.clone(),
-            anchor.document.path.clone(),
-        );
-        if !seen_documents.insert(document_key) {
-            continue;
-        }
-        selected_anchor_keys.insert((anchor.document.clone(), anchor.anchor.clone()));
-        added_exemplars = added_exemplars.saturating_add(1);
-        if added_exemplars >= exemplar_reserve {
+    let file_of = |place: usize| {
+        let document = ranked[place].document;
+        (document.repository_id.as_str(), document.path.as_str())
+    };
+    let mut seen_files = (0..base_take).map(file_of).collect::<BTreeSet<_>>();
+    let mut selected = (0..base_take).collect::<BTreeSet<_>>();
+    let is_new = |place: &usize| seen_files.insert(file_of(*place));
+    let exemplars = (base_take..ranked.len()).filter(is_new);
+    selected.extend(exemplars.take(exemplar_reserve));
+    for place in base_take..ranked.len() {
+        if selected.len() >= limit {
             break;
         }
+        selected.insert(place);
     }
-
-    for anchor in ranked {
-        if selected_anchor_keys.len() >= limit {
-            break;
-        }
-        selected_anchor_keys.insert((anchor.document.clone(), anchor.anchor.clone()));
-    }
-
-    let mut pool = ranked
-        .iter()
-        .filter(|anchor| {
-            selected_anchor_keys.contains(&(anchor.document.clone(), anchor.anchor.clone()))
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-    pool.truncate(limit);
-    pool
+    let selected = selected.into_iter().take(limit);
+    selected.map(|place| ranked[place].to_evidence()).collect()
 }
 
 #[cfg(test)]
@@ -246,9 +204,8 @@ fn rank_hybrid_evidence_for_query_with_witness(
     limit: usize,
     query_text: &str,
 ) -> FriggResult<Vec<HybridRankedEvidence>> {
-    let all_anchors = rank_hybrid_anchor_evidence_with_witness(
-        lexical_hits,
-        witness_hits,
+    let all_anchors = blend_hybrid_anchors(
+        [lexical_hits, witness_hits],
         graph_hits,
         semantic_hits,
         weights,
