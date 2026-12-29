@@ -1942,12 +1942,15 @@ impl<'v> Body<'v, '_, '_> {
         old
     }
 
-    /// A text in the place of a callable names a function.
+    /// A text in the place of a callable names a function. Where any text fits as well, only a
+    /// function of the project tells that it does. It is no function if the callable is described,
+    /// as in `callable(Item): bool|string`: `->where('name', 'Ada')` is about a column.
     fn link_function_text(&mut self, node: Node<'_>, parameter: Option<&Ty>) {
-        let is_callable = parameter.is_some_and(|ty| {
-            ty.alternatives()
-                .iter()
-                .any(|part| matches!(part, Ty::Callable(..)))
+        let parts = parameter.map_or(&[][..], Ty::alternatives);
+        let is_any_text = parts.contains(&Ty::AnyText);
+        let is_callable = parts.iter().any(|part| match part {
+            Ty::Callable((of, result)) => !is_any_text || of.is_empty() && result.is_unknown(),
+            _ => false,
         });
         if !is_callable || self.is_dry() || node.k() != Kind::String {
             return;
@@ -1959,7 +1962,11 @@ impl<'v> Body<'v, '_, '_> {
         let end = literal_place(node).end;
         let length = name.rsplit('\\').next().map_or(0, str::len) as u32;
         let start = end.saturating_sub(length);
-        self.link_function(Span { start, end }, full);
+        match self.view.function(full) {
+            Choice::Nothing => {}
+            Choice::One(function) if is_any_text && function.origin != Origin::Project => {}
+            _ => self.link_function(Span { start, end }, full),
+        }
     }
 }
 

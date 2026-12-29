@@ -227,6 +227,21 @@ function f(Team $team, Page $page) {                       //= Team# Page#
     ]);
 }
 
+/// A text in the place of a closure is a column.
+#[test]
+fn columns_are_no_functions() {
+    expect(&[
+        COMPOSER,
+        MODELS,
+        (
+            "app/use.php",
+            r"function value() {} array_map('value', []); use App\Models\Post; //= value(). App/Models/Post#
+Post::where('value', 1)->orWhere('value', 2)->get()->contains('value'); //= App/Models/Post#
+",
+        ),
+    ]);
+}
+
 /// Without Laravel, its names mean nothing. If the repository has it, its code is what counts.
 #[test]
 fn only_projects_with_laravel_know_it() {
