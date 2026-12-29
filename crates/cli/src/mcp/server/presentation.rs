@@ -1793,6 +1793,21 @@ impl FriggMcpServer {
             held_corpora,
             response.matches.is_empty(),
         );
+        // Whatever else the answer lacks, it is not about the name that was asked for.
+        let name_off_line = response
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("symbol_not_in_line")?.as_str());
+        if let Some(name) = name_off_line {
+            let mut hint = format!(
+                "`{name}` is not in this line, so the answer is about the symbol there. \
+                 Leave out the line to ask about `{name}`."
+            );
+            if let Some(other) = &response.recovery.correction_hint {
+                hint = format!("{hint} {other}");
+            }
+            response.recovery.correction_hint = Some(hint);
+        }
         if !Self::should_return_full_response(response_mode) {
             response.metadata = None;
             response.note = None;

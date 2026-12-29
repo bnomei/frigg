@@ -61,6 +61,11 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   and list them. They used to pick one, or `struct Connection` for `connection`, and call the answer
   complete. A `line` in the same request narrows the list, now also in `find_references`, which
   answered about the symbol around the line. With a `column` at the name, the place decides.
+- If a `symbol` exists only in another case, navigation tools answer about it as a guess, with its own
+  spelling. They used to call that precise and complete, also if a field had exactly this name.
+  Without a `path`, a field that several types have is no longer answered with the first one: Frigg
+  asks back. If the `line` for `find_references` does not have the `symbol`, the answer is about the
+  symbol in the line, says so, and is not complete.
 - Roc files are read in the syntax of Roc 0.1.0. Methods in `.{ … }`, names from patterns, and
   functions that the platform or the compiler provides are symbols now, functions have the kind
   `function`, and `$n = …` no longer counts as a declaration. Names of nodes for `search_structural`

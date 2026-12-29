@@ -3517,7 +3517,10 @@ fn server_with_an_index_of_another_tool(label: &str) -> (PathBuf, FriggMcpServer
     for (path, contents) in [
         ("Cargo.toml", "[package]\nname = \"demo\"\n"),
         ("src/lib.rs", RUST_OF_PLACES),
-        ("src/extra.rs", "pub struct Part;\n"),
+        (
+            "src/extra.rs",
+            "pub struct Part { wide: u8 }\npub struct Page { wide: u8 }\n",
+        ),
         ("wire.go", GO_OF_PLACES),
         ("drain.go", GO_OUTSIDE_INDEX),
         ("one/open.go", "package one\nfunc open() {}\n"),
@@ -3676,8 +3679,8 @@ fn a_name_beside_a_file_means_one_symbol_or_frigg_asks_back() {
             ("wire", "src/lib.rs", "src/lib.rs", 5, 2),
             ("drain", "src/lib.rs", "src/lib.rs", 5, 2),
             ("part", "src/extra.rs", "src/lib.rs", 1, 1),
-            // A variable of another file is not meant.
-            ("wire", "src/extra.rs", "src/lib.rs", 1, 2),
+            // A variable of another file has exactly this name, but `Wire` has not.
+            ("wire", "src/extra.rs", "src/lib.rs", 5, 2),
             // The index has the same symbol for both functions.
             ("init", "wire.go", "wire.go", 9, 2),
             // Not the function in `one`.
@@ -3775,6 +3778,66 @@ fn a_name_beside_a_file_means_one_symbol_or_frigg_asks_back() {
                 }
             }
         }
+        // The file is the module, and its first line does not have the name.
+        let question = json!({"symbol": "extra", "path": "src/extra.rs", "line": 1});
+        for (tool, answer) in navigation_answers(&server, &question) {
+            assert_eq!(about(&answer), json!(["src/extra.rs", 1]), "{tool}");
+        }
+        // Without a file, the field with exactly this name is meant, and not the struct `Part`.
+        let question = json!({"symbol": "part"});
+        for (tool, answer) in navigation_answers(&server, &question) {
+            assert_eq!(about(&answer), json!(["src/lib.rs", 1]), "{tool}");
+            if matches!(tool, "go_to_definition" | "find_references") {
+                assert_eq!(answer["mode"], "precise", "{tool}");
+            }
+        }
+        // In another case, a name is a guess, and the answer has the real one.
+        for (question, real, line) in [
+            (json!({"symbol": "PART", "path": "src/lib.rs"}), "part", 1),
+            (json!({"symbol": "DRAIN", "path": "src/lib.rs"}), "drain", 5),
+            (json!({"symbol": "FILL"}), "fill", 4),
+        ] {
+            for (tool, answer) in navigation_answers(&server, &question) {
+                let selected = &answer["metadata"]["target_selection"]["selected_symbol"];
+                assert_eq!(answer["mode"], "heuristic_no_precise", "{tool} {question}");
+                assert_eq!(
+                    answer["completeness"]["complete"], false,
+                    "{tool} {question}"
+                );
+                assert_eq!(selected, real, "{tool} {question}");
+                assert_eq!(about(&answer)[1], line, "{tool} {question}");
+            }
+        }
+        for (question, expected) in [
+            (
+                json!({"symbol": "SIZE", "path": "src/lib.rs"}),
+                json!([["size", 1], ["size", 3], ["size", 5]]),
+            ),
+            (json!({"symbol": "PART"}), json!([["Part", 1], ["part", 1]])),
+            // Two structs have this field.
+            (json!({"symbol": "wide"}), json!([["wide", 1], ["wide", 2]])),
+        ] {
+            for (tool, answer) in navigation_answers(&server, &question) {
+                let listed = answer["target_selection"]["candidates"].as_array();
+                let listed = listed.expect("there are candidates").iter();
+                let listed = listed.map(|row| json!([row["symbol"], row["line"]]));
+                assert_eq!(
+                    json!(listed.collect::<Vec<_>>()),
+                    expected,
+                    "{tool} {question}"
+                );
+            }
+        }
+
+        // The line has another symbol, which is what this tool answers about. It says so.
+        let question = json!({"symbol": "drain", "path": "src/lib.rs", "line": 3});
+        let (_, answer) = navigation_answers(&server, &question).remove(2);
+        assert_eq!(about(&answer), json!(["src/lib.rs", 3]));
+        assert_eq!(answer["mode"], "precise_partial");
+        assert_eq!(answer["completeness"]["complete"], false);
+        assert_eq!(answer["metadata"]["symbol_not_in_line"], "drain");
+        let hint = answer["correction_hint"].as_str().unwrap_or_default();
+        assert!(hint.contains("`drain` is not in this line"), "{answer}");
         // Without an index, the name of a method means this method, and a use the first one. The place
         // says that also together with the name.
         for (line, column, defined_in) in [(1, 13, 1), (2, 13, 2), (2, 17, 2), (3, 5, 1)] {

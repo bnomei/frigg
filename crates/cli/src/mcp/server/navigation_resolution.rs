@@ -75,11 +75,11 @@ impl FriggMcpServer {
             column,
             repository_id_hint,
         );
-        if let Some(name) = symbol.map(str::trim).filter(|name| !name.is_empty())
-            && let Some(file) = Self::file_beside_symbol(corpora, path, repository_id_hint)
-        {
+        let file = Self::file_beside_symbol(corpora, path, repository_id_hint);
+        if let Some(name) = symbol.map(str::trim).filter(|name| !name.is_empty()) {
             let outlined = resolved.as_ref().ok().map(|resolved| &resolved.selection);
-            let target = self.resolve_name_beside_file(corpora, name, (&file, line), outlined);
+            let place = (file.as_deref(), line);
+            let target = self.resolve_name_beside_file(corpora, name, place, outlined);
             if let Some(target) = target {
                 return Ok(target);
             }
@@ -1198,8 +1198,42 @@ impl FriggMcpServer {
         })
     }
 
+    /// Whether a line has nothing with the name that is asked for together with it: neither the name
+    /// itself, nor a symbol that has its place there without it, such as a module at the start of its
+    /// file.
+    pub(in crate::mcp::server) fn is_name_off_line(
+        &self,
+        corpora: &[Arc<RepositorySymbolCorpus>],
+        name: &str,
+        (path, line): (&str, usize),
+        repository_id_hint: Option<&str>,
+    ) -> bool {
+        let columns = Self::columns_beside_symbol(corpora, name, (path, line), repository_id_hint);
+        if !columns.is_empty() {
+            return false;
+        }
+        let named = self.resolve_navigation_request(
+            corpora,
+            None,
+            Some(name),
+            Some(path),
+            Some(line),
+            None,
+            repository_id_hint,
+        );
+        let Ok(NavigationTargetSelection::Resolved(target)) = named.map(|named| named.selection)
+        else {
+            return true;
+        };
+        let SymbolCandidate { root, symbol, .. } = &target.candidate;
+        let own_file = Self::relative_display_path(root, &symbol.path);
+        symbol.name != name.trim()
+            || symbol.line != line
+            || Self::file_beside_symbol(corpora, Some(path), repository_id_hint) != Some(own_file)
+    }
+
     /// Where the name that is asked for stands in the line that is asked for.
-    pub(in crate::mcp::server) fn columns_beside_symbol(
+    fn columns_beside_symbol(
         corpora: &[Arc<RepositorySymbolCorpus>],
         name: &str,
         (path, line): (&str, usize),
@@ -1248,12 +1282,12 @@ impl FriggMcpServer {
         let own = columns.find(|columns| *columns.start() >= symbol.span.start_column)?;
         own.contains(&column).then(|| {
             let candidate = Self::symbol_candidate(corpus, symbol.clone(), 0);
-            Self::selection_of_outlined(corpus, candidate)
+            Self::selection_of_only(corpus, candidate)
         })
     }
 
-    /// Selects a symbol of the outlines that nothing else competes with.
-    pub(in crate::mcp::server) fn selection_of_outlined(
+    /// Selects a symbol that nothing else competes with, without what an index knows about it.
+    pub(in crate::mcp::server) fn selection_of_only(
         corpus: &Arc<RepositorySymbolCorpus>,
         candidate: SymbolCandidate,
     ) -> NavigationTargetSelection {

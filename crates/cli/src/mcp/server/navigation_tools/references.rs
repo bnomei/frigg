@@ -162,19 +162,10 @@ impl FriggMcpServer {
     ) -> Result<LoadedHeuristicReferences, ErrorData> {
         let mut resolver = HeuristicReferenceResolver::new(
             &target_corpus.repository_id,
-            &target_symbol.stable_id,
+            target_symbol,
             &target_corpus.symbols,
             target_corpus.relations(),
-        )
-        .ok_or_else(|| {
-            Self::internal(
-                "failed to initialize heuristic resolver for selected symbol",
-                Some(json!({
-                    "repository_id": target_corpus.repository_id,
-                    "symbol_id": target_symbol.stable_id,
-                })),
-            )
-        })?;
+        );
         if target_symbol.language == SymbolLanguage::Blood {
             let full_name = target_corpus
                 .canonical_symbol_name(&target_symbol.stable_id)
@@ -462,6 +453,7 @@ impl FriggMcpServer {
             let mut target_selection_candidate_count = 0usize;
             let mut target_selection_same_rank_count = 0usize;
             let mut held_corpora = Vec::new();
+            let mut name_off_line: Option<String> = None;
             let result = (|| -> Result<Json<FindReferencesResponse>, ErrorData> {
                 let scoped_execution_context = server.scoped_read_only_tool_execution_context(
                     execution_context_for_blocking.tool_name,
@@ -541,14 +533,29 @@ impl FriggMcpServer {
                     ),
                     params_for_blocking.repository_id.as_deref(),
                 );
-                // If the name is not in the line, the line counts.
+                // If the name is not in the line, the line counts. The answer is about another symbol
+                // than the one that was asked for then.
                 let place = params_for_blocking.path.as_deref().zip(params_for_blocking.line);
                 let symbol = symbol.filter(|name| {
                     let repository_id = params_for_blocking.repository_id.as_deref();
-                    place.is_none_or(|place| {
-                        !Self::columns_beside_symbol(&corpora, name, place, repository_id).is_empty()
-                    })
+                    let is_off_line = place.is_some_and(|place| {
+                        server.is_name_off_line(&corpora, name, place, repository_id)
+                    });
+                    name_off_line = is_off_line.then(|| Self::bounded_text(name.trim()));
+                    !is_off_line
                 });
+                let attach_freshness = |mut metadata: Value| {
+                    if let Some(name) = &name_off_line {
+                        metadata["symbol_not_in_line"] = json!(name);
+                    }
+                    attach_freshness(metadata)
+                };
+                let covered = |coverage: PreciseCoverageMode| match coverage {
+                    PreciseCoverageMode::Full if name_off_line.is_some() => {
+                        PreciseCoverageMode::Partial
+                    }
+                    coverage => coverage,
+                };
                 let resolve_by_location = params_for_blocking.target.is_none() && symbol.is_none();
                 let symbol_query = symbol
                     .unwrap_or_default()
@@ -626,7 +633,8 @@ impl FriggMcpServer {
                 };
                 let resolved_target = match resolved_target {
                     Ok(resolved_target) => resolved_target,
-                    Err((direct_precise_target, source)) => {
+                    Err((mut direct_precise_target, source)) => {
+                    direct_precise_target.coverage_mode = covered(direct_precise_target.coverage_mode);
                     resolution_source = Some(source.to_owned());
                     selected_precise_symbol =
                         Some(direct_precise_target.precise_target.symbol.clone());
@@ -920,7 +928,7 @@ impl FriggMcpServer {
 
                 let heuristic_scip_signature =
                     Self::scip_signature(&cached_precise_graph.discovery.artifact_digests);
-                let precise_coverage = cached_precise_graph.coverage_mode;
+                let precise_coverage = covered(cached_precise_graph.coverage_mode);
                 let graph = cached_precise_graph.graph;
                 let target_precise_stats = cached_precise_graph.ingest_stats;
                 precise_artifacts_discovered = target_precise_stats.artifacts_discovered;

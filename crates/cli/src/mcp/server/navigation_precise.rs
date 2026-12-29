@@ -428,16 +428,25 @@ impl FriggMcpServer {
             }
         };
         let path = path.map(|path| Self::canonicalize_navigation_path(&corpus.root, path));
-        if let Some(path) = &path
-            && target.precise_symbol.is_none()
-            && Self::is_guess_at_place(
-                &data.graph,
-                corpus,
-                &candidate.symbol,
-                (path, line, column),
-                resolution_source,
-            )
-        {
+        // A name means what has exactly this name.
+        let own_name = &candidate.symbol.name;
+        let is_in_other_case = resolution_source == "symbol"
+            && own_name != symbol_query
+            && own_name.eq_ignore_ascii_case(symbol_query);
+        let own_path = Self::relative_display_path(&corpus.root, &candidate.symbol.path);
+        let is_guess = target.precise_symbol.is_none()
+            && (is_in_other_case
+                || path.as_deref().is_some_and(|path| {
+                    Self::is_guess_at_place(
+                        &data.graph,
+                        corpus,
+                        &candidate.symbol,
+                        (path, line, column),
+                        resolution_source,
+                    )
+                }));
+        if is_guess {
+            let path = path.as_ref().unwrap_or(&own_path);
             return Ok((Self::precise_graph_for_file(data, path), Vec::new()));
         }
         // Without precise data for its language, a symbol with the same name can be meant too.
@@ -446,8 +455,7 @@ impl FriggMcpServer {
             of_file.coverage_mode == PreciseCoverageMode::None
         };
         let has_unknown_namesake = target.namesakes.iter().any(is_unknown);
-        let path = Self::relative_display_path(&corpus.root, &candidate.symbol.path);
-        let mut data = Self::precise_graph_for_file(data, &path);
+        let mut data = Self::precise_graph_for_file(data, &own_path);
         if has_unknown_namesake && data.coverage_mode == PreciseCoverageMode::Full {
             data.coverage_mode = PreciseCoverageMode::Partial;
         }
@@ -590,16 +598,16 @@ impl FriggMcpServer {
     }
 
     /// The symbols of an index that a name can mean in a file, and maybe in a line of it: those that
-    /// the file has, or that files of its language define.
+    /// the file has, or that files of its language define. Without a file, those of all languages.
     fn meanings_of_name(
         corpus: &RepositorySymbolCorpus,
         graph: &SymbolGraph,
         name: &str,
-        (file, line): (&str, Option<usize>),
+        (file, line): (Option<&str>, Option<usize>),
     ) -> Vec<Meaning> {
         let id = &corpus.repository_id;
-        let source =
-            read_text(&corpus.root.join(file)).map(|text| OccurrenceSource::new(text, false));
+        let source = file.and_then(|file| read_text(&corpus.root.join(file)));
+        let source = source.map(|text| OccurrenceSource::new(text, false));
         let mut targets = graph
             .matching_precise_symbols_for_navigation(id, name, name)
             .into_iter()
@@ -607,7 +615,8 @@ impl FriggMcpServer {
             .collect::<BTreeMap<_, _>>();
         // By symbol, whether it has another name in the file, or is not in the line.
         let mut in_file = BTreeMap::new();
-        for place in graph.precise_occurrences_for_file(id, file) {
+        let places = file.map(|file| graph.precise_occurrences_for_file(id, file));
+        for place in places.unwrap_or_default() {
             let range = &place.range;
             let text = source.as_ref().and_then(|source| source.text_at(range));
             // Not every index says what variables are called.
@@ -621,7 +630,7 @@ impl FriggMcpServer {
             *least = misfit.min(*least);
         }
 
-        let language = SymbolLanguage::of_names_in(Path::new(file));
+        let language = file.map(|file| SymbolLanguage::of_names_in(Path::new(file)));
         let meanings = targets.into_values().filter_map(|target| {
             let is_here = in_file.get(&target.symbol);
             let [is_called_otherwise, is_off_line] = is_here.unwrap_or(&[true; 2]);
@@ -630,8 +639,8 @@ impl FriggMcpServer {
                 || target.display_name == name
                 || target.display_name.is_empty() && Self::precise_symbol_label(&target) == name;
             let definition = graph.precise_definition_occurrence_for_symbol(id, &target.symbol)?;
-            let is_in_language =
-                SymbolLanguage::of_names_in(Path::new(&definition.path)) == language;
+            let own_language = SymbolLanguage::of_names_in(Path::new(&definition.path));
+            let is_in_language = language.is_none_or(|language| own_language == language);
             let is_variable = crate::graph::is_local_symbol(&target.symbol);
             (is_here.is_some() || is_in_language).then(|| Meaning {
                 misfit: [
@@ -649,6 +658,8 @@ impl FriggMcpServer {
 
     /// What a name means that is asked for together with a file, and maybe a line of it. If that is
     /// more than one symbol, Frigg asks back, because an answer about one would leave out the others.
+    /// If something has the name only in another case, that is a guess. Without a file, this only looks
+    /// for what the outlines do not have, and variables do not count.
     ///
     /// `outlined` is what the outlines have for the name, which lack fields and variables. Returns
     /// `None` if neither an index nor the line knows better.
@@ -656,19 +667,14 @@ impl FriggMcpServer {
         &self,
         corpora: &[Arc<RepositorySymbolCorpus>],
         name: &str,
-        place: (&str, Option<usize>),
+        place: (Option<&str>, Option<usize>),
         outlined: Option<&NavigationTargetSelection>,
     ) -> Option<ResolvedNavigationTarget> {
         let (file, line) = place;
-        let language = SymbolLanguage::of_names_in(Path::new(file))?;
-        let budgets = self.find_references_resource_budgets();
-        let loaded = corpora.iter().filter_map(|corpus| {
-            let precise_graph = self.precise_graph_for_corpus(corpus, budgets).ok()?;
-            let meanings = Self::meanings_of_name(corpus, &precise_graph.graph, name, place);
-            Some((corpus, precise_graph, meanings))
-        });
-        let mut loaded = loaded.collect::<Vec<_>>();
-
+        let language = match file {
+            Some(file) => Some(SymbolLanguage::of_names_in(Path::new(file))?),
+            None => None,
+        };
         let mut candidates = match outlined {
             Some(NavigationTargetSelection::Resolved(target)) => vec![&target.candidate],
             Some(NavigationTargetSelection::DisambiguationRequired(target)) => {
@@ -676,24 +682,39 @@ impl FriggMcpServer {
             }
             None => Vec::new(),
         };
+        let is_in_other_case = |candidate: &&SymbolCandidate| {
+            let own_name = &candidate.symbol.name;
+            own_name != name && own_name.eq_ignore_ascii_case(name)
+        };
+        if file.is_none() && !candidates.iter().all(is_in_other_case) {
+            return None;
+        }
+        let budgets = self.find_references_resource_budgets();
+        let loaded = corpora.iter().filter_map(|corpus| {
+            let precise_graph = self.precise_graph_for_corpus(corpus, budgets).ok()?;
+            let meanings = Self::meanings_of_name(corpus, &precise_graph.graph, name, place);
+            Some((corpus, precise_graph, meanings))
+        });
+        let mut loaded = loaded.collect::<Vec<_>>();
         candidates.retain(|candidate| {
             let symbol = &candidate.symbol;
-            symbol.name == name && SymbolLanguage::of_names_in(&symbol.path) == Some(language)
+            symbol.name.eq_ignore_ascii_case(name)
+                && (language.is_none() || SymbolLanguage::of_names_in(&symbol.path) == language)
         });
         let path_of = |candidate: &SymbolCandidate| {
             Self::relative_display_path(&candidate.root, &candidate.symbol.path)
         };
         let misfit_of = |candidate: &SymbolCandidate| {
-            let is_here = path_of(candidate) == file;
+            let is_here = Some(path_of(candidate).as_str()) == file;
             let is_in_line = is_here && Some(candidate.symbol.line) == line;
-            [false, !is_here, false, !is_in_line]
+            [candidate.symbol.name != name, !is_here, false, !is_in_line]
         };
         let least = (loaded.iter().flat_map(|(.., meanings)| meanings))
             .map(|meaning| meaning.misfit)
             .chain(candidates.iter().map(|candidate| misfit_of(candidate)))
             .min()?;
         let [is_in_other_case, _, is_variable_elsewhere, is_off_line] = least;
-        if outlined.is_some() && (is_in_other_case || is_variable_elsewhere) {
+        if file.is_none() && !is_in_other_case && is_variable_elsewhere {
             return None;
         }
         for (.., meanings) in &mut loaded {
@@ -756,7 +777,7 @@ impl FriggMcpServer {
             let corpus = corpora.find(|corpus| corpus.repository_id == candidate.repository_id)?;
             return Some(ResolvedNavigationTarget {
                 symbol_query: name.to_owned(),
-                selection: Self::selection_of_outlined(corpus, candidate.clone()),
+                selection: Self::selection_of_only(corpus, candidate.clone()),
                 resolution_source: "symbol",
                 precise_graph: None,
             });
@@ -769,7 +790,7 @@ impl FriggMcpServer {
             {
                 // The outline has it where it is now, and the index knows which of several symbols
                 // with this name it is.
-                if let (1, Some(settled)) = (count, settled) {
+                if let (1, Some(settled), false) = (count, settled, is_in_other_case) {
                     let settled = ResolvedSymbolTarget {
                         precise_symbol: Some(target),
                         ..ResolvedSymbolTarget::clone(settled)
@@ -785,12 +806,28 @@ impl FriggMcpServer {
                     Self::corpus_symbol_of(corpus, &precise_graph.graph, &target, &definition);
                 let mut candidate = match symbol {
                     Some(symbol) => Self::symbol_candidate(corpus, symbol.clone(), 0),
-                    None => Self::candidate_outside_corpus(corpus, &target, &definition, name)?,
+                    None => {
+                        let own_name =
+                            is_in_other_case.then(|| Self::precise_symbol_label(&target));
+                        let name = own_name.as_deref().unwrap_or(name);
+                        Self::candidate_outside_corpus(corpus, &target, &definition, name)?
+                    }
                 };
+                if count == 1 && is_in_other_case {
+                    return Some(ResolvedNavigationTarget {
+                        symbol_query: name.to_owned(),
+                        selection: Self::selection_of_only(corpus, candidate),
+                        resolution_source: "symbol",
+                        precise_graph: Some(precise_graph),
+                    });
+                }
                 if count == 1 {
                     let precise_graph = Some(precise_graph);
                     return Some(ResolvedNavigationTarget {
-                        resolution_source: "symbol",
+                        resolution_source: match file {
+                            Some(_) => "symbol",
+                            None => "symbol_precise_direct",
+                        },
                         ..Self::resolved_target_of_index(corpus, candidate, &target, precise_graph)
                     });
                 }
@@ -1040,8 +1077,13 @@ impl FriggMcpServer {
                 .enumerate()
             {
                 let symbol = &precise_target.symbol;
-                if language.is_some()
-                    && graph.language_of_precise_symbol(&corpus.repository_id, symbol) != language
+                let name = Self::precise_symbol_label(&precise_target);
+                let is_in_other_case =
+                    name != symbol_query && name.eq_ignore_ascii_case(symbol_query);
+                if is_in_other_case
+                    || language.is_some()
+                        && graph.language_of_precise_symbol(&corpus.repository_id, symbol)
+                            != language
                 {
                     continue;
                 }

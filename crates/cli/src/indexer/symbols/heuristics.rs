@@ -29,17 +29,15 @@ struct BloodReferenceTarget<'a> {
 }
 
 impl<'a> HeuristicReferenceResolver<'a> {
-    /// Builds a resolver seeded with graph relation hints for `symbol_id`, or returns `None` when absent.
+    /// Builds a resolver seeded with graph relation hints for the symbol. `symbols` can lack it, as
+    /// they lack fields and variables.
     pub fn new(
         repository_id: &'a str,
-        symbol_id: &str,
+        target_symbol: &'a SymbolDefinition,
         symbols: &'a [SymbolDefinition],
         graph: &SymbolGraph,
-    ) -> Option<Self> {
-        let target_symbol = symbols
-            .iter()
-            .find(|symbol| symbol.stable_id == symbol_id)?;
-        let relation_hints = graph.heuristic_relation_hints_for_target(symbol_id);
+    ) -> Self {
+        let relation_hints = graph.heuristic_relation_hints_for_target(&target_symbol.stable_id);
         let relation_hint_by_source = relation_hints
             .iter()
             .map(|hint| {
@@ -85,7 +83,7 @@ impl<'a> HeuristicReferenceResolver<'a> {
                 .push(symbol);
         }
 
-        Some(Self {
+        Self {
             repository_id,
             target_symbol,
             relation_hint_by_source,
@@ -94,7 +92,7 @@ impl<'a> HeuristicReferenceResolver<'a> {
             blood_target: None,
             goose_references: None,
             deadline: None,
-        })
+        }
     }
 
     /// Lets [`Self::ingest_source`] stop at this time, also in the middle of a file.
@@ -259,11 +257,11 @@ pub fn resolve_heuristic_references(
     graph: &SymbolGraph,
     sources_by_path: &BTreeMap<PathBuf, String>,
 ) -> Vec<HeuristicReference> {
-    let Some(mut resolver) =
-        HeuristicReferenceResolver::new(repository_id, symbol_id, symbols, graph)
-    else {
+    let mut targets = symbols.iter();
+    let Some(target) = targets.find(|symbol| symbol.stable_id == symbol_id) else {
         return Vec::new();
     };
+    let mut resolver = HeuristicReferenceResolver::new(repository_id, target, symbols, graph);
 
     for (path, source) in sources_by_path {
         resolver.ingest_source(path, source);
