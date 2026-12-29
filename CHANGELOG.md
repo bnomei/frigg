@@ -287,6 +287,10 @@ older Frigg refuses the new index. Frigg also refuses an index written by a newe
   them.
 - `frigg index --changed` and the watcher see a file that was replaced by another one of the same size
   and date, as `mv` and `rsync` can do. On Windows they still miss it.
+- `frigg index --changed`, the watcher and `workspace` leave out a new file that they cannot read or that
+  is gone again, and index everything else, as `frigg index` does. They used to fail, so one such file
+  kept all other edits out of the index. It gets in as soon as it can be read. `frigg index` names up to
+  ten files that it could not read, also without `--verbose`.
 - The index no longer depends on how the root is written. After `frigg index` inside a repository, a
   server or a command with the full path or a symlink took every unchanged file for a new one.
 - After `frigg cache load`, `frigg index --changed` reads and embeds only the files that differ from

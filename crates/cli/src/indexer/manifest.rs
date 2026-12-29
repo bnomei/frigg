@@ -195,6 +195,9 @@ impl ManifestBuilder {
     /// A file can be replaced by another one of the same size and date. So files that changed in any
     /// way after `previous_checked_at_ns`, the time of `previous_entries`, are hashed as well. Without
     /// that time all files are.
+    ///
+    /// Like a full build, it leaves out new files that cannot be read and names them in its
+    /// diagnostics.
     pub fn build_changed_only_with_hints_and_diagnostics(
         &self,
         root: &Path,
@@ -290,11 +293,14 @@ impl ManifestBuilder {
                             entry.clone_from(previous);
                             files_checked_at_ns = previous_checked_at_ns;
                         }
-                        _ => return Err(FriggError::Io(err)),
+                        Some(_) => return Err(FriggError::Io(err)),
+                        None => {}
                     }
                 }
             }
         }
+        // Only new files that could not be read still have no hash.
+        entries.retain(|entry| !entry.hash_blake3_hex.is_empty());
         diagnostics.sort_by(manifest_build_diagnostic_order);
 
         Ok(ManifestBuildOutput {

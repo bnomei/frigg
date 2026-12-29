@@ -24,6 +24,9 @@ use crate::cli_runtime::{
     format_output_event_line, report_storage_failure, reported_error,
 };
 
+/// So many files that could not be read are named without `--verbose`.
+const MAX_NAMED_FILES: usize = 10;
+
 #[cfg(test)]
 pub(crate) fn run_index_command(config: &FriggConfig, changed: bool) -> Result<(), Box<dyn Error>> {
     run_index_command_with_output(config, changed, false, &CliOutput::normal())
@@ -249,22 +252,39 @@ pub(crate) fn run_index_command_with_output(
             )?;
         }
 
+        let mut named_files = 0;
         for diagnostic in &summary.diagnostics.entries {
             let path = diagnostic
                 .path
                 .as_ref()
                 .map(|path| path.display().to_string());
-            output.diagnostic_event(
+            let fields = [
+                field("kind", diagnostic.kind.as_str()),
+                field("repo", &repository_id),
+                field("mode", mode_name),
+                field("message", &diagnostic.message),
+            ];
+            let (level, path) = (OutputLevel::Warn, path.as_deref());
+            if diagnostic.kind != ManifestDiagnosticKind::Read || output.is_verbose() {
+                output.diagnostic_event(level, "index", "diagnostic", &fields, path)?;
+            } else if named_files < MAX_NAMED_FILES {
+                named_files += 1;
+                output.warning_event(level, "index", "diagnostic", &fields, path)?;
+            }
+        }
+        if named_files == MAX_NAMED_FILES && diagnostics_read > named_files {
+            output.warning_event(
                 OutputLevel::Warn,
                 "index",
                 "diagnostic",
                 &[
-                    field("kind", diagnostic.kind.as_str()),
+                    field("kind", ManifestDiagnosticKind::Read.as_str()),
                     field("repo", &repository_id),
                     field("mode", mode_name),
-                    field("message", &diagnostic.message),
+                    field("more", diagnostics_read - named_files),
+                    field("message", "--verbose names all of them"),
                 ],
-                path.as_deref(),
+                None,
             )?;
         }
 

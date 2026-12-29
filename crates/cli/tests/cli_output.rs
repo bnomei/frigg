@@ -305,6 +305,51 @@ fn index_changed_verbose_emits_changed_paths_on_stderr() {
     cleanup_workspace(&root);
 }
 
+#[cfg(unix)]
+#[test]
+fn index_names_files_that_it_cannot_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = temp_workspace_root("index-unreadable");
+    create_simple_workspace(&root);
+    assert_success(&run_frigg(&root, &["index"]));
+    for number in 10..22 {
+        let file = root.join(format!("src/new{number}.rs"));
+        fs::write(&file, "fn new() {}\n").expect("write source file");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).expect("lock source file");
+    }
+    if fs::read(root.join("src/new10.rs")).is_ok() {
+        return cleanup_workspace(&root);
+    }
+
+    for (mode, args) in [
+        ("changed", &["index", "--changed"][..]),
+        ("full", &["index"]),
+    ] {
+        let output = run_frigg(&root, args);
+        assert_success(&output);
+        assert!(stdout(&output).contains(" diagnostics_read=12 "));
+        let stderr = stderr(&output);
+        let warnings = stderr
+            .lines()
+            .filter(|line| line.starts_with("warn index: diagnostic kind=read "))
+            .collect::<Vec<_>>();
+        assert_eq!(warnings.len(), 11, "{stderr}");
+        for (number, warning) in (10..20).zip(&warnings) {
+            assert!(warning.contains("Permission denied"), "{warning}");
+            assert!(
+                warning.ends_with(&format!("src/new{number}.rs")),
+                "{warning}"
+            );
+        }
+        assert!(
+            warnings[10].contains(&format!("mode={mode} more=2 ")),
+            "{stderr}"
+        );
+    }
+    cleanup_workspace(&root);
+}
+
 #[test]
 fn verify_subcommand_is_not_registered() {
     let root = temp_workspace_root("verify-removed");

@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::Metadata;
 use std::hash::BuildHasher;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -259,10 +260,8 @@ fn validate_manifest_digests_against_live_files(
     live: &LiveFiles,
 ) -> Option<Vec<FileMetadataDigest>> {
     let snapshot_digests = normalized_manifest_digests_for_root(root, file_digests)?;
-    if manifest_diagnostics_invalidate_snapshot(root, &snapshot_digests, &live.diagnostics) {
-        return None;
-    }
-    (snapshot_digests == *live.entries).then_some(snapshot_digests)
+    places_in_live_files(root, &snapshot_digests, live)?;
+    Some(snapshot_digests)
 }
 
 fn normalized_manifest_digests_for_root(
@@ -434,28 +433,40 @@ fn check_manifest_again(root: &Path, last: &Arc<CheckedManifest>) -> Option<Arc<
 }
 
 /// The state of each file of `digests`, or `None` if the live files of `root` have other names, sizes
-/// or dates. Indexing skips files that it cannot read, so a snapshot can lack those.
+/// or dates.
 fn settled_states_of_live_files(
     root: &Path,
     digests: &[FileMetadataDigest],
 ) -> Option<Vec<Option<FileState>>> {
     let live = live_files(root).ok()?;
-    let more_files = live.entries.len() > digests.len();
-    let readable = live.entries.iter().enumerate().filter(|(_, entry)| {
-        !more_files
-            || digests
-                .binary_search_by(|digest| digest.path.cmp(&entry.path))
-                .is_ok()
-            || std::fs::File::open(&entry.path).is_ok()
-    });
-    let (places, entries) = readable.unzip::<_, _, Vec<_>, Vec<_>>();
-    if !digests.iter().eq(entries)
-        || manifest_diagnostics_invalidate_snapshot(root, digests, &live.diagnostics)
-    {
-        return None;
-    }
+    let places = places_in_live_files(root, digests, &live)?;
     let state_of = |place| live.settled_state_of(place);
     Some(places.into_par_iter().map(state_of).collect())
+}
+
+/// Where each file of `digests` is in the list of `live` files, or `None` if those have other names,
+/// sizes or dates. Indexing leaves out new files that it cannot read, so a snapshot can lack those.
+fn places_in_live_files(
+    root: &Path,
+    digests: &[FileMetadataDigest],
+    live: &LiveFiles,
+) -> Option<Vec<usize>> {
+    let mut places = Vec::with_capacity(digests.len());
+    for (place, file) in live.entries.iter().enumerate() {
+        match digests.get(places.len()) {
+            Some(digest) if digest == file => places.push(place),
+            _ if can_be_read(&file.path) => return None,
+            _ => {}
+        }
+    }
+    let is_complete = places.len() == digests.len()
+        && !manifest_diagnostics_invalidate_snapshot(root, digests, &live.diagnostics);
+    is_complete.then_some(places)
+}
+
+fn can_be_read(path: &Path) -> bool {
+    let file = std::fs::File::open(path);
+    file.and_then(|mut file| file.read(&mut [0])).is_ok()
 }
 
 fn seconds_now() -> i64 {
@@ -962,27 +973,42 @@ fn changes_since<'a>(
                     .map(|(_, hash)| Cow::Owned(hash))
                     .unwrap_or_default(),
             };
-            let is_changed = stored.map(|(_, hash, _)| hash) != Some(&*hash);
-            Some((&file.path, hash, is_changed, state))
+            Some((place, hash, state))
         })
         .collect::<Vec<_>>();
     let is_known = |hash: &Cow<'_, str>| matches!(hash, Cow::Borrowed(_));
     if read.len() != known.len() || !read.iter().all(|(_, hash, ..)| is_known(hash)) {
-        let to_keep = read.iter().filter_map(|(path, hash, _, state)| {
+        let to_keep = read.iter().filter_map(|(place, hash, state)| {
             let state = (*state).filter(|_| !hash.is_empty())?;
-            Some((path.to_path_buf(), (state, hash.to_string())))
+            Some((live.entries[*place].path.clone(), (state, hash.to_string())))
         });
         cache
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .store_read_files(root, to_keep.collect());
     }
-    let changed = read.into_iter().filter(|(_, _, is_changed, _)| *is_changed);
+    // Indexing leaves out new files that it cannot read.
+    let not_readable = read
+        .iter()
+        .filter(|(place, hash, _)| hash.is_empty() && stored[*place].is_none())
+        .map(|(place, ..)| *place)
+        .collect::<BTreeSet<_>>();
+    let files = if not_readable.is_empty() {
+        Arc::clone(&live.entries)
+    } else {
+        let files = live.entries.iter().enumerate();
+        let files = files.filter(|(place, _)| !not_readable.contains(place));
+        Arc::new(files.map(|(_, file)| file.clone()).collect())
+    };
+    let new_files = stored.iter().filter(|stored| stored.is_none()).count() - not_readable.len();
+    let changed = read.into_iter().filter(|(place, hash, _)| {
+        !not_readable.contains(place) && stored[*place].map(|(_, hash, _)| hash) != Some(&**hash)
+    });
     Ok(Some(ChangesSinceSnapshot {
-        other_files: live.entries.len() != stored_count || stored.iter().any(Option::is_none),
-        files: Arc::clone(&live.entries),
+        other_files: new_files > 0 || files.len() != stored_count,
+        files,
         changed: changed
-            .map(|(path, hash, ..)| (path.clone(), hash.into_owned()))
+            .map(|(place, hash, _)| (live.entries[place].path.clone(), hash.into_owned()))
             .collect(),
     }))
 }
@@ -1130,14 +1156,8 @@ where
             cache.trusted(root, &checked.snapshot_id).is_some()
         };
         let compare = || {
-            live_files(root).is_ok_and(|live| {
-                checked.digests == live.entries
-                    && !manifest_diagnostics_invalidate_snapshot(
-                        root,
-                        &checked.digests,
-                        &live.diagnostics,
-                    )
-            })
+            live_files(root)
+                .is_ok_and(|live| places_in_live_files(root, &checked.digests, &live).is_some())
         };
         (
             checked.snapshot_id.clone(),

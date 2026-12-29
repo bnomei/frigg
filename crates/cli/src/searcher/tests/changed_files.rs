@@ -100,6 +100,16 @@ fn hybrid_search_answers_like_the_finished_index_before_changes_are_indexed() ->
                 })
                 .map_err(FriggError::Io)
         }),
+        #[cfg(unix)]
+        ("edited, next to a new file that cannot be read", |root| {
+            use std::os::unix::fs::PermissionsExt;
+            let unreadable = root.join("tests/Handlers/OrderHandlerOptionsTest.php");
+            let edited = format!("{HANDLER}\nfunction order_handler_options() {{}}\n");
+            fs::write(root.join("src/Handlers/OrderHandler.php"), edited)
+                .and_then(|()| fs::write(&unreadable, "<?php\nclass OrderHandlerOptionsTest {}\n"))
+                .and_then(|()| fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)))
+                .map_err(FriggError::Io)
+        }),
         ("deleted", |root| {
             fs::remove_file(root.join("tests/Listeners/OrderListenerTest.php"))
                 .map_err(FriggError::Io)
@@ -425,6 +435,18 @@ fn hybrid_search_reads_changed_files_once_per_change() -> FriggResult<()> {
         !service.has_changed_files("repo-001"),
         "after indexing, questions use the validated snapshot again"
     );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = root.join("src/Handlers/OrderHandler.php");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).map_err(FriggError::Io)?;
+        if fs::read(&path).is_err() {
+            let (changed, excerpts) = ask()?;
+            assert!(changed.contains("src/Handlers/OrderHandler.php"));
+            assert!(!excerpts.contains("OtherName"), "{excerpts}");
+        }
+    }
 
     cleanup_workspace(&root);
     Ok(())

@@ -121,25 +121,46 @@ fn changed_only_fails_when_hinted_existing_file_digest_read_fails() -> FriggResu
 
 #[cfg(unix)]
 #[test]
-fn changed_only_fails_when_new_file_digest_read_fails() -> FriggResult<()> {
-    let root = temp_workspace_root("manifest-changed-only-new-read-failure-errors");
+fn changed_only_leaves_out_new_files_that_cannot_be_read() -> FriggResult<()> {
+    let root = temp_workspace_root("manifest-changed-only-new-read-failure");
     prepare_workspace(&root, &[("src/lib.rs", "pub fn original() {}\n")])?;
 
     let builder = ManifestBuilder::default();
     let previous = builder.build(&root)?;
-    let new_file_path = root.join("src/new.rs");
-    fs::write(&new_file_path, "pub fn new_file() {}\n").map_err(FriggError::Io)?;
-    set_file_mode(&new_file_path, 0o000)?;
+    prepare_workspace(
+        &root,
+        &[
+            ("src/a.rs", "pub fn a() {}\n"),
+            ("src/b.rs", "pub fn b() {}\n"),
+            ("src/c.rs", "pub fn c() {}\n"),
+        ],
+    )?;
+    let unreadable = [root.join("src/a.rs"), root.join("src/c.rs")];
+    for file in &unreadable {
+        set_file_mode(file, 0o000)?;
+    }
 
-    let err = builder
-        .build_changed_only_with_diagnostics(&root, &previous, None)
-        .expect_err("new files with unreadable content must fail changed-only manifest build");
+    let full = builder.build_with_diagnostics(&root)?;
+    for hints in [&[][..], &unreadable] {
+        let changed =
+            builder.build_changed_only_with_hints_and_diagnostics(&root, &previous, None, hints)?;
+        let paths = changed.entries.iter().map(|entry| entry.path.clone());
+        assert_eq!(
+            paths.collect::<Vec<_>>(),
+            [root.join("src/b.rs"), root.join("src/lib.rs")]
+        );
+        assert_eq!(changed.entries, full.entries);
+        assert_eq!(changed.diagnostics.len(), 2);
+        assert_eq!(changed.diagnostics, full.diagnostics);
+    }
 
-    set_file_mode(&new_file_path, 0o644)?;
-
+    set_file_mode(&unreadable[0], 0o644)?;
+    let changed = builder.build_changed_only_with_diagnostics(&root, &full.entries, None)?;
     assert!(
-        matches!(err, FriggError::Io(_)),
-        "expected unreadable new file to surface as an IO error, got {err:?}"
+        changed
+            .entries
+            .iter()
+            .any(|entry| entry.path == unreadable[0])
     );
 
     cleanup_workspace(&root);

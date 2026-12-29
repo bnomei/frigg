@@ -625,6 +625,65 @@ fn files_of_an_index_run_count_as_checked_while_every_change_is_reported() {
     fs::remove_dir_all(&root).expect("workspace root should be removable");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_new_file_that_cannot_be_read_does_not_make_the_index_outdated() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = temp_workspace_root("new-file-that-cannot-be-read");
+    fs::create_dir_all(&root).expect("workspace root should be creatable");
+    let (edited, unreadable) = (root.join("a.rs"), root.join("b.rs"));
+    fs::write(&edited, "fn one() {}\n").expect("source should be writable");
+    let db_path = init_storage(&root);
+    index_changed_files(&root, &db_path, &[]);
+    fs::write(&edited, "fn second() {}\n").expect("source should be writable");
+    fs::write(&unreadable, "fn third() {}\n").expect("source should be writable");
+    let set_mode = |mode| {
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(mode))
+            .expect("permissions should be changeable");
+    };
+    set_mode(0o000);
+    if fs::read(&unreadable).is_ok() {
+        return cleanup_workspace(&root);
+    }
+
+    let storage = Storage::new(&db_path);
+    let cache = test_validated_manifest_candidate_cache();
+    let repository = WatchedRepository {
+        directory: None,
+        repository_id: "repo-001".to_owned(),
+        storage_repository_id: "repo-001".to_owned(),
+        canonical_root: root.canonicalize().ok(),
+        root_ignore_matcher: build_root_ignore_matcher(&root),
+        root: root.clone(),
+        db_path: db_path.clone(),
+    };
+    let is_outdated = || {
+        let status = startup_refresh_status(
+            &repository,
+            &SemanticRuntimeConfig::default(),
+            &SemanticRuntimeCredentials::default(),
+            &cache,
+        );
+        status.expect("the index should be readable").should_refresh
+    };
+    assert!(is_outdated());
+    let run = index_changed_files(&root, &db_path, &[edited, unreadable.clone()]);
+    assert_eq!(run.changed_paths, ["a.rs"]);
+    assert!(!is_outdated());
+    // After a question, the server knows the files of the index.
+    let known = latest_validated_manifest_snapshot(&storage, "repo-001", &root, &cache);
+    assert!(known.expect("the index should be readable").is_some());
+    assert!(!is_outdated());
+
+    set_mode(0o644);
+    assert!(is_outdated());
+    let run = index_changed_files(&root, &db_path, &[]);
+    assert_eq!(run.changed_paths, ["b.rs"]);
+    assert!(!is_outdated());
+    cleanup_workspace(&root);
+}
+
 /// As if the clock was set back after the last index run. The next runs then miss an edit that keeps
 /// the size and the time of a file, and only a watcher can report it.
 fn set_clock_back(db_path: &Path) {
